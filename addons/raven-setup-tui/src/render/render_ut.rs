@@ -595,10 +595,18 @@ fn sidebar_uses_inset_surface_always_visible_scrollbar_and_label_only_selection(
     assert!(!root.modifier.contains(Modifier::BOLD), "root is not bold");
     // First tree row is the selected `System` category: `├─ System`.
     let label = buf.cell((4, 3)).expect("label cell");
+    let tree_selection = ratatui_glamour::color::lerp_color(sidebar_bg, theme.fg, 0.12);
     assert_eq!(branch.symbol(), "├");
     assert_eq!(branch.bg, sidebar_bg, "branch keeps sidebar background");
     assert_eq!(label.symbol(), "S");
-    assert_eq!(label.bg, theme.selected, "only the label is selected");
+    assert_eq!(
+        label.bg, tree_selection,
+        "only the label is selected with the lighter tree highlight"
+    );
+    assert!(
+        luminance(label.bg) > luminance(theme.selected),
+        "tree cursor highlight is lighter than the shared selection colour"
+    );
 }
 
 fn luminance(color: Color) -> f32 {
@@ -1704,6 +1712,89 @@ fn preview_content_uses_the_recovered_bottom_row() {
         "preview pane has no duplicate hint line"
     );
     assert!(rows[height as usize - 1].contains("↑↓ navigate"));
+}
+
+#[test]
+fn navigation_rendering_uses_explicit_page_scroll_and_wraps() {
+    let (mut plane, caller, _root, _theme) = control_plane("render-dense-nav-scroll");
+    let pages: Vec<(String, String, i32)> = (1..=50)
+        .map(|index| (format!("p{index}"), format!("Page {index}"), index))
+        .collect();
+    let page_refs: Vec<(&str, &str, i32)> = pages
+        .iter()
+        .map(|(id, title, order)| (id.as_str(), title.as_str(), *order))
+        .collect();
+    let fixture = FixtureModule::new(
+        "dense",
+        "dense",
+        "Dense",
+        "Dense",
+        0,
+        &page_refs,
+        Vec::new(),
+        json!({}),
+        |_draft, _page| View {
+            title: Some("Dense".to_owned()),
+            nodes: Vec::new(),
+        },
+    );
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    let width = 100;
+    let height = 20;
+    let nav_width = (width / 4).clamp(26, 34) as usize;
+    let sidebar = |app: &mut App| {
+        let buf = render_buffer(app, width, height);
+        buffer_rows(&buf, Rect::new(0, 0, width, height))
+            .into_iter()
+            .skip(3)
+            .take(16)
+            .map(|row| row.chars().take(nav_width).collect::<String>())
+            .collect::<Vec<_>>()
+    };
+
+    let top = sidebar(&mut app);
+    assert_eq!(app.nav_viewport_height, 16);
+    assert!(top[0].contains("Dense"), "top starts at the category: {top:#?}");
+    app.handle_key(key(KeyCode::PageDown));
+    assert_eq!((app.nav_cursor, app.nav_scroll), (16, 16));
+    let next = sidebar(&mut app);
+    assert!(
+        next[0].contains("Page 16") && !next.join("\n").contains("Page 15"),
+        "PageDown jumps the rendered tree by a full viewport: {next:#?}"
+    );
+
+    app.handle_key(key(KeyCode::PageUp));
+    assert_eq!((app.nav_cursor, app.nav_scroll), (0, 0));
+    app.handle_key(key(KeyCode::Up));
+    let rows = app.navigation().rows().len();
+    assert_eq!(app.nav_cursor, rows - 1);
+    assert_eq!(app.nav_scroll, rows - 16);
+    let bottom = sidebar(&mut app);
+    assert!(
+        bottom.iter().any(|row| row.contains("Page 50")),
+        "Up at top renders the last row: {bottom:#?}"
+    );
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!((app.nav_cursor, app.nav_scroll), (0, 0));
+    let top_again = sidebar(&mut app);
+    assert!(
+        top_again[0].contains("Dense"),
+        "Down at bottom returns to the first row: {top_again:#?}"
+    );
+    let buf = render_buffer(&mut app, width, height);
+    let footer = buffer_rows(&buf, Rect::new(0, 0, width, height))
+        .pop()
+        .expect("footer");
+    assert!(
+        footer.contains("PgUp/PgDn"),
+        "footer advertises page scrolling: {footer}"
+    );
 }
 
 #[test]

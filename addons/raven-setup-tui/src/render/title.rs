@@ -458,6 +458,7 @@ impl help::KeyMap for FooterKeyMap {
 fn footer_map(app: &App) -> FooterKeyMap {
     let navigation = vec![
         bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
+        bind(&["pageup", "pagedown"], "PgUp/PgDn", "page scroll"),
         bind(&["enter"], "Enter", "open"),
         bind(&["/"], "/", "search"),
         bind(&["?"], "?", "help"),

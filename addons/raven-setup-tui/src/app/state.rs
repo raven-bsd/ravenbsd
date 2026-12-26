@@ -25,6 +25,8 @@ use crate::view::{
     table_data,
 };
 
+const DEFAULT_NAV_PAGE: usize = 10;
+
 /// Focusable UI element on a page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FocusItem {
@@ -344,6 +346,8 @@ pub struct App {
     pub(crate) ascii: bool,
     pub(crate) navigation: Navigation,
     pub(crate) nav_cursor: usize,
+    pub(crate) nav_scroll: usize,
+    pub(crate) nav_viewport_height: usize,
     pub(crate) screen: Screen,
     pub(crate) overlay: Option<Overlay>,
     pub(crate) dirty_pages: BTreeMap<(String, String), Box<PageState>>,
@@ -371,6 +375,8 @@ impl App {
             ascii: false,
             navigation,
             nav_cursor: 0,
+            nav_scroll: 0,
+            nav_viewport_height: DEFAULT_NAV_PAGE,
             screen: Screen::Browser,
             overlay: None,
             dirty_pages: BTreeMap::new(),
@@ -820,12 +826,7 @@ impl App {
         self.navigation = navigation;
         self.catalog_snapshot = serde_json::to_value(self.plane.catalog()).unwrap_or(Value::Null);
         self.last_event_count = self.plane.events().len();
-        let row_count = self.navigation.rows().len();
-        if row_count == 0 {
-            self.nav_cursor = 0;
-        } else if self.nav_cursor >= row_count {
-            self.nav_cursor = row_count - 1;
-        }
+        self.clamp_nav_selection();
         if let Some(error) = errors.first() {
             self.show_error(error);
         }
@@ -852,12 +853,7 @@ impl App {
         self.navigation = navigation;
         self.catalog_snapshot = after;
         self.last_event_count = self.plane.events().len();
-        let row_count = self.navigation.rows().len();
-        if row_count == 0 {
-            self.nav_cursor = 0;
-        } else if self.nav_cursor >= row_count {
-            self.nav_cursor = row_count - 1;
-        }
+        self.clamp_nav_selection();
         if let Some(error) = errors.first() {
             self.show_error(error);
         }
@@ -996,15 +992,10 @@ impl App {
                 self.open_quit_dialog();
             }
             KeyCode::Char('a') => self.open_apply_all(false),
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.nav_cursor = self.nav_cursor.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                let len = self.navigation.rows().len();
-                if self.nav_cursor + 1 < len {
-                    self.nav_cursor += 1;
-                }
-            }
+            KeyCode::Up | KeyCode::Char('k') => self.step_nav_cursor(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.step_nav_cursor(1),
+            KeyCode::PageUp => self.page_nav_cursor(-1),
+            KeyCode::PageDown => self.page_nav_cursor(1),
             KeyCode::Enter => self.activate_nav_cursor(),
             KeyCode::Char('/') => self.open_search(),
             KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
@@ -1566,6 +1557,80 @@ impl App {
             }
             SearchHit::Extension { .. } => {}
         }
+    }
+
+    /// Update the number of tree rows visible in the sidebar and keep the cursor in view.
+    pub(crate) fn set_nav_viewport_height(&mut self, height: usize) {
+        self.nav_viewport_height = height.max(1);
+        self.clamp_nav_selection();
+    }
+
+    fn clamp_nav_selection(&mut self) {
+        let row_count = self.navigation.rows().len();
+        if row_count == 0 {
+            self.nav_cursor = 0;
+            self.nav_scroll = 0;
+            return;
+        }
+        if self.nav_cursor >= row_count {
+            self.nav_cursor = row_count - 1;
+        }
+        self.ensure_nav_cursor_visible();
+    }
+
+    fn ensure_nav_cursor_visible(&mut self) {
+        let row_count = self.navigation.rows().len();
+        if row_count == 0 {
+            self.nav_cursor = 0;
+            self.nav_scroll = 0;
+            return;
+        }
+        let page = self.nav_viewport_height.max(1);
+        let max_scroll = row_count.saturating_sub(page);
+        if self.nav_cursor < self.nav_scroll {
+            self.nav_scroll = self.nav_cursor;
+        } else if self.nav_cursor >= self.nav_scroll.saturating_add(page) {
+            self.nav_scroll = self.nav_cursor + 1 - page;
+        }
+        self.nav_scroll = self.nav_scroll.min(max_scroll);
+    }
+
+    fn step_nav_cursor(&mut self, delta: isize) {
+        let row_count = self.navigation.rows().len();
+        if row_count == 0 {
+            self.nav_cursor = 0;
+            self.nav_scroll = 0;
+            return;
+        }
+        let current = self.nav_cursor.min(row_count - 1);
+        self.nav_cursor = if delta < 0 {
+            if current == 0 { row_count - 1 } else { current - 1 }
+        } else if current + 1 >= row_count {
+            0
+        } else {
+            current + 1
+        };
+        self.ensure_nav_cursor_visible();
+    }
+
+    fn page_nav_cursor(&mut self, direction: isize) {
+        let row_count = self.navigation.rows().len();
+        if row_count == 0 {
+            self.nav_cursor = 0;
+            self.nav_scroll = 0;
+            return;
+        }
+        let page = self.nav_viewport_height.max(1);
+        let max_scroll = row_count.saturating_sub(page);
+        let current = self.nav_cursor.min(row_count - 1);
+        if direction < 0 {
+            self.nav_scroll = self.nav_scroll.saturating_sub(page);
+            self.nav_cursor = current.saturating_sub(page);
+        } else {
+            self.nav_scroll = self.nav_scroll.saturating_add(page).min(max_scroll);
+            self.nav_cursor = current.saturating_add(page).min(row_count - 1);
+        }
+        self.ensure_nav_cursor_visible();
     }
 
     fn activate_nav_cursor(&mut self) {

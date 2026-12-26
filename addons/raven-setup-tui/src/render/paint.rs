@@ -62,21 +62,27 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &mut App) {
     let body = Rect::new(area.x, area.y + 1, area.width, body_height);
     let help_area = Rect::new(area.x, area.bottom() - 1, area.width, 1);
     let dirty_keys = app.dirty_page_keys();
+    let (nav_area, content_area) = body_layout(body);
+    app.set_nav_viewport_height(nav_area.height.saturating_sub(2) as usize);
 
     {
         let App {
             navigation,
             nav_cursor,
+            nav_scroll,
             screen,
             ..
         } = app;
         let nav_cursor = *nav_cursor;
-        let (nav_area, content_area) = body_layout(body);
+        let nav_scroll = *nav_scroll;
         draw_nav(
             buf,
             nav_area,
             navigation,
-            nav_cursor,
+            NavView {
+                cursor: nav_cursor,
+                scroll: nav_scroll,
+            },
             &dirty_keys,
             theme,
             ascii,
@@ -167,6 +173,14 @@ fn sidebar_surface(theme: DashboardTheme) -> Color {
     }
 }
 
+fn nav_selection_surface(theme: DashboardTheme) -> Color {
+    if theme.surface == Color::Reset || theme.fg == Color::Reset {
+        Color::Reset
+    } else {
+        lerp_color(sidebar_surface(theme), theme.fg, 0.12)
+    }
+}
+
 fn changed_field_surface(theme: DashboardTheme) -> Color {
     if theme.surface == Color::Reset || theme.error[2] == Color::Reset {
         Color::Reset
@@ -175,19 +189,27 @@ fn changed_field_surface(theme: DashboardTheme) -> Color {
     }
 }
 
+#[derive(Clone, Copy)]
+struct NavView {
+    cursor: usize,
+    scroll: usize,
+}
+
 fn draw_nav(
     buf: &mut Buffer,
     area: Rect,
     navigation: &Navigation,
-    cursor: usize,
+    view: NavView,
     dirty_keys: &BTreeSet<(String, String)>,
     theme: DashboardTheme,
     ascii: bool,
 ) {
+    let NavView { cursor, scroll } = view;
     if area.width < 4 || area.height == 0 {
         return;
     }
     let sidebar_bg = sidebar_surface(theme);
+    let selection_bg = nav_selection_surface(theme);
     buf.set_style(area, Style::new().fg(theme.fg).bg(sidebar_bg));
     let inner = Rect::new(
         area.x + 1,
@@ -272,10 +294,10 @@ fn draw_nav(
         })
         .collect();
     let visible = body.height as usize;
-    let start = if cursor >= visible {
-        cursor + 1 - visible
-    } else {
+    let start = if visible == 0 {
         0
+    } else {
+        scroll.min(lines.len().saturating_sub(visible))
     };
     if lines.is_empty() {
         if body.height > 0 {
@@ -309,7 +331,7 @@ fn draw_nav(
                             let mut style =
                                 Style::new().fg(foreground).add_modifier(Modifier::BOLD);
                             if selected {
-                                style = style.bg(theme.selected);
+                                style = style.bg(selection_bg);
                             }
                             Span::styled(span.content.to_string(), style)
                         } else {

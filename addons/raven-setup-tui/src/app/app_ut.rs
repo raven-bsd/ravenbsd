@@ -2403,3 +2403,97 @@ fn checkbox_table_abilities_render_and_apply_discard_locally() {
             .all(|item| !matches!(item, FocusItem::Action(id) if id == "start" || id == "stop"))
     );
 }
+
+fn dense_navigation_app(name: &str) -> App {
+    let pages: Vec<(String, String, i32)> = (1..=40)
+        .map(|index| (format!("p{index}"), format!("Page {index}"), index))
+        .collect();
+    let page_refs: Vec<(&str, &str, i32)> = pages
+        .iter()
+        .map(|(id, title, order)| (id.as_str(), title.as_str(), *order))
+        .collect();
+    let fixture = FixtureModule::new(
+        "dense",
+        "dense",
+        "Dense",
+        "Dense",
+        0,
+        &page_refs,
+        Vec::new(),
+        json!({}),
+        |_draft, _page| View {
+            title: Some("Dense".to_owned()),
+            nodes: Vec::new(),
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane(name);
+    fixture.install(&mut plane);
+    App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    )
+}
+
+#[test]
+fn browser_navigation_wraps_at_both_ends_and_scrolls_to_selection() {
+    let mut app = dense_navigation_app("app-nav-wrap");
+    let rows = app.navigation().rows().len();
+    assert!(rows > 10);
+    app.set_nav_viewport_height(5);
+    assert_eq!((app.nav_cursor, app.nav_scroll), (0, 0));
+
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.nav_cursor, rows - 1, "Up at top jumps to last row");
+    assert_eq!(app.nav_scroll, rows - 5, "bottom row scrolls into view");
+
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.nav_cursor, 0, "Down at bottom jumps to first row");
+    assert_eq!(app.nav_scroll, 0, "first row scrolls back to top");
+
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(app.nav_cursor, rows - 1, "k wraps like Up");
+    press(&mut app, KeyCode::Char('j'));
+    assert_eq!(app.nav_cursor, 0, "j wraps like Down");
+
+    for _ in 0..rows {
+        press(&mut app, KeyCode::Down);
+    }
+    assert_eq!(app.nav_cursor, 0, "a full Down cycle returns to row zero");
+    assert_eq!(app.nav_scroll, 0);
+}
+
+#[test]
+fn browser_page_keys_jump_viewport_and_clamp_at_ends() {
+    let mut app = dense_navigation_app("app-nav-paging");
+    let rows = app.navigation().rows().len();
+    app.set_nav_viewport_height(5);
+
+    press(&mut app, KeyCode::PageUp);
+    assert_eq!((app.nav_cursor, app.nav_scroll), (0, 0), "PageUp clamps at top");
+
+    press(&mut app, KeyCode::PageDown);
+    assert_eq!((app.nav_cursor, app.nav_scroll), (5, 5));
+    press(&mut app, KeyCode::PageDown);
+    assert_eq!((app.nav_cursor, app.nav_scroll), (10, 10));
+    press(&mut app, KeyCode::PageUp);
+    assert_eq!((app.nav_cursor, app.nav_scroll), (5, 5));
+
+    for _ in 0..20 {
+        press(&mut app, KeyCode::PageDown);
+    }
+    assert_eq!(app.nav_cursor, rows - 1);
+    assert_eq!(app.nav_scroll, rows - 5);
+
+    press(&mut app, KeyCode::PageDown);
+    assert_eq!(
+        (app.nav_cursor, app.nav_scroll),
+        (rows - 1, rows - 5),
+        "PageDown clamps at the last row"
+    );
+
+    press(&mut app, KeyCode::PageUp);
+    assert_eq!(app.nav_cursor, rows - 6);
+    assert_eq!(app.nav_scroll, rows - 10);
+}
