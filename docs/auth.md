@@ -31,9 +31,10 @@ setuid, multi-user or session policy in this crate (REL1 owns that).
 ## Default root record
 
 `build.rs` generates `DEFAULT_ROOT_HASH` at crate build time from the release password `raven`
-and the fixed salt `RavenBSD-root1!`; it writes the constant into `OUT_DIR` and the library
-includes it. The image builder installs `default_root_shadow()` into `/etc/shadow`; no plaintext
-password file is shipped.
+and the fixed 12-byte raw salt `RavenBSD-roo`, which `sha-crypt` encodes into the canonical
+16-character `$6$` salt field `G3aRZtaEHFI9mxqP`; it writes the constant into `OUT_DIR` and the
+library includes it. The image builder installs `default_root_shadow()` into `/etc/shadow`; no
+plaintext password file is shipped.
 
 OBSERVED value on this revision:
 
@@ -76,6 +77,10 @@ write the single release record.
 * SHA-512-crypt is chosen because it is the traditional `/etc/shadow` `$6$` format and the ticket
   explicitly allows it. Argon2 would need a separate policy decision and a parameter/format
   migration; it is not used here.
+* `hash_password` accepts at most 12 raw salt bytes. `sha-crypt` Base64ShaCrypt-encodes raw bytes,
+  and 12 bytes produce the maximum 16-character `$6$` salt field that `crypt(3)` accepts. Longer
+  salt fields make OpenSSH's full-hash string comparison fail because `crypt(3)` emits only the
+  first 16 salt characters.
 * The salt of the default release hash is fixed so the build is reproducible. Changing it changes
   the shipped hash; the password remains `raven` for 0.1.0.
 * The image-side file installation is REL1's Owns (`etc/shadow`), not this crate's; REL1b provides

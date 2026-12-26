@@ -6,8 +6,8 @@
 use std::collections::{BTreeSet, HashSet};
 
 use crate::catalog::{
-    CapabilityDescriptor, CapabilityKind, ClassDescriptor, ConfigurationDescriptor, ModuleKind,
-    Navigation, PageDescriptor,
+    CapabilityDescriptor, CapabilityKind, ClassDescriptor, CliCommandDescriptor,
+    ConfigurationDescriptor, ModuleKind, Navigation, PageDescriptor,
 };
 use crate::session::StateCategory;
 use crate::wire::{ErrorCode, ProtocolError};
@@ -109,6 +109,64 @@ pub fn validate_class_descriptor(descriptor: &ClassDescriptor) -> Result<(), Pro
             )));
         }
     }
+    validate_cli_commands(descriptor)
+}
+
+fn validate_cli_commands(descriptor: &ClassDescriptor) -> Result<(), ProtocolError> {
+    let mut names = BTreeSet::new();
+    for command in &descriptor.cli_commands {
+        require_name("cli command name", &command.name)?;
+        if !names.insert(command.name.as_str()) {
+            return Err(conflict(format!(
+                "class descriptor contains duplicate cli command `{}`",
+                command.name
+            )));
+        }
+        let capability = descriptor
+            .capabilities
+            .iter()
+            .find(|capability| capability.id == command.capability)
+            .ok_or_else(|| {
+                usage(format!(
+                    "cli command `{}` references unknown capability `{}`",
+                    command.name, command.capability
+                ))
+            })?;
+        let properties = capability
+            .schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object);
+        let mut positional = BTreeSet::new();
+        for field in &command.positional {
+            require_name("cli positional field", field)?;
+            if !positional.insert(field.as_str()) {
+                return Err(conflict(format!(
+                    "cli command `{}` repeats positional field `{field}`",
+                    command.name
+                )));
+            }
+            validate_cli_property(properties, &command.name, field)?;
+        }
+        for field in command.defaults.keys() {
+            require_name("cli default field", field)?;
+            validate_cli_property(properties, &command.name, field)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_cli_property(
+    properties: Option<&serde_json::Map<String, serde_json::Value>>,
+    command: &str,
+    field: &str,
+) -> Result<(), ProtocolError> {
+    if let Some(properties) = properties
+        && !properties.contains_key(field)
+    {
+        return Err(usage(format!(
+            "cli command `{command}` references unknown schema property `{field}`"
+        )));
+    }
     Ok(())
 }
 
@@ -157,6 +215,7 @@ impl DescriptorBuilder {
                 },
                 pages: Vec::new(),
                 capabilities: Vec::new(),
+                cli_commands: Vec::new(),
             },
         })
     }
@@ -216,6 +275,16 @@ impl DescriptorBuilder {
             )));
         }
         self.descriptor.capabilities.push(capability);
+        Ok(self)
+    }
+
+    /// Add module-provided deterministic CLI verbs mapped onto existing capabilities.
+    pub fn cli_commands(
+        mut self,
+        cli_commands: Vec<CliCommandDescriptor>,
+    ) -> Result<Self, ProtocolError> {
+        self.descriptor.cli_commands = cli_commands;
+        validate_cli_commands(&self.descriptor)?;
         Ok(self)
     }
 

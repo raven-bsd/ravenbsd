@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{
-    Accounts, Autologin, CheckReport, UserAction, UserSpec, apply, check, parse_autologin,
-    render_autologin, render_plan,
+    Accounts, Autologin, CheckReport, GroupAction, GroupSpec, UserAction, UserSpec, apply,
+    apply_group, check, parse_autologin, render_autologin, render_plan,
 };
 
 static NEXT: AtomicUsize = AtomicUsize::new(1);
 
-const ROOT_HASH: &str = "$6$rounds=5000$G3aRZtaEHFI9mxqPo3H6$NWDGRfLCpNbICW5P.FtjRWkSeV2R0JxL7QOLj/As2KydiD3R3HfBVGeHPfXTfAgrbrIlubqza9MTtpRUfXjv8.";
+const ROOT_HASH: &str = "$6$rounds=5000$G3aRZtaEHFI9mxqP$NWDGRfLCpNbICW5P.FtjRWkSeV2R0JxL7QOLj/As2KydiD3R3HfBVGeHPfXTfAgrbrIlubqza9MTtpRUfXjv8.";
 
 struct TempRoot {
     path: PathBuf,
@@ -31,15 +31,15 @@ impl TempRoot {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         let root = Self { path };
-        root.write("etc/passwd", "root:x:0:0:root:/root:/bin/rsh\n", 0o644);
+        root.write("etc/passwd", "root:x:0:0:root:/root:/usr/bin/rsh\n", 0o644);
         root.write(
             "etc/shadow",
             &format!("root:{ROOT_HASH}:0:0:99999:7:0:0:0\n"),
             0o600,
         );
         root.write("etc/group", "root:x:0:root\n", 0o644);
-        root.write_exec("bin/rsh");
-        root.write_exec("bin/tui-demo");
+        root.write_exec("usr/bin/rsh");
+        root.write_exec("usr/libexec/tui-demo");
         fs::create_dir_all(root.path.join("root")).unwrap();
         root
     }
@@ -56,7 +56,7 @@ impl TempRoot {
     }
 
     fn write_exec(&self, relative: &str) {
-        self.write(relative, "#!/bin/rsh\n", 0o755);
+        self.write(relative, "#!/usr/bin/rsh\n", 0o755);
     }
 
     fn read(&self, relative: &str) -> String {
@@ -89,7 +89,7 @@ fn spec(name: &str, uid: u32, gid: u32, shell: &str, password: Option<&str>) -> 
 fn add(root: &TempRoot, name: &str, uid: u32, password: &str) -> super::ApplyOutcome {
     apply(
         root.path(),
-        &UserAction::Add(spec(name, uid, uid, "/bin/tui-demo", Some(password))),
+        &UserAction::Add(spec(name, uid, uid, "/usr/libexec/tui-demo", Some(password))),
     )
     .unwrap()
 }
@@ -132,13 +132,13 @@ fn empty_inactive_and_expire_parse_as_minus_one() {
 #[test]
 fn add_user_writes_passwd_shadow_group_home_and_autologin() {
     let root = TempRoot::new();
-    let mut request = spec("musicbox", 1000, 1000, "/bin/tui-demo", Some("tui-pass"));
+    let mut request = spec("musicbox", 1000, 1000, "/usr/libexec/tui-demo", Some("tui-pass"));
     request.autologin = true;
     let outcome = apply(root.path(), &UserAction::Add(request)).unwrap();
 
     let passwd = root.read("etc/passwd");
-    assert!(passwd.contains("musicbox:x:1000:1000::/home/musicbox:/bin/tui-demo\n"));
-    assert!(passwd.contains("root:x:0:0:root:/root:/bin/rsh\n"));
+    assert!(passwd.contains("musicbox:x:1000:1000::/home/musicbox:/usr/libexec/tui-demo\n"));
+    assert!(passwd.contains("root:x:0:0:root:/root:/usr/bin/rsh\n"));
 
     let shadow = root.read("etc/shadow");
     let line = shadow
@@ -147,6 +147,9 @@ fn add_user_writes_passwd_shadow_group_home_and_autologin() {
         .unwrap();
     let hash = line.split(':').nth(1).unwrap();
     assert!(hash.starts_with("$6$"));
+    let fields: Vec<&str> = hash.split('$').collect();
+    assert_eq!(fields.get(2), Some(&"rounds=5000"));
+    assert_eq!(fields.get(3).map(|salt| salt.len()), Some(16));
     assert!(raven_auth::verify_password("tui-pass", hash));
     assert!(line.ends_with(":0:99999:7:-1:-1:0"));
     assert!(!shadow.contains("tui-pass"));
@@ -200,7 +203,7 @@ fn password_change_does_not_touch_unrelated_records() {
         .unwrap()
         .to_string();
 
-    let mut edit = spec("musicbox", 1001, 1001, "/bin/tui-demo", Some("second-pass"));
+    let mut edit = spec("musicbox", 1001, 1001, "/usr/libexec/tui-demo", Some("second-pass"));
     edit.home = String::new();
     apply(
         root.path(),
@@ -244,7 +247,7 @@ fn dry_run_plan_never_prints_the_password() {
         "musicbox",
         1000,
         1000,
-        "/bin/tui-demo",
+        "/usr/libexec/tui-demo",
         Some("secret-value"),
     ));
     let plan = render_plan(&action);
@@ -259,12 +262,12 @@ fn duplicate_name_and_uid_are_rejected() {
     add(&root, "alice", 1000, "alice-pass");
     let duplicate_name = apply(
         root.path(),
-        &UserAction::Add(spec("alice", 1001, 1001, "/bin/tui-demo", Some("other"))),
+        &UserAction::Add(spec("alice", 1001, 1001, "/usr/libexec/tui-demo", Some("other"))),
     );
     assert!(duplicate_name.is_err());
     let duplicate_uid = apply(
         root.path(),
-        &UserAction::Add(spec("bob", 1000, 1001, "/bin/tui-demo", Some("other"))),
+        &UserAction::Add(spec("bob", 1000, 1001, "/usr/libexec/tui-demo", Some("other"))),
     );
     assert!(duplicate_uid.is_err());
 }
@@ -279,7 +282,7 @@ fn root_cannot_be_deleted_or_reassigned() {
         },
     );
     assert!(delete.is_err());
-    let mut edit = spec("root", 1000, 0, "/bin/rsh", None);
+    let mut edit = spec("root", 1000, 0, "/usr/bin/rsh", None);
     edit.home = "/root".to_string();
     let reassign = apply(
         root.path(),
@@ -291,7 +294,7 @@ fn root_cannot_be_deleted_or_reassigned() {
     assert!(reassign.is_err());
     assert!(
         root.read("etc/passwd")
-            .contains("root:x:0:0:root:/root:/bin/rsh")
+            .contains("root:x:0:0:root:/root:/usr/bin/rsh")
     );
 }
 
@@ -300,13 +303,13 @@ fn missing_or_non_executable_shell_is_rejected() {
     let root = TempRoot::new();
     let missing = apply(
         root.path(),
-        &UserAction::Add(spec("musicbox", 1000, 1000, "/bin/missing", Some("pass"))),
+        &UserAction::Add(spec("musicbox", 1000, 1000, "/usr/bin/missing", Some("pass"))),
     );
     assert!(missing.is_err());
-    root.write("bin/plain", "not executable\n", 0o644);
+    root.write("usr/bin/plain", "not executable\n", 0o644);
     let not_executable = apply(
         root.path(),
-        &UserAction::Add(spec("musicbox", 1000, 1000, "/bin/plain", Some("pass"))),
+        &UserAction::Add(spec("musicbox", 1000, 1000, "/usr/bin/plain", Some("pass"))),
     );
     assert!(not_executable.is_err());
     assert!(!root.exists("etc/passwd.tmp"));
@@ -315,7 +318,7 @@ fn missing_or_non_executable_shell_is_rejected() {
 #[test]
 fn delete_removes_the_user_group_shadow_and_autologin() {
     let root = TempRoot::new();
-    let mut request = spec("musicbox", 1000, 1000, "/bin/tui-demo", Some("pass"));
+    let mut request = spec("musicbox", 1000, 1000, "/usr/libexec/tui-demo", Some("pass"));
     request.autologin = true;
     apply(root.path(), &UserAction::Add(request)).unwrap();
     apply(
@@ -376,12 +379,147 @@ fn autologin_round_trips_and_malformed_input_is_disabled() {
 }
 
 #[test]
+fn group_add_edit_members_and_delete_roundtrip() {
+    let root = TempRoot::new();
+    add(&root, "alice", 1000, "alice-pass");
+    apply_group(
+        root.path(),
+        &GroupAction::Add(GroupSpec {
+            name: "staff".to_string(),
+            gid: 2000,
+            members: vec!["root".to_string()],
+        }),
+    )
+    .unwrap();
+    assert!(root.read("etc/group").contains("staff:x:2000:root\n"));
+
+    apply_group(
+        root.path(),
+        &GroupAction::Edit {
+            name: "staff".to_string(),
+            spec: GroupSpec {
+                name: "operators".to_string(),
+                gid: 2001,
+                members: vec!["root".to_string(), "alice".to_string()],
+            },
+        },
+    )
+    .unwrap();
+    let group = root.read("etc/group");
+    assert!(!group.contains("staff:"));
+    assert!(group.contains("operators:x:2001:root,alice\n"));
+
+    apply_group(
+        root.path(),
+        &GroupAction::Delete {
+            name: "operators".to_string(),
+        },
+    )
+    .unwrap();
+    assert!(!root.read("etc/group").contains("operators:"));
+    assert!(root.read("etc/group").contains("alice:x:1000:\n"));
+}
+
+#[test]
+fn group_validation_protects_root_and_primary_groups() {
+    let root = TempRoot::new();
+    add(&root, "alice", 1000, "alice-pass");
+
+    let duplicate = apply_group(
+        root.path(),
+        &GroupAction::Add(GroupSpec {
+            name: "alice".to_string(),
+            gid: 2000,
+            members: Vec::new(),
+        }),
+    );
+    assert!(duplicate.is_err());
+
+    let duplicate_gid = apply_group(
+        root.path(),
+        &GroupAction::Add(GroupSpec {
+            name: "staff".to_string(),
+            gid: 1000,
+            members: Vec::new(),
+        }),
+    );
+    assert!(duplicate_gid.is_err());
+
+    let unknown_member = apply_group(
+        root.path(),
+        &GroupAction::Add(GroupSpec {
+            name: "staff".to_string(),
+            gid: 2000,
+            members: vec!["nobody".to_string()],
+        }),
+    );
+    assert!(unknown_member.is_err());
+
+    let delete_primary = apply_group(
+        root.path(),
+        &GroupAction::Delete {
+            name: "alice".to_string(),
+        },
+    );
+    assert!(delete_primary.is_err());
+
+    let change_primary_gid = apply_group(
+        root.path(),
+        &GroupAction::Edit {
+            name: "alice".to_string(),
+            spec: GroupSpec {
+                name: "alice".to_string(),
+                gid: 2002,
+                members: Vec::new(),
+            },
+        },
+    );
+    assert!(change_primary_gid.is_err());
+
+    let delete_root = apply_group(
+        root.path(),
+        &GroupAction::Delete {
+            name: "root".to_string(),
+        },
+    );
+    assert!(delete_root.is_err());
+
+    let rename_root = apply_group(
+        root.path(),
+        &GroupAction::Edit {
+            name: "root".to_string(),
+            spec: GroupSpec {
+                name: "wheel".to_string(),
+                gid: 0,
+                members: Vec::new(),
+            },
+        },
+    );
+    assert!(rename_root.is_err());
+
+    apply_group(
+        root.path(),
+        &GroupAction::Edit {
+            name: "root".to_string(),
+            spec: GroupSpec {
+                name: "root".to_string(),
+                gid: 0,
+                members: vec!["alice".to_string()],
+            },
+        },
+    )
+    .unwrap();
+    assert!(root.read("etc/group").contains("root:x:0:alice\n"));
+    assert!(root.read("etc/passwd").contains("alice:x:1000:1000"));
+}
+
+#[test]
 fn a_locked_database_is_reported_busy() {
     let root = TempRoot::new();
     fs::write(root.path().join("etc/.pwd.lock"), "other\n").unwrap();
     let result = apply(
         root.path(),
-        &UserAction::Add(spec("musicbox", 1000, 1000, "/bin/tui-demo", Some("pass"))),
+        &UserAction::Add(spec("musicbox", 1000, 1000, "/usr/libexec/tui-demo", Some("pass"))),
     );
     assert!(matches!(result, Err(super::UserError::Busy)));
     assert!(!root.read("etc/passwd").contains("musicbox:"));

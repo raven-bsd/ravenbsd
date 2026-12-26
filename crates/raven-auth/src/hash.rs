@@ -16,13 +16,27 @@ use crate::errors::AuthError;
 include!(concat!(env!("OUT_DIR"), "/root_hash.rs"));
 
 /// The fixed raw salt of the release root hash.
-pub const DEFAULT_ROOT_SALT: &[u8] = b"RavenBSD-root1!";
+///
+/// `sha-crypt` Base64ShaCrypt-encodes raw salt bytes. Twelve bytes encode to the canonical
+/// 16-character `$6$` salt field `G3aRZtaEHFI9mxqP`; longer input would produce a salt field
+/// that `crypt(3)` truncates, so OpenSSH's full-string comparison would reject it.
+pub const DEFAULT_ROOT_SALT: &[u8] = b"RavenBSD-roo";
+
+/// The largest raw salt accepted by [`hash_password`].
+///
+/// `Base64ShaCrypt` encodes 12 bytes as 16 characters, the maximum SHA-512-crypt salt field
+/// that `crypt(3)` accepts and reproduces verbatim.
+pub const MAX_SALT_BYTES: usize = 12;
 
 /// Hash a password with SHA-512-crypt and the supplied raw salt.
 ///
 /// # Errors
-/// [`AuthError::Hash`] when the salt cannot be represented in the Modular Crypt Format.
+/// [`AuthError::Hash`] when the salt is empty or longer than [`MAX_SALT_BYTES`], or when the
+/// hash cannot be represented in the Modular Crypt Format.
 pub fn hash_password(password: &str, salt: &[u8]) -> Result<String, AuthError> {
+    if salt.is_empty() || salt.len() > MAX_SALT_BYTES {
+        return Err(AuthError::Hash);
+    }
     let hash = ShaCrypt::default()
         .hash_password_with_salt(password.as_bytes(), salt)
         .map_err(|_| AuthError::Hash)?;

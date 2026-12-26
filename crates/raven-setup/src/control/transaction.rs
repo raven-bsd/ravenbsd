@@ -172,10 +172,10 @@ impl ControlPlane {
             created_at: now,
             updated_at: now,
         };
-        tx = self.save_transaction(tx, now)?;
-
-        tx.state = TransactionState::Preparing;
-        tx = self.save_transaction(tx, now)?;
+        // `prepare_class` only snapshots state; no durable record is needed until the
+        // prepared snapshot exists. Persist one applying record before mutation and one
+        // terminal record afterwards so recovery remains crash-safe without rewriting the
+        // transaction journal through every intermediate state.
         let prepared =
             match self
                 .registry
@@ -207,9 +207,6 @@ impl ControlPlane {
             };
         tx.prepared
             .insert(session.module_id.clone(), prepared.clone());
-        tx.state = TransactionState::Prepared;
-        tx = self.save_transaction(tx, now)?;
-
         tx.state = TransactionState::Applying;
         tx = self.save_transaction(tx, now)?;
         let applied =

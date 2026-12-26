@@ -17,9 +17,10 @@ use raven_setup::wire::{ErrorCode, ProtocolError};
 use serde_json::{Map, Number, Value, json};
 
 pub use raven_setup::sdk::{
-    ABILITIES_EXTENSION, APPLY_ACTION_EXTENSION, BINDING_EXTENSION, EPHEMERAL_EXTENSION,
-    IMMEDIATE_ACTION_EXTENSION, OPTIONS_EXTENSION, RESULT_FORMAT_EXTENSION, SELECTION_EXTENSION,
-    SPACING_EXTENSION, TONE_EXTENSION,
+    ABILITIES_EXTENSION, APPLY_ACTION_EXTENSION, BINDING_EXTENSION, DELETE_EXTENSION,
+    DIALOG_CANCEL_EXTENSION, EPHEMERAL_EXTENSION, IMMEDIATE_ACTION_EXTENSION,
+    INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION, PICKER_EXTENSION, RESULT_FORMAT_EXTENSION,
+    SELECTION_EXTENSION, SPACING_EXTENSION, TABLE_FILL_EXTENSION, TABS_EXTENSION, TONE_EXTENSION,
 };
 
 /// Field-to-capability binding (`x-setup-binding`).
@@ -77,6 +78,45 @@ impl OptionsBinding {
         Some(Self {
             capability,
             result_path,
+        })
+    }
+}
+
+/// Optional local field picker metadata (`x-setup-picker`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickerBinding {
+    pub kind: String,
+    pub date_field: String,
+    pub time_field: String,
+    pub context_field: Option<String>,
+    pub today: Option<String>,
+}
+
+impl PickerBinding {
+    /// Read picker metadata from a view node extension.
+    pub fn from_node(node: &ViewNode) -> Option<Self> {
+        let value = node.extensions.get(PICKER_EXTENSION)?;
+        let kind = value.get("kind")?.as_str()?.to_owned();
+        if kind != "datetime" {
+            return None;
+        }
+        let date_field = value.get("date_field")?.as_str()?.to_owned();
+        let time_field = value.get("time_field")?.as_str()?.to_owned();
+        let context_field = value
+            .get("context_field")
+            .and_then(Value::as_str)
+            .filter(|field| !field.is_empty())
+            .map(str::to_owned);
+        let today = value
+            .get("today")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Some(Self {
+            kind,
+            date_field,
+            time_field,
+            context_field,
+            today,
         })
     }
 }

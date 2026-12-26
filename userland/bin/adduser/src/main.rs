@@ -83,7 +83,8 @@ mod program {
             .map_err(|error| error.to_string())?;
         passwd::validate_password(&password, 0, outcome.user.uid)
             .map_err(|error| error.message().to_string())?;
-        let salt = random_bytes::<16>("rand:").map_err(|error| error.to_string())?;
+        let salt = random_bytes::<{ raven_auth::MAX_SALT_BYTES }>("rand:")
+            .map_err(|error| error.to_string())?;
         let hash =
             raven_auth::hash_password(&password, &salt).map_err(|error| error.to_string())?;
         let today = raven_rt::clock_get(clock::REALTIME)

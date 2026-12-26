@@ -32,6 +32,7 @@ pub mod shadow;
 
 pub use errors::AuthError;
 pub use hash::{
-    DEFAULT_ROOT_HASH, DEFAULT_ROOT_SALT, default_root_hash, hash_password, verify_password,
+    DEFAULT_ROOT_HASH, DEFAULT_ROOT_SALT, MAX_SALT_BYTES, default_root_hash, hash_password,
+    verify_password,
 };
 pub use shadow::{ShadowEntry, default_root_shadow, root_line, verify_root_shadow};

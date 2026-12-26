@@ -11,7 +11,7 @@ protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
 executable = "users-module"
 service_identity = "raven-setup-users"
 privileges = ["passwd.write", "group.write", "shadow.write", "autologin.write"]
-capabilities = ["users.list", "users.action"]
+capabilities = ["users.list", "users.tab", "users.action", "users.dialog_cancel", "users.select", "users.configure", "users.delete_request", "groups.select", "groups.configure", "groups.member", "groups.delete_request"]
 
 [packaging]
 package = "raven-module-users"
@@ -29,6 +29,51 @@ kind = "query"
 summary = "List users, groups and autologin"
 
 [[capability_meta]]
+id = "users.tab"
+kind = "mutation"
+summary = "Switch the Users or Groups tab"
+
+[[capability_meta]]
 id = "users.action"
 kind = "mutation"
 summary = "Stage an add, edit or delete account operation"
+
+[[capability_meta]]
+id = "users.dialog_cancel"
+kind = "mutation"
+summary = "Close the active edit dialog without applying"
+
+[[capability_meta]]
+id = "users.select"
+kind = "mutation"
+summary = "Select the account shown in the editor"
+
+[[capability_meta]]
+id = "users.configure"
+kind = "mutation"
+summary = "Stage user account form fields"
+
+[[capability_meta]]
+id = "groups.select"
+kind = "mutation"
+summary = "Select the group shown in the editor"
+
+[[capability_meta]]
+id = "groups.configure"
+kind = "mutation"
+summary = "Stage group form fields"
+
+[[capability_meta]]
+id = "users.delete_request"
+kind = "mutation"
+summary = "Open the delete confirmation for a user"
+
+[[capability_meta]]
+id = "groups.member"
+kind = "mutation"
+summary = "Stage a group membership toggle"
+
+[[capability_meta]]
+id = "groups.delete_request"
+kind = "mutation"
+summary = "Open the delete confirmation for a group"

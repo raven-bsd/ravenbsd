@@ -3,6 +3,8 @@
 
 //! Class descriptors, capabilities and describe parameters.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -79,6 +81,55 @@ pub struct CapabilityDescriptor {
     pub confirmed_commit: Option<ConfirmedCommitDescriptor>,
 }
 
+/// One module-declared CLI verb mapped onto an existing capability.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CliCommandDescriptor {
+    /// CLI verb name (for example `status` or `restart`).
+    pub name: String,
+    /// Capability invoked by this verb.
+    pub capability: String,
+    /// Schema property names filled from positional CLI arguments, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub positional: Vec<String>,
+    /// Fixed argument values merged into every invocation of this verb.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub defaults: BTreeMap<String, Value>,
+    /// Optional human summary overriding the capability summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
+impl CliCommandDescriptor {
+    /// Start a CLI verb bound to one capability.
+    pub fn new(name: impl Into<String>, capability: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            capability: capability.into(),
+            positional: Vec::new(),
+            defaults: BTreeMap::new(),
+            summary: None,
+        }
+    }
+
+    /// Map positional CLI arguments to capability schema properties in order.
+    pub fn positional(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.positional = fields.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Merge one fixed value into the capability arguments for this verb.
+    pub fn default_value(mut self, field: impl Into<String>, value: Value) -> Self {
+        self.defaults.insert(field.into(), value);
+        self
+    }
+
+    /// Override the verb's help summary.
+    pub fn with_summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+}
+
 /// Full descriptor of one class, returned after lazy module activation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClassDescriptor {
@@ -100,6 +151,9 @@ pub struct ClassDescriptor {
     pub pages: Vec<PageDescriptor>,
     /// Capabilities exposed by this class.
     pub capabilities: Vec<CapabilityDescriptor>,
+    /// Optional module-provided deterministic CLI verbs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cli_commands: Vec<CliCommandDescriptor>,
 }
 
 #[cfg(test)]

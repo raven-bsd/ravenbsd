@@ -12,8 +12,9 @@ use std::path::PathBuf;
 
 use sha_crypt::{PasswordHasher, ShaCrypt};
 
-/// The fixed salt of the release root hash. Changing it changes the default hash.
-const ROOT_SALT: &[u8] = b"RavenBSD-root1!";
+/// The fixed raw salt of the release root hash. Twelve bytes encode to the canonical
+/// 16-character `$6$` salt field `G3aRZtaEHFI9mxqP`. Changing it changes the default hash.
+const ROOT_SALT: &[u8] = b"RavenBSD-roo";
 /// The release root password.
 const ROOT_PASSWORD: &[u8] = b"raven";
 

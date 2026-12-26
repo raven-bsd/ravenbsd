@@ -40,9 +40,9 @@ impl Default for Options {
 /// Stable usage text.
 pub fn usage() -> &'static str {
     "\
-raven-setup — generic terminal frontend for Raven Setup
+raven setup — RavenBSD interactive administration centre
 
-usage: raven-setup [OPTIONS]
+usage: raven setup [OPTIONS]
 
 options:
   --demo                  register sample classes across the navigation tree

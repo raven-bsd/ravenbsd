@@ -8,6 +8,7 @@
 pub mod app;
 pub mod cli;
 pub mod demo;
+pub mod dispatch;
 pub mod nav;
 pub mod render;
 pub mod runtime;

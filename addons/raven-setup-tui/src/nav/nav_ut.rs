@@ -54,6 +54,7 @@ fn descriptor_with_pages(pages: &[(&str, &str, i32)]) -> ClassDescriptor {
                 confirmed_commit: None,
             },
         ],
+        cli_commands: Vec::new(),
     }
 }
 
@@ -186,6 +187,7 @@ fn multi_class_descriptor(
             })
             .collect(),
         capabilities: Vec::new(),
+        cli_commands: Vec::new(),
     }
 }
 

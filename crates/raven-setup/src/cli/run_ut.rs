@@ -77,6 +77,94 @@ fn new_descriptor_creates_commands_without_code_changes() {
 }
 
 #[test]
+fn module_cli_metadata_maps_service_domain_verbs_positionals_and_mutations() {
+    let mut template = FakeModule::new(
+        "raven-module-services",
+        "services",
+        json!({}),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    template.manifest.mode = Some("service".to_owned());
+    template.descriptor.capabilities[0].schema = json!({
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"],
+        "additionalProperties": false
+    });
+    template.descriptor.capabilities[1].schema = json!({
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "action": {"type": "string"}
+        },
+        "required": ["name", "action"],
+        "additionalProperties": false
+    });
+    template.descriptor.cli_commands = vec![
+        crate::catalog::CliCommandDescriptor::new("status", "services.status")
+            .positional(["name"]),
+        crate::catalog::CliCommandDescriptor::new("restart", "services.set")
+            .positional(["name"])
+            .default_value("action", json!("restart")),
+    ];
+    let shared = template.shared.clone();
+    let (mut plane, root, alice) = widget_plane("service-cli", template);
+
+    let help = run(&mut plane, &alice, &args(&["service", "--help", "--json"]));
+    assert_eq!(
+        help.exit, 0,
+        "stdout: {} stderr: {}",
+        help.stdout, help.stderr
+    );
+    let value = envelope(&help);
+    let commands = value["result"]["commands"].as_array().expect("commands");
+    assert!(
+        commands
+            .iter()
+            .any(|command| command["command"] == "service status")
+    );
+    assert!(
+        commands
+            .iter()
+            .any(|command| command["command"] == "service restart")
+    );
+
+    let status = run(
+        &mut plane,
+        &alice,
+        &args(&["service", "status", "sshd", "--json"]),
+    );
+    assert_eq!(status.exit, 0, "stderr: {}", status.stderr);
+    assert_eq!(envelope(&status)["result"]["result"]["class"], "services");
+
+    let dry = run(
+        &mut plane,
+        &alice,
+        &args(&[
+            "service",
+            "restart",
+            "sshd",
+            "--dry-run",
+            "--json",
+        ]),
+    );
+    assert_eq!(dry.exit, 0, "stderr: {}", dry.stderr);
+    assert_eq!(shared.lock().expect("state").state, json!({}));
+
+    let applied = run(
+        &mut plane,
+        &alice,
+        &args(&["service", "restart", "sshd", "--yes", "--json"]),
+    );
+    assert_eq!(applied.exit, 0, "stderr: {}", applied.stderr);
+    assert_eq!(
+        shared.lock().expect("state").state,
+        json!({"name": "sshd", "action": "restart"})
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn dry_run_and_denial_map_to_documented_exit_statuses() {
     let template = FakeModule::new(
         "raven-module-widget",

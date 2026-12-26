@@ -105,6 +105,7 @@ impl DemoModule {
                 })
                 .collect(),
             capabilities,
+            cli_commands: Vec::new(),
         };
         Self {
             manifest,

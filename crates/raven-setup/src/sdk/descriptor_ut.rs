@@ -2,8 +2,8 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 use crate::catalog::{
-    CapabilityDescriptor, CapabilityKind, ConfigurationDescriptor, ConfirmedCommitDescriptor,
-    ModuleKind, Navigation, PageDescriptor,
+    CapabilityDescriptor, CapabilityKind, CliCommandDescriptor, ConfigurationDescriptor,
+    ConfirmedCommitDescriptor, ModuleKind, Navigation, PageDescriptor,
 };
 use crate::sdk::{
     DescriptorBuilder, ModuleManifest, validate_capability, validate_class_descriptor,
@@ -162,6 +162,48 @@ fn descriptor_builder_rejects_stateless_extensions_and_supports_state_extensions
 }
 
 #[test]
+fn descriptor_builder_validates_module_cli_command_metadata() {
+    let commands = vec![
+        CliCommandDescriptor::new("set", "interfaces.address")
+            .positional(["interface"])
+            .default_value("mode", serde_json::json!("dhcp")),
+    ];
+    let descriptor = DescriptorBuilder::new(&class_manifest())
+        .expect("builder")
+        .page("interfaces", "Interfaces", 10)
+        .expect("page")
+        .capability(mutation_capability())
+        .expect("capability")
+        .cli_commands(commands)
+        .expect("cli commands")
+        .build();
+    validate_class_descriptor(&descriptor).expect("valid descriptor");
+    assert_eq!(descriptor.cli_commands.len(), 1);
+    assert_eq!(descriptor.cli_commands[0].name, "set");
+
+    let error = DescriptorBuilder::new(&class_manifest())
+        .expect("builder")
+        .capability(mutation_capability())
+        .expect("capability")
+        .cli_commands(vec![CliCommandDescriptor::new(
+            "missing",
+            "interfaces.missing",
+        )])
+        .expect_err("unknown capability");
+    assert_eq!(error.code, ErrorCode::Usage);
+
+    let error = DescriptorBuilder::new(&class_manifest())
+        .expect("builder")
+        .capability(mutation_capability())
+        .expect("capability")
+        .cli_commands(vec![
+            CliCommandDescriptor::new("set", "interfaces.address").positional(["unknown"]),
+        ])
+        .expect_err("unknown schema property");
+    assert_eq!(error.code, ErrorCode::Usage);
+}
+
+#[test]
 fn capability_and_descriptor_validation_reject_invalid_shapes() {
     let mut capability = mutation_capability();
     capability.semantics = None;
@@ -227,6 +269,7 @@ fn capability_and_descriptor_validation_reject_invalid_shapes() {
             order: 10,
         }],
         capabilities: Vec::new(),
+        cli_commands: Vec::new(),
     };
     assert_eq!(
         validate_class_descriptor(&descriptor)

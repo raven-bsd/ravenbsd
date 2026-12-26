@@ -13,7 +13,7 @@ name = "raven_setup_tui"
 path = "src/lib.rs"
 
 [[bin]]
-name = "raven-setup"
+name = "raven"
 path = "src/main.rs"
 
 [workspace]
@@ -21,7 +21,7 @@ path = "src/main.rs"
 [dependencies]
 crossterm = "0.29"
 ratatui = "0.30.2"
-ratatui-glamour = "=0.9.0"
+ratatui-glamour = "=0.11.0"
 raven-setup = { path = "../../crates/raven-setup" }
 raven-theme = { path = "../../crates/raven-theme" }
 serde_json = "1.0"

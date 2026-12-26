@@ -147,13 +147,19 @@ the base `raven` account and the musicbox/TUI-shell pattern are in [`docs/users.
   nothing, and reads the saved drop-in back.
 * `modern-admin` remains the non-TUI acceptance (`raven config check`).
 
-## Release/UFS staging (K209)
+## Production and test-only staging
 
-The release profile extends `shell` and gets a target-built `raven` at `/usr/sbin/raven` from
-`profiles/release.d/90-raven.toml`. The artifact is produced by
-`tests/fixtures/modern-admin/build.sh` (a target build, not the host binary); the
-`raven-release` qtest runs that builder before the image. `/usr/sbin` is in the root PATH
-(`/etc/profile`), so `raven ...` and `/usr/sbin/raven ...` are equivalent.
+Production images no longer install the legacy `raven` admin implementation. The public
+administration executable is `/usr/bin/raven`, staged by
+`profiles/0.1.0-ufs.d/80-raven-setup.toml` and `profiles/pi4-rootfs.d/80-raven-setup.toml`;
+`raven setup` launches the existing Raven Setup TUI and `raven service` provides deterministic
+service administration. Built-in modules are installed at `/usr/libexec/raven/modules`. Legacy
+`raven` remains only in the test-only `profiles/raven-admin-test.d/20-raven.toml` profile used
+by the admin-TUI fixtures.
+
+The legacy K209 release/UFS staging notes below describe the historical fixture layout; they
+do not describe current production images (which follow
+[`filesystem-layout.md`](filesystem-layout.md)).
 
 The release image's root is the read-only initfs: a default `/etc/raven/conf.d` save fails
 cleanly with `Read-only file system` and returns to the login prompt. The qtest exercises that

@@ -64,10 +64,11 @@ post-operation expectations. No fixture contains a plaintext password; the shado
 3. **Non-root/setuid paths are not exercised.** `su` implements only root-to-root in 0.2.0 and
    reports the U3 gap for other accounts; `passwd` has no setuid path; `id`/`whoami` report root.
    These are documented U2 handoffs and become U3b/QEMU cases once credential switching exists.
-4. **Password salt encoding.** `raven_auth::hash_password` encodes raw salt bytes into the `$6$`
-   salt field, so a raw `b"testsalt"` does not reproduce the OpenSSL literal-salt vector used by
-   `passwd-alice.shadow`. The matrix tests both a freshly generated/verified hash and the fixed U2
-   vector; this is expected, not a password bug.
+4. **Password salt encoding.** `raven_auth::hash_password` Base64ShaCrypt-encodes raw salt bytes
+   into the `$6$` salt field, so a raw `b"testsalt"` does not reproduce the OpenSSL literal-salt
+   vector used by `passwd-alice.shadow`. Callers must pass at most 12 raw bytes to keep the
+   emitted salt field within `crypt(3)`'s 16-character limit; the runtime paths use 12 random
+   bytes. The matrix tests both a freshly generated/verified hash and the fixed U2 vector.
 
 ## Evidence
 

@@ -17,6 +17,7 @@ use ratatui_glamour::{
     rule, surface,
     tree::{Tree as GlamourTree, TreeNode, rounded_enumerator},
     widgets::{
+        calendar::Focus as CalendarFocus,
         diff::Model as DiffModel,
         progress::{self, Model as ProgressModel},
         radiogroup::Orientation,
@@ -38,7 +39,8 @@ use crate::app::{
 use crate::nav::{NavRowKind, Navigation, category_leaf_label, category_leaves};
 use crate::theme::{DashboardTheme, glyph};
 use crate::view::{
-    Abilities, FieldControl, ResultFormat, SPACING_EXTENSION, SchemaField, SelectionBinding,
+    Abilities, FieldControl, INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION, ResultFormat,
+    SPACING_EXTENSION, SchemaField, SelectionBinding, TABLE_FILL_EXTENSION, TABS_EXTENSION,
     TONE_EXTENSION, row_key, table_data,
 };
 
@@ -186,6 +188,14 @@ fn changed_field_surface(theme: DashboardTheme) -> Color {
         Color::Reset
     } else {
         lerp_color(theme.surface, theme.error[2], 0.18)
+    }
+}
+
+fn focused_field_surface(theme: DashboardTheme) -> Color {
+    if theme.surface == Color::Reset || theme.primary == Color::Reset {
+        Color::Reset
+    } else {
+        lerp_color(theme.surface, theme.primary, 0.16)
     }
 }
 
@@ -553,7 +563,9 @@ fn count_nodes(nodes: &[ViewNode]) -> usize {
 
 fn collect_actions(nodes: &[ViewNode], actions: &mut Vec<(String, String)>) {
     for node in nodes {
-        if node.kind == ViewNodeKind::Action {
+        if node.kind == ViewNodeKind::Action
+            && !node.extensions.contains_key(INLINE_ACTION_EXTENSION)
+        {
             let heading = node
                 .title
                 .clone()
@@ -589,6 +601,8 @@ struct PageRenderer<'a> {
     started: bool,
     previous_kind: Option<ViewNodeKind>,
     selection_row_y: Option<u16>,
+    focus_row_y: Option<u16>,
+    fill_to: u16,
 }
 
 impl<'a> PageRenderer<'a> {
@@ -617,6 +631,8 @@ impl<'a> PageRenderer<'a> {
             started: false,
             previous_kind: None,
             selection_row_y: None,
+            focus_row_y: None,
+            fill_to: 0,
         }
     }
 
@@ -724,6 +740,48 @@ impl<'a> PageRenderer<'a> {
             | ViewNodeKind::Choice
             | ViewNodeKind::Multiline => {
                 let focused = matches!(&self.focus, Some(FocusItem::Field(id)) if id == &node.id);
+                if node.kind == ViewNodeKind::Choice
+                    && node.extensions.contains_key(TABS_EXTENSION)
+                {
+                    let labels: Vec<String> = node
+                        .extensions
+                        .get(OPTIONS_EXTENSION)
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if labels.is_empty() {
+                        return;
+                    }
+                    let active = node
+                        .value
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .and_then(|selected| labels.iter().position(|label| label == selected))
+                        .unwrap_or(0)
+                        .min(labels.len().saturating_sub(1));
+                    self.begin_node(node);
+                    let y = self.y;
+                    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                    let border_style = Style::new().fg(theme.primary).bg(theme.surface);
+                    let label_style = Style::new().fg(theme.fg).bg(theme.surface);
+                    surface::render_classic_tabs_row(
+                        self.buf,
+                        Rect::new(2, y, self.width.saturating_sub(4).max(4), 3),
+                        &label_refs,
+                        active,
+                        border_style,
+                        label_style,
+                        label_style,
+                    );
+                    self.y = y.saturating_add(3);
+                    return;
+                }
                 let Some(label) = self
                     .page
                     .fields
@@ -750,6 +808,9 @@ impl<'a> PageRenderer<'a> {
                 };
                 self.begin_node(node);
                 let y = self.y;
+                if focused {
+                    self.focus_row_y = Some(y);
+                }
                 let mut compact_selector = false;
                 let multiline_height = if matches!(
                     self.page.fields.get(&node.id).map(|field| &field.control),
@@ -821,7 +882,9 @@ impl<'a> PageRenderer<'a> {
                 }
                 let changed = self.page.field_changed(&node.id);
                 let changed_bg = changed.then(|| changed_field_surface(theme));
-                if let Some(bg) = changed_bg {
+                let focus_bg = focused.then(|| focused_field_surface(theme));
+                let row_bg = changed_bg.or(focus_bg);
+                if let Some(bg) = row_bg {
                     self.buf
                         .set_style(Rect::new(0, y, width, height.max(1)), Style::new().bg(bg));
                 }
@@ -842,7 +905,8 @@ impl<'a> PageRenderer<'a> {
                 };
                 put(self.buf, 2, y, self.label_col, &label, label_style);
                 if let Some(field) = self.page.fields.get_mut(&node.id) {
-                    style_control(&mut field.control, theme, focused, changed_bg);
+                    let field_bg = row_bg.unwrap_or(theme.surface);
+                    style_control(&mut field.control, theme, focused, field_bg);
                     let area = Rect::new(control_x, y, control_w, height);
                     if compact_selector && let FieldControl::Choice { radio } = &field.control {
                         draw_compact_choice(self.buf, area, radio, theme, ascii);
@@ -883,7 +947,30 @@ impl<'a> PageRenderer<'a> {
                 }
                 self.y = y + height + extra;
             }
-            ViewNodeKind::Action => {}
+            ViewNodeKind::Action => {
+                if node.extensions.contains_key(INLINE_ACTION_EXTENSION) {
+                    let label = node
+                        .title
+                        .as_deref()
+                        .or(node.label.as_deref())
+                        .unwrap_or(&node.id);
+                    let focused =
+                        matches!(&self.focus, Some(FocusItem::Action(id)) if id == &node.id);
+                    self.begin_node(node);
+                    let y = self.y;
+                    if focused {
+                        self.focus_row_y = Some(y);
+                    }
+                    draw_button(
+                        self.buf,
+                        Rect::new(2, y, button_width(label), 1),
+                        label,
+                        focused,
+                        theme,
+                    );
+                    self.y = y.saturating_add(1);
+                }
+            }
             ViewNodeKind::ReadOnly => {
                 let label = if heading.is_empty() {
                     node.id.clone()
@@ -906,15 +993,23 @@ impl<'a> PageRenderer<'a> {
                     .and_then(Value::as_str)
                     .map(|tone| Style::new().fg(theme.semantic_color(tone)))
                     .unwrap_or_else(|| Style::new().fg(theme.fg));
-                put(
-                    self.buf,
-                    control_x,
-                    y,
-                    control_w,
-                    &value_text(&node.value),
-                    value_style,
-                );
-                self.y = y + 1;
+                let value = value_text(&node.value);
+                let lines = if value.is_empty() {
+                    vec![String::new()]
+                } else {
+                    wrap_text(&value, control_w as usize)
+                };
+                for (offset, line) in lines.iter().enumerate() {
+                    put(
+                        self.buf,
+                        control_x,
+                        y + offset as u16,
+                        control_w,
+                        line,
+                        value_style,
+                    );
+                }
+                self.y = y + lines.len().max(1) as u16;
             }
             ViewNodeKind::Help => {
                 let text = node
@@ -1366,6 +1461,29 @@ impl<'a> PageRenderer<'a> {
             }
             y = y.saturating_add(data.rows.len() as u16);
         }
+        if !node.extensions.contains_key(TABLE_FILL_EXTENSION)
+            && let Some(help) = node.help.as_deref()
+        {
+            for line in wrap_text(help, total_width.max(4) as usize) {
+                put(
+                    self.buf,
+                    2,
+                    y,
+                    total_width,
+                    &line,
+                    Style::new().fg(theme.muted),
+                );
+                y = y.saturating_add(1);
+            }
+        }
+        if node.extensions.contains_key(TABLE_FILL_EXTENSION) && self.fill_to > y {
+            clear_rect(
+                self.buf,
+                Rect::new(2, y, total_width, self.fill_to - y),
+                Style::new().fg(theme.fg).bg(theme.surface),
+            );
+            y = self.fill_to;
+        }
         self.y = y;
     }
 }
@@ -1410,79 +1528,74 @@ fn draw_page(
         return;
     }
     let view = page.view.clone();
+    let dialog = view
+        .nodes
+        .iter()
+        .find(|node| node.kind == ViewNodeKind::Dialogs && !node.children.is_empty())
+        .cloned();
+    let page_nodes: Vec<ViewNode> = view
+        .nodes
+        .iter()
+        .filter(|node| !(node.kind == ViewNodeKind::Dialogs && !node.children.is_empty()))
+        .cloned()
+        .collect();
     let mut actions = Vec::new();
-    collect_actions(&view.nodes, &mut actions);
-    let action_rows = 3;
+    collect_actions(&page_nodes, &mut actions);
+    let full_table = nodes_have_full_table(&page_nodes);
+    let action_rows = if full_table { 0 } else { 3 };
     let body_height = area.height.saturating_sub(action_rows);
     if body_height == 0 {
         return;
     }
-    let node_count = count_nodes(&view.nodes);
+    let hint_lines: Vec<String> = if full_table {
+        full_table_help(&page_nodes)
+            .map(|help| wrap_text(help, area.width.saturating_sub(4).max(4) as usize))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let hint_block = if hint_lines.is_empty() {
+        0u16
+    } else {
+        hint_lines.len() as u16 + 1
+    };
+    let table_height = body_height.saturating_sub(hint_block);
+    let node_count = count_nodes(&page_nodes);
     let bound = (node_count * 20 + 128).clamp(64, 2048) as u16;
     let offscreen_height = bound.max(body_height + 48);
+    let validation = page.validation.clone();
     let mut offscreen = Buffer::empty(Rect::new(0, 0, area.width, offscreen_height));
     offscreen.set_style(
         Rect::new(0, 0, area.width, offscreen_height),
         Style::new().fg(theme.fg).bg(theme.surface),
     );
-    let validation = page.validation.clone();
     let mut renderer = PageRenderer::new(page, &mut offscreen, theme, ascii, area.width);
+    if full_table {
+        renderer.fill_to = table_height;
+    }
     let page_title = renderer.page_title.clone();
-    if !has_section(&view.nodes) {
+    if !has_section(&page_nodes) && !nodes_have_tabs(&page_nodes) {
         renderer.draw_heading(&page_title);
     }
-    renderer.draw_nodes(&view.nodes, &page_title);
-    if !validation.valid || !validation.warnings.is_empty() {
-        renderer.begin_block();
-        let y = renderer.y;
-        let mut offset = 0u16;
-        for issue in &validation.errors {
-            let path = issue
-                .path
-                .as_deref()
-                .map(|path| format!("{path}: "))
-                .unwrap_or_default();
-            put(
-                renderer.buf,
-                2,
-                y + offset,
-                area.width.saturating_sub(4),
-                &format!("! {path}{}", issue.message),
-                Style::new().fg(theme.error[2]).add_modifier(Modifier::BOLD),
-            );
-            offset += 1;
-        }
-        for issue in &validation.warnings {
-            let path = issue
-                .path
-                .as_deref()
-                .map(|path| format!("{path}: "))
-                .unwrap_or_default();
-            put(
-                renderer.buf,
-                2,
-                y + offset,
-                area.width.saturating_sub(4),
-                &format!("! warning: {path}{}", issue.message),
-                Style::new().fg(theme.warning[2]),
-            );
-            offset += 1;
-        }
-        renderer.y = y + offset;
+    renderer.draw_nodes(&page_nodes, &page_title);
+    if dialog.is_none() {
+        append_validation(&mut renderer, &validation, area.width, theme);
     }
     let selection_row = renderer.selection_row_y;
+    let focus_row = renderer.focus_row_y;
     let total = renderer.y.min(offscreen_height);
     drop(renderer);
-    let visible = body_height as usize;
+    let visible = table_height as usize;
     let max_scroll = usize::from(total).saturating_sub(visible);
     if page.scroll > max_scroll {
         page.scroll = max_scroll;
     }
-    if matches!(
-        page.focusables.get(page.focus),
-        Some(FocusItem::Selection(_))
-    ) && let Some(row_y) = selection_row
-    {
+    let scroll_row = match page.focusables.get(page.focus) {
+        Some(FocusItem::Selection(_)) => selection_row,
+        Some(FocusItem::Field(_)) => focus_row,
+        _ => None,
+    };
+    if let Some(row_y) = scroll_row {
         let row = usize::from(row_y);
         if row < page.scroll {
             page.scroll = row.saturating_sub(1);
@@ -1517,27 +1630,229 @@ fn draw_page(
             .track_style(Style::new().fg(theme.divider).bg(theme.surface));
         StatefulWidget::render(scrollbar, track_area, buf, &mut state);
     }
-    let bar_y = area.y.saturating_add(body_height);
-    buf.set_style(
-        Rect::new(area.x, bar_y, area.width, action_rows),
+    if full_table && hint_block > 0 {
+        clear_rect(
+            buf,
+            Rect::new(
+                area.x,
+                area.y.saturating_add(table_height),
+                area.width,
+                hint_block,
+            ),
+            Style::new().fg(theme.fg).bg(theme.surface),
+        );
+        for (offset, line) in hint_lines.iter().enumerate() {
+            put(
+                buf,
+                area.x.saturating_add(2),
+                area.y.saturating_add(table_height).saturating_add(offset as u16),
+                area.width.saturating_sub(4),
+                line,
+                Style::new().fg(theme.muted),
+            );
+        }
+    }
+    if action_rows > 0 {
+        let bar_y = area.y.saturating_add(body_height);
+        buf.set_style(
+            Rect::new(area.x, bar_y, area.width, action_rows),
+            Style::new().fg(theme.fg).bg(theme.surface),
+        );
+        let focused_action = match page.focusables.get(page.focus) {
+            Some(FocusItem::Action(id)) => Some(id.as_str()),
+            _ => None,
+        };
+        let discard_focused = matches!(page.focusables.get(page.focus), Some(FocusItem::Discard));
+        let mut buttons: Vec<(&str, bool)> = actions
+            .iter()
+            .map(|(id, label)| (label.as_str(), focused_action == Some(id.as_str())))
+            .collect();
+        buttons.push(("Discard", discard_focused));
+        draw_left_button_row(
+            buf,
+            Rect::new(area.x, area.bottom().saturating_sub(2), area.width, 1),
+            &buttons,
+            theme,
+        );
+    }
+    if let Some(dialog) = dialog.as_ref() {
+        draw_page_dialog(buf, area, page, dialog, theme, ascii);
+    }
+}
+
+fn append_validation(
+    renderer: &mut PageRenderer<'_>,
+    validation: &raven_setup::session::ValidationResult,
+    width: u16,
+    theme: DashboardTheme,
+) {
+    if validation.valid && validation.warnings.is_empty() {
+        return;
+    }
+    renderer.begin_block();
+    let y = renderer.y;
+    let mut offset = 0u16;
+    for issue in &validation.errors {
+        let path = issue
+            .path
+            .as_deref()
+            .map(|path| format!("{path}: "))
+            .unwrap_or_default();
+        put(
+            renderer.buf,
+            2,
+            y.saturating_add(offset),
+            width.saturating_sub(4),
+            &format!("! {path}{}", issue.message),
+            Style::new().fg(theme.error[2]).add_modifier(Modifier::BOLD),
+        );
+        offset = offset.saturating_add(1);
+    }
+    for issue in &validation.warnings {
+        let path = issue
+            .path
+            .as_deref()
+            .map(|path| format!("{path}: "))
+            .unwrap_or_default();
+        put(
+            renderer.buf,
+            2,
+            y.saturating_add(offset),
+            width.saturating_sub(4),
+            &format!("! warning: {path}{}", issue.message),
+            Style::new().fg(theme.warning[2]),
+        );
+        offset = offset.saturating_add(1);
+    }
+    renderer.y = y.saturating_add(offset);
+}
+
+fn draw_page_dialog(
+    buf: &mut Buffer,
+    area: Rect,
+    page: &mut PageState,
+    dialog: &ViewNode,
+    theme: DashboardTheme,
+    ascii: bool,
+) {
+    let width = area.width.saturating_sub(4).clamp(40, 90).min(area.width);
+    let content_width = width.saturating_sub(4).max(16);
+    let offscreen_height = 2048u16;
+    let mut offscreen = Buffer::empty(Rect::new(0, 0, content_width, offscreen_height));
+    let validation = page.validation.clone();
+    offscreen.set_style(
+        Rect::new(0, 0, content_width, offscreen_height),
         Style::new().fg(theme.fg).bg(theme.surface),
     );
-    let focused_action = match page.focusables.get(page.focus) {
-        Some(FocusItem::Action(id)) => Some(id.as_str()),
+    let title = dialog
+        .title
+        .clone()
+        .or_else(|| dialog.label.clone())
+        .unwrap_or_else(|| "Edit".to_owned());
+    let mut renderer = PageRenderer::new(page, &mut offscreen, theme, ascii, content_width);
+    renderer.draw_nodes(&dialog.children, &title);
+    append_validation(&mut renderer, &validation, content_width, theme);
+    let selection_row = renderer.selection_row_y;
+    let focus_row = renderer.focus_row_y;
+    let total = renderer.y.min(offscreen_height);
+    drop(renderer);
+    let mut actions = Vec::new();
+    collect_actions(&dialog.children, &mut actions);
+    let button_space = if actions.is_empty() { 0u16 } else { 2u16 };
+    let panel_height = total
+        .saturating_add(button_space)
+        .saturating_add(4)
+        .clamp(8, area.height);
+    let body = overlay_panel(buf, area, width, panel_height, &title, theme, ascii);
+    if body.width == 0 || body.height == 0 {
+        return;
+    }
+    let visible = body.height.saturating_sub(button_space) as usize;
+    let max_scroll = usize::from(total).saturating_sub(visible);
+    page.dialog_scroll = page.dialog_scroll.min(max_scroll);
+    let scroll_row = match page.focusables.get(page.focus) {
+        Some(FocusItem::Selection(_)) => selection_row,
+        Some(FocusItem::Field(_)) => focus_row,
         _ => None,
     };
-    let discard_focused = matches!(page.focusables.get(page.focus), Some(FocusItem::Discard));
-    let mut buttons: Vec<(&str, bool)> = actions
+    if let Some(row_y) = scroll_row {
+        let row = usize::from(row_y);
+        if row < page.dialog_scroll {
+            page.dialog_scroll = row.saturating_sub(1);
+        } else if row >= page.dialog_scroll.saturating_add(visible) {
+            page.dialog_scroll = row.saturating_add(1).saturating_sub(visible);
+        }
+        page.dialog_scroll = page.dialog_scroll.min(max_scroll);
+    }
+    for row in 0..visible {
+        let src_y = page.dialog_scroll + row;
+        if src_y >= usize::from(total) {
+            break;
+        }
+        for x in 0..body.width.min(content_width) {
+            let src = offscreen[(x, src_y as u16)].clone();
+            if let Some(dst) = buf.cell_mut(Position::new(body.x + x, body.y + row as u16)) {
+                *dst = src;
+            }
+        }
+    }
+    if usize::from(total) > visible && visible > 0 {
+        let track_area = Rect::new(body.right().saturating_sub(1), body.y, 1, visible as u16);
+        let mut state = ScrollbarState::new(usize::from(total))
+            .position(page.dialog_scroll)
+            .viewport_content_length(visible.max(1));
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .thumb_symbol(glyph("┃", "#", ascii))
+            .track_symbol(Some(glyph("│", "|", ascii)))
+            .begin_symbol(None)
+            .end_symbol(None)
+            .thumb_style(Style::new().fg(theme.primary).bg(theme.surface))
+            .track_style(Style::new().fg(theme.divider).bg(theme.surface));
+        StatefulWidget::render(scrollbar, track_area, buf, &mut state);
+    }
+    if !actions.is_empty() {
+        let focused_action = match page.focusables.get(page.focus) {
+            Some(FocusItem::Action(id)) => Some(id.as_str()),
+            _ => None,
+        };
+        let buttons: Vec<(&str, bool)> = actions
+            .iter()
+            .map(|(id, label)| (label.as_str(), focused_action == Some(id.as_str())))
+            .collect();
+        draw_left_button_row(
+            buf,
+            Rect::new(body.x, body.bottom().saturating_sub(1), body.width, 1),
+            &buttons,
+            theme,
+        );
+    }
+}
+
+fn full_table_help(nodes: &[ViewNode]) -> Option<&str> {
+    for node in nodes {
+        if node.extensions.contains_key(TABLE_FILL_EXTENSION)
+            && let Some(help) = node.help.as_deref()
+        {
+            return Some(help);
+        }
+        if let Some(help) = full_table_help(&node.children) {
+            return Some(help);
+        }
+    }
+    None
+}
+
+fn nodes_have_full_table(nodes: &[ViewNode]) -> bool {
+    nodes.iter().any(|node| {
+        node.extensions.contains_key(TABLE_FILL_EXTENSION)
+            || nodes_have_full_table(&node.children)
+    })
+}
+
+fn nodes_have_tabs(nodes: &[ViewNode]) -> bool {
+    nodes
         .iter()
-        .map(|(id, label)| (label.as_str(), focused_action == Some(id.as_str())))
-        .collect();
-    buttons.push(("Discard", discard_focused));
-    draw_left_button_row(
-        buf,
-        Rect::new(area.x, area.bottom().saturating_sub(2), area.width, 1),
-        &buttons,
-        theme,
-    );
+        .any(|node| node.extensions.contains_key(TABS_EXTENSION))
 }
 
 fn draw_overlay(buf: &mut Buffer, area: Rect, app: &mut App) {
@@ -1898,6 +2213,50 @@ fn draw_overlay(buf: &mut Buffer, area: Rect, app: &mut App) {
                 ascii,
             );
             draw_capabilities_picker(buf, inner, picker, theme);
+        }
+        Overlay::Choice(state) => {
+            let width = area.width.min(64);
+            let height = area.height.min(20);
+            let inner = overlay_panel(buf, area, width, height, &state.title, theme, ascii);
+            if inner.width > 0 && inner.height > 0 {
+                state.render(inner, buf);
+            }
+        }
+        Overlay::Calendar(state) => {
+            let width = area.width.min(62);
+            let height = area.height.min(state.model.height().saturating_add(6));
+            let inner = overlay_panel(buf, area, width, height, "Date & time", theme, ascii);
+            if inner.width > 0 && inner.height > 0 {
+                state.model.render(inner, buf);
+                let buttons = [
+                    ("OK", state.model.focus == CalendarFocus::Confirm),
+                    ("Cancel", state.model.focus == CalendarFocus::Cancel),
+                ];
+                let gap = 3u16;
+                let widths: Vec<u16> = buttons
+                    .iter()
+                    .map(|(label, _)| button_width(label))
+                    .collect();
+                let total_width =
+                    widths.iter().sum::<u16>() + gap * buttons.len().saturating_sub(1) as u16;
+                let button_y = inner
+                    .y
+                    .saturating_add(state.model.height())
+                    .saturating_add(1);
+                if button_y < inner.bottom() && total_width <= inner.width {
+                    let mut x = inner.x + inner.width.saturating_sub(total_width) / 2;
+                    for ((label, selected), width) in buttons.iter().zip(widths) {
+                        draw_button(
+                            buf,
+                            Rect::new(x, button_y, width, 1),
+                            label,
+                            *selected,
+                            theme,
+                        );
+                        x = x.saturating_add(width).saturating_add(gap);
+                    }
+                }
+            }
         }
         Overlay::Schema(state) => {
             let inner = overlay_panel(
@@ -2289,13 +2648,21 @@ fn draw_schema_field(
         FieldControl::Choice { .. } => field.control.options().len().max(1) as u16,
         _ => 1,
     };
-    style_control(&mut field.control, theme, focused, None);
+    let field_bg = if focused {
+        focused_field_surface(theme)
+    } else {
+        theme.surface
+    };
+    style_control(&mut field.control, theme, focused, field_bg);
     let control_area = Rect::new(
         x + 2,
         *y,
         width.saturating_sub(2),
         control_height.min(buf.area.height.saturating_sub(*y)),
     );
+    if focused {
+        buf.set_style(control_area, Style::new().bg(field_bg));
+    }
     field.control.render(control_area, buf);
     *y = y.saturating_add(control_height);
     if let Some(error) = &field.error {
@@ -2906,26 +3273,27 @@ fn style_control(
     control: &mut FieldControl,
     theme: DashboardTheme,
     focused: bool,
-    changed_bg: Option<Color>,
+    field_bg: Color,
 ) {
-    let field_bg = changed_bg.unwrap_or(theme.surface);
     let text_state = |focused: bool| textinput::StyleState {
-        text: Style::new().fg(theme.fg),
-        placeholder: Style::new().fg(theme.muted),
-        suggestion: Style::new().fg(theme.muted),
-        prompt: Style::new().fg(if focused { theme.primary } else { theme.muted }),
+        text: Style::new().fg(theme.fg).bg(field_bg),
+        placeholder: Style::new().fg(theme.muted).bg(field_bg),
+        suggestion: Style::new().fg(theme.muted).bg(field_bg),
+        prompt: Style::new()
+            .fg(if focused { theme.primary } else { theme.muted })
+            .bg(field_bg),
     };
     let area_state = |focused: bool| textarea::StyleState {
         base: Style::new().fg(theme.fg).bg(field_bg),
         text: Style::new().fg(theme.fg).bg(field_bg),
-        line_number: Style::new().fg(theme.muted),
-        cursor_line_number: Style::new().fg(theme.primary),
-        cursor_line: Style::new()
-            .fg(theme.fg)
-            .bg(changed_bg.unwrap_or(theme.selected)),
-        end_of_buffer: Style::new().fg(theme.muted),
-        placeholder: Style::new().fg(theme.muted),
-        prompt: Style::new().fg(if focused { theme.primary } else { theme.muted }),
+        line_number: Style::new().fg(theme.muted).bg(field_bg),
+        cursor_line_number: Style::new().fg(theme.primary).bg(field_bg),
+        cursor_line: Style::new().fg(theme.fg).bg(field_bg),
+        end_of_buffer: Style::new().fg(theme.muted).bg(field_bg),
+        placeholder: Style::new().fg(theme.muted).bg(field_bg),
+        prompt: Style::new()
+            .fg(if focused { theme.primary } else { theme.muted })
+            .bg(field_bg),
     };
     match control {
         FieldControl::Text { input } | FieldControl::Numeric { input } => {
@@ -2933,7 +3301,9 @@ fn style_control(
                 focused: text_state(focused),
                 blurred: text_state(false),
                 cursor: textinput::CursorStyle {
-                    style: Style::new().fg(theme.surface).bg(theme.primary),
+                    // TextInputModel reverses this style when drawing the cursor.
+                    // Swapping these makes the visible cursor block use primary as background.
+                    style: Style::new().fg(theme.primary).bg(field_bg),
                 },
             });
         }
@@ -2943,7 +3313,7 @@ fn style_control(
                 focused: area_state(focused),
                 blurred: area_state(false),
                 cursor: textarea::CursorStyle {
-                    style: Style::new().fg(theme.surface).bg(theme.primary),
+                    style: Style::new().fg(theme.primary).bg(field_bg),
                 },
                 search_match: Style::new().fg(theme.warning[2]),
                 search_current: Style::new().fg(theme.surface).bg(theme.warning[2]),

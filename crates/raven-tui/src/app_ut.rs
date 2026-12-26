@@ -50,7 +50,7 @@ fn seed_accounts(root: &Path) {
     write("etc/passwd", "root:x:0:0:root:/root:/bin/rsh\n", 0o644);
     write(
         "etc/shadow",
-        "root:$6$rounds=5000$G3aRZtaEHFI9mxqPo3H6$NWDGRfLCpNbICW5P.FtjRWkSeV2R0JxL7QOLj/As2KydiD3R3HfBVGeHPfXTfAgrbrIlubqza9MTtpRUfXjv8.:0:0:99999:7:0:0:0\n",
+        "root:$6$rounds=5000$G3aRZtaEHFI9mxqP$NWDGRfLCpNbICW5P.FtjRWkSeV2R0JxL7QOLj/As2KydiD3R3HfBVGeHPfXTfAgrbrIlubqza9MTtpRUfXjv8.:0:0:99999:7:0:0:0\n",
         0o600,
     );
     write("etc/group", "root:x:0:root\n", 0o644);

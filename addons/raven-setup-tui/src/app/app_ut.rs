@@ -16,7 +16,11 @@ use crate::test_support::{
     FixtureModule, buffer_text, control_plane, ctrl, key, mutation_capability, query_capability,
 };
 use crate::theme::DashboardTheme;
-use crate::view::{BINDING_EXTENSION, ClientCapabilities};
+use crate::view::{
+    BINDING_EXTENSION, ClientCapabilities, DELETE_EXTENSION, DIALOG_CANCEL_EXTENSION,
+    EPHEMERAL_EXTENSION, INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION, PICKER_EXTENSION,
+    SELECTION_EXTENSION, TABLE_FILL_EXTENSION, TABS_EXTENSION,
+};
 
 fn press(app: &mut App, code: KeyCode) -> bool {
     app.handle_key(key(code))
@@ -63,6 +67,11 @@ fn simple_view(title: &str, nodes: Vec<ViewNode>) -> View {
         title: Some(title.to_owned()),
         nodes,
     }
+}
+
+fn char_col(row: &str, needle: &str) -> usize {
+    let start = row.find(needle).unwrap_or(0);
+    row[..start].chars().count()
 }
 
 fn page(app: &App) -> &super::PageState {
@@ -932,6 +941,8 @@ fn overlay_name(overlay: Option<&Overlay>) -> &'static str {
         Some(Overlay::Operations(_)) => "operations",
         Some(Overlay::Capabilities(_)) => "capabilities",
         Some(Overlay::Schema(_)) => "schema",
+        Some(Overlay::Calendar(_)) => "calendar",
+        Some(Overlay::Choice(_)) => "choice",
         Some(Overlay::ApplyAll(_)) => "apply-all",
         Some(Overlay::Quit { .. }) => "quit",
         Some(Overlay::Result { .. }) => "result",
@@ -1145,6 +1156,255 @@ fn form_editing_is_local_until_apply_and_never_reloads_the_module() {
         json!({"name": "oldx", "flag": true, "mode": "b"})
     );
     assert!(fixture.call_count("view") >= 1);
+}
+
+#[test]
+fn calendar_popup_edits_datetime_fields_locally_and_applies_together() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "date": {"type": "string"},
+            "time": {"type": "string"},
+            "timezone": {"type": "string"}
+        }
+    });
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities("fixture", false, schema),
+        json!({"date": "2026-12-26", "time": "10:30:00", "timezone": "Europe/Helsinki"}),
+        |draft, _page| {
+            let picker = json!({
+                "kind": "datetime",
+                "date_field": "date",
+                "time_field": "time",
+                "context_field": "timezone",
+                "today": "2026-12-26"
+            });
+            let mut date = bound_text_node(
+                "date",
+                "Date",
+                draft["date"].as_str().unwrap_or("2026-12-26"),
+                "fixture.set",
+                "date",
+            );
+            date.help = Some("Enter opens calendar".to_owned());
+            date.extensions
+                .insert(PICKER_EXTENSION.to_owned(), picker.clone());
+            let mut time = bound_text_node(
+                "time",
+                "Time",
+                draft["time"].as_str().unwrap_or("10:30:00"),
+                "fixture.set",
+                "time",
+            );
+            time.extensions.insert(PICKER_EXTENSION.to_owned(), picker);
+            simple_view(
+                "Main",
+                vec![
+                    date,
+                    time,
+                    bound_text_node(
+                        "timezone",
+                        "Time zone",
+                        draft["timezone"].as_str().unwrap_or("UTC"),
+                        "fixture.set",
+                        "timezone",
+                    ),
+                ],
+            )
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-calendar-popup");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("open page");
+    fixture.reset_calls();
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.overlay(), Some(Overlay::Calendar(_))));
+    let theme = *app.theme();
+    let buf = crate::render::render_buffer(&mut app, 100, 32);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 32));
+    for needle in [
+        "Date & time",
+        "December 2026",
+        "Mo Tu We Th Fr Sa Su",
+        "Time   10 : 30 : 00",
+        "Europe/Helsinki",
+        "OK",
+        "Cancel",
+    ] {
+        assert!(
+            text.contains(needle),
+            "missing `{needle}` in popup:\n{text}"
+        );
+    }
+    let rows = crate::test_support::buffer_rows(&buf, ratatui::layout::Rect::new(0, 0, 100, 32));
+    let button_y = rows
+        .iter()
+        .position(|row| row.contains("OK") && row.contains("Cancel"))
+        .expect("button row");
+    let cancel_x = char_col(&rows[button_y], "Cancel") as u16;
+    assert_eq!(
+        buf.cell((cancel_x, button_y as u16)).expect("cancel").bg,
+        theme.divider,
+        "calendar buttons use the standard dialog button style"
+    );
+    // BackTab from Calendar reaches Cancel; focused button uses the standard primary fill.
+    press(&mut app, KeyCode::BackTab);
+    let buf = crate::render::render_buffer(&mut app, 100, 32);
+    let rows = crate::test_support::buffer_rows(&buf, ratatui::layout::Rect::new(0, 0, 100, 32));
+    let button_y = rows
+        .iter()
+        .position(|row| row.contains("OK") && row.contains("Cancel"))
+        .expect("button row");
+    let cancel_x = char_col(&rows[button_y], "Cancel") as u16;
+    assert_eq!(
+        buf.cell((cancel_x, button_y as u16))
+            .expect("focused cancel")
+            .bg,
+        theme.primary
+    );
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(fixture.call_count("invoke"), 0);
+
+    // Right -> 27 Dec; Tab -> month; type 03; Tab -> year; type 1990; time -> 09:45:59.
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('0'));
+    press(&mut app, KeyCode::Char('3'));
+    press(&mut app, KeyCode::Tab);
+    for digit in ['1', '9', '9', '0'] {
+        press(&mut app, KeyCode::Char(digit));
+    }
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char('4'));
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.overlay().is_none());
+    assert_eq!(page(&app).fields["date"].control.text(), "1990-03-27");
+    assert_eq!(page(&app).fields["time"].control.text(), "09:45:59");
+    assert!(page(&app).is_dirty());
+    assert_eq!(fixture.call_count("invoke"), 0, "picker stays local");
+    assert_eq!(fixture.call_count("view"), 0);
+    assert_eq!(fixture.call_count("probe"), 0);
+
+    // Escape cancels without changing fields.
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.overlay(), Some(Overlay::Calendar(_))));
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlay().is_none());
+    assert_eq!(page(&app).fields["date"].control.text(), "1990-03-27");
+    assert_eq!(fixture.call_count("invoke"), 0);
+
+    press_event(&mut app, ctrl('a'));
+    assert!(matches!(app.overlay(), Some(Overlay::ApplyAll(_))));
+    assert_eq!(fixture.call_count("invoke"), 1);
+    press(&mut app, KeyCode::Enter);
+    assert!(!page(&app).is_dirty());
+    assert_eq!(
+        fixture.persistent(),
+        json!({"date": "1990-03-27", "time": "09:45:59", "timezone": "Europe/Helsinki"})
+    );
+}
+
+#[test]
+fn long_choice_field_opens_glamour_list_with_slash_filter() {
+    let schema = json!({"type": "object", "properties": {"timezone": {"type": "string"}}});
+    let options = json!([
+        "UTC",
+        "Europe/Helsinki",
+        "Europe/London",
+        "Europe/Berlin",
+        "Europe/Paris",
+        "America/New_York",
+        "America/Chicago",
+        "America/Los_Angeles",
+        "Asia/Tokyo",
+        "Asia/Shanghai",
+        "Australia/Sydney",
+        "Pacific/Auckland"
+    ]);
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities("fixture", false, schema),
+        json!({"timezone": "UTC"}),
+        move |draft, _page| {
+            let mut timezone = node(
+                "timezone",
+                ViewNodeKind::Choice,
+                "Time zone",
+                json!(draft["timezone"].as_str().unwrap_or("UTC")),
+            );
+            timezone.extensions.insert(
+                BINDING_EXTENSION.to_owned(),
+                json!({"capability": "fixture.set", "argument": "timezone"}),
+            );
+            timezone
+                .extensions
+                .insert(crate::view::OPTIONS_EXTENSION.to_owned(), options.clone());
+            simple_view("Main", vec![timezone])
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-choice-filter");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("open page");
+    fixture.reset_calls();
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.overlay(), Some(Overlay::Choice(_))));
+    let buf = crate::render::render_buffer(&mut app, 100, 32);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 32));
+    assert!(text.contains("Time zone"), "{text}");
+    assert!(text.contains("Europe/Helsinki"), "{text}");
+    assert!(text.contains("/") && text.contains("filter"), "{text}");
+
+    // `/` enters filter mode; filtering narrows the list; Enter accepts filter.
+    press(&mut app, KeyCode::Char('/'));
+    for character in "hels".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    let buf = crate::render::render_buffer(&mut app, 100, 32);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 32));
+    assert!(text.contains("Filter:"), "{text}");
+    assert!(text.contains("hels"), "{text}");
+    assert!(text.contains("Europe/Helsinki"), "{text}");
+    assert!(!text.contains("America/New_York"), "{text}");
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.overlay(), Some(Overlay::Choice(_))));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.overlay().is_none());
+    assert_eq!(
+        page(&app).fields["timezone"].control.choice_value(),
+        "Europe/Helsinki"
+    );
+    assert!(page(&app).is_dirty());
+    assert_eq!(fixture.call_count("invoke"), 0);
+    assert_eq!(fixture.call_count("view"), 0);
 }
 
 #[test]
@@ -2496,4 +2756,450 @@ fn browser_page_keys_jump_viewport_and_clamp_at_ends() {
     press(&mut app, KeyCode::PageUp);
     assert_eq!(app.nav_cursor, rows - 6);
     assert_eq!(app.nav_scroll, rows - 10);
+}
+
+#[test]
+fn table_selection_enter_commits_select_capability_without_info_query() {
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        vec![mutation_capability(
+            "fixture.select",
+            json!({
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"]
+            }),
+            false,
+            raven_setup::transaction::TransactionSemantics::Compensating,
+        )],
+        json!({"name": "alpha"}),
+        |draft, _page| {
+            let selected = draft
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("alpha")
+                .to_owned();
+            let mut table = node(
+                "fixture_table",
+                ViewNodeKind::Table,
+                "Accounts",
+                json!([["User"], ["alpha"], ["beta"]]),
+            );
+            table.help = Some("Enter loads the selected account".to_owned());
+            table.extensions.insert(
+                SELECTION_EXTENSION.to_owned(),
+                json!({
+                    "capability": "fixture.select",
+                    "argument": "name",
+                    "key_column": 0,
+                    "selected": selected,
+                    "ephemeral": true
+                }),
+            );
+            let readout = node(
+                "fixture_readout",
+                ViewNodeKind::ReadOnly,
+                "Selected",
+                json!(selected),
+            );
+            simple_view("Main", vec![table, readout])
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-selection-commit");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("open page");
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Selection("fixture_table".to_owned()))
+    );
+    let buf = crate::render::render_buffer(&mut app, 100, 26);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 26));
+    assert!(
+        text.contains("Enter loads the selected account"),
+        "table hint must be visible: {text}"
+    );
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.overlay().is_none(), "selection is an ephemeral mutation");
+    assert_eq!(page(&app).view_result.state["name"], "beta");
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Selection("fixture_table".to_owned())),
+        "focus stays on the table after selection reload"
+    );
+    assert!(
+        fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "invoke:fixture.select"),
+        "selection binding invoked its capability: {:?}",
+        fixture.log_entries()
+    );
+}
+
+
+#[test]
+fn tabs_widget_switches_tab_ephemerally_and_table_fills_page() {
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        vec![mutation_capability(
+            "fixture.tab",
+            json!({
+                "type": "object",
+                "properties": {"tab": {"type": "string", "enum": ["Users", "Groups"]}},
+                "required": ["tab"]
+            }),
+            false,
+            raven_setup::transaction::TransactionSemantics::Compensating,
+        )],
+        json!({"tab": "Users"}),
+        |draft, _page| {
+            let tab = draft
+                .get("tab")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Users")
+                .to_owned();
+            let mut tabs = node("tabs", ViewNodeKind::Choice, "Tabs", json!(tab));
+            tabs.extensions.insert(
+                BINDING_EXTENSION.to_owned(),
+                json!({"capability": "fixture.tab", "argument": "tab"}),
+            );
+            tabs.extensions.insert(
+                OPTIONS_EXTENSION.to_owned(),
+                json!(["Users", "Groups"]),
+            );
+            tabs.extensions
+                .insert(EPHEMERAL_EXTENSION.to_owned(), json!(true));
+            tabs.extensions
+                .insert(TABS_EXTENSION.to_owned(), json!(true));
+            let mut table = node(
+                "content_table",
+                ViewNodeKind::Table,
+                "",
+                json!([["Column"], [tab.clone()], ["second row"]]),
+            );
+            table.extensions.insert(
+                SELECTION_EXTENSION.to_owned(),
+                json!({"argument": "name", "key_column": 0, "selected": tab, "ephemeral": true}),
+            );
+            table.extensions
+                .insert(TABLE_FILL_EXTENSION.to_owned(), json!(true));
+            table.help = Some("Table hint sits above one blank line".to_owned());
+            let note = node("note", ViewNodeKind::Text, "Note", json!(""));
+            simple_view("Main", vec![tabs, table, note])
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-tabs");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("open page");
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Selection("content_table".to_owned())),
+        "tabs are display-only; focus starts on the table"
+    );
+    assert!(
+        !page(&app).focusables.contains(&FocusItem::Discard),
+        "full-page table page has no bottom discard bar"
+    );
+    let buf = crate::render::render_buffer(&mut app, 100, 26);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 26));
+    assert!(text.contains("Users") && text.contains("Groups"), "{text}");
+    assert!(text.contains("╭") && text.contains("╰"), "classic tabs: {text}");
+    assert!(!text.contains("Discard"), "{text}");
+    let rows = crate::test_support::buffer_rows(&buf, ratatui::layout::Rect::new(0, 0, 100, 26));
+    let content = |row: &str| row.chars().skip(28).collect::<String>();
+    assert!(
+        content(&rows[23]).contains("Table hint sits above one blank line"),
+        "hint should be pinned at the bottom of the table: {rows:#?}"
+    );
+    assert!(
+        content(&rows[24]).trim().is_empty(),
+        "one empty line must separate the hint from the bottom/footer: {rows:#?}"
+    );
+
+    // ] switches tab while the table has focus and preserves table focus.
+    press(&mut app, KeyCode::Char(']'));
+    assert_eq!(page(&app).view_result.state["tab"], "Groups");
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Selection("content_table".to_owned()))
+    );
+    press(&mut app, KeyCode::Char('['));
+    assert_eq!(page(&app).view_result.state["tab"], "Users");
+
+    // Tab only moves focus; it never switches the tab or changes tab styling.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(page(&app).view_result.state["tab"], "Users");
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Field("note".to_owned()))
+    );
+
+    // Brackets edit text when a text field is focused.
+    press(&mut app, KeyCode::Char('['));
+    press(&mut app, KeyCode::Char(']'));
+    assert_eq!(page(&app).view_result.state["tab"], "Users");
+    assert_eq!(page(&app).fields["note"].control.text(), "[]");
+
+    // Tab from the text field wraps back to the table; brackets still switch tabs there.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Selection("content_table".to_owned()))
+    );
+    press(&mut app, KeyCode::Char(']'));
+    assert_eq!(page(&app).view_result.state["tab"], "Groups");
+}
+#[test]
+fn modal_dialog_traps_focus_and_escape_cancels_without_flushing() {
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        vec![
+            mutation_capability(
+                "fixture.open",
+                json!({"type": "object", "properties": {"name": {"type": "string"}}}),
+                false,
+                raven_setup::transaction::TransactionSemantics::Compensating,
+            ),
+            mutation_capability(
+                "fixture.configure",
+                json!({
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                    "additionalProperties": false
+                }),
+                false,
+                raven_setup::transaction::TransactionSemantics::Compensating,
+            ),
+            mutation_capability(
+                "fixture.cancel",
+                json!({"type": "object", "properties": {"cancel": {"type": "boolean"}}}),
+                false,
+                raven_setup::transaction::TransactionSemantics::Compensating,
+            ),
+        ],
+        json!({}),
+        |draft, _page| {
+            let mut nodes = Vec::new();
+            let mut table = node(
+                "table",
+                ViewNodeKind::Table,
+                "Accounts",
+                json!([["User"], ["alpha"], ["beta"]]),
+            );
+            table.extensions.insert(
+                SELECTION_EXTENSION.to_owned(),
+                json!({
+                    "capability": "fixture.open",
+                    "argument": "name",
+                    "key_column": 0,
+                    "selected": "alpha",
+                    "ephemeral": true
+                }),
+            );
+            nodes.push(table);
+            let opened = draft.get("name").is_some();
+            let cancelled = draft.get("cancel").is_some();
+            if opened && !cancelled {
+                let mut field = node("dialog_field", ViewNodeKind::Text, "Name", json!(""));
+                field.extensions.insert(
+                    BINDING_EXTENSION.to_owned(),
+                    json!({"capability": "fixture.configure", "argument": "name"}),
+                );
+                let mut cancel = node(
+                    "dialog_cancel",
+                    ViewNodeKind::Action,
+                    "Cancel",
+                    json!(null),
+                );
+                cancel.action = Some(raven_setup::session::ActionBinding {
+                    capability: "fixture.cancel".to_owned(),
+                    arguments: Some(json!({"cancel": true})),
+                });
+                cancel
+                    .extensions
+                    .insert(DIALOG_CANCEL_EXTENSION.to_owned(), json!(true));
+                let mut dialog = node("dialog", ViewNodeKind::Dialogs, "", json!(null));
+                dialog.title = Some("Edit row".to_owned());
+                dialog.children = vec![field, cancel];
+                nodes.push(dialog);
+            }
+            simple_view("Main", nodes)
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-dialog");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("open page");
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        page(&app)
+            .focusables
+            .contains(&FocusItem::Field("dialog_field".to_owned()))
+    );
+    assert!(
+        page(&app)
+            .focusables
+            .contains(&FocusItem::Action("dialog_cancel".to_owned()))
+    );
+    assert!(
+        !page(&app)
+            .focusables
+            .iter()
+            .any(|item| matches!(item, FocusItem::Selection(id) if id == "table")),
+        "background table is not focusable while dialog is open"
+    );
+    assert!(
+        !page(&app).focusables.contains(&FocusItem::Discard),
+        "dialog replaces page discard"
+    );
+    let buf = crate::render::render_buffer(&mut app, 100, 28);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 28));
+    assert!(text.contains("Edit row") && text.contains("Name"), "{text}");
+    assert!(text.contains("Cancel"), "{text}");
+
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlay().is_none(), "Esc is not an error dialog");
+    assert_eq!(page(&app).view_result.state["cancel"], true);
+    assert!(
+        !fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "invoke:fixture.configure"),
+        "cancelling the dialog must not flush local field edits: {:?}",
+        fixture.log_entries()
+    );
+    assert!(
+        page(&app)
+            .focusables
+            .iter()
+            .any(|item| matches!(item, FocusItem::Selection(id) if id == "table")),
+        "dialog cancel returns to the table"
+    );
+}
+
+
+#[test]
+fn inline_add_button_and_delete_key_dispatch_selected_row() {
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        vec![
+            mutation_capability(
+                "fixture.add",
+                json!({"type": "object", "properties": {}}),
+                false,
+                raven_setup::transaction::TransactionSemantics::Compensating,
+            ),
+            mutation_capability(
+                "fixture.delete",
+                json!({
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                    "required": ["name"]
+                }),
+                false,
+                raven_setup::transaction::TransactionSemantics::Compensating,
+            ),
+        ],
+        json!({}),
+        |_draft, _page| {
+            let mut add = node("add_button", ViewNodeKind::Action, "Add group", json!(null));
+            add.action = Some(raven_setup::session::ActionBinding {
+                capability: "fixture.add".to_owned(),
+                arguments: Some(json!({})),
+            });
+            add.extensions
+                .insert(INLINE_ACTION_EXTENSION.to_owned(), json!(true));
+            let mut table = node(
+                "groups_table",
+                ViewNodeKind::Table,
+                "",
+                json!([["Group"], ["alpha"], ["beta"]]),
+            );
+            table.extensions.insert(
+                SELECTION_EXTENSION.to_owned(),
+                json!({
+                    "argument": "name",
+                    "key_column": 0,
+                    "selected": "alpha",
+                    "ephemeral": true
+                }),
+            );
+            table.extensions.insert(
+                DELETE_EXTENSION.to_owned(),
+                json!({"capability": "fixture.delete", "argument": "name"}),
+            );
+            simple_view("Main", vec![add, table])
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-inline-delete");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("open page");
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Action("add_button".to_owned()))
+    );
+    let buf = crate::render::render_buffer(&mut app, 100, 26);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 26));
+    assert!(text.contains("Add group"), "{text}");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Selection("groups_table".to_owned()))
+    );
+    press(&mut app, KeyCode::Delete);
+    assert!(
+        fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "invoke:fixture.delete"),
+        "Delete dispatches the selected row: {:?}",
+        fixture.log_entries()
+    );
+    assert_eq!(page(&app).view_result.state["name"], "alpha");
 }

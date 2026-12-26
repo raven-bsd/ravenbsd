@@ -204,6 +204,7 @@ fn descriptor_for(manifest: &ModuleManifest, confirmed_supported: bool) -> Class
                 }),
             },
         ],
+        cli_commands: Vec::new(),
     }
 }
 

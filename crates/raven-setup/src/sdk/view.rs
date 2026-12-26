@@ -34,6 +34,12 @@ pub const RESULT_FORMAT_EXTENSION: &str = "x-setup-result-format";
 pub const SPACING_EXTENSION: &str = "x-setup-spacing";
 /// Mark a bound field as view/session state: commit immediately, reload and do not mark dirty.
 pub const EPHEMERAL_EXTENSION: &str = "x-setup-ephemeral";
+/// Optional picker metadata for bound fields (`x-setup-picker`).
+///
+/// Shape: `{"kind": "datetime", "date_field": "<node-id>", "time_field": "<node-id>",
+/// "context_field": "<optional node-id>", "today": "YYYY-MM-DD"}`. Frontends may open a
+/// local date/time picker and update the named field controls without invoking the module.
+pub const PICKER_EXTENSION: &str = "x-setup-picker";
 /// Versioned interactive-table ability metadata reconstructable by any GUI/TUI.
 ///
 /// Shape: `{"version": 1, "kind": "checkbox-table", "row_key": {"column": 0, "argument": "name"},
@@ -44,6 +50,16 @@ pub const EPHEMERAL_EXTENSION: &str = "x-setup-ephemeral";
 pub const ABILITIES_EXTENSION: &str = "x-setup-abilities";
 /// Mark an action node as the generic page Apply button (plan + apply current draft).
 pub const APPLY_ACTION_EXTENSION: &str = "x-setup-apply";
+/// Render a Choice node as a classic tab strip; its options are the tab labels.
+pub const TABS_EXTENSION: &str = "x-setup-tabs";
+/// Expand a table node to fill the remaining page height.
+pub const TABLE_FILL_EXTENSION: &str = "x-setup-table-fill";
+/// Mark a dialog action as the modal cancel action (discard edits without flushing).
+pub const DIALOG_CANCEL_EXTENSION: &str = "x-setup-dialog-cancel";
+/// Render an action node as a standard inline button in page flow.
+pub const INLINE_ACTION_EXTENSION: &str = "x-setup-inline-action";
+/// Marks a selectable table with a delete-request capability invoked by Delete.
+pub const DELETE_EXTENSION: &str = "x-setup-delete";
 
 /// Build a view incrementally while rejecting duplicate node ids.
 #[derive(Clone, Debug)]

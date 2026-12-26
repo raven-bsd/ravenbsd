@@ -3,9 +3,11 @@
 
 //! Interactive frontend state machine over the generic control plane.
 
+mod choice;
 mod search;
 mod state;
 
+pub use choice::ChoicePickerState;
 pub use search::SearchState;
 pub use state::{
     App, ApplyAllEntry, ApplyAllFocus, ApplyAllPage, ApplyAllRow, ApplyAllState,

@@ -81,6 +81,7 @@ impl SetupModule for TestModule {
                 semantics: Some(TransactionSemantics::Compensating),
                 confirmed_commit: None,
             }],
+            cli_commands: Vec::new(),
         })
     }
 

@@ -9,8 +9,8 @@ mod lifecycle;
 mod schema;
 
 pub use descriptor::{
-    CapabilityDescriptor, CapabilityKind, ClassDescriptor, ConfigurationDescriptor,
-    ConfirmedCommitDescriptor, DescribeParams, PageDescriptor,
+    CapabilityDescriptor, CapabilityKind, ClassDescriptor, CliCommandDescriptor,
+    ConfigurationDescriptor, ConfirmedCommitDescriptor, DescribeParams, PageDescriptor,
 };
 pub use discovery::{
     Catalog, ExtensionSummary, ModuleKind, ModuleState, ModuleSummary, Navigation,

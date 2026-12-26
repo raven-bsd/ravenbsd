@@ -6,7 +6,10 @@
 use serde_json::{Map, Value, json};
 
 use crate::auth::Caller;
-use crate::catalog::{CapabilityDescriptor, CapabilityKind, Catalog, ClassDescriptor, ModuleKind};
+use crate::catalog::{
+    CapabilityDescriptor, CapabilityKind, Catalog, ClassDescriptor, CliCommandDescriptor,
+    ModuleKind,
+};
 use crate::control::ControlPlane;
 use crate::session::InvokeResult;
 use crate::transaction::{TransactionState, TransactionSummary};
@@ -194,27 +197,76 @@ fn run_class_command(
         }
     };
     let Some(second) = positionals.get(1) else {
-        return class_help(&descriptor, flags.json);
+        return class_help(&descriptor, class_token, flags.json);
     };
     if matches!(second.as_str(), "help" | "--help" | "-h") {
-        return class_help(&descriptor, flags.json);
+        return class_help(&descriptor, class_token, flags.json);
     }
-    let Some(capability) = descriptor
-        .capabilities
-        .iter()
-        .find(|capability| capability.id == *second)
-    else {
-        return usage_error(
-            flags.json,
-            &format!("unknown capability `{second}` for class `{class}`"),
-        );
-    };
     let remaining = &positionals[2..];
-    let arguments = match parse_capability_arguments(capability, remaining) {
-        Ok(arguments) => arguments,
-        Err(error) => {
-            return CliOutput::failure(&error, flags.json, format!("error: {}", error.message));
-        }
+    let (capability, arguments) = if let Some(command) = descriptor
+        .cli_commands
+        .iter()
+        .find(|command| command.name == *second)
+    {
+        let Some(capability) = descriptor
+            .capabilities
+            .iter()
+            .find(|capability| capability.id == command.capability)
+        else {
+            return usage_error(
+                flags.json,
+                &format!(
+                    "command `{second}` references unavailable capability `{}`",
+                    command.capability
+                ),
+            );
+        };
+        let arguments = match parse_cli_command_arguments(capability, command, remaining) {
+            Ok(arguments) => arguments,
+            Err(error) => {
+                return CliOutput::failure(
+                    &error,
+                    flags.json,
+                    format!("error: {}", error.message),
+                );
+            }
+        };
+        (capability, arguments)
+    } else {
+        let Some(capability) = descriptor
+            .capabilities
+            .iter()
+            .find(|capability| capability.id == *second)
+        else {
+            let hint = if descriptor.cli_commands.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " (or verb: {})",
+                    descriptor
+                        .cli_commands
+                        .iter()
+                        .map(|command| command.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            return usage_error(
+                flags.json,
+                &format!("unknown capability or command `{second}` for class `{class}`{hint}"),
+            );
+        };
+        let arguments = match parse_capability_arguments(capability, remaining) {
+            Ok(arguments) => arguments,
+            Err(error) => {
+                return CliOutput::failure(
+                    &error,
+                    flags.json,
+                    format!("error: {}", error.message),
+                );
+            }
+        };
+        (capability, arguments)
     };
 
     let session = match plane.open_session(caller, &class) {
@@ -441,6 +493,45 @@ fn resolve_class(plane: &ControlPlane, token: &str) -> Option<String> {
     None
 }
 
+fn parse_cli_command_arguments(
+    capability: &CapabilityDescriptor,
+    command: &CliCommandDescriptor,
+    tokens: &[String],
+) -> Result<Value, ProtocolError> {
+    let split = tokens
+        .iter()
+        .position(|token| token.starts_with("--"))
+        .unwrap_or(tokens.len());
+    let positional_tokens = &tokens[..split];
+    if positional_tokens.len() > command.positional.len() {
+        return Err(ProtocolError::new(
+            ErrorCode::Usage,
+            format!(
+                "`{}` takes at most {} positional argument(s), got {}",
+                command.name,
+                command.positional.len(),
+                positional_tokens.len()
+            ),
+        ));
+    }
+    let mut object = Map::new();
+    for (key, value) in &command.defaults {
+        object.insert(key.clone(), value.clone());
+    }
+    if split < tokens.len() {
+        let flagged = parse_capability_arguments(capability, &tokens[split..])?;
+        if let Some(flagged) = flagged.as_object() {
+            for (key, value) in flagged {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    for (field, value) in command.positional.iter().zip(positional_tokens) {
+        object.insert(field.clone(), Value::String(value.clone()));
+    }
+    Ok(Value::Object(object))
+}
+
 fn parse_capability_arguments(
     capability: &CapabilityDescriptor,
     tokens: &[String],
@@ -541,18 +632,46 @@ fn parse_capability_arguments(
     Ok(Value::Object(object))
 }
 
-fn class_help(descriptor: &ClassDescriptor, json_mode: bool) -> CliOutput {
-    let commands: Vec<Value> = descriptor
-        .capabilities
+fn class_help(descriptor: &ClassDescriptor, token: &str, json_mode: bool) -> CliOutput {
+    let cli_commands: Vec<(String, &CliCommandDescriptor, &CapabilityDescriptor)> = descriptor
+        .cli_commands
         .iter()
-        .map(|capability| {
-            json!({
-                "command": format!("{} {}", descriptor.id, capability.id),
-                "summary": capability.summary,
-                "kind": capability.kind,
-            })
+        .filter_map(|command| {
+            descriptor
+                .capabilities
+                .iter()
+                .find(|capability| capability.id == command.capability)
+                .map(|capability| (format!("{token} {}", command.name), command, capability))
         })
         .collect();
+    let commands: Vec<Value> = if cli_commands.is_empty() {
+        descriptor
+            .capabilities
+            .iter()
+            .map(|capability| {
+                json!({
+                    "command": format!("{} {}", descriptor.id, capability.id),
+                    "summary": capability.summary,
+                    "kind": capability.kind,
+                })
+            })
+            .collect()
+    } else {
+        cli_commands
+            .iter()
+            .map(|(command, metadata, capability)| {
+                json!({
+                    "command": command,
+                    "summary": metadata
+                        .summary
+                        .as_deref()
+                        .unwrap_or(capability.summary.as_str()),
+                    "kind": capability.kind,
+                    "capability": capability.id,
+                })
+            })
+            .collect()
+    };
     if json_mode {
         let envelope = ResponseEnvelope::success("cli", json!({"commands": commands}));
         let text = Message::Response(envelope)
@@ -561,21 +680,46 @@ fn class_help(descriptor: &ClassDescriptor, json_mode: bool) -> CliOutput {
         return CliOutput::success(format!("{text}\n"));
     }
     let mut lines = vec![format!("{} — {}", descriptor.title, descriptor.id)];
-    for capability in &descriptor.capabilities {
-        lines.push(format!(
-            "  {} {} — {}",
-            descriptor.id, capability.id, capability.summary
-        ));
+    if cli_commands.is_empty() {
+        for capability in &descriptor.capabilities {
+            lines.push(format!(
+                "  {} {} — {}",
+                descriptor.id, capability.id, capability.summary
+            ));
+        }
+    } else {
+        for (command, metadata, capability) in &cli_commands {
+            let positional = if metadata.positional.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", metadata.positional.join(" "))
+            };
+            lines.push(format!(
+                "  {command}{positional} — {}",
+                metadata
+                    .summary
+                    .as_deref()
+                    .unwrap_or(capability.summary.as_str())
+            ));
+        }
     }
     CliOutput::success(format!("{}\n", lines.join("\n")))
 }
 
 fn help_output(plane: &ControlPlane, json_mode: bool) -> CliOutput {
     let catalog = plane.catalog();
+    let domain = |module: &crate::catalog::ModuleSummary| {
+        plane
+            .registry()
+            .manifest(&module.id)
+            .and_then(|manifest| manifest.mode.as_deref())
+            .unwrap_or(module.class.as_str())
+            .to_owned()
+    };
     let mut commands = Vec::new();
     for module in &catalog.modules {
         commands.push(json!({
-            "command": module.class,
+            "command": domain(module),
             "title": module.title,
             "kind": module.kind,
             "state": module.state,
@@ -600,7 +744,7 @@ fn help_output(plane: &ControlPlane, json_mode: bool) -> CliOutput {
     lines.push("  transaction status|confirm|rollback <id>".to_owned());
     lines.push("  operation status|wait|cancel <id>".to_owned());
     for module in &catalog.modules {
-        lines.push(format!("  {} — {}", module.class, module.title));
+        lines.push(format!("  {} — {}", domain(module), module.title));
     }
     CliOutput::success(format!("{}\n", lines.join("\n")))
 }
@@ -620,6 +764,19 @@ fn completion_output(plane: &ControlPlane, json_mode: bool) -> CliOutput {
     ];
     for module in &catalog.modules {
         words.push(module.class.clone());
+        let domain = plane
+            .registry()
+            .manifest(&module.id)
+            .and_then(|manifest| manifest.mode.clone())
+            .unwrap_or_else(|| module.class.clone());
+        if domain != module.class {
+            words.push(domain.clone());
+        }
+        if let Ok(descriptor) = plane.registry().active_descriptor_for_class(&module.class) {
+            for command in &descriptor.cli_commands {
+                words.push(format!("{domain} {}", command.name));
+            }
+        }
     }
     for (_, capability) in plane.registry().active_capabilities() {
         words.push(capability.id);

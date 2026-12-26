@@ -148,7 +148,7 @@ fn only_the_admin_commands_are_dispatched() {
     assert!(parse(&[OsString::from("config"), OsString::from("check")]).is_none());
 }
 
-const ROOT_HASH: &str = "$6$rounds=5000$G3aRZtaEHFI9mxqPo3H6$NWDGRfLCpNbICW5P.FtjRWkSeV2R0JxL7QOLj/As2KydiD3R3HfBVGeHPfXTfAgrbrIlubqza9MTtpRUfXjv8.";
+const ROOT_HASH: &str = "$6$rounds=5000$G3aRZtaEHFI9mxqP$NWDGRfLCpNbICW5P.FtjRWkSeV2R0JxL7QOLj/As2KydiD3R3HfBVGeHPfXTfAgrbrIlubqza9MTtpRUfXjv8.";
 
 static NEXT: AtomicUsize = AtomicUsize::new(1);
 

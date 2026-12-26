@@ -261,6 +261,8 @@ fn overlay_label(overlay: Option<&Overlay>) -> Option<&'static str> {
         Some(Overlay::Operations(_)) => Some("Operations"),
         Some(Overlay::Capabilities(_)) => Some("Capabilities"),
         Some(Overlay::Schema(_)) => Some("Form"),
+        Some(Overlay::Calendar(_)) => Some("Date & time"),
+        Some(Overlay::Choice(_)) => Some("Select"),
         Some(Overlay::ApplyAll(_)) => Some("Apply all"),
         Some(Overlay::Quit { .. }) => Some("Quit"),
         Some(Overlay::Result { .. }) => Some("Result"),
@@ -605,6 +607,47 @@ fn footer_map(app: &App) -> FooterKeyMap {
                 vec![bind(&["esc"], "Esc", "cancel form")],
             ],
         ),
+        Some(Overlay::Choice(_)) => (
+            vec![
+                bind(&["/"], "/", "filter"),
+                bind(&["arrows"], "↑↓", "move"),
+                bind(&["enter"], "Enter", "select"),
+                bind(&["esc"], "Esc", "cancel"),
+            ],
+            vec![
+                vec![
+                    bind(&["/"], "/", "filter options"),
+                    bind(&["up", "down"], "↑↓", "navigate"),
+                    bind(&["enter"], "Enter", "accept filter / select"),
+                ],
+                dialog.clone(),
+            ],
+        ),
+        Some(Overlay::Calendar(_)) => (
+            vec![
+                bind(&["arrows"], "↑↓←→", "move"),
+                bind(&["tab"], "Tab", "switch"),
+                bind(&["enter"], "Enter", "OK"),
+                bind(&["esc"], "Esc", "cancel"),
+            ],
+            vec![
+                vec![
+                    bind(
+                        &["up", "down", "left", "right"],
+                        "↑↓←→",
+                        "move day / adjust time",
+                    ),
+                    bind(
+                        &["pageup", "pagedown"],
+                        "PgUp/PgDn",
+                        "change selected month/year",
+                    ),
+                    bind(&["home"], "Home", "today"),
+                    bind(&["tab", "shift+tab"], "Tab/Shift-Tab", "switch control"),
+                ],
+                dialog.clone(),
+            ],
+        ),
         Some(Overlay::ApplyAll(_)) => (
             vec![
                 bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
@@ -675,6 +718,61 @@ fn footer_map(app: &App) -> FooterKeyMap {
         Some(Overlay::Error { .. }) => (error_dialog.clone(), vec![error_dialog.clone()]),
         None => match &app.screen {
             Screen::Page(page_state) => {
+                let dialog_open = page_state
+                    .view
+                    .nodes
+                    .iter()
+                    .any(|node| node.kind == ViewNodeKind::Dialogs && !node.children.is_empty());
+                if dialog_open {
+                    (
+                        vec![
+                            bind(&["tab"], "Tab", "next field"),
+                            bind(&["enter"], "Enter", "activate"),
+                            bind(&["esc"], "Esc", "cancel dialog"),
+                        ],
+                        vec![vec![
+                            bind(&["tab", "shift+tab"], "Tab/Shift-Tab", "next field"),
+                            bind(
+                                &["up", "down", "left", "right", "space"],
+                                "arrows/Space",
+                                "edit field / toggle",
+                            ),
+                            bind(&["enter"], "Enter", "activate button / edit"),
+                            bind(&["esc"], "Esc", "cancel dialog"),
+                        ]],
+                    )
+                } else if page_state
+                    .view
+                    .nodes
+                    .iter()
+                    .any(|node| node.extensions.contains_key(crate::view::TABS_EXTENSION))
+                {
+                    (
+                        vec![
+                            bind(&["[", "]"], "[ ]", "tabs"),
+                            bind(&["up", "down"], "↑↓", "select"),
+                            bind(&["enter"], "Enter", "edit"),
+                            bind(&["delete"], "Del", "delete"),
+                            bind(&["tab"], "Tab", "next"),
+                            bind(&["esc"], "Esc", "back"),
+                        ],
+                        vec![
+                            vec![
+                                bind(&["[", "]"], "[ ]", "switch tab"),
+                                bind(&["tab", "shift+tab"], "Tab/Shift-Tab", "focus table / fields"),
+                                bind(&["up", "down", "k", "j"], "↑↓", "select row"),
+                                bind(&["enter"], "Enter", "open selected row"),
+                                bind(&["delete"], "Del", "delete selected row"),
+                                bind(&["pageup", "pagedown"], "PgUp/PgDn", "scroll table"),
+                                bind(&["esc"], "Esc", "back"),
+                            ],
+                            vec![
+                                bind(&["?"], "?", "help"),
+                                bind(&["q"], "q", "quit"),
+                            ],
+                        ],
+                    )
+                } else {
                 let focused_text = matches!(
                     page_state.focusables.get(page_state.focus),
                     Some(FocusItem::Field(id)) if page_state.fields.get(id).is_some_and(|field| {
@@ -692,6 +790,7 @@ fn footer_map(app: &App) -> FooterKeyMap {
                     (text_page, full)
                 } else {
                     (page, full)
+                }
                 }
             }
             Screen::Browser => (navigation, full),
@@ -808,6 +907,42 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
                 ],
             ),
             ("Form actions", vec![bind(&["esc"], "Esc", "cancel form")]),
+        ],
+        Some(Overlay::Choice(_)) => vec![(
+            "Select",
+            vec![
+                bind(&["/"], "/", "filter options"),
+                bind(&["up", "down"], "↑↓", "navigate"),
+                bind(&["enter"], "Enter", "accept filter / select"),
+                bind(&["esc"], "Esc", "cancel"),
+            ],
+        )],
+        Some(Overlay::Calendar(_)) => vec![
+            (
+                "Date & time",
+                vec![
+                    bind(
+                        &["up", "down", "left", "right"],
+                        "↑↓←→",
+                        "move day / adjust time",
+                    ),
+                    bind(
+                        &["pageup", "pagedown"],
+                        "PgUp/PgDn",
+                        "change selected month/year",
+                    ),
+                    bind(&["home"], "Home", "today"),
+                    bind(&["tab", "shift+tab"], "Tab/Shift-Tab", "switch control"),
+                    bind(&["0-9"], "0-9", "type month/year/time"),
+                ],
+            ),
+            (
+                "Date & time actions",
+                vec![
+                    bind(&["enter"], "Enter", "OK"),
+                    bind(&["esc"], "Esc", "cancel"),
+                ],
+            ),
         ],
         Some(Overlay::ApplyAll(_)) => vec![
             (

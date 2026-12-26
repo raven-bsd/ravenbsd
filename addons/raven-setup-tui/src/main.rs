@@ -11,24 +11,79 @@ use raven_setup::control::{ControlConfig, ControlPlane, SystemClock};
 use raven_setup_tui::app::App;
 use raven_setup_tui::cli;
 use raven_setup_tui::demo;
+use raven_setup_tui::dispatch::{self, Command};
 use raven_setup_tui::render;
 use raven_setup_tui::runtime;
 use raven_setup_tui::theme::DashboardTheme;
 use raven_setup_tui::view::ClientCapabilities;
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match dispatch::parse(args) {
+        Ok(Command::Help) => {
+            print!("{}", dispatch::usage());
+            ExitCode::SUCCESS
+        }
+        Ok(Command::Setup(args)) => match run_setup(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("raven setup: {error}");
+                ExitCode::from(2)
+            }
+        },
+        Ok(Command::Service(args)) => match run_service(args) {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => {
+                eprintln!("raven service: {error}");
+                ExitCode::from(5)
+            }
+        },
         Err(error) => {
-            eprintln!("raven-setup: {error}");
+            eprintln!("raven: {error}\n\n{}", dispatch::usage());
             ExitCode::from(2)
         }
     }
 }
 
-fn run() -> Result<(), String> {
-    let options = cli::parse(std::env::args().skip(1))
-        .map_err(|error| format!("{error}\n\n{}", cli::usage()))?;
+fn principal() -> String {
+    std::env::var("USER")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::env::var("LOGNAME")
+                .ok()
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or_else(|| "root".to_owned())
+}
+
+fn run_service(args: Vec<String>) -> Result<u8, String> {
+    let mut config = ControlConfig::new("/var/db/raven/setup/journal");
+    config.modules_dir = Some(std::path::PathBuf::from("/usr/libexec/raven/modules"));
+    let mut plane =
+        ControlPlane::new(config).map_err(|error| format!("open control plane: {error}"))?;
+    let principal = principal();
+    plane
+        .policy_mut()
+        .grant(principal.clone(), Grant::class("*", Permission::ALL));
+    let caller = Caller::new(principal);
+    let mut command = Vec::with_capacity(args.len() + 1);
+    command.push("service".to_owned());
+    command.extend(args);
+    let output = raven_setup::cli::run(&mut plane, &caller, &command);
+    if !output.stdout.is_empty() {
+        print!("{}", output.stdout);
+    }
+    if !output.stderr.is_empty() {
+        eprint!("{}", output.stderr);
+    }
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    Ok(output.exit)
+}
+
+fn run_setup(args: Vec<String>) -> Result<(), String> {
+    let options = cli::parse(args).map_err(|error| format!("{error}\n\n{}", cli::usage()))?;
     if options.help {
         print!("{}", cli::usage());
         return Ok(());
@@ -50,7 +105,7 @@ fn run() -> Result<(), String> {
         options
             .modules_dir
             .clone()
-            .unwrap_or_else(|| std::path::PathBuf::from("/usr/lib/raven/modules")),
+            .unwrap_or_else(|| std::path::PathBuf::from("/usr/libexec/raven/modules")),
     );
     let mut plane = if options.demo {
         let mut plane = ControlPlane::open_unrecovered(config, Box::new(SystemClock))
@@ -63,15 +118,7 @@ fn run() -> Result<(), String> {
     } else {
         ControlPlane::new(config).map_err(|error| format!("open control plane: {error}"))?
     };
-    let principal = std::env::var("USER")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            std::env::var("LOGNAME")
-                .ok()
-                .filter(|value| !value.is_empty())
-        })
-        .unwrap_or_else(|| "root".to_owned());
+    let principal = principal();
     plane
         .policy_mut()
         .grant(principal.clone(), Grant::class("*", Permission::ALL));

@@ -4,6 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::{Modifier, Style};
+use ratatui_glamour::widgets::calendar::{
+    self, Date as CalendarDate, Model as CalendarModel, Outcome as CalendarOutcome,
+    Time as CalendarTime,
+};
 use raven_setup::auth::Caller;
 use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ModuleKind};
 use raven_setup::control::ControlPlane;
@@ -15,14 +20,16 @@ use raven_setup::transaction::{TransactionState, TransactionSummary};
 use raven_setup::wire::{ErrorCode, ProtocolError};
 use serde_json::{Value, json};
 
+use super::choice::ChoicePickerState;
 use super::search::SearchState;
 use crate::nav::{NavRowKind, Navigation, SearchHit};
 use crate::theme::DashboardTheme;
 use crate::view::{
-    ABILITIES_EXTENSION, APPLY_ACTION_EXTENSION, Abilities, ClientCapabilities,
-    EPHEMERAL_EXTENSION, FieldControl, FormField, IMMEDIATE_ACTION_EXTENSION, OPTIONS_EXTENSION,
-    OptionsBinding, ResultFormat, SELECTION_EXTENSION, SchemaForm, SelectionBinding, row_key,
-    table_data,
+    ABILITIES_EXTENSION, APPLY_ACTION_EXTENSION, Abilities, ClientCapabilities, DELETE_EXTENSION,
+    DIALOG_CANCEL_EXTENSION, EPHEMERAL_EXTENSION, FieldBinding, FieldControl, FormField,
+    IMMEDIATE_ACTION_EXTENSION, OPTIONS_EXTENSION, OptionsBinding, PickerBinding, ResultFormat,
+    SELECTION_EXTENSION, SchemaForm, SelectionBinding, TABLE_FILL_EXTENSION, TABS_EXTENSION,
+    row_key, table_data,
 };
 
 const DEFAULT_NAV_PAGE: usize = 10;
@@ -72,6 +79,8 @@ pub struct PageState {
     pub(crate) focusables: Vec<FocusItem>,
     pub(crate) focus: usize,
     pub(crate) scroll: usize,
+    pub(crate) dialog_scroll: usize,
+    pub(crate) dialog_open: bool,
     pub(crate) capabilities: Vec<CapabilityDescriptor>,
     pub(crate) schemas: BTreeMap<String, Value>,
     pub(crate) baseline_state: Value,
@@ -153,6 +162,14 @@ pub struct CapabilityPickerState {
 pub struct SchemaOverlayState {
     pub form: SchemaForm,
     pub focus: usize,
+}
+
+/// Local date/time picker overlay.
+pub struct CalendarOverlayState {
+    pub origin_field: String,
+    pub date_field: String,
+    pub time_field: String,
+    pub model: CalendarModel,
 }
 
 /// Selected button in the quit confirmation dialog.
@@ -320,6 +337,8 @@ pub enum Overlay {
     Operations(OperationListState),
     Capabilities(CapabilityPickerState),
     Schema(SchemaOverlayState),
+    Calendar(CalendarOverlayState),
+    Choice(Box<ChoicePickerState>),
     ApplyAll(ApplyAllState),
     Quit {
         selected: QuitChoice,
@@ -538,7 +557,7 @@ impl App {
         let caller = self.caller.clone();
         let flush_error = match &mut self.screen {
             Screen::Page(page) if page.is_dirty() => {
-                flush_page_edits(&mut self.plane, &caller, &self.capabilities, page).err()
+                flush_page_edits(&mut self.plane, &caller, &self.capabilities, page, true).err()
             }
             _ => None,
         };
@@ -555,7 +574,7 @@ impl App {
                 let _ = self.plane.close_session(&caller, &page.session);
                 continue;
             }
-            let result = flush_page_edits(&mut self.plane, &caller, &self.capabilities, &mut page);
+            let result = flush_page_edits(&mut self.plane, &caller, &self.capabilities, &mut page, true);
             if let Err(error) = result {
                 self.dirty_pages.insert(key, page);
                 self.show_error(&error);
@@ -742,7 +761,11 @@ impl App {
             &mut fields,
             &mut focusables,
         );
-        focusables.push(FocusItem::Discard);
+        let dialog_open = view_has_dialog(&view);
+        let full_table = view_has_full_table(&view);
+        if !dialog_open && !full_table {
+            focusables.push(FocusItem::Discard);
+        }
         if let Some(FocusItem::Field(id)) = focusables.first()
             && let Some(field) = fields.get_mut(id)
         {
@@ -768,6 +791,8 @@ impl App {
             focusables,
             focus: 0,
             scroll: 0,
+            dialog_scroll: 0,
+            dialog_open,
             pending_toggles: Vec::new(),
             capabilities,
             schemas,
@@ -1013,7 +1038,11 @@ impl App {
 
     fn handle_page_key(&mut self, key: KeyEvent) -> bool {
         if key.code == KeyCode::Esc {
-            self.cancel_page();
+            if let Some(id) = self.dialog_cancel_action() {
+                self.invoke_action(&id);
+            } else {
+                self.cancel_page();
+            }
             return true;
         }
         let focused_text = self.focused_text_control();
@@ -1107,6 +1136,25 @@ impl App {
             KeyCode::Char('r') => {
                 if let Err(error) = self.reload_page(true) {
                     self.show_error(&error);
+                }
+            }
+            KeyCode::Char('[')
+                if !control
+                    && !key.modifiers.contains(KeyModifiers::ALT)
+                    && self.page_has_tabs() =>
+            {
+                self.switch_tabs(-1);
+            }
+            KeyCode::Char(']')
+                if !control
+                    && !key.modifiers.contains(KeyModifiers::ALT)
+                    && self.page_has_tabs() =>
+            {
+                self.switch_tabs(1);
+            }
+            KeyCode::Delete => {
+                if let Some(FocusItem::Selection(id)) = self.current_focus() {
+                    self.delete_selected_row(&id);
                 }
             }
             KeyCode::Tab => self.move_focus(1),
@@ -1441,6 +1489,34 @@ impl App {
                 }
                 _ => {}
             },
+            Overlay::Choice(state) => {
+                if key.code == KeyCode::Esc && !state.setting_filter() {
+                    keep = false;
+                } else if key.code == KeyCode::Enter && !state.setting_filter() {
+                    if let Some(value) = state.selected_value() {
+                        let field_id = state.field_id.clone();
+                        keep = false;
+                        self.commit_choice_field(&field_id, &value);
+                    }
+                } else {
+                    state.handle_key(&key);
+                }
+            }
+            Overlay::Calendar(state) => {
+                let outcome = state.model.handle_key(&key);
+                match outcome {
+                    CalendarOutcome::Confirmed => {
+                        let date = state.model.selected.to_string();
+                        let time = state.model.time.to_string();
+                        let date_field = state.date_field.clone();
+                        let time_field = state.time_field.clone();
+                        keep = false;
+                        self.commit_calendar_choice(&date_field, &time_field, &date, &time);
+                    }
+                    CalendarOutcome::Cancelled => keep = false,
+                    CalendarOutcome::None | CalendarOutcome::Changed => {}
+                }
+            }
             Overlay::Schema(state) => match key.code {
                 KeyCode::Esc => keep = false,
                 KeyCode::BackTab => {
@@ -1793,6 +1869,80 @@ impl App {
         }
     }
 
+    fn page_has_tabs(&self) -> bool {
+        let Screen::Page(page) = &self.screen else {
+            return false;
+        };
+        find_tabs_node(&page.view.nodes).is_some()
+    }
+
+    fn switch_tabs(&mut self, delta: isize) -> bool {
+        let Screen::Page(page) = &self.screen else {
+            return false;
+        };
+        if page.dialog_open {
+            return false;
+        }
+        let Some(node) = find_tabs_node(&page.view.nodes) else {
+            return false;
+        };
+        let Some(binding) = FieldBinding::from_node(node) else {
+            return false;
+        };
+        let options: Vec<String> = node
+            .extensions
+            .get(OPTIONS_EXTENSION)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if options.len() < 2 {
+            return false;
+        }
+        let current = node
+            .value
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(|value| options.iter().position(|option| option == value))
+            .unwrap_or(0);
+        let next = (current as isize + delta).rem_euclid(options.len() as isize) as usize;
+        let arguments = binding.arguments(json!(options[next]));
+        let capability = binding.capability;
+        let session = page.session.clone();
+        let caller = self.caller.clone();
+        match self
+            .plane
+            .invoke(&caller, &session, &capability, &arguments)
+        {
+            Ok(result) => {
+                self.handle_invoke_result_with_format(
+                    &capability,
+                    result,
+                    true,
+                    ResultFormat::Plain,
+                    None,
+                );
+                true
+            }
+            Err(error) => {
+                self.show_error(&error);
+                false
+            }
+        }
+    }
+
+    fn dialog_cancel_action(&self) -> Option<String> {
+        let Screen::Page(page) = &self.screen else {
+            return None;
+        };
+        find_dialog_action(&page.view.nodes)
+    }
+
     fn field_is_ephemeral(&self, id: &str) -> bool {
         let Screen::Page(page) = &self.screen else {
             return false;
@@ -1803,7 +1953,123 @@ impl App {
             .unwrap_or(false)
     }
 
+    fn open_calendar_for_field(&mut self, id: &str) -> bool {
+        let Screen::Page(page) = &self.screen else {
+            return false;
+        };
+        let Some(node) = find_node(&page.view, id) else {
+            return false;
+        };
+        let Some(picker) = PickerBinding::from_node(node) else {
+            return false;
+        };
+        let field_text = |field_id: &str| {
+            page.fields
+                .get(field_id)
+                .map(|field| field.control.text())
+                .unwrap_or_default()
+        };
+        let date_text = field_text(&picker.date_field);
+        let time_text = field_text(&picker.time_field);
+        let parsed_date = date_text.parse::<CalendarDate>().ok();
+        let today = picker
+            .today
+            .as_deref()
+            .and_then(|value| value.parse::<CalendarDate>().ok())
+            .or(parsed_date)
+            .unwrap_or(CalendarDate {
+                year: 1970,
+                month: 1,
+                day: 1,
+            });
+        let date = parsed_date.unwrap_or(today);
+        let time = time_text.parse::<CalendarTime>().unwrap_or(CalendarTime {
+            hour: 0,
+            minute: 0,
+            second: 0,
+        });
+        let mut model = CalendarModel::new(date, today, time);
+        if let Some(timezone) = picker
+            .context_field
+            .as_ref()
+            .map(|field_id| field_text(field_id))
+            .filter(|value| !value.trim().is_empty())
+        {
+            model = model.with_timezone(timezone);
+        }
+        model.styles = calendar_styles(self.theme);
+        let date_field = picker.date_field;
+        let time_field = picker.time_field;
+        self.overlay = Some(Overlay::Calendar(CalendarOverlayState {
+            origin_field: id.to_owned(),
+            date_field,
+            time_field,
+            model,
+        }));
+        true
+    }
+
+    fn commit_calendar_choice(
+        &mut self,
+        date_field: &str,
+        time_field: &str,
+        date: &str,
+        time: &str,
+    ) {
+        let Screen::Page(page) = &mut self.screen else {
+            return;
+        };
+        for (field_id, value) in [(date_field, date), (time_field, time)] {
+            if let Some(field) = page.fields.get_mut(field_id) {
+                field.control.set_text(value);
+                field.error = None;
+            }
+        }
+    }
+
+    fn open_choice_for_field(&mut self, id: &str) -> bool {
+        let Screen::Page(page) = &self.screen else {
+            return false;
+        };
+        let Some(field) = page.fields.get(id) else {
+            return false;
+        };
+        let FieldControl::Choice { radio } = &field.control else {
+            return false;
+        };
+        if radio.options.len() <= 8 {
+            return false;
+        }
+        let options = radio.options.clone();
+        let selected = radio
+            .options
+            .get(radio.selected)
+            .cloned()
+            .unwrap_or_default();
+        let title = field.label.clone();
+        self.overlay = Some(Overlay::Choice(Box::new(ChoicePickerState::new(
+            id, title, options, &selected, self.theme,
+        ))));
+        true
+    }
+
+    fn commit_choice_field(&mut self, field_id: &str, value: &str) {
+        let Screen::Page(page) = &mut self.screen else {
+            return;
+        };
+        if let Some(field) = page.fields.get_mut(field_id) {
+            field.control.set_text(value);
+            field.error = None;
+        }
+    }
+
     fn commit_field(&mut self, id: &str) {
+        if self.open_choice_for_field(id) {
+            return;
+        }
+        if self.open_calendar_for_field(id) {
+            return;
+        }
         let outcome = {
             let Screen::Page(page) = &mut self.screen else {
                 return;
@@ -1999,11 +2265,17 @@ impl App {
         }
     }
 
-    fn open_selection_info(&mut self, node_id: &str) {
-        let Some((binding, keys, session, heading)) = self.selection_context(node_id) else {
+    fn delete_selected_row(&mut self, node_id: &str) {
+        let Some((binding, keys, session, _heading)) = self.selection_context(node_id) else {
             return;
         };
-        let Some(capability) = binding.info_capability.clone() else {
+        let Screen::Page(page) = &self.screen else {
+            return;
+        };
+        let Some(node) = find_node(&page.view, node_id) else {
+            return;
+        };
+        let Some((capability, argument, mut arguments)) = delete_binding(node) else {
             return;
         };
         let Some(key) = binding
@@ -2012,13 +2284,66 @@ impl App {
             .filter(|selected| keys.iter().any(|candidate| candidate == selected))
             .or_else(|| keys.first().cloned())
         else {
+            return;
+        };
+        arguments.insert(argument, json!(key));
+        let caller = self.caller.clone();
+        match self.plane.invoke(
+            &caller,
+            &session,
+            &capability,
+            &Value::Object(arguments),
+        ) {
+            Ok(result) => {
+                self.handle_invoke_result_with_format(
+                    &capability,
+                    result,
+                    true,
+                    ResultFormat::Plain,
+                    None,
+                );
+            }
+            Err(error) => {
+                self.show_error(&error);
+            }
+        }
+    }
+
+    fn open_selection_info(&mut self, node_id: &str) {
+        let Some((binding, keys, session, heading)) = self.selection_context(node_id) else {
+            return;
+        };
+        let (capability, argument, format, clear_dirty) =
+            if let Some(capability) = binding.info_capability.clone() {
+                (
+                    capability,
+                    binding.info_argument.clone(),
+                    binding.info_format,
+                    false,
+                )
+            } else if let Some(capability) = binding.capability.clone() {
+                (
+                    capability,
+                    binding.argument.clone(),
+                    ResultFormat::Plain,
+                    true,
+                )
+            } else {
+                return;
+            };
+        let Some(key) = binding
+            .selected
+            .clone()
+            .filter(|selected| keys.iter().any(|candidate| candidate == selected))
+            .or_else(|| keys.first().cloned())
+        else {
             self.show_error(&ProtocolError::new(
                 ErrorCode::Usage,
-                "no row is available for details",
+                "no row is available for selection",
             ));
             return;
         };
-        let arguments = binding.arguments(&binding.info_argument, key.clone());
+        let arguments = binding.arguments(&argument, key.clone());
         let title = if heading.trim().is_empty() {
             key
         } else {
@@ -2033,8 +2358,8 @@ impl App {
                 self.handle_invoke_result_with_format(
                     &capability,
                     result,
-                    false,
-                    binding.info_format,
+                    clear_dirty,
+                    format,
                     Some(title),
                 );
             }
@@ -2053,7 +2378,7 @@ impl App {
             Screen::Browser => false,
         };
         if is_apply {
-            if let Err(error) = self.flush_active_page_edits() {
+            if let Err(error) = self.flush_active_page_edits(false) {
                 self.show_error(&error);
                 return;
             }
@@ -2100,8 +2425,13 @@ impl App {
             Screen::Page(page) => capability_kind(&page.capabilities, &capability),
             Screen::Browser => None,
         };
-        if (immediate || !matches!(kind, Some(CapabilityKind::Query) | None))
-            && let Err(error) = self.flush_active_page_edits()
+        let dialog_cancel = matches!(&self.screen, Screen::Page(page) if find_node(&page.view, id)
+            .and_then(|node| node.extensions.get(DIALOG_CANCEL_EXTENSION))
+            .and_then(Value::as_bool)
+            .unwrap_or(false));
+        if !dialog_cancel
+            && (immediate || !matches!(kind, Some(CapabilityKind::Query) | None))
+            && let Err(error) = self.flush_active_page_edits(true)
         {
             self.show_error(&error);
             return;
@@ -2145,13 +2475,13 @@ impl App {
         self.apply_immediate_action(&caller, &session);
     }
 
-    fn flush_active_page_edits(&mut self) -> Result<(), ProtocolError> {
+    fn flush_active_page_edits(&mut self, refresh: bool) -> Result<(), ProtocolError> {
         let caller = self.caller.clone();
         let capabilities = self.capabilities.clone();
         let Screen::Page(page) = &mut self.screen else {
             return Ok(());
         };
-        flush_page_edits(&mut self.plane, &caller, &capabilities, page)
+        flush_page_edits(&mut self.plane, &caller, &capabilities, page, refresh)
     }
 
     fn apply_immediate_action(&mut self, caller: &Caller, session: &str) {
@@ -2317,7 +2647,7 @@ impl App {
     }
 
     fn preview_plan(&mut self) {
-        if let Err(error) = self.flush_active_page_edits() {
+        if let Err(error) = self.flush_active_page_edits(true) {
             self.show_error(&error);
             return;
         }
@@ -2523,6 +2853,8 @@ fn refresh_page_state(
         None
     };
     let old_scroll = page.scroll;
+    let old_dialog_scroll = page.dialog_scroll;
+    let old_dialog_open = page.dialog_open;
     let mut local_selection = BTreeMap::new();
     local_selection_overrides(&page.view.nodes, &mut local_selection);
     let mut schemas = page.schemas.clone();
@@ -2542,7 +2874,11 @@ fn refresh_page_state(
         &mut fields,
         &mut focusables,
     );
-    focusables.push(FocusItem::Discard);
+    let dialog_open = view_has_dialog(&view);
+    let full_table = view_has_full_table(&view);
+    if !dialog_open && !full_table {
+        focusables.push(FocusItem::Discard);
+    }
     let focus = old_focus
         .and_then(|item| focusables.iter().position(|candidate| *candidate == item))
         .unwrap_or(0);
@@ -2568,7 +2904,17 @@ fn refresh_page_state(
     page.fields = fields;
     page.focusables = focusables;
     page.focus = focus;
-    page.scroll = old_scroll;
+    page.scroll = if dialog_open && !old_dialog_open {
+        0
+    } else {
+        old_scroll
+    };
+    page.dialog_scroll = if dialog_open {
+        if old_dialog_open { old_dialog_scroll } else { 0 }
+    } else {
+        0
+    };
+    page.dialog_open = dialog_open;
     page.sync_fields();
     Ok(())
 }
@@ -2578,6 +2924,7 @@ fn flush_page_edits(
     caller: &Caller,
     capabilities: &ClientCapabilities,
     page: &mut PageState,
+    refresh: bool,
 ) -> Result<(), ProtocolError> {
     let pending: Vec<String> = page
         .fields
@@ -2637,6 +2984,8 @@ fn flush_page_edits(
         }
     }
 
+    let mut last_validation = None;
+    let mut last_draft_revision = None;
     for (capability, arguments) in grouped {
         let result = plane
             .invoke(caller, &session, &capability, &Value::Object(arguments))
@@ -2663,9 +3012,23 @@ fn flush_page_edits(
             .with_class(&page.class)
             .with_session(&session));
         }
+        last_validation = result.validation;
+        last_draft_revision = result.draft_revision;
     }
     page.pending_toggles.clear();
-    refresh_page_state(plane, caller, capabilities, page, true)?;
+    if refresh {
+        refresh_page_state(plane, caller, capabilities, page, true)?;
+    } else {
+        if let Some(validation) = last_validation {
+            page.validation = validation.clone();
+            page.view_result.validation = validation;
+        }
+        if let Some(draft_revision) = last_draft_revision {
+            page.draft_revision = draft_revision.clone();
+            page.view_result.draft_revision = draft_revision;
+        }
+        page.sync_fields();
+    }
     Ok(())
 }
 
@@ -2820,6 +3183,9 @@ fn populate_fields(
         focusables: &mut Vec<FocusItem>,
     ) {
         for node in nodes {
+            if node.extensions.contains_key(TABS_EXTENSION) {
+                continue;
+            }
             if is_interactive_kind(node.kind) {
                 let options = if let Some(binding) = OptionsBinding::from_node(node) {
                     fetch_options(plane, caller, session, &binding)
@@ -2865,15 +3231,81 @@ fn populate_fields(
             );
         }
     }
-    walk(
-        plane,
-        caller,
-        session,
-        &view.nodes,
-        schemas,
-        fields,
-        focusables,
-    );
+    let nodes = view
+        .nodes
+        .iter()
+        .find(|node| node.kind == ViewNodeKind::Dialogs && !node.children.is_empty())
+        .map(|dialog| dialog.children.as_slice())
+        .unwrap_or(view.nodes.as_slice());
+    walk(plane, caller, session, nodes, schemas, fields, focusables);
+}
+
+fn view_has_dialog(view: &View) -> bool {
+    view.nodes
+        .iter()
+        .any(|node| node.kind == ViewNodeKind::Dialogs && !node.children.is_empty())
+}
+
+fn view_has_full_table(view: &View) -> bool {
+    fn walk(nodes: &[ViewNode]) -> bool {
+        nodes.iter().any(|node| {
+            node.extensions.contains_key(TABLE_FILL_EXTENSION) || walk(&node.children)
+        })
+    }
+    walk(&view.nodes)
+}
+
+fn delete_binding(
+    node: &ViewNode,
+) -> Option<(String, String, serde_json::Map<String, Value>)> {
+    let value = node.extensions.get(DELETE_EXTENSION)?.as_object()?;
+    let capability = value.get("capability")?.as_str()?.to_owned();
+    let argument = value
+        .get("argument")
+        .and_then(Value::as_str)
+        .unwrap_or("name")
+        .to_owned();
+    let arguments = value
+        .get("base")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    Some((capability, argument, arguments))
+}
+
+fn find_tabs_node(nodes: &[ViewNode]) -> Option<&ViewNode> {
+    for node in nodes {
+        if node.kind == ViewNodeKind::Choice && node.extensions.contains_key(TABS_EXTENSION) {
+            return Some(node);
+        }
+        if let Some(found) = find_tabs_node(&node.children) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_dialog_action(nodes: &[ViewNode]) -> Option<String> {
+    for node in nodes {
+        if node.kind == ViewNodeKind::Dialogs {
+            if let Some(id) = find_dialog_action(&node.children) {
+                return Some(id);
+            }
+            continue;
+        }
+        if node
+            .extensions
+            .get(DIALOG_CANCEL_EXTENSION)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Some(node.id.clone());
+        }
+        if let Some(id) = find_dialog_action(&node.children) {
+            return Some(id);
+        }
+    }
+    None
 }
 
 fn fetch_options(
@@ -3016,6 +3448,35 @@ fn absorb_view_state(baseline: &mut Value, old_state: &Value, new_state: &Value)
         if old.get(key) != Some(value) && baseline.get(key) == old.get(key) {
             baseline.insert(key.clone(), value.clone());
         }
+    }
+}
+
+fn calendar_styles(theme: DashboardTheme) -> calendar::Styles {
+    calendar::Styles {
+        month: Style::new().fg(theme.primary).add_modifier(Modifier::BOLD),
+        focused_header: Style::new()
+            .fg(theme.surface)
+            .bg(theme.primary)
+            .add_modifier(Modifier::BOLD),
+        arrow: Style::new().fg(theme.primary),
+        weekday: Style::new().fg(theme.muted),
+        day: Style::new().fg(theme.fg),
+        today: Style::new()
+            .fg(theme.success[2])
+            .add_modifier(Modifier::UNDERLINED),
+        selected: Style::new()
+            .fg(theme.surface)
+            .bg(theme.primary)
+            .add_modifier(Modifier::BOLD),
+        outside_month: Style::new().fg(theme.muted),
+        time_label: Style::new().fg(theme.muted),
+        time_value: Style::new().fg(theme.fg),
+        focused_time: Style::new()
+            .fg(theme.surface)
+            .bg(theme.primary)
+            .add_modifier(Modifier::BOLD),
+        context: Style::new().fg(theme.muted),
+        hint: Style::new().fg(theme.muted),
     }
 }
 

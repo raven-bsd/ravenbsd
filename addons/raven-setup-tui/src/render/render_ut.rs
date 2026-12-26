@@ -10,7 +10,7 @@ use ratatui::style::{Color, Modifier};
 use raven_setup::session::{View, ViewNode, ViewNodeKind};
 use serde_json::json;
 
-use super::{changed_field_surface, draw, render_buffer};
+use super::{changed_field_surface, draw, focused_field_surface, render_buffer};
 use crate::app::App;
 use crate::test_support::{
     FixtureModule, buffer_rows, buffer_text, control_plane, key, mutation_capability,
@@ -315,7 +315,8 @@ fn changed_fields_get_tinted_background_and_restore_clears_it() {
     let preset_x = char_col(&rows[preset_y as usize], "Preset") as u16;
     assert_eq!(
         buf.cell((preset_x, preset_y)).expect("restored preset").bg,
-        theme.surface
+        focused_field_surface(theme),
+        "restored focused field keeps the focus highlight, not the changed tint"
     );
 
     // Parked dirty page restores the tint when reopened.
@@ -376,7 +377,8 @@ fn changed_text_and_checkbox_fields_highlight_and_revert_cleanly() {
     let host_x = char_col(&rows[host_y as usize], "Hostname") as u16;
     assert_eq!(
         buf.cell((host_x, host_y)).expect("restored text cell").bg,
-        theme.surface
+        focused_field_surface(theme),
+        "restored focused field keeps the focus highlight, not the changed tint"
     );
 
     // Move from Hostname -> Timezone -> Enable SSH and toggle the checkbox.
@@ -965,6 +967,182 @@ fn field_hints_are_always_visible_in_the_same_muted_color() {
     app.handle_key(key(KeyCode::Tab));
     // Second field is focused; both hints remain visible with the same color.
     assert_hints(&mut app);
+}
+
+#[test]
+fn focused_text_field_has_visible_cursor_block_and_background_highlight() {
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        Vec::new(),
+        json!({}),
+        |_draft, _page| View {
+            title: Some("Main".to_owned()),
+            nodes: vec![
+                raven_setup::sdk::view::text_node("first", "First", json!("abc")).expect("node"),
+                raven_setup::sdk::view::text_node("second", "Second", json!("xyz")).expect("node"),
+            ],
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("render-focused-input");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("main");
+    let theme = *app.theme();
+    let width = 100;
+    let height = 24;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let first_y = rows
+        .iter()
+        .position(|row| row.contains("abc"))
+        .expect("first field row") as u16;
+    let cursor = (0..width)
+        .filter_map(|x| buf.cell((x, first_y)).map(|cell| (x, cell)))
+        .find(|(_, cell)| cell.modifier.contains(Modifier::REVERSED))
+        .expect("visible virtual cursor cell");
+    assert_eq!(
+        cursor.1.fg, theme.primary,
+        "reversed cursor must use primary as its effective background"
+    );
+    assert_ne!(
+        cursor.1.bg, theme.surface,
+        "cursor cell must be drawn over the focused field highlight"
+    );
+    let abc_x = rows[first_y as usize].find("abc").expect("abc") as u16;
+    let text_cell = buf.cell((abc_x, first_y)).expect("text cell");
+    assert_ne!(
+        text_cell.bg, theme.surface,
+        "focused string field must have a visible background highlight"
+    );
+
+    app.handle_key(key(KeyCode::Tab));
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let first_y = rows
+        .iter()
+        .position(|row| row.contains("abc"))
+        .expect("first field row after blur") as u16;
+    let second_y = rows
+        .iter()
+        .position(|row| row.contains("xyz"))
+        .expect("second field row") as u16;
+    let abc_x = rows[first_y as usize].find("abc").expect("abc") as u16;
+    assert_eq!(
+        buf.cell((abc_x, first_y)).expect("blurred text").bg,
+        theme.surface,
+        "unfocused field loses the focus highlight"
+    );
+    let xyz_x = rows[second_y as usize].find("xyz").expect("xyz") as u16;
+    assert_ne!(
+        buf.cell((xyz_x, second_y)).expect("focused text").bg,
+        theme.surface,
+        "newly focused field gets the highlight"
+    );
+    assert!(
+        (0..width).any(|x| buf
+            .cell((x, second_y))
+            .is_some_and(|cell| cell.modifier.contains(Modifier::REVERSED))),
+        "cursor moves with focus"
+    );
+}
+
+#[test]
+fn read_only_values_wrap_under_the_value_column() {
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        vec![query_capability(
+            "fixture.status",
+            json!({"type":"object","properties":{}}),
+        )],
+        json!({}),
+        |_draft, _page| {
+            let read_only = ViewNode {
+                id: "long_value".to_owned(),
+                kind: ViewNodeKind::ReadOnly,
+                label: Some("Long value".to_owned()),
+                title: None,
+                help: None,
+                value: Some(json!(
+                    "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau"
+                )),
+                children: Vec::new(),
+                action: None,
+                fallback: None,
+                required: None,
+                accessibility: None,
+                extensions: BTreeMap::new(),
+            };
+            let section = ViewNode {
+                id: "section".to_owned(),
+                kind: ViewNodeKind::Section,
+                label: None,
+                title: Some("Overview".to_owned()),
+                help: None,
+                value: None,
+                children: vec![read_only],
+                action: None,
+                fallback: None,
+                required: None,
+                accessibility: None,
+                extensions: BTreeMap::new(),
+            };
+            View {
+                title: Some("Main".to_owned()),
+                nodes: vec![section],
+            }
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("render-read-only-wrap");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("main");
+    match app.screen() {
+        crate::app::Screen::Page(page) => {
+            assert!(
+                !page.focusables.iter().any(
+                    |item| matches!(item, crate::app::FocusItem::Field(id) if id == "long_value")
+                ),
+                "read-only rows are not focusable fields"
+            );
+        }
+        _ => panic!("expected page"),
+    }
+    let width = 100;
+    let height = 20;
+    let buf = render_buffer(&mut app, width, height);
+    let text = buffer_text(&buf, Rect::new(0, 0, width, height));
+    for needle in ["Overview", "Long value", "alpha beta", "sigma tau"] {
+        assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
+    }
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let lines: Vec<_> = rows
+        .iter()
+        .filter(|row| row.contains("alpha") || row.contains("sigma tau"))
+        .collect();
+    assert!(
+        lines.len() >= 2,
+        "long read-only value should wrap across rows: {rows:#?}"
+    );
 }
 
 #[test]

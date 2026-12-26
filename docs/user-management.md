@@ -129,9 +129,11 @@ All tools update the three files through one library (`raven-userdb`), never by 
 
 1. take an exclusive lock (`/etc/.pwd.lock`, `O_CREAT|O_EXCL`, bounded wait) or fail `EBUSY`;
 2. read and validate all three files;
-3. write the new file to a temporary in the same directory, `fsync`, set mode/owner;
-4. `rename` into place; update passwd/group/shadow in a fixed order; on a partial failure, restore
-   the old content and report `EIO`;
+3. write each changed file to a temporary in the same directory and set its mode/owner;
+4. `rename` into place in a fixed order; commit the account directory once. RavenBSD UFS/WAPBL
+   stages file data, inode metadata and directory entries in one filesystem transaction, so one
+   directory `fsync` is the durable barrier; on a partial failure, restore the old content and
+   report `EIO`;
 5. release the lock. Plaintext passwords never go through argv, environment or a temp file.
 
 ## 5. Tools

@@ -29,9 +29,11 @@ pub const AUTOLOGIN_FILE: &str = "etc/raven/autologin.toml";
 /// Lock file used while the three account files are replaced.
 pub const LOCK_FILE: &str = "etc/.pwd.lock";
 /// Shell for a new regular account.
-pub const DEFAULT_SHELL: &str = "/bin/rsh";
+pub const DEFAULT_SHELL: &str = "/usr/bin/rsh";
 /// The preserved superuser.
 pub const ROOT_USER: &str = "root";
+/// The preserved root group.
+pub const ROOT_GROUP: &str = "root";
 /// First regular uid/gid allocated by the form.
 pub const MIN_REGULAR_ID: u32 = 1000;
 /// Last regular uid/gid allocated by the form.
@@ -560,6 +562,36 @@ pub enum UserAction {
     },
 }
 
+/// A requested group edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupSpec {
+    /// Group name.
+    pub name: String,
+    /// Numeric group id.
+    pub gid: u32,
+    /// Supplementary members.
+    pub members: Vec<String>,
+}
+
+/// One Groups-module save.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupAction {
+    /// Create the group.
+    Add(GroupSpec),
+    /// Change an existing group.
+    Edit {
+        /// Existing group name.
+        name: String,
+        /// New values.
+        spec: GroupSpec,
+    },
+    /// Delete an existing group.
+    Delete {
+        /// Existing group name.
+        name: String,
+    },
+}
+
 /// A field-level validation failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpecError {
@@ -605,6 +637,121 @@ pub fn validate_action(
                     key: "delete",
                     message: format!("user `{name}` does not exist"),
                 }]);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Validate one group action against the loaded accounts.
+pub fn validate_group_action(
+    accounts: &Accounts,
+    action: &GroupAction,
+) -> Result<(), Vec<SpecError>> {
+    let validate = |spec: &GroupSpec, editing: Option<&str>| -> Result<(), Vec<SpecError>> {
+        let mut errors = Vec::new();
+        let existing = match editing {
+            Some(name) => match accounts.groups.iter().find(|group| group.name == name) {
+                Some(group) => Some(group),
+                None => {
+                    return Err(vec![error(
+                        "group_name",
+                        format!("group `{name}` does not exist"),
+                    )]);
+                }
+            },
+            None => None,
+        };
+        let editing_root = existing
+            .is_some_and(|group| group.name == ROOT_GROUP || group.gid == 0);
+        if !valid_name(&spec.name) {
+            errors.push(error(
+                "group_name",
+                "name must start with a letter or underscore and use letters, digits, . _ - (max 31)",
+            ));
+        }
+        if accounts.groups.iter().any(|group| {
+            group.name == spec.name && Some(group.name.as_str()) != editing
+        }) {
+            errors.push(error("group_name", "a group with this name already exists"));
+        }
+        if !editing_root && spec.name == ROOT_GROUP {
+            errors.push(error("group_name", "the root group is reserved"));
+        }
+        if editing_root {
+            if spec.name != ROOT_GROUP || spec.gid != 0 {
+                errors.push(error(
+                    "group_gid",
+                    "the root group must keep name root and gid 0",
+                ));
+            }
+        } else if spec.gid == 0 {
+            errors.push(error("group_gid", "gid 0 is reserved for root"));
+        } else if spec.gid < MIN_REGULAR_ID || spec.gid > MAX_REGULAR_ID {
+            errors.push(error(
+                "group_gid",
+                "regular gid must be between 1000 and 59999",
+            ));
+        }
+        if accounts
+            .groups
+            .iter()
+            .any(|group| group.gid == spec.gid && Some(group.name.as_str()) != editing)
+        {
+            errors.push(error("group_gid", "this gid is already in use"));
+        }
+        let mut members = std::collections::BTreeSet::new();
+        for member in &spec.members {
+            if !members.insert(member.as_str()) {
+                errors.push(error(
+                    "members",
+                    format!("member `{member}` is listed twice"),
+                ));
+            }
+            if accounts.user(member).is_none() {
+                errors.push(error(
+                    "members",
+                    format!("user `{member}` does not exist"),
+                ));
+            }
+        }
+        if let Some(existing) = existing
+            && !editing_root
+            && spec.gid != existing.gid
+            && accounts.users.iter().any(|user| user.gid == existing.gid)
+        {
+            errors.push(error(
+                "group_gid",
+                "gid is locked while users use this as their primary group",
+            ));
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    };
+    match action {
+        GroupAction::Add(spec) => validate(spec, None),
+        GroupAction::Edit { name, spec } => validate(spec, Some(name)),
+        GroupAction::Delete { name } => {
+            let Some(group) = accounts.groups.iter().find(|group| &group.name == name) else {
+                return Err(vec![error(
+                    "group_name",
+                    format!("group `{name}` does not exist"),
+                )]);
+            };
+            if group.name == ROOT_GROUP || group.gid == 0 {
+                return Err(vec![error(
+                    "delete",
+                    "the root group cannot be deleted",
+                )]);
+            }
+            if accounts.users.iter().any(|user| user.gid == group.gid) {
+                return Err(vec![error(
+                    "delete",
+                    "group is still used as a primary group",
+                )]);
             }
             Ok(())
         }
@@ -689,7 +836,19 @@ fn validate_spec(
 
 /// Apply one action: edit the in-memory database, validate, then replace the files atomically.
 pub fn apply(root: &Path, action: &UserAction) -> Result<ApplyOutcome, UserError> {
-    let mut accounts = Accounts::load(root)?;
+    let accounts = Accounts::load(root)?;
+    apply_with_accounts(root, accounts, action)
+}
+
+/// Apply one action to an already loaded account snapshot.
+///
+/// The caller is responsible for loading the snapshot from the same root; this keeps one
+/// Users-module request from reading `/etc/passwd`, `/etc/shadow` and `/etc/group` repeatedly.
+pub fn apply_with_accounts(
+    root: &Path,
+    mut accounts: Accounts,
+    action: &UserAction,
+) -> Result<ApplyOutcome, UserError> {
     validate_action(root, &accounts, action).map_err(|errors| {
         validation(
             errors
@@ -816,6 +975,62 @@ pub fn apply(root: &Path, action: &UserAction) -> Result<ApplyOutcome, UserError
     accounts.validate()?;
     let outcome = write_accounts(root, &accounts)?;
     Ok(ApplyOutcome { home, ..outcome })
+}
+
+/// Apply one group action: edit the in-memory database, validate, then replace the files atomically.
+pub fn apply_group(root: &Path, action: &GroupAction) -> Result<ApplyOutcome, UserError> {
+    let accounts = Accounts::load(root)?;
+    apply_group_with_accounts(root, accounts, action)
+}
+
+/// Apply one group action to an already loaded account snapshot.
+pub fn apply_group_with_accounts(
+    root: &Path,
+    mut accounts: Accounts,
+    action: &GroupAction,
+) -> Result<ApplyOutcome, UserError> {
+    validate_group_action(&accounts, action).map_err(|errors| {
+        validation(
+            errors
+                .iter()
+                .map(|error| error.message.as_str())
+                .collect::<Vec<&str>>()
+                .join("; "),
+        )
+    })?;
+    match action {
+        GroupAction::Add(spec) => {
+            accounts.groups.push(GroupRecord {
+                name: spec.name.clone(),
+                gid: spec.gid,
+                members: spec.members.clone(),
+            });
+        }
+        GroupAction::Edit { name, spec } => {
+            let index = accounts
+                .groups
+                .iter()
+                .position(|group| &group.name == name)
+                .ok_or_else(|| validation(format!("group `{name}` does not exist")))?;
+            let group = accounts
+                .groups
+                .get_mut(index)
+                .ok_or_else(|| validation(String::from("group record vanished")))?;
+            group.name = spec.name.clone();
+            group.gid = spec.gid;
+            group.members = spec.members.clone();
+        }
+        GroupAction::Delete { name } => {
+            let index = accounts
+                .groups
+                .iter()
+                .position(|group| &group.name == name)
+                .ok_or_else(|| validation(format!("group `{name}` does not exist")))?;
+            accounts.groups.remove(index);
+        }
+    }
+    accounts.validate()?;
+    write_accounts(root, &accounts)
 }
 
 /// A read-only consistency report for `raven users check`.
@@ -987,31 +1202,103 @@ fn write_accounts(root: &Path, accounts: &Accounts) -> Result<ApplyOutcome, User
     let group_path = root.join(GROUP_FILE);
     let passwd_old = read_bytes(&passwd_path)?;
     let shadow_old = read_bytes(&shadow_path)?;
+    let group_old = read_bytes(&group_path)?;
+    let autologin_path = root.join(AUTOLOGIN_FILE);
+    let autologin_old = match fs::read(&autologin_path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(io_error(&autologin_path, error)),
+    };
     let passwd = accounts.render_passwd().into_bytes();
     let shadow = accounts.render_shadow().into_bytes();
     let group = accounts.render_group().into_bytes();
+    let autologin = render_autologin(&accounts.autologin).into_bytes();
+    let write_passwd = passwd != passwd_old;
+    let write_shadow = shadow != shadow_old;
+    let write_group = group != group_old;
+    let write_autologin_file = match &autologin_old {
+        Some(old) => old != &autologin,
+        None => accounts.autologin != Autologin::default(),
+    };
+    if !write_passwd && !write_shadow && !write_group && !write_autologin_file {
+        return Ok(ApplyOutcome {
+            passwd: passwd_path,
+            shadow: shadow_path,
+            group: group_path,
+            autologin: autologin_path,
+            home: None,
+        });
+    }
     let lock = AccountLock::acquire(&root.join(LOCK_FILE))?;
     let result = (|| {
-        stage(&passwd_path, &passwd, 0o644)?;
-        stage(&shadow_path, &shadow, 0o600)?;
-        stage(&group_path, &group, 0o644)?;
-        if let Err(error) = fs::rename(temp_path(&passwd_path), &passwd_path) {
-            cleanup(&[&passwd_path, &shadow_path, &group_path]);
+        let staged = (|| -> Result<(), UserError> {
+            if write_passwd {
+                stage(&passwd_path, &passwd, 0o644)?;
+            }
+            if write_shadow {
+                stage(&shadow_path, &shadow, 0o600)?;
+            }
+            if write_group {
+                stage(&group_path, &group, 0o644)?;
+            }
+            if write_autologin_file {
+                if let Some(directory) = autologin_path.parent() {
+                    fs::create_dir_all(directory).map_err(|error| io_error(directory, error))?;
+                }
+                stage(&autologin_path, &autologin, 0o644)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = staged {
+            cleanup(&[&passwd_path, &shadow_path, &group_path, &autologin_path]);
+            return Err(error);
+        }
+        if write_passwd
+            && let Err(error) = fs::rename(temp_path(&passwd_path), &passwd_path)
+        {
+            cleanup(&[&passwd_path, &shadow_path, &group_path, &autologin_path]);
             return Err(io_error(&passwd_path, error));
         }
-        if let Err(error) = fs::rename(temp_path(&shadow_path), &shadow_path) {
-            restore(&passwd_path, &passwd_old, 0o644);
-            cleanup(&[&passwd_path, &shadow_path, &group_path]);
+        if write_shadow
+            && let Err(error) = fs::rename(temp_path(&shadow_path), &shadow_path)
+        {
+            if write_passwd {
+                restore(&passwd_path, &passwd_old, 0o644);
+            }
+            cleanup(&[&passwd_path, &shadow_path, &group_path, &autologin_path]);
+            let _ = sync_account_directory(root);
             return Err(io_error(&shadow_path, error));
         }
-        if let Err(error) = fs::rename(temp_path(&group_path), &group_path) {
-            restore(&passwd_path, &passwd_old, 0o644);
-            restore(&shadow_path, &shadow_old, 0o600);
-            cleanup(&[&passwd_path, &shadow_path, &group_path]);
+        if write_group
+            && let Err(error) = fs::rename(temp_path(&group_path), &group_path)
+        {
+            if write_shadow {
+                restore(&shadow_path, &shadow_old, 0o600);
+            }
+            if write_passwd {
+                restore(&passwd_path, &passwd_old, 0o644);
+            }
+            cleanup(&[&passwd_path, &shadow_path, &group_path, &autologin_path]);
+            let _ = sync_account_directory(root);
             return Err(io_error(&group_path, error));
         }
-        let autologin_path = root.join(AUTOLOGIN_FILE);
-        write_autologin(&autologin_path, &accounts.autologin)?;
+        if write_autologin_file
+            && let Err(error) = fs::rename(temp_path(&autologin_path), &autologin_path)
+        {
+            if write_group {
+                restore(&group_path, &group_old, 0o644);
+            }
+            if write_shadow {
+                restore(&shadow_path, &shadow_old, 0o600);
+            }
+            if write_passwd {
+                restore(&passwd_path, &passwd_old, 0o644);
+            }
+            cleanup(&[&passwd_path, &shadow_path, &group_path, &autologin_path]);
+            let _ = sync_account_directory(root);
+            return Err(io_error(&autologin_path, error));
+        }
+        sync_account_directory(root)?;
         Ok(ApplyOutcome {
             passwd: passwd_path.clone(),
             shadow: shadow_path.clone(),
@@ -1024,27 +1311,13 @@ fn write_accounts(root: &Path, accounts: &Accounts) -> Result<ApplyOutcome, User
     result
 }
 
-fn write_autologin(path: &Path, autologin: &Autologin) -> Result<(), UserError> {
-    if let Some(directory) = path.parent() {
-        fs::create_dir_all(directory).map_err(|error| io_error(directory, error))?;
-    }
-    let temp = temp_path(path);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o644)
-        .open(&temp)
-        .map_err(|error| io_error(&temp, error))?;
-    file.write_all(render_autologin(autologin).as_bytes())
-        .map_err(|error| io_error(&temp, error))?;
-    file.sync_all().map_err(|error| io_error(&temp, error))?;
-    drop(file);
-    fs::rename(&temp, path).map_err(|error| {
-        let _ = fs::remove_file(&temp);
-        io_error(path, error)
-    })?;
-    Ok(())
+fn sync_account_directory(root: &Path) -> Result<(), UserError> {
+    let directory = root.join("etc");
+    let dir = File::open(&directory).map_err(|error| io_error(&directory, error))?;
+    // RavenBSD UFS/WAPBL stages the account-file data, inode metadata and directory entries of
+    // this update in one filesystem transaction. A single fsync of the containing directory
+    // commits that transaction; per-file fsyncs would each commit the whole filesystem again.
+    dir.sync_all().map_err(|error| io_error(&directory, error))
 }
 
 fn create_home(root: &Path, user: &UserRecord) -> Result<PathBuf, UserError> {
@@ -1085,7 +1358,7 @@ fn stage(path: &Path, data: &[u8], mode: u32) -> Result<(), UserError> {
         .map_err(|error| io_error(&temp, error))?;
     file.write_all(data)
         .map_err(|error| io_error(&temp, error))?;
-    file.sync_all().map_err(|error| io_error(&temp, error))?;
+    drop(file);
     Ok(())
 }
 
@@ -1100,7 +1373,6 @@ fn restore(path: &Path, data: &[u8], mode: u32) {
         && file.write_all(data).is_ok()
     {
         let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(mode));
-        let _ = file.sync_all();
         drop(file);
         let _ = fs::rename(&temp, path);
     }
@@ -1113,15 +1385,12 @@ fn cleanup(paths: &[&Path]) {
 }
 
 fn hash_password(password: &str) -> Result<String, UserError> {
-    let mut random = [0u8; 16];
+    // `sha-crypt` Base64ShaCrypt-encodes raw salt bytes. Twelve random bytes produce the
+    // canonical 16-character `$6$` salt field that `crypt(3)` and OpenSSH compare verbatim.
+    let mut salt = [0u8; raven_auth::MAX_SALT_BYTES];
     File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut random))
+        .and_then(|mut file| file.read_exact(&mut salt))
         .map_err(|error| UserError::Io(format!("cannot read /dev/urandom: {error}")))?;
-    const ALPHABET: &[u8] = b"./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    let salt: Vec<u8> = random
-        .iter()
-        .map(|byte| ALPHABET[usize::from(*byte) % ALPHABET.len()])
-        .collect();
     raven_auth::hash_password(password, &salt)
         .map_err(|error| UserError::Validation(format!("cannot hash the password: {error}")))
 }
@@ -1183,10 +1452,10 @@ fn validation(message: String) -> UserError {
     UserError::Validation(message)
 }
 
-fn error(key: &'static str, message: &str) -> SpecError {
+fn error(key: &'static str, message: impl Into<String>) -> SpecError {
     SpecError {
         key,
-        message: message.to_string(),
+        message: message.into(),
     }
 }
 

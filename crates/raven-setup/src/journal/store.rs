@@ -85,7 +85,11 @@ impl JournalStore {
         self.sequence
     }
 
-    /// Write-ahead put: fsync a checksummed envelope before replacing the visible record.
+    /// Write-ahead put: write and rename a checksummed envelope, then commit the journal
+    /// directory before the caller mutates external state.
+    ///
+    /// RavenBSD UFS/WAPBL commits the staged file data, inode and directory entry together in
+    /// one filesystem transaction; one directory fsync is the durable barrier for the rename.
     pub fn put(&mut self, record: JournalRecord) -> Result<(), ProtocolError> {
         let id = record.id().to_owned();
         if id.trim().is_empty() {
@@ -116,7 +120,6 @@ impl JournalStore {
             }
             let mut file = options.open(&temp).map_err(journal_error)?;
             file.write_all(&bytes).map_err(journal_error)?;
-            file.sync_all().map_err(journal_error)?;
             drop(file);
             fs::rename(&temp, &target).map_err(journal_error)?;
             sync_dir(&self.root)?;

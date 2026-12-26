@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::{CapabilityKind, ClassDescriptor, DescribeParams};
+use super::{CapabilityKind, ClassDescriptor, CliCommandDescriptor, DescribeParams};
 use crate::transaction::TransactionSemantics;
 
 #[test]
@@ -53,5 +53,42 @@ fn class_descriptor_matches_the_golden_describe_model() {
     assert_eq!(
         serde_json::to_value(&params).expect("serialize"),
         json!({"class": "network"})
+    );
+}
+
+#[test]
+fn cli_commands_are_optional_and_round_trip_when_present() {
+    let golden = json!({
+        "id": "services",
+        "category": "system",
+        "navigation": {"category_title": "System", "order": 30},
+        "title": "Services",
+        "module": "raven-module-services",
+        "version": "1.0.0",
+        "configuration": {
+            "state_model": ["observed", "persistent"],
+            "supports_confirmed_commit": false
+        },
+        "pages": [],
+        "capabilities": [{
+            "id": "services.status",
+            "kind": "query",
+            "summary": "Show one service",
+            "schema": {"type": "object", "properties": {"name": {"type": "string"}}}
+        }],
+        "cli_commands": [{
+            "name": "status",
+            "capability": "services.status",
+            "positional": ["name"]
+        }]
+    });
+    let descriptor: ClassDescriptor = serde_json::from_value(golden.clone()).expect("descriptor");
+    assert_eq!(
+        descriptor.cli_commands,
+        vec![CliCommandDescriptor::new("status", "services.status").positional(["name"])]
+    );
+    assert_eq!(
+        serde_json::to_value(&descriptor).expect("serialize"),
+        golden
     );
 }

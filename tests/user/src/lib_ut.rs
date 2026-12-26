@@ -332,8 +332,8 @@ fn the_010_root_account_round_trips_canonically() {
     // The 0.1.0 release sessions use rsh; U1's /bin/brush is the 0.2.0 target.
     assert_eq!(root.shell, "/bin/rsh");
     let shadow = image.shadow_by_name("root").expect("root shadow");
-    // The image record is the canonical 16-character-salt hash, not the build-time
-    // DEFAULT_ROOT_HASH (which uses a different fixed salt).
+    // The image record and the build-time DEFAULT_ROOT_HASH both use the canonical
+    // 16-character-salt vector.
     let fields: Vec<&str> = shadow.hash.split('$').collect();
     assert_eq!(fields.get(2), Some(&"rounds=5000"));
     assert_eq!(fields.get(3).map(|salt| salt.len()), Some(16));

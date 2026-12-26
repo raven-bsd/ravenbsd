@@ -62,6 +62,7 @@ impl SetupModule for TestModule {
             },
             pages: Vec::new(),
             capabilities: Vec::new(),
+            cli_commands: Vec::new(),
         })
     }
 

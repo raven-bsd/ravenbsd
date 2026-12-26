@@ -9,8 +9,11 @@ OBSERVED (host tests and the `raven-users`/`raven-ufs` qtests): `raven config` a
 `crates/raven-config/src/users.rs`; the TUI forms are in `crates/raven-tui`; the target CLI
 records are in `userland/bin/raven/src/admin.rs`.
 
-The admin client is installed at `/usr/sbin/raven`; `/usr/sbin` is in the root PATH, so
-`raven ...` and `/usr/sbin/raven ...` are equivalent.
+Production images install the public administration command at `/usr/bin/raven` with its
+built-in modules under `/usr/libexec/raven/modules`. `raven setup` launches the interactive
+administration centre. The legacy `raven` admin implementation is not part of production
+images; only the test-only `raven-admin-test` profile retains it for its fixtures. See
+[`filesystem-layout.md`](filesystem-layout.md).
 
 ## Base accounts
 
@@ -18,14 +21,14 @@ The release and UFS images stage two accounts from the same source files. The 0.
 for both is `raven`.
 
 ```text
-root:x:0:0:root:/root:/bin/rsh
-raven:x:1000:1000:raven:/home/raven:/bin/rsh
+root:x:0:0:root:/root:/usr/bin/brush
+raven:x:1000:1000:raven:/home/raven:/usr/bin/brush
 ```
 
 | Account | uid/gid | Home | Shell |
 |---|---|---|---|
-| `root` | 0/0 | `/root` | `/bin/rsh` (login policy runs `/bin/brush`) |
-| `raven` | 1000/1000 | `/home/raven` | `/bin/rsh` |
+| `root` | 0/0 | `/root` | `/usr/bin/brush` |
+| `raven` | 1000/1000 | `/home/raven` | `/usr/bin/brush` |
 
 `luser` is not a base account. K195's SSH profile uses `raven`; it must not duplicate the
 account. The release profile stages `/home/raven`; the `raven-users` fixture creates the same
@@ -53,10 +56,11 @@ validates the whole edited set before writing.
 
 ## Passwords
 
-A password is hashed with `raven-auth::hash_password` (SHA-512-crypt, `$6$`) and 16 random
-characters from `/dev/urandom` mapped to the crypt alphabet. `/etc/shadow` is written atomically
-with mode 0600; the other two files use 0644. A password change replaces only that account's
-shadow hash. `--dry-run` prints `password = "<set>"` or `"<unchanged>"`, never the secret.
+A password is hashed with `raven-auth::hash_password` (SHA-512-crypt, `$6$`) and 12 random
+bytes from `/dev/urandom`, which `sha-crypt` encodes into a canonical 16-character salt field.
+`/etc/shadow` is written atomically with mode 0600; the other two files use 0644. A password
+change replaces only that account's shadow hash. `--dry-run` prints `password = "<set>"` or
+`"<unchanged>"`, never the secret.
 
 The runtime hash path requires `/dev/urandom`; if it is unavailable the save fails instead of
 falling back to a predictable salt.
@@ -67,10 +71,10 @@ A user's passwd shell is the program login/getty start after authentication. To 
 kiosk app a shell, create the account with an absolute executable shell:
 
 ```text
-musicbox  uid/gid 1000  /home/musicbox  /bin/tui-demo
+musicbox  uid/gid 1000  /home/musicbox  /usr/libexec/tui-demo
 ```
 
-`/bin/tui-demo` is an ordinary executable (the qtest uses a static stub that prints
+`/usr/libexec/tui-demo` is an ordinary executable (the qtest uses a static stub that prints
 `tui-demo: ready`). A real jukebox would set the same field to its TUI binary. SSH runs the
 passwd shell in a PTY after its own authentication; this ticket does not change OpenSSH or PAM.
 The `ssh musicbox@` end-to-end proof is K195 acceptance, not claimed here.
@@ -126,8 +130,9 @@ invalid autologin).
 * `cargo nextest run -p raven-config -p raven-tui -p raven -p login -p raven-getty` covers the
   model, hashing, atomic apply, TUI save/dry-run, CLI records and the getty/autologin policy.
 * `tests/qtest/cases/raven-users.toml` boots the one-disk UFS demo, creates `musicbox` with the
-  stub `/bin/tui-demo` through the TUI, reads the three files, verifies the `$6$` hash, the home,
-  the autologin file, authenticates with `/bin/login`, runs the passwd shell, and checks the JSON
+  stub `/usr/libexec/tui-demo` through the TUI, reads the three files, verifies the `$6$` hash,
+  the home, the autologin file, authenticates with `/usr/bin/login`, runs the passwd shell, and
+  checks the JSON
   records.
 * `tests/qtest/cases/raven-ufs.toml` remains the writable-UFS config/TUI regression.
 

@@ -5,7 +5,7 @@
 
 use super::*;
 
-const ROOT_SHADOW: &str = "root:$6$rounds=5000$G3aRZtaEHFI9mxqPo3H6$NWDGRfLCpNbICW5P.FtjRWkSeV2R0JxL7QOLj/As2KydiD3R3HfBVGeHPfXTfAgrbrIlubqza9MTtpRUfXjv8.:0:0:99999:7:0:0:0";
+const ROOT_SHADOW: &str = "root:$6$rounds=5000$G3aRZtaEHFI9mxqP$NWDGRfLCpNbICW5P.FtjRWkSeV2R0JxL7QOLj/As2KydiD3R3HfBVGeHPfXTfAgrbrIlubqza9MTtpRUfXjv8.:0:0:99999:7:0:0:0";
 
 #[test]
 fn root_passwd_entry_is_selected() {
@@ -77,7 +77,7 @@ fn other_accounts_and_locked_hashes_never_verify() {
 
 #[test]
 fn any_account_with_a_shadow_record_can_authenticate() {
-    let alice_hash = "$6$rounds=5000$G3aRZtaEHFI9mxqPo3H6$NWDGRfLCpNbICW5P.FtjRWkSeV2R0JxL7QOLj/As2KydiD3R3HfBVGeHPfXTfAgrbrIlubqza9MTtpRUfXjv8.";
+    let alice_hash = "$6$rounds=5000$G3aRZtaEHFI9mxqP$NWDGRfLCpNbICW5P.FtjRWkSeV2R0JxL7QOLj/As2KydiD3R3HfBVGeHPfXTfAgrbrIlubqza9MTtpRUfXjv8.";
     let shadow = format!("{ROOT_SHADOW}\nalice:{alice_hash}:0:0:99999:7:0:0:0\n");
     assert_eq!(login_status(&shadow, "alice", "raven"), LOGIN_OK);
     assert_eq!(login_status(&shadow, "alice", "wrong"), LOGIN_RETRY);
