@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Raven Setup Security class module for Firewall rules via the pf.conf parser.
+//! Raven Setup Security class module for the visual firewall interface.
 
+pub mod firewall;
 pub mod manifest;
 pub mod module;
 

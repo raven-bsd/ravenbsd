@@ -11,7 +11,7 @@ protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
 executable = "security-module"
 service_identity = "raven-setup-security"
 privileges = ["pf.conf.read", "pf.conf.write"]
-capabilities = ["security.firewall", "security.rules"]
+capabilities = ["security.firewall.add", "security.firewall.edit", "security.firewall.configure", "security.firewall.delete_request", "security.firewall.cancel"]
 
 [packaging]
 package = "raven-module-security"
@@ -23,17 +23,27 @@ id = "firewall"
 title = "Firewall"
 order = 10
 
-[[pages]]
-id = "access_control"
-title = "Access Control"
-order = 20
-
 [[capability_meta]]
-id = "security.firewall"
-kind = "query"
-summary = "Show firewall ruleset status"
-
-[[capability_meta]]
-id = "security.rules"
+id = "security.firewall.add"
 kind = "mutation"
-summary = "Set the pf.conf firewall ruleset"
+summary = "Open the new firewall rule editor"
+
+[[capability_meta]]
+id = "security.firewall.edit"
+kind = "mutation"
+summary = "Open the selected firewall rule editor"
+
+[[capability_meta]]
+id = "security.firewall.configure"
+kind = "mutation"
+summary = "Stage visual firewall rule fields"
+
+[[capability_meta]]
+id = "security.firewall.delete_request"
+kind = "mutation"
+summary = "Open the delete confirmation for a firewall rule"
+
+[[capability_meta]]
+id = "security.firewall.cancel"
+kind = "mutation"
+summary = "Close the active rule dialog"

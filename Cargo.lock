@@ -3109,6 +3109,7 @@ dependencies = [
 name = "raven-module-security"
 version = "0.1.0"
 dependencies = [
+ "raven-pf",
  "raven-pfctl",
  "raven-setup",
  "serde",
