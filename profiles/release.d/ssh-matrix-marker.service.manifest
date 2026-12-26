@@ -6,8 +6,8 @@
 
 name = "ssh-matrix-marker"
 description = "SSH test matrix marker service."
-exec = "/bin/rsh"
-args = ["/bin/rsh", "-c", "cat /etc/ssh-matrix-marker > /tmp/ssh-marker"]
+exec = "/usr/bin/rsh"
+args = ["/usr/bin/rsh", "-c", "cat /etc/ssh-matrix-marker > /tmp/ssh-marker"]
 needs = ["vfsd"]
 readiness = "exit"
 restart = "never"

@@ -40,8 +40,8 @@
 # 0x0090604fL /usr/local/ssl/include/openssl/opensslv.h
 #
 # Searching for OpenSSL shared library files.
-# 0x0090602fL /lib/libcrypto.so.0.9.6b
-# 0x0090602fL /lib/libcrypto.so.2
+# 0x0090602fL /usr/lib/libcrypto.so.0.9.6b
+# 0x0090602fL /usr/lib/libcrypto.so.2
 # 0x0090581fL /usr/lib/libcrypto.so.0
 # 0x0090602fL /usr/lib/libcrypto.so
 # 0x0090581fL /usr/lib/libcrypto.so.0.9.5a

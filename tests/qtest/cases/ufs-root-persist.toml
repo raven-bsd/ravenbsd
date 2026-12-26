@@ -72,7 +72,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/cat /persist-marker\n"
+send = "/usr/bin/cat /persist-marker\n"
 delay_ms = 100
 
 [[step]]
@@ -109,7 +109,7 @@ wait = '^raven# $'
 timeout_secs = 60
 
 [[step]]
-send = "/bin/cat /persist-marker\n"
+send = "/usr/bin/cat /persist-marker\n"
 delay_ms = 100
 
 [[step]]

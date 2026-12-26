@@ -3,7 +3,7 @@
 
 name = "frt"
 description = "Test service `frt` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/frtsvc"
+exec = "/usr/libexec/frtsvc"
 args = ["worker"]
 provides = ["scheme:frt"]
 readiness = "scheme"

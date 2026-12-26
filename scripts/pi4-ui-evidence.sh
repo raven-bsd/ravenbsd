@@ -195,7 +195,7 @@ host_check() {
     usbhid_lib=userland/drivers/usb-hid/src/lib.rs
 
     if grep -Fq 'package = "raven-fbconsd"' "$userspace" &&
-       grep -Fq 'path = "/sbin/fbconsd"' "$userspace" &&
+       grep -Fq 'path = "/usr/libexec/fbconsd"' "$userspace" &&
        grep -Fq 'src = "profiles/pi4-release.d/fbconsd.manifest"' "$userspace" &&
        grep -Fq 'path = "/etc/services.d/fbconsd.toml"' "$userspace" &&
        grep -Fq 'provides = ["scheme:fb"]' profiles/pi4-release.d/fbconsd.manifest &&

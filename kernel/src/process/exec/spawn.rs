@@ -66,7 +66,7 @@ pub(crate) fn install(
     let libc = spawn_policy::bootstrap(
         image.base,
         elf.interp()
-            .and_then(|_| crate::initfs::lookup("/lib/libc.so.1"))
+            .and_then(|_| crate::initfs::lookup("/usr/lib/libc.so.1"))
             .map(|entry| entry.data_offset),
     );
     let values: raven_abi::syscall::SpawnImage = [

@@ -3,7 +3,7 @@
 //
 // K231 target fixture, parent half: the listener of an `sshd` that hands each accepted
 // connection to a freshly exec'd session process. It accepts through `poll`, forks, passes the
-// accepted socket to `/bin/socket-inet-exec-child` as descriptor 7, waits for it, and then
+// accepted socket to `/usr/bin/socket-inet-exec-child` as descriptor 7, waits for it, and then
 // closes its own descriptor. The child (child.c) does the protocol; the parent proves that the
 // accepted socket's doorbell is released by `close` (K231: it used to fail with EBADF).
 
@@ -19,7 +19,7 @@
 #include <unistd.h>
 
 #define PORT 23081
-#define CHILD "/bin/socket-inet-exec-child"
+#define CHILD "/usr/bin/socket-inet-exec-child"
 #define CHILD_FD 7
 #define CHILD_STALE 3
 

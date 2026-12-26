@@ -107,7 +107,7 @@ pub const WRDE_NOSYS: i32 = 5;
 /// A shell syntax error.
 pub const WRDE_SYNTAX: i32 = 6;
 
-/// The script `wordexp` passes to `/bin/sh -c`: `eval "set --;printf %s\\\\0 x $1"`.
+/// The script `wordexp` passes to `/usr/bin/sh -c`: `eval "set --;printf %s\\\\0 x $1"`.
 ///
 /// `%s\\\\0` in this Rust literal is the four-byte sequence `\\\\` seen by the shell, which
 /// becomes `\\0` for `printf` after `eval`, i.e. a NUL after every word (musl `wordexp.c:118-121`).

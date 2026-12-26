@@ -139,7 +139,7 @@ fn augmenting_a_stack_preserves_at_execfn() {
     push_word(&mut image, 0x2000);
     push_word(&mut image, 0); // AT_NULL
     push_word(&mut image, 0);
-    image.extend_from_slice(b"/bin/ssh-keygen\0");
+    image.extend_from_slice(b"/usr/bin/ssh-keygen\0");
 
     let (rewritten, _shift) =
         augment_stack(&image, &[(AT_RAVEN_FDMAP, 0x3000), (AT_RAVEN_FDMAP_N, 1)]).expect("rewrite");

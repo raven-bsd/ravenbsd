@@ -3,7 +3,7 @@
 
 [[initfs.programs]]
 package = "raven-randd"
-path = "/sbin/randd"
+path = "/usr/libexec/randd"
 
 [[initfs.files]]
 src = "etc/services.d/randd.toml"

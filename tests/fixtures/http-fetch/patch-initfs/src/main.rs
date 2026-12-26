@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Copy a release initfs and add one probe binary at `/bin/http-fetch`.
+//! Copy a release initfs and add one probe binary at `/usr/bin/http-fetch`.
 //!
 //! Usage: `http-fetch-patch <release-initfs> <http-fetch-binary> <output-initfs>`.
 //! The release entries keep their paths, bytes and modes; only the probe is added.
@@ -44,8 +44,8 @@ fn run() -> Result<(), String> {
             .map_err(|error| format!("{}: {error}", String::from_utf8_lossy(entry.path)))?;
     }
     builder
-        .add_file("/bin/http-fetch", &probe_data, 0o755)
-        .map_err(|error| format!("/bin/http-fetch: {error}"))?;
+        .add_file("/usr/bin/http-fetch", &probe_data, 0o755)
+        .map_err(|error| format!("/usr/bin/http-fetch: {error}"))?;
 
     fs::write(&output, builder.build()).map_err(|error| format!("{output}: {error}"))
 }

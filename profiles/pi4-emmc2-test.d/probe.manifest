@@ -5,7 +5,7 @@
 # flush (which ends the driver's test-serving cycle).
 name = "pi4-emmc2-probe"
 description = "One-shot EMMC2 card-driver probe."
-exec = "/sbin/pi4-emmc2-probe"
+exec = "/usr/libexec/pi4-emmc2-probe"
 needs = ["scheme:disk"]
 readiness = "exit"
 restart = "never"

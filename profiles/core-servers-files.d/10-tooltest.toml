@@ -3,7 +3,7 @@
 
 [[initfs.files]]
 src = "build/fixtures/file-tools/tooltest"
-path = "/bin/raven-tooltest"
+path = "/usr/libexec/raven-tooltest"
 mode = 0o755
 generated = true
 
@@ -23,60 +23,60 @@ path = "/etc/rc.conf"
 # dynamic loader/libc handles a uutils PIE needs. Stage the first-party static tools instead.
 [[initfs.files]]
 src = "build/fixtures/file-tools/mkdir"
-path = "/bin/mkdir"
+path = "/usr/bin/mkdir"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/file-tools/touch"
-path = "/bin/touch"
+path = "/usr/bin/touch"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/file-tools/cp"
-path = "/bin/cp"
+path = "/usr/bin/cp"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/file-tools/cat"
-path = "/bin/cat"
+path = "/usr/bin/cat"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/file-tools/ls"
-path = "/bin/ls"
+path = "/usr/bin/ls"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/file-tools/stat"
-path = "/bin/stat"
+path = "/usr/bin/stat"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/file-tools/df"
-path = "/bin/df"
+path = "/usr/bin/df"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/file-tools/mv"
-path = "/bin/mv"
+path = "/usr/bin/mv"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/file-tools/rm"
-path = "/bin/rm"
+path = "/usr/bin/rm"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/file-tools/rmdir"
-path = "/bin/rmdir"
+path = "/usr/bin/rmdir"
 mode = 0o755
 generated = true

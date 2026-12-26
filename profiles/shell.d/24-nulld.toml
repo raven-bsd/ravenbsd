@@ -3,7 +3,7 @@
 
 [[initfs.programs]]
 package = "raven-nulld"
-path = "/sbin/nulld"
+path = "/usr/libexec/nulld"
 
 [[initfs.files]]
 src = "etc/services.d/nulld.toml"

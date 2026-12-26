@@ -89,7 +89,7 @@ fn main(_args: raven_rt::Args) -> i32 {
             return 1;
         }
     }
-    if raven_rt::fs::symlink("/tmp/ctor/libc.so.1", "/lib/libc.so.1").is_err() {
+    if raven_rt::fs::symlink("/tmp/ctor/libc.so.1", "/usr/lib/libc.so.1").is_err() {
         println!("ctor-runner: fail stage=symlink-libc");
         return 1;
     }

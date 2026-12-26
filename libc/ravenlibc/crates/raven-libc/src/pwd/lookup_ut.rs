@@ -55,7 +55,7 @@ fn a_non_utf8_identity_name_is_missing() {
 #[test]
 fn policy_passwd_lookup_reads_files_when_listed() {
     let mut files = FakeFiles::new();
-    files.put("/etc/passwd", b"alice:x:1000:1000::/:/bin/sh\n");
+    files.put("/etc/passwd", b"alice:x:1000:1000::/:/usr/bin/sh\n");
     let order = order(b"passwd: files\n", Database::Passwd);
     let entry = passwd_by_name_in(&files, &order, "alice")
         .expect("lookup")
@@ -86,7 +86,7 @@ fn policy_group_lookup_without_files_does_not_read() {
 #[test]
 fn policy_missing_passwd_database_uses_files() {
     let mut files = FakeFiles::new();
-    files.put("/etc/passwd", b"alice:x:1000:1000::/:/bin/sh\n");
+    files.put("/etc/passwd", b"alice:x:1000:1000::/:/usr/bin/sh\n");
     let order = order(b"hosts: files dns\n", Database::Passwd);
     assert!(
         passwd_by_name_in(&files, &order, "alice")

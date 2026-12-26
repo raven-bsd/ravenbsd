@@ -22,7 +22,7 @@ fn cypress_rejects_direct_spec_imports_outside_radio_profile() {
     ] {
         fs::write(
             &path,
-            format!("size = 16777216\n[[{kind}]]\nsrc = '{src}'\npath = '/lib/firmware'\n"),
+            format!("size = 16777216\n[[{kind}]]\nsrc = '{src}'\npath = '/usr/lib/firmware'\n"),
         )
         .unwrap();
         assert!(
@@ -85,7 +85,7 @@ fn cypress_only_in_pi4_radio_ufs() {
                 .all(|f| !f.src.starts_with("proprietary/"))
         );
         if let Some(tree) = package {
-            assert_eq!(tree.path, "/lib/firmware/cypress");
+            assert_eq!(tree.path, "/usr/lib/firmware/cypress");
             assert!(sd_root_spec(&path, Arch::X86_64, profile).is_err());
             radio = Some((path, tree.clone()));
         }
@@ -93,7 +93,7 @@ fn cypress_only_in_pi4_radio_ufs() {
     let (path, tree) = radio.unwrap();
     let tmp = temp_root("radio-firmware");
     stage_trees(root, Arch::Aarch64, &path, &[tree], &tmp).unwrap();
-    let staged = tmp.join("lib/firmware/cypress");
+    let staged = tmp.join("usr/lib/firmware/cypress");
     verify_radio_firmware(&staged).unwrap();
     let manifest: toml::Value =
         toml::from_str(&fs::read_to_string(staged.join("PROVENANCE.toml")).unwrap()).unwrap();
@@ -163,15 +163,7 @@ fn pi4_rootfs_preserves_qemu_user_directory_metadata_and_shell() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let pi4 = load_spec(&root.join("profiles/pi4-rootfs/rootfs.toml")).unwrap();
     let ufs = load_spec(&root.join("profiles/0.1.0-ufs/rootfs.toml")).unwrap();
-    for path in [
-        "/home/raven",
-        "/tmp",
-        "/var/log",
-        "/addons",
-        "/addons/etc",
-        "/addons/etc/ssl",
-        "/addons/etc/ssl/certs",
-    ] {
+    for path in ["/home/raven", "/tmp", "/var/log"] {
         let expected = ufs
             .directories
             .iter()
@@ -188,15 +180,24 @@ fn pi4_rootfs_preserves_qemu_user_directory_metadata_and_shell() {
             "{path} metadata"
         );
     }
+    for spec in [&pi4, &ufs] {
+        assert!(
+            !spec
+                .directories
+                .iter()
+                .any(|entry| entry.path == "/addons" || entry.path.starts_with("/addons/")),
+            "rootfs spec still declares /addons"
+        );
+    }
     let sh = pi4
         .files
         .iter()
-        .find(|file| file.path == "/bin/sh")
+        .find(|file| file.path == "/usr/bin/sh")
         .unwrap();
     let ufs_sh = ufs
         .files
         .iter()
-        .find(|file| file.path == "/bin/sh")
+        .find(|file| file.path == "/usr/bin/sh")
         .unwrap();
     assert_eq!(
         (sh.src.as_str(), sh.mode, sh.generated),
@@ -290,7 +291,7 @@ fn minimal_elf(machine: u16) -> Vec<u8> {
 #[test]
 fn dynamic_image_rejects_static_services_and_tools_but_allows_bootstrap_init() {
     let data = minimal_elf(62);
-    for path in ["/sbin/vfsd", "/bin/getty", "/bin/dtrace", "/usr/sbin/raven"] {
+    for path in ["/usr/libexec/vfsd", "/usr/libexec/getty", "/usr/bin/dtrace", "/usr/bin/raven"] {
         let error = crate::initfs::require_dynamic_application(Arch::X86_64, path, &data)
             .expect_err("static application must not be packed");
         assert!(error.to_string().contains("static executable"), "{error}");
@@ -367,7 +368,7 @@ fn implicit_staging_directories_ignore_a_restrictive_umask() {
     // Simulate the directories created under the demo launcher's `umask 077`.
     for path in [
         staging.clone(),
-        staging.join("bin"),
+        staging.join("usr/bin"),
         staging.join("dev"),
         staging.join("etc"),
         staging.join("etc/services.d"),
@@ -375,7 +376,7 @@ fn implicit_staging_directories_ignore_a_restrictive_umask() {
         fs::create_dir_all(&path).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    write_tree_file(&staging.join("bin/tool"), b"tool\n", 0o755);
+    write_tree_file(&staging.join("usr/bin/tool"), b"tool\n", 0o755);
     write_tree_file(&staging.join("dev/.keep"), b"keep\n", 0o644);
     write_tree_file(
         &staging.join("etc/services.d/a.toml"),
@@ -396,7 +397,7 @@ fn implicit_staging_directories_ignore_a_restrictive_umask() {
     let image_path = root.join("root.ufs");
     build_ufs_root_with_metadata(&staging, 4 * 1024 * 1024, &image_path, &metadata, 0).unwrap();
     let image = ufs_inject::Image::new(&image_path, 0, 0);
-    for path in ["/", "/bin", "/dev", "/etc", "/etc/services.d"] {
+    for path in ["/", "/usr/bin", "/dev", "/etc", "/etc/services.d"] {
         let stat = ufs_inject::stat(&image, path).unwrap();
         assert_eq!(stat.mode & 0o7777, 0o755, "{path} mode");
     }
@@ -658,7 +659,10 @@ fn a_tree_that_contains_a_file_destination_is_rejected() {
 
 #[test]
 fn a_tree_that_collides_with_a_program_destination_is_rejected() {
-    let error = only_tree_error(&["/sbin/nginx"], &[root_tree("package", "/sbin")]);
+    let error = only_tree_error(
+        &["/usr/libexec/nginx"],
+        &[root_tree("package", "/usr/libexec")],
+    );
     assert!(error.contains("collides"), "{error}");
 }
 
@@ -730,4 +734,55 @@ fn a_tree_rootfs_spec_needs_the_full_build_path() {
         .to_string();
     assert!(error.contains("full rootfs build path"), "{error}");
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn prohibited_native_rootfs_paths_are_rejected_with_their_descendants() {
+    for path in [
+        "/bin/tool",
+        "/sbin/daemon",
+        "/usr/sbin/admin",
+        "/lib/libfoo.so",
+        "/libexec/helper",
+        "/lib64/loader",
+        "/usr/lib64/loader",
+        "/usr/local/bin/tool",
+        "/usr/local/share/data",
+        "/addons",
+        "/addons/etc/ssl/certs/ca-bundle.pem",
+        "/etc/hostid",
+        "/etc/hostid/child",
+    ] {
+        let root = temp_root("prohibited-rootfs");
+        fs::write(root.join("payload"), b"data").unwrap();
+        let spec = root.join("spec.toml");
+        fs::write(
+            &spec,
+            format!("size = 1048576\n[[files]]\nsrc = \"payload\"\npath = \"{path}\"\n"),
+        )
+        .unwrap();
+        let staging = root.join("staging");
+        let error = stage_rootfs_spec(&root, &spec, &staging)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("prohibited"), "{path}: {error}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[test]
+fn prohibited_native_rootfs_directories_are_rejected_with_their_descendants() {
+    for path in ["/addons", "/addons/etc/ssl/certs"] {
+        let root = temp_root("prohibited-rootfs-dir");
+        fs::write(
+            root.join("spec.toml"),
+            format!("size = 1048576\n[[directories]]\npath = \"{path}\"\n"),
+        )
+        .unwrap();
+        let error = stage_rootfs_spec(&root, &root.join("spec.toml"), &root.join("staging"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("prohibited"), "{path}: {error}");
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

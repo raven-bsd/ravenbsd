@@ -5,7 +5,7 @@
 # deterministic payload, and exits so svcd can settle.
 name = "k72-probe"
 description = "Test service `k72-probe` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/k72-probe"
+exec = "/usr/libexec/k72-probe"
 args = ["k72-probe"]
 needs = ["scheme:file"]
 readiness = "exit"

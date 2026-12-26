@@ -5,7 +5,7 @@
 # so svcd can settle.
 name = "openssl-version"
 description = "Test service `openssl-version` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/openssl-version"
+exec = "/usr/libexec/openssl-version"
 args = []
 readiness = "exit"
 restart = "never"

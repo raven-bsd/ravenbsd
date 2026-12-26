@@ -61,7 +61,7 @@ sources. It then gates the linked loader and writes `build/x86_64/loader-manifes
 arch = "x86_64"
 revision = "fd394ff3"
 image_base = "0x1000"
-interpreter = "/libexec/ld-elf.so.1"
+interpreter = "/usr/libexec/ld-elf.so.1"
 size = 107128
 crc32 = "08c0f51a"
 sha256 = "7bc53ceceaf31bdc878d31461075ccd3f0a1029028003af1a82f30d3cba46e09"
@@ -71,11 +71,11 @@ Extracting the image's initfs (`mtype -i x86-a.img@@1M ::/raven/initfs.img`) and
 the same entry:
 
 ```text
-/libexec/ld-elf.so.1 107128 0755 08c0f51a
+/usr/libexec/ld-elf.so.1 107128 0755 08c0f51a
 ```
 
 The pre-fix proof is preserved in the K131 report: on `4d3e1576` a 14-byte `STALE-NOT-ELF` file
-was packed unchanged as `/libexec/ld-elf.so.1` (size 14, CRC-32 `8cfdbaec`); the fixed build
+was packed unchanged as `/usr/libexec/ld-elf.so.1` (size 14, CRC-32 `8cfdbaec`); the fixed build
 replaces and rejects that shape.
 
 ## 3. Pi 4 FAT+UFS SD image (`pi4-rootfs`)
@@ -178,7 +178,7 @@ The before/after evidence for this change is in `tickets/kevin/reports/K170.md`.
 |---|---|
 | x86_64 release A/B, clean fixtures + kernel target, same epoch | **byte-identical** (`08c7a841…`) |
 | x86 loader first `PT_LOAD` base | **0x1000** |
-| x86 loader manifest interpreter/hash | **`/libexec/ld-elf.so.1`; size 107128, CRC-32 `08c0f51a`, SHA-256 `7bc53cec…`** |
+| x86 loader manifest interpreter/hash | **`/usr/libexec/ld-elf.so.1`; size 107128, CRC-32 `08c0f51a`, SHA-256 `7bc53cec…`** |
 | x86 image initfs loader entry | **matches the fresh loader** (same size/CRC-32) |
 | Stale 14-byte loader | **replaced and rejected** (pre-fix packed it unchanged) |
 | Pi 4 `pi4-rootfs` SD A/B, clean fixtures, same epoch | **byte-identical** (`7d84cad0…`) |

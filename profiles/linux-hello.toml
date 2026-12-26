@@ -9,7 +9,7 @@ name = "linux-hello"
 [initfs]
 programs = [
     { package = "raven-init", path = "/init" },
-    { package = "linuxd", path = "/sbin/linuxd" },
+    { package = "linuxd", path = "/usr/libexec/linuxd" },
 ]
 
 [boot]

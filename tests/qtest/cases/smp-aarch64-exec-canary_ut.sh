@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # S85f host-side unit test for tests/fixtures/exec-canary/build.sh. The libc-test profile stages
-# /bin/exec-canary into every image it builds, so an aarch64 libc-test image can only build when
+# /usr/libexec/exec-canary into every image it builds, so an aarch64 libc-test image can only build when
 # the fixture can be built for aarch64. The test copies the real build script into a scratch repo
 # root, stubs cargo, and asserts the target triple, CRT/lib directory, linker script and code
 # model selected for the default (x86_64) and RAVEN_QT_ARCH=aarch64 invocations.

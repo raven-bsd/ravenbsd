@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # Build the S882 C-ABI errno row against the shipped headers and the static libc. The libc-test
-# profile runs build/libc-test/libc-test as /bin/libc-test.
+# profile runs build/libc-test/libc-test as /usr/libexec/libc-test.
 
 set -eu
 

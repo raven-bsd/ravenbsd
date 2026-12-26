@@ -105,7 +105,7 @@ fn main(_args: raven_rt::Args) -> i32 {
             return 1;
         }
     };
-    let Some(entry) = initfs.get("/bin/child") else {
+    let Some(entry) = initfs.get("/usr/bin/child") else {
         println!("fake: child missing");
         return 1;
     };

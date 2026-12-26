@@ -20,8 +20,8 @@ target_dir=${CARGO_TARGET_DIR:-$root/target}
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     /init="$target_dir/x86_64-unknown-none/debug/raven-init" \
-    /sbin/k68svc="$target_dir/x86_64-unknown-none/debug/raven-k68-svc" \
-    /bin/svcctl="$target_dir/x86_64-unknown-none/debug/raven-svcctl" \
+    /usr/libexec/k68svc="$target_dir/x86_64-unknown-none/debug/raven-k68-svc" \
+    /usr/bin/svcctl="$target_dir/x86_64-unknown-none/debug/raven-svcctl" \
     /etc/services.d/worker.toml="$root/tests/fixtures/k68-svc/worker.toml" \
     /etc/services.d/crash.toml="$root/tests/fixtures/k68-svc/crash.toml" \
     /etc/services.d/client.toml="$root/tests/fixtures/k68-svc/client.toml" \

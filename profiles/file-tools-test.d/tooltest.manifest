@@ -3,7 +3,7 @@
 
 name = "tooltest"
 description = "Userland toolchain test service."
-exec = "/bin/raven-tooltest"
+exec = "/usr/libexec/raven-tooltest"
 needs = ["scheme:file"]
 grants = ["initfs"]
 readiness = "exit"

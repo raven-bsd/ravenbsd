@@ -26,7 +26,7 @@ use raven_setuid::{setcred, syscall6, wait};
 
 entry!(main);
 
-const INITFSD: &str = "/sbin/initfsd";
+const INITFSD: &str = "/usr/libexec/initfsd";
 const PROC_HANDLE_INFO: usize = 0x3E;
 
 fn main(_args: raven_rt::Args) -> i32 {
@@ -41,7 +41,7 @@ fn main(_args: raven_rt::Args) -> i32 {
 fn run() -> Result<(), &'static str> {
     start_initfsd()?;
 
-    match spawn_once("/bin/child-0644", "0644", false) {
+    match spawn_once("/usr/bin/child-0644", "0644", false) {
         Err(SpawnError::Sys(Errno::EACCES)) => println!("setuid: 0644=denied"),
         Ok(child) => {
             let _ = wait(child);
@@ -49,7 +49,7 @@ fn run() -> Result<(), &'static str> {
         }
         Err(_) => return Err("0644 error"),
     }
-    match spawn_once("/bin/child-4644", "4644", false) {
+    match spawn_once("/usr/bin/child-4644", "4644", false) {
         Err(SpawnError::Sys(Errno::EACCES)) => println!("setuid: setuid-0644=denied"),
         Ok(child) => {
             let _ = wait(child);
@@ -61,16 +61,16 @@ fn run() -> Result<(), &'static str> {
     setcred(5, 1000).map_err(|_| "setgid 1000")?;
     setcred(1, 1000).map_err(|_| "setuid 1000")?;
 
-    run_child("/bin/child", "0755", false)?;
-    run_child("/bin/child-4755", "4755", false)?;
-    run_child("/bin/child-2755", "2755", false)?;
+    run_child("/usr/bin/child", "0755", false)?;
+    run_child("/usr/bin/child-4755", "4755", false)?;
+    run_child("/usr/bin/child-2755", "2755", false)?;
 
-    match spawn_once("/bin/child-script", "script", false) {
+    match spawn_once("/usr/bin/child-script", "script", false) {
         Err(SpawnError::BadElf(_)) => println!("setuid: script=bad-elf"),
         _ => return Err("script setuid"),
     }
 
-    run_child("/bin/child-4755", "nosuid", true)?;
+    run_child("/usr/bin/child-4755", "nosuid", true)?;
     exited_handle()?;
     Ok(())
 }
@@ -112,7 +112,7 @@ fn run_child(path: &str, label: &str, nosuid: bool) -> Result<(), &'static str> 
 
 fn exited_handle() -> Result<(), &'static str> {
     println!("setuid: run handle");
-    let child = spawn_once("/bin/child", "handle", false).map_err(|_| "handle spawn")?;
+    let child = spawn_once("/usr/bin/child", "handle", false).map_err(|_| "handle spawn")?;
     if wait(child) != Ok(0) {
         return Err("handle wait");
     }

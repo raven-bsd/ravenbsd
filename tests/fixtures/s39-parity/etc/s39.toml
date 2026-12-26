@@ -3,6 +3,6 @@
 
 name = "s39"
 description = "Test service `s39` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/s39-svc"
+exec = "/usr/libexec/s39-svc"
 args = ["s39"]
 restart = "never"

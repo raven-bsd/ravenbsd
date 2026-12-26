@@ -5,7 +5,7 @@
 # driver stay alive if there is no keyboard; this helper does not wait for a keypress.
 name = "usb-boot"
 description = "USB boot-support helper service run during early platform setup."
-exec = "/sbin/pi4-xhci"
+exec = "/usr/libexec/pi4-xhci"
 args = ["pi4-xhci", "boot-wait"]
 needs = ["usb-xhci"]
 readiness = "exit"

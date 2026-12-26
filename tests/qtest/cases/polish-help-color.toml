@@ -47,7 +47,7 @@ wait = 'raven# '
 timeout_secs = 180
 
 [[step]]
-send = "/bin/ps --help\n"
+send = "/usr/bin/ps --help\n"
 delay_ms = 100
 
 [[step]]
@@ -59,7 +59,7 @@ wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/bin/dtrace --help\n"
+send = "/usr/bin/dtrace --help\n"
 delay_ms = 100
 
 [[step]]
@@ -71,5 +71,5 @@ wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/poweroff\n"
+send = "/usr/libexec/poweroff\n"
 delay_ms = 100

@@ -8,8 +8,8 @@ use alloc::vec;
 
 #[test]
 fn parses_command_and_arguments() {
-    let options = parse_args(["/bin/echo", "-n", "hi"]).unwrap();
-    assert_eq!(options.command, vec!["/bin/echo", "-n", "hi"]);
+    let options = parse_args(["/usr/bin/echo", "-n", "hi"]).unwrap();
+    assert_eq!(options.command, vec!["/usr/bin/echo", "-n", "hi"]);
 }
 
 #[test]

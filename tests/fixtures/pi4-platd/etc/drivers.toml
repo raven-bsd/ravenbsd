@@ -10,6 +10,6 @@
 [[driver]]
 name = "platd"
 compatible = "raven,pi4-platform"
-exec = "/sbin/platd"
+exec = "/usr/libexec/platd"
 args = ["bar=0", "bar=1", "resources=dma", "dma_size=256", "fake", "mailbox=3:64", "gpio=4:180", "dma=5:256"]
 cycles = 1

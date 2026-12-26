@@ -5,7 +5,7 @@
 //! FreeBSD `lib/libc/gen/exec.c` `execvP` is the donor: if the name contains a slash it is
 //! executed directly; an empty name is `ENOENT`; otherwise each colon-separated element (an
 //! empty element means `.`) is tried in order. The current environment is used, and an
-//! `ENOEXEC` candidate falls back to `/bin/sh` with the same argv tail.
+//! `ENOEXEC` candidate falls back to `/usr/bin/sh` with the same argv tail.
 
 use core::ffi::{c_char, c_int};
 
@@ -47,7 +47,7 @@ pub unsafe extern "C" fn execvP(
         &mut |attempt| {
             let (candidate, final_argv) = if attempt.shell_fallback {
                 (
-                    b"/bin/sh".as_slice(),
+                    b"/usr/bin/sh".as_slice(),
                     raven_libc_proc::exec_path::script_argv(&arguments, attempt.path)?,
                 )
             } else {

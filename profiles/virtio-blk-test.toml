@@ -9,11 +9,11 @@ name = "virtio-blk-test"
 [initfs]
 programs = [
     { package = "raven-init", path = "/init" },
-    { package = "raven-svcctl", path = "/bin/svcctl" },
-    { package = "raven-pcid", path = "/sbin/pcid" },
-    { package = "raven-devd", path = "/sbin/devd" },
-    { package = "virtio-blk", path = "/sbin/virtio-blk" },
-    { package = "raven-blockd", path = "/sbin/blockd" },
+    { package = "raven-svcctl", path = "/usr/bin/svcctl" },
+    { package = "raven-pcid", path = "/usr/libexec/pcid" },
+    { package = "raven-devd", path = "/usr/libexec/devd" },
+    { package = "virtio-blk", path = "/usr/libexec/virtio-blk" },
+    { package = "raven-blockd", path = "/usr/libexec/blockd" },
 ]
 
 [boot]

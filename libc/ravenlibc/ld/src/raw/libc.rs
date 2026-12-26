@@ -209,6 +209,6 @@ pub(crate) fn map_premapped(loader: &mut TargetLoader, data_offset: u64) -> bool
     if register_premapped(loader, phdr, ehdr.e_phnum, b"libc.so.1").is_err() {
         return false;
     }
-    loader.report_map_line(&plan, 0, b"/lib/libc.so.1", "initfs", LIBC_BASE as u64);
+    loader.report_map_line(&plan, 0, b"/usr/lib/libc.so.1", "initfs", LIBC_BASE as u64);
     true
 }

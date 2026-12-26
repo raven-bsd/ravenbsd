@@ -45,7 +45,7 @@ use crate::consts::{
     WRDE_SHOWERR, WRDE_SYNTAX,
 };
 
-/// Runs `/bin/sh -c <script> sh <arg>` and returns its standard output.
+/// Runs `/usr/bin/sh -c <script> sh <arg>` and returns its standard output.
 ///
 /// The process crate implements this with `posix_spawn`, a full signal mask and a pipe (C53/C64);
 /// `show_stderr` false means the child's standard error is `/dev/null`.

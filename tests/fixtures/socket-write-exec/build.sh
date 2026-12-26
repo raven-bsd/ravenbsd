@@ -45,7 +45,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -98,8 +98,8 @@ cargo build -q -p raven-b70-overlay
 target_dir=${CARGO_TARGET_DIR:-$root/target}
 overlay=$target_dir/debug/raven-b70-overlay
 "$overlay" "$out/base.img" "$out/$image" \
-    "/bin/socket-write-exec=$out/socket-write-exec:0755" \
-    "/bin/socket-write-exec-child=$out/socket-write-exec-child:0755" \
+    "/usr/bin/socket-write-exec=$out/socket-write-exec:0755" \
+    "/usr/bin/socket-write-exec-child=$out/socket-write-exec-child:0755" \
     "/etc/services.d/socket-write-exec.toml=$root/tests/fixtures/socket-write-exec/$manifest"
 
 echo "socket-write-exec fixture: staged $out/$image (mode=$mode)"

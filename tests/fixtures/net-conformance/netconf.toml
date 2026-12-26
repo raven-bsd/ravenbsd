@@ -7,7 +7,7 @@
 
 name = "netconf"
 description = "Test service `netconf` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/netconf"
+exec = "/usr/bin/netconf"
 needs = ["scheme:net"]
 readiness = "none"
 restart = "never"

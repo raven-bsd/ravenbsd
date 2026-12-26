@@ -29,7 +29,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/mpsc-wake\n"
+send = "/usr/bin/mpsc-wake\n"
 delay_ms = 100
 
 [[step]]

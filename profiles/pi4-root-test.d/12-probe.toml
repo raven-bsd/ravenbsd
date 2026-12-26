@@ -5,7 +5,7 @@
 
 [[initfs.files]]
 src = "build/fixtures/pi4-root/probe"
-path = "/sbin/fsd-ufs-probe"
+path = "/usr/libexec/fsd-ufs-probe"
 mode = 0o755
 generated = true
 

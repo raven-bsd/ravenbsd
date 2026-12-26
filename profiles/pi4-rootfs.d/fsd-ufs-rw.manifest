@@ -4,7 +4,7 @@
 # UFS root on GPT partition 2, after the firmware boot partition, read-write.
 name = "fsd-ufs"
 description = "UFS filesystem server. Selects a GPT partition from block: and serves it as the ufs: scheme."
-exec = "/sbin/fsd-ufs"
+exec = "/usr/libexec/fsd-ufs"
 needs = ["scheme:block"]
 provides = ["scheme:ufs"]
 readiness = "scheme"

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-# K434 rev209: the exact aarch64 `/bin/ssh -V` child from the release image. The shell starts
-# `/bin/true` (ordinary static child) and `/bin/ssh -V` (the OpenSSH client the tap row hangs on)
+# K434 rev209: the exact aarch64 `/usr/bin/ssh -V` child from the release image. The shell starts
+# `/usr/bin/true` (ordinary static child) and `/usr/bin/ssh -V` (the OpenSSH client the tap row hangs on)
 # and each must print its marker. `spawn-debug` turns on the temporary kernel thread entry/exit
 # trace used to name the child stop.
 
@@ -56,7 +56,7 @@ wait = '^raven# $'
 timeout_secs = 300
 
 [[step]]
-send = "/bin/true; echo SPAWN-TRUE:$?\n"
+send = "/usr/bin/true; echo SPAWN-TRUE:$?\n"
 delay_ms = 100
 
 [[step]]
@@ -68,7 +68,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/ssh -V 2>&1; echo SSHTOOL:$?\n"
+send = "/usr/bin/ssh -V 2>&1; echo SSHTOOL:$?\n"
 delay_ms = 100
 
 [[step]]

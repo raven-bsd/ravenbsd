@@ -3,7 +3,7 @@
 
 [[initfs.programs]]
 package = "raven-logd"
-path = "/sbin/logd"
+path = "/usr/libexec/logd"
 
 [[initfs.files]]
 src = "etc/services.d/logd.toml"

@@ -12,7 +12,7 @@
 //
 // Each sshd is started exactly like the service shell line: a detached
 // subshell with HUP ignored that execs sshd with stdin from /dev/null and
-// stdout/stderr in one log file. The client runs `/bin/ssh ... true` through
+// stdout/stderr in one log file. The client runs `/usr/bin/ssh ... true` through
 // the ELF askpass helper. The probe prints the client exit status, the client
 // log and the server log; the qtest case requires exit 0 and the banner for
 // every shape.
@@ -222,7 +222,7 @@ file_has_line(const char *path, const char *needle)
 // Start one sshd with the exact service-side launch properties: a detached
 // child that ignores SIGHUP, reads stdin from /dev/null and writes stdout and
 // stderr into one log file, then execs sshd itself. This is the shell line
-// `( trap '' HUP; exec /sbin/sshd ... ) &` without depending on a shell that
+// `( trap '' HUP; exec /usr/libexec/sshd ... ) &` without depending on a shell that
 // runs background subshells.
 static pid_t
 start_sshd(const char *name, const char *shape, int port, const char *log)
@@ -235,7 +235,7 @@ start_sshd(const char *name, const char *shape, int port, const char *log)
 
 	(void)unlink(log);
 	snprintf(port_text, sizeof(port_text), "%d", port);
-	argv[index++] = (char *)"/sbin/sshd";
+	argv[index++] = (char *)"/usr/libexec/sshd";
 	argv[index++] = (char *)shape;
 	argv[index++] = (char *)"-e";
 	argv[index++] = (char *)"-p";
@@ -271,7 +271,7 @@ start_sshd(const char *name, const char *shape, int port, const char *log)
 			(void)dup2(log_out, STDERR_FILENO);
 			(void)close(log_out);
 		}
-		environment[0] = (char *)"PATH=/bin:/sbin";
+		environment[0] = (char *)"PATH=/usr/bin";
 		environment[1] = (char *)"HOME=/root";
 		environment[2] = (char *)"TMPDIR=/tmp";
 		environment[3] = NULL;
@@ -323,7 +323,7 @@ run_client(const char *name, int port)
 	snprintf(port_text, sizeof(port_text), "%d", port);
 	snprintf(log_path, sizeof(log_path), "/tmp/ssh-client-%s.log", name);
 	(void)unlink(log_path);
-	argv[index++] = (char *)"/bin/ssh";
+	argv[index++] = (char *)"/usr/bin/ssh";
 	argv[index++] = (char *)"-v";
 	argv[index++] = (char *)"-p";
 	argv[index++] = port_text;
@@ -357,10 +357,10 @@ run_client(const char *name, int port)
 	if (child == 0) {
 		int null_in = open("/dev/null", O_RDONLY);
 		char *environment[8];
-		environment[0] = (char *)"PATH=/bin:/sbin";
+		environment[0] = (char *)"PATH=/usr/bin";
 		environment[1] = (char *)"HOME=/root";
 		environment[2] = (char *)"DISPLAY=:0";
-		environment[3] = (char *)"SSH_ASKPASS=/bin/sshd-daemon-askpass";
+		environment[3] = (char *)"SSH_ASKPASS=/usr/bin/sshd-daemon-askpass";
 		environment[4] = (char *)"SSH_ASKPASS_REQUIRE=force";
 		environment[5] = NULL;
 		if (null_in >= 0) {
@@ -439,7 +439,7 @@ main(void)
 	else
 		sayf("ssh-daemon: uid=%d euid=%d cwd-error=%d\n", (int)getuid(),
 		    (int)geteuid(), errno);
-	describe("/sbin/sshd");
+	describe("/usr/libexec/sshd");
 	describe("/usr/libexec/sshd-session");
 	describe("/usr/libexec/sshd-auth");
 	describe("/etc/ssh/sshd_config");

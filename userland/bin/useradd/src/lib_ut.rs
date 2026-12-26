@@ -12,7 +12,7 @@ fn every_option_is_parsed() {
         "-d",
         "/srv/alice",
         "-s",
-        "/bin/sh",
+        "/usr/bin/sh",
         "-u",
         "1500",
         "-g",
@@ -26,7 +26,7 @@ fn every_option_is_parsed() {
     .expect("parse");
     assert!(options.create_home);
     assert_eq!(options.home, Some("/srv/alice"));
-    assert_eq!(options.shell, Some("/bin/sh"));
+    assert_eq!(options.shell, Some("/usr/bin/sh"));
     assert_eq!(options.uid, Some(1500));
     assert_eq!(options.group, Some("users"));
     assert_eq!(options.groups, ["wheel", "staff"]);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! `/sbin/poweroff`: stop services and request ACPI poweroff.
+//! `/usr/libexec/poweroff`: stop services and request ACPI poweroff.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]

@@ -12,7 +12,7 @@ use super::*;
 
 #[test]
 fn execvp_rejects_null_arguments() {
-    let path = CString::new("/bin").unwrap();
+    let path = CString::new("/usr/bin").unwrap();
     let argument = CString::new("probe").unwrap();
     let argv = [argument.as_ptr(), core::ptr::null()];
     let result = unsafe { super::execv_p::execvP(core::ptr::null(), path.as_ptr(), argv.as_ptr()) };
@@ -28,7 +28,7 @@ fn execvp_rejects_null_arguments() {
 #[test]
 fn execvp_empty_name_is_enoent() {
     let name = CString::new("").unwrap();
-    let path = CString::new("/bin").unwrap();
+    let path = CString::new("/usr/bin").unwrap();
     let argument = CString::new("probe").unwrap();
     let argv = [argument.as_ptr(), core::ptr::null()];
     let result = unsafe { super::execv_p::execvP(name.as_ptr(), path.as_ptr(), argv.as_ptr()) };

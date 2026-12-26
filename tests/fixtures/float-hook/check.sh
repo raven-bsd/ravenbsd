@@ -74,11 +74,11 @@ if ! "$readelf" -sW "$without_hook" | grep -Eq 'WEAK[[:space:]]+DEFAULT[[:space:
     exit 1
 fi
 
-# The dynamic image path: the `/bin/uname` program is linked as a PIE against libc.so.1,
+# The dynamic image path: the `/usr/bin/uname` program is linked as a PIE against libc.so.1,
 # whose exported plug-in and local dtoa are the shared-libc half of the same hook.
 cargo xtask initfs --arch x86_64 --profile file-tools-test >/dev/null
 if ! "$readelf" -d build/x86_64/user/raven-uname | grep -q 'NEEDED.*libc\.so\.1'; then
-    echo "float-hook: the dynamic /bin/uname does not need libc.so.1" >&2
+    echo "float-hook: the dynamic /usr/bin/uname does not need libc.so.1" >&2
     exit 1
 fi
 if ! "$readelf" -sW build/x86_64/libc.so.1 | grep -Eq 'GLOBAL[[:space:]]+DEFAULT[[:space:]]+[0-9]+[[:space:]]+__rl_fmt_float_impl'; then

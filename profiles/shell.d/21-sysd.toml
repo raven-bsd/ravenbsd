@@ -3,7 +3,7 @@
 
 [[initfs.programs]]
 package = "raven-sysd"
-path = "/sbin/sysd"
+path = "/usr/libexec/sysd"
 
 [[initfs.files]]
 src = "etc/services.d/sysd.toml"

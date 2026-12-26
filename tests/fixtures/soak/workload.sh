@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K228 guest soak workload. The host driver stages this script at /etc/soak-workload.sh and
-# sends one command: /bin/brush /etc/soak-workload.sh <cycles> <interval>. Each cycle prints
+# sends one command: /usr/bin/brush /etc/soak-workload.sh <cycles> <interval>. Each cycle prints
 # unique markers; the host timestamps them and detects a missing cycle-done as a stall.
 #
 # The workload covers ping, /tmp read/write, fork/exec, the product sync call, and service
@@ -28,25 +28,25 @@ while [ "$n" -lt "$cycles" ]; do
     n=$((n + 1))
     echo "soak-cycle: $n"
 
-    /sbin/ping -c 1 -w 2 10.0.2.2
+    /usr/bin/ping -c 1 -w 2 10.0.2.2
     echo "soak-ping: $?"
 
     echo "soak-write: $n" > /tmp/soak.txt
-    /bin/cat /tmp/soak.txt
-    /bin/rm -f /tmp/soak.txt
+    /usr/bin/cat /tmp/soak.txt
+    /usr/bin/rm -f /tmp/soak.txt
 
-    /bin/uname > /tmp/soak-uname.txt
+    /usr/bin/uname > /tmp/soak-uname.txt
     echo "soak-fork: $?"
-    /bin/rm -f /tmp/soak-uname.txt
+    /usr/bin/rm -f /tmp/soak-uname.txt
 
-    /bin/soak-sync
+    /usr/bin/soak-sync
     echo "soak-sync: $?"
 
-    /bin/svcctl list
+    /usr/bin/svcctl list
     echo "soak-services: $?"
 
     echo "soak-cycle-done: $n"
-    /bin/sleep "$interval"
+    /usr/bin/sleep "$interval"
 done
 echo "soak-done"
 exit 0

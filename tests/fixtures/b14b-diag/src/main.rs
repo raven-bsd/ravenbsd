@@ -23,10 +23,10 @@ use raven_scheme::Client;
 
 entry!(main);
 
-const NETD_PATH: &str = "/sbin/netd";
-const PING_PATH: &str = "/bin/ping";
-const ROUTE_PATH: &str = "/bin/route";
-const NETSTAT_PATH: &str = "/bin/netstat";
+const NETD_PATH: &str = "/usr/libexec/netd";
+const PING_PATH: &str = "/usr/bin/ping";
+const ROUTE_PATH: &str = "/usr/bin/route";
+const NETSTAT_PATH: &str = "/usr/bin/netstat";
 const RETRIES: usize = 200_000;
 const READ_WRITE: u32 = 3;
 

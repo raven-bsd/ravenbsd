@@ -2,7 +2,7 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 //! `make` command-line wrapper. The target path spawns programs from `file:`; the host path uses
-//! `/bin/sh -c` so the same planner is exercised by the POSIX utility tests.
+//! `/usr/bin/sh -c` so the same planner is exercised by the POSIX utility tests.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
@@ -39,7 +39,7 @@ fn main() {
 
     impl make::Runner for ShellRunner {
         fn run(&mut self, line: &str) -> Result<(), String> {
-            let status = Command::new("/bin/sh")
+            let status = Command::new("/usr/bin/sh")
                 .arg("-c")
                 .arg(line)
                 .status()
@@ -120,7 +120,7 @@ mod program {
                 program.to_string()
             } else {
                 let mut found = String::new();
-                for directory in ["/bin", "/sbin"] {
+                for directory in ["/usr/bin"] {
                     let candidate = format!("{directory}/{program}");
                     if fs::stat(&scheme(&candidate)).is_ok() {
                         found = candidate;

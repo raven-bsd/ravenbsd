@@ -20,6 +20,7 @@ pub mod bootscreen;
 pub mod config;
 pub mod grants;
 pub mod health;
+pub mod machine_id;
 pub mod service;
 pub mod state;
 

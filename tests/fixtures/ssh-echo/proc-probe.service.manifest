@@ -6,8 +6,8 @@
 
 name = "proc-probe"
 description = "Test service `proc-probe` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/proc-probe"
-args = ["/bin/proc-probe", "--scan"]
+exec = "/usr/bin/proc-probe"
+args = ["/usr/bin/proc-probe", "--scan"]
 needs = ["scheme:net"]
 readiness = "none"
 restart = "never"

@@ -203,7 +203,7 @@ int main(int argc, char **argv) {
 
     // A forked session child is this binary's own equivalent of sshd's exec: it inherits the
     // opened slave as stdin/stdout/stderr and runs the child path below. The libc-test initfs
-    // does not stage a separate `/bin/tty`; the pty sequence under test is the inheritance.
+    // does not stage a separate `/usr/bin/tty`; the pty sequence under test is the inheritance.
     pid_t child = fork();
     if (child == 0) {
         (void)dup2(slave, 0);
@@ -212,7 +212,7 @@ int main(int argc, char **argv) {
         close(master);
         char *child_argv[] = { "libc-test", "pty-ssh-shape-child", NULL };
         char *child_env[] = { NULL };
-        (void)execve("/bin/libc-test", child_argv, child_env);
+        (void)execve("/usr/libexec/libc-test", child_argv, child_env);
         _exit(127);
     }
     printf("pty-ssh-shape: step=8 call=fork_exec rv=%d pid=%d errno=%d\n",

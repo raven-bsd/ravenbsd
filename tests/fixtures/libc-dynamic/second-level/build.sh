@@ -4,9 +4,9 @@
 #
 # Build the K600-139 two-level DT_NEEDED fixture:
 #
-#   /bin/libc-test   dynamic PIE, DT_NEEDED libplug.so, DT_RUNPATH /lib
-#   /lib/libplug.so  shared object, DT_NEEDED libc-child, DT_RPATH /bin
-#   /bin/libc-child  the second-level shared object (chain_value/chain_inited)
+#   /usr/libexec/libc-test   dynamic PIE, DT_NEEDED libplug.so, DT_RUNPATH /lib
+#   /usr/lib/libplug.so  shared object, DT_NEEDED libc-child, DT_RPATH /bin
+#   /usr/libexec/libc-child  the second-level shared object (chain_value/chain_inited)
 #
 # The libc-test profile stages exactly these three paths, so the chain is proven with the
 # profile as-is: the program's dependency is the middle object and the middle object's
@@ -53,7 +53,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -110,7 +110,7 @@ if [ -f "$sysroot/usr/lib/libclang_rt.builtins.a" ]; then
     builtins=1
 fi
 
-# The deepest object. Its file name is the staged /bin/libc-child path; the SONAME is the
+# The deepest object. Its file name is the staged /usr/libexec/libc-child path; the SONAME is the
 # DT_NEEDED name the middle object records.
 "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld $linker_flavor \
     -shared -nostdlib -nostartfiles -Wl,-soname,libc-child \
@@ -127,7 +127,7 @@ fi
 
 if [ -n "$builtins" ]; then
     "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld $linker_flavor \
-        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
         -Wl,--image-base=0x400000 -Wl,-rpath,/lib \
         -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 -Wl,--error-limit=0 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/main.o" \
@@ -136,7 +136,7 @@ if [ -n "$builtins" ]; then
         "$sysroot/usr/lib/crtn.o" -o "$out/main"
 else
     "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld $linker_flavor \
-        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
         -Wl,--image-base=0x400000 -Wl,-rpath,/lib \
         -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 -Wl,--error-limit=0 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/main.o" \
@@ -150,7 +150,7 @@ if ! "$readelf" -h "$out/main" | grep -q 'Type:.*DYN'; then
     exit 1
 fi
 if ! "$readelf" -l "$out/main" |
-    grep -q 'Requesting program interpreter: /libexec/ld-elf.so.1'; then
+    grep -q 'Requesting program interpreter: /usr/libexec/ld-elf.so.1'; then
     printf 'libc-dynamic-second-level: main has no PT_INTERP ld-elf.so.1\n' >&2
     exit 1
 fi

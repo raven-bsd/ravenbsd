@@ -3,7 +3,7 @@
 
 name = "client"
 description = "Test service `client` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/k68svc"
+exec = "/usr/libexec/k68svc"
 args = ["client"]
 needs = ["scheme:k68"]
 grants = ["initfs"]

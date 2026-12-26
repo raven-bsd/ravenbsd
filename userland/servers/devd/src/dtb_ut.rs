@@ -463,28 +463,28 @@ fn drivers_match_by_compatible_string() {
 [[driver]]
 name = "genet"
 compatible = "brcm,bcm2711-genet-v5"
-exec = "/sbin/genet"
+exec = "/usr/libexec/genet"
 
 [[driver]]
 name = "emmc2"
 compatible = "brcm,bcm2711-emmc2"
-exec = "/sbin/emmc2"
+exec = "/usr/libexec/emmc2"
 
 [[driver]]
 name = "pwm1"
 compatible = "brcm,bcm2835-pwm"
-exec = "/sbin/pwm"
+exec = "/usr/libexec/pwm"
 
 [[driver]]
 name = "rng200"
 compatible = "brcm,bcm2711-rng200"
-exec = "/sbin/rng200"
+exec = "/usr/libexec/rng200"
 
 [[driver]]
 name = "pci-only"
 vendor = 0x1234
 device = 0x11e8
-exec = "/sbin/dummy"
+exec = "/usr/libexec/dummy"
 "#,
     )
     .unwrap();

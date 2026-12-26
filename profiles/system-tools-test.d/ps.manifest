@@ -3,7 +3,7 @@
 
 name = "ps"
 description = "One-shot process-list utility service used by test profiles."
-exec = "/bin/ps"
+exec = "/usr/bin/ps"
 args = ["ps", "--selftest"]
 readiness = "exit"
 restart = "on-failure"

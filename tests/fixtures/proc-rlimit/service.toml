@@ -5,7 +5,7 @@
 
 name = "proc-rlimit"
 description = "Test service `proc-rlimit` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/proc-rlimit"
+exec = "/usr/bin/proc-rlimit"
 needs = ["scheme:file", "consd", "logd"]
 readiness = "none"
 restart = "never"

@@ -2,7 +2,7 @@
  * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
  *
  * K600-139 second-level shared-object chain: the deepest library of a two-level DT_NEEDED
- * chain. `/bin/libc-child` is staged by the libc-test profile; the fixture build gives it this
+ * chain. `/usr/bin/libc-child` is staged by the libc-test profile; the fixture build gives it this
  * body so the loader has to map and relocate a real second-level object.
  */
 

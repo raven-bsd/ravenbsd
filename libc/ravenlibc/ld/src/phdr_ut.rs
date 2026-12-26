@@ -23,7 +23,7 @@ fn the_main_object_keeps_its_empty_name() {
 
 #[test]
 fn the_main_object_reports_its_first_alias() {
-    let (names, count) = aliases(&[b"/bin/prog", b"alias"]);
+    let (names, count) = aliases(&[b"/usr/bin/prog", b"alias"]);
     assert_eq!(dlpi_name(&names, count, true), names[0].as_bytes().as_ptr());
 }
 
@@ -38,7 +38,7 @@ fn a_non_main_object_skips_the_empty_primary_alias() {
 
 #[test]
 fn a_non_main_object_keeps_its_named_first_alias() {
-    let (names, count) = aliases(&[b"/lib/libplug.so"]);
+    let (names, count) = aliases(&[b"/usr/lib/libplug.so"]);
     assert_eq!(
         dlpi_name(&names, count, false),
         names[0].as_bytes().as_ptr()

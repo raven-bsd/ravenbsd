@@ -3098,11 +3098,15 @@ dependencies = [
 name = "raven-module-network"
 version = "0.1.0"
 dependencies = [
+ "raven-abi",
  "raven-config",
+ "raven-proto-net",
+ "raven-scheme",
  "raven-setup",
  "serde",
  "serde_json",
  "toml",
+ "zeroize",
 ]
 
 [[package]]

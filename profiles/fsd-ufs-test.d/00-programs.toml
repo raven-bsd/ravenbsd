@@ -7,36 +7,36 @@ path = "/init"
 
 [[initfs.programs]]
 package = "raven-logd"
-path = "/sbin/logd"
+path = "/usr/libexec/logd"
 
 [[initfs.programs]]
 package = "raven-initfsd"
-path = "/sbin/initfsd"
+path = "/usr/libexec/initfsd"
 
 [[initfs.programs]]
 package = "raven-ramfsd"
-path = "/sbin/ramfsd"
+path = "/usr/libexec/ramfsd"
 
 [[initfs.programs]]
 package = "raven-nulld"
-path = "/sbin/nulld"
+path = "/usr/libexec/nulld"
 
 [[initfs.programs]]
 package = "raven-zerod"
-path = "/sbin/zerod"
+path = "/usr/libexec/zerod"
 
 [[initfs.programs]]
 package = "raven-randd"
-path = "/sbin/randd"
+path = "/usr/libexec/randd"
 
 [[initfs.programs]]
 package = "raven-vfsd"
-path = "/sbin/vfsd"
+path = "/usr/libexec/vfsd"
 
 [[initfs.programs]]
 package = "raven-blockd"
-path = "/sbin/blockd"
+path = "/usr/libexec/blockd"
 
 [[initfs.programs]]
 package = "fsd-ufs"
-path = "/sbin/fsd-ufs"
+path = "/usr/libexec/fsd-ufs"

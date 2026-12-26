@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K26b rework: non-interactive rc and theme test. rsh owns the console in the
-# `modern-shell-test` profile; `/bin/brush -c` exercises the shell builtins and sources the
+# `modern-shell-test` profile; `/usr/bin/brush -c` exercises the shell builtins and sources the
 # opt-in `/etc/brush/brushrc` to check the Raven Violet prompt, history and completion.
 # The interactive login assertion is `modern-shell-login.toml`, blocked on P9a.
 #
@@ -82,7 +82,7 @@ wait = '^raven# $'
 timeout_secs = 90
 
 [[step]]
-send = "/bin/brush -c 'echo echo:ok; printf \"printf:%s\\n\" ok; test 1 -eq 1 && echo test:ok; [[ a == a ]] && echo cond:ok; echo arith:$((2+3))'\n"
+send = "/usr/bin/brush -c 'echo echo:ok; printf \"printf:%s\\n\" ok; test 1 -eq 1 && echo test:ok; [[ a == a ]] && echo cond:ok; echo arith:$((2+3))'\n"
 delay_ms = 100
 
 [[step]]
@@ -94,7 +94,7 @@ wait = '^raven# $'
 timeout_secs = 15
 
 [[step]]
-send = "/bin/brush -c '. /etc/brush/brushrc; printf \"PS1=%s\\n\" \"$PS1\"; printf \"HIST=%s:%s:%s\\n\" \"$HISTFILE\" \"$HISTCONTROL\" \"$HISTTIMEFORMAT\"; complete -p raven-test'\n"
+send = "/usr/bin/brush -c '. /etc/brush/brushrc; printf \"PS1=%s\\n\" \"$PS1\"; printf \"HIST=%s:%s:%s\\n\" \"$HISTFILE\" \"$HISTCONTROL\" \"$HISTTIMEFORMAT\"; complete -p raven-test'\n"
 delay_ms = 100
 
 [[step]]
@@ -114,7 +114,7 @@ wait = '^raven# $'
 timeout_secs = 15
 
 [[step]]
-send = "/bin/brush -c 'NO_COLOR=1; export NO_COLOR; . /etc/brush/brushrc; printf \"PLAIN=%s\\n\" \"$PS1\"'\n"
+send = "/usr/bin/brush -c 'NO_COLOR=1; export NO_COLOR; . /etc/brush/brushrc; printf \"PLAIN=%s\\n\" \"$PS1\"'\n"
 delay_ms = 100
 
 [[step]]
@@ -126,7 +126,7 @@ wait = '^raven# $'
 timeout_secs = 15
 
 [[step]]
-send = "/bin/brush -c 'TERM=dumb; export TERM; . /etc/brush/brushrc; printf \"DUMB=%s\\n\" \"$PS1\"'\n"
+send = "/usr/bin/brush -c 'TERM=dumb; export TERM; . /etc/brush/brushrc; printf \"DUMB=%s\\n\" \"$PS1\"'\n"
 delay_ms = 100
 
 [[step]]
@@ -138,7 +138,7 @@ wait = '^raven# $'
 timeout_secs = 15
 
 [[step]]
-send = "/bin/brush -c 'echo ok'\n"
+send = "/usr/bin/brush -c 'echo ok'\n"
 delay_ms = 100
 
 [[step]]

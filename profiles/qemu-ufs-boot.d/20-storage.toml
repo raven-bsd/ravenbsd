@@ -7,27 +7,27 @@
 
 [[initfs.programs]]
 package = "raven-pcid"
-path = "/sbin/pcid"
+path = "/usr/libexec/pcid"
 
 [[initfs.programs]]
 package = "raven-devd"
-path = "/sbin/devd"
+path = "/usr/libexec/devd"
 
 [[initfs.programs]]
 package = "virtio-blk"
-path = "/sbin/virtio-blk"
+path = "/usr/libexec/virtio-blk"
 
 [[initfs.programs]]
 package = "virtio-net"
-path = "/sbin/virtio-net"
+path = "/usr/libexec/virtio-net"
 
 [[initfs.programs]]
 package = "raven-blockd"
-path = "/sbin/blockd"
+path = "/usr/libexec/blockd"
 
 [[initfs.programs]]
 package = "fsd-ufs"
-path = "/sbin/fsd-ufs"
+path = "/usr/libexec/fsd-ufs"
 
 [[initfs.files]]
 src = "etc/services.d/pcid.toml"

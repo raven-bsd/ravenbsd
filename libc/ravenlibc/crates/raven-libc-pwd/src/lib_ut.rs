@@ -70,7 +70,7 @@ fn passwd() -> Passwd {
         gid: 1000,
         gecos: "Alice".to_string(),
         dir: "/home/alice".to_string(),
-        shell: "/bin/sh".to_string(),
+        shell: "/usr/bin/sh".to_string(),
     }
 }
 
@@ -85,7 +85,7 @@ fn group() -> Group {
 
 #[test]
 fn a_passwd_line_parses() {
-    let entry = parse_passwd_line(b"alice:x:1000:1000:Alice:/home/alice:/bin/sh").expect("passwd");
+    let entry = parse_passwd_line(b"alice:x:1000:1000:Alice:/home/alice:/usr/bin/sh").expect("passwd");
     assert_eq!(entry, passwd());
 }
 
@@ -103,7 +103,7 @@ fn a_six_field_passwd_line_is_rejected() {
 
 #[test]
 fn an_eight_field_passwd_line_is_rejected() {
-    assert_eq!(parse_passwd_line(b"a:x:1:2::/::/bin/sh"), None);
+    assert_eq!(parse_passwd_line(b"a:x:1:2::/::/usr/bin/sh"), None);
 }
 
 #[test]
@@ -196,7 +196,7 @@ fn a_negative_shadow_value_parses() {
 #[test]
 fn a_master_passwd_line_parses() {
     let (entry, shadow) =
-        parse_master_passwd_line(b"alice:x:1000:1000::172800:259200:Alice:/home/alice:/bin/sh")
+        parse_master_passwd_line(b"alice:x:1000:1000::172800:259200:Alice:/home/alice:/usr/bin/sh")
             .expect("master");
     assert_eq!(entry.name, "alice");
     assert_eq!(entry.uid, 1000);
@@ -207,20 +207,20 @@ fn a_master_passwd_line_parses() {
 
 #[test]
 fn empty_master_change_and_expire_are_unset() {
-    let (_, shadow) = parse_master_passwd_line(b"a:x:1:2::::gecos:/:/bin/sh").expect("master");
+    let (_, shadow) = parse_master_passwd_line(b"a:x:1:2::::gecos:/:/usr/bin/sh").expect("master");
     assert_eq!(shadow.lstchg, -1);
     assert_eq!(shadow.expire, -1);
 }
 
 #[test]
 fn a_nine_field_master_line_is_rejected() {
-    assert_eq!(parse_master_passwd_line(b"a:x:1:2:::gecos:/:/bin/sh"), None);
+    assert_eq!(parse_master_passwd_line(b"a:x:1:2:::gecos:/:/usr/bin/sh"), None);
 }
 
 #[test]
 fn an_eleven_field_master_line_is_rejected() {
     assert_eq!(
-        parse_master_passwd_line(b"a:x:1:2:::0:0:gecos:/:/bin/sh:extra"),
+        parse_master_passwd_line(b"a:x:1:2:::0:0:gecos:/:/usr/bin/sh:extra"),
         None
     );
 }
@@ -231,7 +231,7 @@ fn pack_passwd_reports_offsets() {
     let mut buffer = vec![0u8; 128];
     let packed = pack_passwd(&entry, &mut buffer).expect("pack");
     assert_eq!(&buffer[packed.name..packed.name + 5], b"alice");
-    assert_eq!(&buffer[packed.shell..packed.shell + 7], b"/bin/sh");
+    assert_eq!(&buffer[packed.shell..packed.shell + 11], b"/usr/bin/sh");
     assert_eq!(buffer[packed.len - 1], 0);
 }
 
@@ -302,7 +302,7 @@ fn files_source_reads_passwd_by_name_and_uid() {
     let mut files = FakeFiles::new();
     files.put(
         "/etc/passwd",
-        b"alice:x:1000:1000:Alice:/home/alice:/bin/sh\n",
+        b"alice:x:1000:1000:Alice:/home/alice:/usr/bin/sh\n",
     );
     let source = FilesSource::new(&files);
     assert!(
@@ -354,7 +354,7 @@ fn malformed_passwd_lines_are_skipped() {
     let mut files = FakeFiles::new();
     files.put(
         "/etc/passwd",
-        b"a:x:1:2::/\nb:x:notnum:2::/:\nalice:x:1000:1000::/:/bin/sh\n",
+        b"a:x:1:2::/\nb:x:notnum:2::/:\nalice:x:1000:1000::/:/usr/bin/sh\n",
     );
     let source = FilesSource::new(&files);
     assert_eq!(PasswdSource::entries(&source).expect("entries").len(), 1);
@@ -371,7 +371,7 @@ fn malformed_group_lines_are_skipped() {
 #[test]
 fn crlf_user_files_parse() {
     let mut files = FakeFiles::new();
-    files.put("/etc/passwd", b"alice:x:1000:1000::/:/bin/sh\r\n");
+    files.put("/etc/passwd", b"alice:x:1000:1000::/:/usr/bin/sh\r\n");
     let source = FilesSource::new(&files);
     assert_eq!(PasswdSource::entries(&source).expect("entries").len(), 1);
 }
@@ -381,7 +381,7 @@ fn an_overlong_user_line_is_skipped_whole() {
     let mut files = FakeFiles::new();
     let mut data = vec![b'x'; MAX_LINE + 1];
     data.push(b'\n');
-    data.extend_from_slice(b"alice:x:1000:1000::/:/bin/sh\n");
+    data.extend_from_slice(b"alice:x:1000:1000::/:/usr/bin/sh\n");
     files.put("/etc/passwd", &data);
     let source = FilesSource::new(&files);
     assert_eq!(PasswdSource::entries(&source).expect("entries").len(), 1);
@@ -506,12 +506,12 @@ fn pwcache_maps_names_to_ids() {
 #[test]
 fn shells_come_from_etc_shells() {
     let mut files = FakeFiles::new();
-    files.put("/etc/shells", b"# comment\n/bin/sh\n/bin/ksh\n");
+    files.put("/etc/shells", b"# comment\n/usr/bin/sh\n/usr/bin/ksh\n");
     let mut cursor = ShellCursor::new();
-    assert_eq!(next_shell(&mut cursor, &files), Some("/bin/sh".to_string()));
+    assert_eq!(next_shell(&mut cursor, &files), Some("/usr/bin/sh".to_string()));
     assert_eq!(
         next_shell(&mut cursor, &files),
-        Some("/bin/ksh".to_string())
+        Some("/usr/bin/ksh".to_string())
     );
     assert_eq!(next_shell(&mut cursor, &files), None);
 }
@@ -520,7 +520,7 @@ fn shells_come_from_etc_shells() {
 fn a_missing_shells_file_falls_back_to_bin_sh() {
     let files = FakeFiles::new();
     let mut cursor = ShellCursor::new();
-    assert_eq!(next_shell(&mut cursor, &files), Some("/bin/sh".to_string()));
+    assert_eq!(next_shell(&mut cursor, &files), Some("/usr/bin/sh".to_string()));
     assert_eq!(next_shell(&mut cursor, &files), None);
 }
 
@@ -529,7 +529,7 @@ fn an_empty_shells_file_falls_back_to_bin_sh() {
     let mut files = FakeFiles::new();
     files.put("/etc/shells", b"# only a comment\n\n");
     let mut cursor = ShellCursor::new();
-    assert_eq!(next_shell(&mut cursor, &files), Some("/bin/sh".to_string()));
+    assert_eq!(next_shell(&mut cursor, &files), Some("/usr/bin/sh".to_string()));
 }
 
 #[test]
@@ -543,7 +543,7 @@ fn putpwent_formats_a_line() {
     }
     let mut sink = Sink(Vec::new());
     putpwent(&passwd(), &mut sink).expect("putpwent");
-    assert_eq!(sink.0, b"alice:x:1000:1000:Alice:/home/alice:/bin/sh\n");
+    assert_eq!(sink.0, b"alice:x:1000:1000:Alice:/home/alice:/usr/bin/sh\n");
 }
 
 #[test]
@@ -562,35 +562,35 @@ fn putgrent_formats_a_line() {
 
 #[test]
 fn a_passwd_uid_of_zero_is_accepted() {
-    let entry = parse_passwd_line(b"a:x:0:0::/:/bin/sh").expect("passwd");
+    let entry = parse_passwd_line(b"a:x:0:0::/:/usr/bin/sh").expect("passwd");
     assert_eq!(entry.uid, 0);
 }
 
 #[test]
 fn a_passwd_uid_with_leading_zeros_is_accepted() {
-    let entry = parse_passwd_line(b"a:x:0001:2::/:/bin/sh").expect("passwd");
+    let entry = parse_passwd_line(b"a:x:0001:2::/:/usr/bin/sh").expect("passwd");
     assert_eq!(entry.uid, 1);
 }
 
 #[test]
 fn a_negative_passwd_uid_is_rejected() {
-    assert_eq!(parse_passwd_line(b"a:x:-1:2::/:/bin/sh"), None);
+    assert_eq!(parse_passwd_line(b"a:x:-1:2::/:/usr/bin/sh"), None);
 }
 
 #[test]
 fn a_plus_passwd_uid_is_rejected() {
-    assert_eq!(parse_passwd_line(b"a:x:+1:2::/:/bin/sh"), None);
+    assert_eq!(parse_passwd_line(b"a:x:+1:2::/:/usr/bin/sh"), None);
 }
 
 #[test]
 fn an_empty_passwd_name_is_accepted_by_the_parser() {
-    let entry = parse_passwd_line(b":x:1:2::/:/bin/sh").expect("passwd");
+    let entry = parse_passwd_line(b":x:1:2::/:/usr/bin/sh").expect("passwd");
     assert_eq!(entry.name, "");
 }
 
 #[test]
 fn an_empty_passwd_password_is_accepted_by_the_parser() {
-    let entry = parse_passwd_line(b"a::1:2::/:/bin/sh").expect("passwd");
+    let entry = parse_passwd_line(b"a::1:2::/:/usr/bin/sh").expect("passwd");
     assert_eq!(entry.passwd, "");
 }
 
@@ -644,25 +644,25 @@ fn a_malformed_shadow_number_is_unset() {
 
 #[test]
 fn master_change_86400_is_one_day() {
-    let (_, shadow) = parse_master_passwd_line(b"a:x:1:2::86400:0:g:/:/bin/sh").expect("master");
+    let (_, shadow) = parse_master_passwd_line(b"a:x:1:2::86400:0:g:/:/usr/bin/sh").expect("master");
     assert_eq!(shadow.lstchg, 1);
 }
 
 #[test]
 fn master_change_86399_is_zero_days() {
-    let (_, shadow) = parse_master_passwd_line(b"a:x:1:2::86399:0:g:/:/bin/sh").expect("master");
+    let (_, shadow) = parse_master_passwd_line(b"a:x:1:2::86399:0:g:/:/usr/bin/sh").expect("master");
     assert_eq!(shadow.lstchg, 0);
 }
 
 #[test]
 fn master_negative_change_is_unset() {
-    let (_, shadow) = parse_master_passwd_line(b"a:x:1:2::-1:0:g:/:/bin/sh").expect("master");
+    let (_, shadow) = parse_master_passwd_line(b"a:x:1:2::-1:0:g:/:/usr/bin/sh").expect("master");
     assert_eq!(shadow.lstchg, -1);
 }
 
 #[test]
 fn master_empty_gecos_is_allowed() {
-    let (entry, _) = parse_master_passwd_line(b"a:x:1:2::0:0::/:/bin/sh").expect("master");
+    let (entry, _) = parse_master_passwd_line(b"a:x:1:2::0:0::/:/usr/bin/sh").expect("master");
     assert_eq!(entry.gecos, "");
 }
 
@@ -727,7 +727,7 @@ fn pack_group_pointer_slots_are_aligned() {
 #[test]
 fn files_source_reads_multiple_passwd_entries() {
     let mut files = FakeFiles::new();
-    files.put("/etc/passwd", b"a:x:1:1::/:/bin/sh\nb:x:2:2::/:/bin/sh\n");
+    files.put("/etc/passwd", b"a:x:1:1::/:/usr/bin/sh\nb:x:2:2::/:/usr/bin/sh\n");
     let source = FilesSource::new(&files);
     assert_eq!(PasswdSource::entries(&source).expect("entries").len(), 2);
 }
@@ -825,9 +825,9 @@ fn pwcache_negative_group_is_reused() {
 #[test]
 fn shells_strip_an_inline_comment() {
     let mut files = FakeFiles::new();
-    files.put("/etc/shells", b"/bin/sh # comment\n");
+    files.put("/etc/shells", b"/usr/bin/sh # comment\n");
     let mut cursor = ShellCursor::new();
-    assert_eq!(next_shell(&mut cursor, &files), Some("/bin/sh".to_string()));
+    assert_eq!(next_shell(&mut cursor, &files), Some("/usr/bin/sh".to_string()));
 }
 
 #[test]
@@ -835,10 +835,10 @@ fn an_overlong_shells_line_is_skipped() {
     let mut files = FakeFiles::new();
     let mut data = vec![b'x'; MAX_LINE + 1];
     data.push(b'\n');
-    data.extend_from_slice(b"/bin/sh\n");
+    data.extend_from_slice(b"/usr/bin/sh\n");
     files.put("/etc/shells", &data);
     let mut cursor = ShellCursor::new();
-    assert_eq!(next_shell(&mut cursor, &files), Some("/bin/sh".to_string()));
+    assert_eq!(next_shell(&mut cursor, &files), Some("/usr/bin/sh".to_string()));
 }
 
 #[test]

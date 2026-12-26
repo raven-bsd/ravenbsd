@@ -105,7 +105,7 @@ fn dynamic_rust_recipe_has_the_pg53_flags() {
     let args = spec.args().join(" ");
     assert!(args.contains("relocation-model=pic"));
     assert!(args.contains("link-arg=-pie"));
-    assert!(args.contains("--dynamic-linker=/libexec/ld-elf.so.1"));
+    assert!(args.contains("--dynamic-linker=/usr/libexec/ld-elf.so.1"));
     assert!(args.contains("link-arg=max-page-size=4096"));
     assert!(args.contains("Scrt1.o"));
     assert!(args.contains("libc.so.1"));
@@ -267,7 +267,7 @@ fn c_dynamic_link_uses_scrt1_and_pie() {
     let args = spec.args().join(" ");
     assert!(args.contains("Scrt1.o"));
     assert!(args.contains("-pie"));
-    assert!(args.contains("--dynamic-linker=/libexec/ld-elf.so.1"));
+    assert!(args.contains("--dynamic-linker=/usr/libexec/ld-elf.so.1"));
     assert!(args.contains("max-page-size=4096"));
 }
 

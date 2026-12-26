@@ -45,9 +45,9 @@ cargo xtask initfs --arch "$arch" --profile release >/dev/null
 # S805/K156: a static release initfs has no dynamic loader to replace. Probe the built
 # initfs first; only a dynamic release is subject to the K131 stale-loader contract.
 probe=$(cargo run -q -p raven-initfs --features std --example lsinitfs -- "$initfs" |
-    awk '$1 == "/libexec/ld-elf.so.1" { print $2 }')
+    awk '$1 == "/usr/libexec/ld-elf.so.1" { print $2 }')
 if [ -z "$probe" ]; then
-    echo "release-loader-test: static release initfs (no /libexec/ld-elf.so.1); stale-loader precheck not applicable"
+    echo "release-loader-test: static release initfs (no /usr/libexec/ld-elf.so.1); stale-loader precheck not applicable"
     exit 0
 fi
 
@@ -68,8 +68,8 @@ readelf -dW "$loader" | grep -q 'Library soname: \[ld-elf.so.1\]' ||
 
 grep -q '^image_base = "0x1000"$' "$manifest" ||
     fail "manifest does not record image_base 0x1000"
-grep -q '^interpreter = "/libexec/ld-elf.so.1"$' "$manifest" ||
-    fail "manifest does not record /libexec/ld-elf.so.1"
+grep -q '^interpreter = "/usr/libexec/ld-elf.so.1"$' "$manifest" ||
+    fail "manifest does not record /usr/libexec/ld-elf.so.1"
 
 sha=$(sha256sum "$loader" | cut -d' ' -f1)
 grep -q "^sha256 = \"$sha\"$" "$manifest" ||
@@ -77,7 +77,7 @@ grep -q "^sha256 = \"$sha\"$" "$manifest" ||
 
 size=$(wc -c <"$loader" | tr -d ' ')
 packed=$(cargo run -q -p raven-initfs --features std --example lsinitfs -- "$initfs" |
-    awk '$1 == "/libexec/ld-elf.so.1" { print $2 }')
+    awk '$1 == "/usr/libexec/ld-elf.so.1" { print $2 }')
 [ "$packed" = "$size" ] ||
     fail "initfs loader size is $packed, fresh loader is $size"
 

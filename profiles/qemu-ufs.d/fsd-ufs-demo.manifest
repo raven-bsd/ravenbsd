@@ -5,7 +5,7 @@
 # The two-disk preflight keeps the stock partition-1 manifest.
 name = "fsd-ufs"
 description = "UFS filesystem server. Selects a GPT partition from block: and serves it as the ufs: scheme."
-exec = "/sbin/fsd-ufs"
+exec = "/usr/libexec/fsd-ufs"
 needs = ["scheme:block"]
 provides = ["scheme:ufs"]
 readiness = "scheme"

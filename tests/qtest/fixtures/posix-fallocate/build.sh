@@ -41,6 +41,6 @@ RUSTFLAGS="$rustflags" \
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$binary:0755" \
-    "/sbin/initfsd=$target_dir/$target/release/raven-initfsd:0755" \
-    "/sbin/ramfsd=$target_dir/$target/release/raven-ramfsd:0755" \
-    "/sbin/vfsd=$target_dir/$target/release/raven-vfsd:0755"
+    "/usr/libexec/initfsd=$target_dir/$target/release/raven-initfsd:0755" \
+    "/usr/libexec/ramfsd=$target_dir/$target/release/raven-ramfsd:0755" \
+    "/usr/libexec/vfsd=$target_dir/$target/release/raven-vfsd:0755"

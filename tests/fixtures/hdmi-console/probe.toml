@@ -5,7 +5,7 @@
 # It runs before getty (which svcd holds back), so its markers precede the login prompt.
 name = "hdmi-console"
 description = "Test service `hdmi-console` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/hdmi-console-probe"
+exec = "/usr/libexec/hdmi-console-probe"
 needs = []
 grants = ["initfs"]
 readiness = "exit"

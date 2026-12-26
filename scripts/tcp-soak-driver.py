@@ -386,7 +386,7 @@ class Driver:
         self.event("login")
 
         command = (
-            f"/bin/brush /etc/tcp-soak-workload.sh "
+            f"/usr/bin/brush /etc/tcp-soak-workload.sh "
             f"{self.expected} {self.args.interval} {self.args.port}\n"
         )
         # getty is started before the net services, so the shell prompt is not the end of

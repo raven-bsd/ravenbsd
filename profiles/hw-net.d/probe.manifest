@@ -8,7 +8,7 @@
 # QEMU with status 33.
 name = "b70-net-probe"
 description = "One-shot network probe service used by test profiles."
-exec = "/sbin/b70-net-probe"
+exec = "/usr/libexec/b70-net-probe"
 needs = ["scheme:net", "scheme:resolv"]
 readiness = "none"
 restart = "never"

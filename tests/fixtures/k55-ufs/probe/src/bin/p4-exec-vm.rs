@@ -102,7 +102,7 @@ mod guest {
             },
         ];
         let initfs = sys::map_initfs_metadata()?;
-        let path = "/sbin/fsd-ufs-rw-probe";
+        let path = "/usr/libexec/fsd-ufs-rw-probe";
         let options = SpawnOptions {
             args: &[path, mode, private_value],
             env: &[],

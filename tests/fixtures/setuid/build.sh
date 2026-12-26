@@ -22,16 +22,16 @@ RUSTFLAGS="$rustflags" \
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$target_dir/$target/release/raven-setuid-init" \
-    "/sbin/initfsd=$target_dir/$target/release/raven-initfsd" \
-    "/bin/child=$target_dir/$target/release/raven-setuid-child:0755" \
-    "/bin/child-0644=$target_dir/$target/release/raven-setuid-child:0644" \
-    "/bin/child-4644=$target_dir/$target/release/raven-setuid-child:4644" \
-    "/bin/child-4755=$target_dir/$target/release/raven-setuid-child:4755" \
-    "/bin/child-2755=$target_dir/$target/release/raven-setuid-child:2755" \
-    "/bin/child-script=$root/tests/fixtures/setuid/script:4755"
+    "/usr/libexec/initfsd=$target_dir/$target/release/raven-initfsd" \
+    "/usr/bin/child=$target_dir/$target/release/raven-setuid-child:0755" \
+    "/usr/bin/child-0644=$target_dir/$target/release/raven-setuid-child:0644" \
+    "/usr/bin/child-4644=$target_dir/$target/release/raven-setuid-child:4644" \
+    "/usr/bin/child-4755=$target_dir/$target/release/raven-setuid-child:4755" \
+    "/usr/bin/child-2755=$target_dir/$target/release/raven-setuid-child:2755" \
+    "/usr/bin/child-script=$root/tests/fixtures/setuid/script:4755"
 
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/auxv-initfs.img" \
     "/init=$target_dir/$target/release/raven-setuid-auxv" \
-    "/sbin/initfsd=$target_dir/$target/release/raven-initfsd" \
-    "/bin/child=$target_dir/$target/release/raven-setuid-child:0755"
+    "/usr/libexec/initfsd=$target_dir/$target/release/raven-initfsd" \
+    "/usr/bin/child=$target_dir/$target/release/raven-setuid-child:0755"

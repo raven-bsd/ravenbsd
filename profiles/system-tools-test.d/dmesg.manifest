@@ -3,7 +3,7 @@
 
 name = "dmesg"
 description = "One-shot kernel-message utility service."
-exec = "/sbin/dmesg"
+exec = "/usr/bin/dmesg"
 args = ["dmesg", "--selftest"]
 needs = ["scheme:log"]
 readiness = "exit"

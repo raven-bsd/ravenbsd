@@ -3,6 +3,10 @@
 
 # Pi 4 SD install and serial persistence evidence (SD3)
 
+> Historical evidence from the pre-migration `/bin`/`/sbin` image. Current Pi 4 images use the
+> usr-only layout in [`filesystem-layout.md`](filesystem-layout.md) (`/usr/bin`, `/usr/libexec`,
+> `/usr/lib`; no legacy paths) and the root-tree manifest lists the new paths.
+
 - Date: 2026-11-18
 - Product base: `4af39574` (origin/master; SD1/SD2 merged)
 - Status: **HOST CHECKS PASS; BOARD EVIDENCE BLOCKED.** No board/serial hardware is attached to
@@ -126,7 +130,7 @@ The real board log must contain:
 - [ ] `fsd-ufs: mounted block:0 partition 1 as ufs:` with `mode=rw`
 - [ ] `svcd: root mounted at /root`
 - [ ] `login:` and a successful `root`/`raven` login
-- [ ] brush prompt `raven#` and `ls /bin` (brush, ls, uname, ping)
+- [ ] brush prompt `raven#` and `ls /usr/bin` (brush, ls, uname, ping)
 - [ ] `df`/`mount` showing the UFS root mounted read-write at `/root`
 - [ ] write under `/root`, reboot, and `cat /root/sd3-persist.txt` still prints the value
 - [ ] `ping <gateway>` reply (and the gateway address recorded)

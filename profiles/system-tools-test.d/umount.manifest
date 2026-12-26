@@ -3,7 +3,7 @@
 
 name = "umount"
 description = "One-shot unmount tool self-test service."
-exec = "/sbin/umount"
+exec = "/usr/bin/umount"
 args = ["umount", "--selftest"]
 needs = ["scheme:file"]
 readiness = "exit"

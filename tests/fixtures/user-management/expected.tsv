@@ -3,9 +3,9 @@
 #
 # Lookup expectations for the canonical fixture. Tab-separated:
 # kind name uid gid home shell
-pw root 0 0 /root /bin/brush
-pw alice 1000 1000 /home/alice /bin/brush
-pw bob 1001 1001 /home/bob /bin/brush
+pw root 0 0 /root /usr/bin/brush
+pw alice 1000 1000 /home/alice /usr/bin/brush
+pw bob 1001 1001 /home/bob /usr/bin/brush
 pw nobody 65534 65534 /nonexistent /nonexistent
 gr wheel 0 - - -
 gr users 100 - - -

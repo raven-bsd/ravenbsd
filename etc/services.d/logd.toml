@@ -3,7 +3,7 @@
 
 name = "logd"
 description = "Kernel and service log sink. Provides the log: scheme used by early boot services and tools."
-exec = "/sbin/logd"
+exec = "/usr/libexec/logd"
 args = ["logd", "console=0"]
 provides = ["scheme:log"]
 readiness = "scheme"

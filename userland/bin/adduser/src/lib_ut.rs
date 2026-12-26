@@ -26,5 +26,5 @@ fn extra_operands_and_options_are_rejected() {
 #[test]
 fn the_default_home_is_below_home() {
     assert_eq!(default_home("alice"), "/home/alice");
-    assert_eq!(DEFAULT_SHELL, "/bin/brush");
+    assert_eq!(DEFAULT_SHELL, "/usr/bin/brush");
 }

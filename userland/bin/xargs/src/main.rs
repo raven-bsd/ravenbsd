@@ -40,7 +40,7 @@ mod program {
                 return Err(RunError::NotFound);
             };
             let arguments: Vec<&str> = command.iter().map(String::as_str).collect();
-            let environment = ["PATH=/bin:/sbin", "PWD=/"];
+            let environment = ["PATH=/usr/bin", "PWD=/"];
             let spawn_options = SpawnOptions {
                 args: &arguments,
                 env: &environment,
@@ -67,7 +67,7 @@ mod program {
             if name.contains('/') {
                 return self.initfs.get(name).map(|_| name.to_string());
             }
-            for directory in ["/bin", "/sbin"] {
+            for directory in ["/usr/bin"] {
                 let path = format!("{directory}/{name}");
                 if self.initfs.get(&path).is_some() {
                     return Some(path);

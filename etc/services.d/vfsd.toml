@@ -3,7 +3,7 @@
 
 name = "vfsd"
 description = "Virtual filesystem broker. Mounts the table from /etc/mounts and routes file: operations."
-exec = "/sbin/vfsd"
+exec = "/usr/libexec/vfsd"
 # The shell/release mount table mounts /dev/pts on scheme:pty. Declare the provider so the start
 # plan puts ptyd in the earlier wave; otherwise vfsd blocks its own readiness on the 5 s
 # wait_scheme retry budget before it can register file:.

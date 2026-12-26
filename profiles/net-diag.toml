@@ -8,11 +8,11 @@ name = "net-diag"
 [initfs]
 programs = [
     { package = "raven-init", path = "/init" },
-    { package = "raven-logd", path = "/sbin/logd" },
-    { package = "netd", path = "/sbin/netd" },
-    { package = "raven-ping", path = "/sbin/ping" },
-    { package = "raven-route", path = "/sbin/route" },
-    { package = "raven-netstat", path = "/sbin/netstat" },
+    { package = "raven-logd", path = "/usr/libexec/logd" },
+    { package = "netd", path = "/usr/libexec/netd" },
+    { package = "raven-ping", path = "/usr/bin/ping" },
+    { package = "raven-route", path = "/usr/bin/route" },
+    { package = "raven-netstat", path = "/usr/bin/netstat" },
 ]
 
 files = [

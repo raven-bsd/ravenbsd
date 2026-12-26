@@ -28,7 +28,7 @@
 
 extern char **environ;
 
-#define SELF "/bin/signal-matrix"
+#define SELF "/usr/bin/signal-matrix"
 #define TOPIC "signals"
 
 static volatile sig_atomic_t usr1_count;

@@ -9,13 +9,13 @@ name = "pf"
 [initfs]
 programs = [
     { package = "raven-init", path = "/init" },
-    { package = "raven-logd", path = "/sbin/logd" },
-    { package = "raven-initfsd", path = "/sbin/initfsd" },
-    { package = "raven-pcid", path = "/sbin/pcid" },
-    { package = "raven-devd", path = "/sbin/devd" },
-    { package = "virtio-net", path = "/sbin/virtio-net" },
-    { package = "netd", path = "/sbin/netd" },
-    { package = "raven-svcctl", path = "/bin/svcctl" },
+    { package = "raven-logd", path = "/usr/libexec/logd" },
+    { package = "raven-initfsd", path = "/usr/libexec/initfsd" },
+    { package = "raven-pcid", path = "/usr/libexec/pcid" },
+    { package = "raven-devd", path = "/usr/libexec/devd" },
+    { package = "virtio-net", path = "/usr/libexec/virtio-net" },
+    { package = "netd", path = "/usr/libexec/netd" },
+    { package = "raven-svcctl", path = "/usr/bin/svcctl" },
 ]
 
 [boot]

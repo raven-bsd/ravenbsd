@@ -107,9 +107,9 @@ fn the_record_has_eight_fields() {
 
 #[test]
 fn a_record_keeps_its_inputs() {
-    let record = PhdrInfo::new(0x1000, b"/lib/libz.so.1".to_vec(), (0x2000, 7), 3, 1, 4);
+    let record = PhdrInfo::new(0x1000, b"/usr/lib/libz.so.1".to_vec(), (0x2000, 7), 3, 1, 4);
     assert_eq!(record.addr, 0x1000);
-    assert_eq!(record.name, b"/lib/libz.so.1");
+    assert_eq!(record.name, b"/usr/lib/libz.so.1");
     assert_eq!(record.phdr, (0x2000, 7));
     assert_eq!(record.adds, 3);
     assert_eq!(record.subs, 1);

@@ -3,7 +3,7 @@
 
 [[initfs.files]]
 src = "build/fixtures/b12b-net/probe"
-path = "/sbin/net-b-probe"
+path = "/usr/libexec/net-b-probe"
 mode = 0o755
 generated = true
 

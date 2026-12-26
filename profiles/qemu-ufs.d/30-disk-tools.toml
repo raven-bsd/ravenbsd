@@ -7,19 +7,19 @@
 
 [[initfs.files]]
 src = "build/fixtures/ufs-demo/tools/lsblk"
-path = "/bin/lsblk"
+path = "/usr/bin/lsblk"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/ufs-demo/tools/newfs"
-path = "/sbin/newfs"
+path = "/usr/bin/newfs"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/ufs-demo/tools/gpart"
-path = "/sbin/gpart"
+path = "/usr/bin/gpart"
 mode = 0o755
 generated = true
 

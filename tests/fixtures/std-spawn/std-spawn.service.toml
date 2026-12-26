@@ -5,7 +5,7 @@
 # std program directly; no shell is involved.
 name = "std-spawn"
 description = "Test service `std-spawn` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/std-spawn"
+exec = "/usr/bin/std-spawn"
 args = []
 needs = ["scheme:file"]
 readiness = "none"

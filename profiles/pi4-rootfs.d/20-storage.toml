@@ -12,15 +12,15 @@
 
 [[initfs.programs]]
 package = "emmc2"
-path = "/sbin/emmc2"
+path = "/usr/libexec/emmc2"
 
 [[initfs.programs]]
 package = "raven-blockd"
-path = "/sbin/blockd"
+path = "/usr/libexec/blockd"
 
 [[initfs.programs]]
 package = "fsd-ufs"
-path = "/sbin/fsd-ufs"
+path = "/usr/libexec/fsd-ufs"
 
 [[initfs.files]]
 src = "userland/init/pi4-rootfs-drivers.conf"

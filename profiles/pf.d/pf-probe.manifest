@@ -3,7 +3,7 @@
 
 name = "pf-probe"
 description = "One-shot packet-filter probe used by firewall test profiles."
-exec = "/sbin/netd-probe"
+exec = "/usr/libexec/netd-probe"
 args = ["netd-probe", "pf"]
 needs = ["scheme:net"]
 readiness = "exit"

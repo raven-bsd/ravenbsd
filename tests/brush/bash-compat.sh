@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
@@ -8,7 +8,7 @@
 # The script keeps to POSIX/bash constructs the ticket names: variables,
 # quoting, a pipeline, redirection, a function, if/for, command substitution,
 # exit-status propagation, set -e and a bash-style PS1 placeholder. It uses
-# only builtins and /bin/cat so the same file can run on the Raven target.
+# only builtins and /usr/bin/cat so the same file can run on the Raven target.
 
 set -e
 

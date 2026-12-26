@@ -3,7 +3,7 @@
 
 [[initfs.files]]
 src = "build/fixtures/ramfsd-probe/probe"
-path = "/sbin/ramfsd-probe"
+path = "/usr/libexec/ramfsd-probe"
 mode = 0o755
 generated = true
 

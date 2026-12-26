@@ -121,19 +121,19 @@ fn direct_exec_parses_the_supported_flags() {
         b"--preload",
         b"libx.so",
         b"--",
-        b"/bin/prog",
+        b"/usr/bin/prog",
     ];
     let parsed = parse_direct_exec(&args, true).expect("parse");
     assert!(parsed.list);
     assert_eq!(parsed.library_path, Some(b"/lib:/usr/lib".as_slice()));
     assert_eq!(parsed.preload, Some(b"libx.so".as_slice()));
-    assert_eq!(parsed.program, Some(b"/bin/prog".as_slice()));
+    assert_eq!(parsed.program, Some(b"/usr/bin/prog".as_slice()));
     assert_eq!(parsed.program_index, 6);
 }
 
 #[test]
 fn direct_exec_is_refused_when_untrusted() {
-    let args: [&[u8]; 1] = [b"/bin/prog"];
+    let args: [&[u8]; 1] = [b"/usr/bin/prog"];
     assert_eq!(parse_direct_exec(&args, false), Err(LoadError::Tainted));
 }
 

@@ -6,31 +6,31 @@
 
 [[initfs.programs]]
 package = "virtio-net"
-path = "/sbin/virtio-net"
+path = "/usr/libexec/virtio-net"
 
 [[initfs.programs]]
 package = "netd"
-path = "/sbin/netd"
+path = "/usr/libexec/netd"
 
 [[initfs.programs]]
 package = "resolvd"
-path = "/sbin/resolvd"
+path = "/usr/libexec/resolvd"
 
 [[initfs.programs]]
 package = "raven-ifconfig"
-path = "/sbin/ifconfig"
+path = "/usr/bin/ifconfig"
 
 [[initfs.programs]]
 package = "raven-ping"
-path = "/sbin/ping"
+path = "/usr/bin/ping"
 
 [[initfs.programs]]
 package = "raven-route"
-path = "/sbin/route"
+path = "/usr/bin/route"
 
 [[initfs.programs]]
 package = "raven-netstat"
-path = "/sbin/netstat"
+path = "/usr/bin/netstat"
 
 [[initfs.files]]
 src = "rootfs/server/etc/services.d/netd.toml"

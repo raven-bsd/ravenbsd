@@ -82,6 +82,26 @@ fn options(url: &str) -> Options {
 }
 
 #[test]
+fn default_ca_file_is_the_distribution_bundle() {
+    assert_eq!(
+        DEFAULT_CA_FILE,
+        "/usr/share/ca-certificates/ca-bundle.pem"
+    );
+    let parsed = parse(["https://example.test/"].into_iter()).expect("parse");
+    assert_eq!(parsed.ca_file, DEFAULT_CA_FILE);
+}
+
+#[test]
+fn explicit_cacert_overrides_the_default_bundle() {
+    let parsed = parse(
+        ["--cacert", "/tls-ca.pem", "https://example.test/"].into_iter(),
+    )
+    .expect("parse");
+    assert_eq!(parsed.ca_file, "/tls-ca.pem");
+    assert_ne!(parsed.ca_file, DEFAULT_CA_FILE);
+}
+
+#[test]
 fn parses_the_supported_options() {
     let parsed = parse(
         [

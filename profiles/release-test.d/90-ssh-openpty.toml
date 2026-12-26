@@ -7,6 +7,6 @@
 
 [[initfs.files]]
 src = "build/fixtures/ssh-openpty/{arch}/openpty-null"
-path = "/bin/openpty-null"
+path = "/usr/libexec/openpty-null"
 mode = 0o755
 generated = true

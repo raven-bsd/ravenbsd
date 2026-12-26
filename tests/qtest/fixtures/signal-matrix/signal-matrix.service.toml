@@ -5,7 +5,7 @@
 
 name = "signal-matrix"
 description = "Test service `signal-matrix` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/signal-matrix"
+exec = "/usr/bin/signal-matrix"
 needs = ["scheme:file", "consd"]
 grants = ["initfs"]
 readiness = "exit"

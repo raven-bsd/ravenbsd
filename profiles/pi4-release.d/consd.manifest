@@ -7,7 +7,7 @@
 # dropped and UART still owns the console; boot never waits on a keyboard or a panel.
 name = "consd"
 description = "Console server. Owns the console keyboard/display and provides the tty: scheme."
-exec = "/sbin/consd"
+exec = "/usr/libexec/consd"
 needs = ["logd", "scheme:kbd", "scheme:fb"]
 provides = ["scheme:tty"]
 readiness = "scheme"

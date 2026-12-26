@@ -10,8 +10,9 @@ claimed. The harness and the exact failing stage are preserved here.
 
 ## 1. Image and QEMU
 
-* Profile: `release` (which stages the dynamic `/bin` userland, `/bin/getty`, `/bin/login`, the
-  accounts and `/etc`), built for the generic aarch64 QEMU virt platform:
+* Profile: `release` (which stages the `/usr/bin` userland, `/usr/libexec/getty`, `/usr/bin/login`,
+  the accounts and `/etc`; see [`filesystem-layout.md`](filesystem-layout.md)), built for the
+  generic aarch64 QEMU virt platform:
   `cargo xtask image --arch aarch64 --platform generic --profile release --output build/aarch64/login-cold-start-release.img`.
 * Commit: `d1ad5ca8` (wave base).
 * Image: `build/aarch64/login-cold-start-release.img`;

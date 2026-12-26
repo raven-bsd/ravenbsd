@@ -4,7 +4,7 @@
 # This is /init inside the diskless test VM. Never configure a host NIC.
 set -eu
 [ "$$" = 1 ]
-/bin/busybox --install -s /bin
+/usr/bin/busybox --install -s /bin
 export PATH=/bin
 mount -t proc proc /proc
 mount -t sysfs sys /sys

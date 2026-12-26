@@ -3,7 +3,7 @@
 
 name = "b15-dnsd"
 description = "DNS test server used by the network/B15 integration profiles."
-exec = "/sbin/b15-dnsd"
+exec = "/usr/libexec/b15-dnsd"
 needs = ["scheme:net"]
 readiness = "none"
 restart = "never"

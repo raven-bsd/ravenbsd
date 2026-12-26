@@ -390,16 +390,16 @@ fn cs_v7_env() {
 fn cs_path_is_the_raven_single_root() {
     let mut buffer = [0u8; 32];
     let needed = confstr(sysconf::_CS_PATH, Some(&mut buffer)).expect("path");
-    assert_eq!(needed, b"/bin:/usr/bin".len() + 1);
-    assert_eq!(&buffer[..needed], b"/bin:/usr/bin\0");
+    assert_eq!(needed, b"/usr/bin".len() + 1);
+    assert_eq!(&buffer[..needed], b"/usr/bin\0");
 }
 
 #[test]
 fn short_buffer_truncates_and_reports_the_size() {
     let mut buffer = [0u8; 4];
     let needed = confstr(sysconf::_CS_PATH, Some(&mut buffer)).expect("path");
-    assert_eq!(needed, 14);
-    assert_eq!(&buffer, b"/bin");
+    assert_eq!(needed, 9);
+    assert_eq!(&buffer, b"/usr");
 }
 
 #[test]

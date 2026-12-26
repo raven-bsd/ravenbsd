@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K229: the base regular account `raven` (uid/gid 1000, /home/raven, /bin/rsh) is in the
+# K229: the base regular account `raven` (uid/gid 1000, /home/raven, /usr/bin/rsh) is in the
 # account files staged by login.toml. This fragment creates its home directory and installs a
 # disabled console-autologin file; `raven config` rewrites that file on a save.
 [[initfs.files]]

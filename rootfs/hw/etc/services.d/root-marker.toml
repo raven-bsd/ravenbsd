@@ -3,7 +3,7 @@
 
 # This manifest exists only in the root image, never in the initfs.
 name = "root-marker"
-exec = "/bin/cat"
+exec = "/usr/bin/cat"
 args = ["cat", "file:/root/etc/root-marker.txt"]
 needs = ["scheme:file"]
 readiness = "exit"

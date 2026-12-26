@@ -2,119 +2,119 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # K26d: the aarch64 uutils slice. These are the same base-tools names the
-# current x86_64 shell profile carries, excluding `/bin/echo` (already supplied
+# current x86_64 shell profile carries, excluding `/usr/bin/echo` (already supplied
 # by the base profile). The source paths are build/aarch64/uutils, never
 # build/x86_64/uutils.
 [[initfs.files]]
 src = "build/aarch64/uutils/ls"
-path = "/bin/ls"
+path = "/usr/bin/ls"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/cat"
-path = "/bin/cat"
+path = "/usr/bin/cat"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/cp"
-path = "/bin/cp"
+path = "/usr/bin/cp"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/mv"
-path = "/bin/mv"
+path = "/usr/bin/mv"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/rm"
-path = "/bin/rm"
+path = "/usr/bin/rm"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/mkdir"
-path = "/bin/mkdir"
+path = "/usr/bin/mkdir"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/rmdir"
-path = "/bin/rmdir"
+path = "/usr/bin/rmdir"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/touch"
-path = "/bin/touch"
+path = "/usr/bin/touch"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/stat"
-path = "/bin/stat"
+path = "/usr/bin/stat"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/df"
-path = "/bin/df"
+path = "/usr/bin/df"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/head"
-path = "/bin/head"
+path = "/usr/bin/head"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/tail"
-path = "/bin/tail"
+path = "/usr/bin/tail"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/sort"
-path = "/bin/sort"
+path = "/usr/bin/sort"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/true"
-path = "/bin/true"
+path = "/usr/bin/true"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/false"
-path = "/bin/false"
+path = "/usr/bin/false"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/du"
-path = "/bin/du"
+path = "/usr/bin/du"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/id"
-path = "/bin/id"
+path = "/usr/bin/id"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/wc"
-path = "/bin/wc"
+path = "/usr/bin/wc"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/aarch64/uutils/tty"
-path = "/bin/tty"
+path = "/usr/bin/tty"
 mode = 0o755
 generated = true

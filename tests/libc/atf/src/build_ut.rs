@@ -244,7 +244,7 @@ fn atf_sources_use_the_target_compiler_in_target_mode() {
 #[test]
 fn atf_string_definitions_are_complete() {
     let definitions = atf_string_definitions(Mode::Oracle).join(" ");
-    assert!(definitions.contains("ATF_SHELL=\"/bin/sh\""));
+    assert!(definitions.contains("ATF_SHELL=\"/usr/bin/sh\""));
     assert!(definitions.contains("ATF_WORKDIR=\"/tmp\""));
     assert!(definitions.contains("ATF_ARCH=\"x86_64\""));
 }

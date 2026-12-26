@@ -9,13 +9,13 @@
 # boot.
 [[initfs.files]]
 src = "build/fixtures/einkd-image/einkd"
-path = "/sbin/einkd"
+path = "/usr/libexec/einkd"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/einkd-image/spi0d"
-path = "/sbin/spi0d"
+path = "/usr/libexec/spi0d"
 mode = 0o755
 generated = true
 

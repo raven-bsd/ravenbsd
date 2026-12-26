@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # Build the S801 aarch64 fixture: the qtest init image and the diagnostic probe the
-# `dtrace-diag-aarch64` profile stages at `/bin/dtrace-probe`.
+# `dtrace-diag-aarch64` profile stages at `/usr/bin/dtrace-probe`.
 
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)

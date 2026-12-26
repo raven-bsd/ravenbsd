@@ -6,13 +6,18 @@ name = "base"
 [initfs]
 programs = [
     { package = "raven-init", path = "/init" },
-    { package = "raven-uname", path = "/bin/uname" },
-    { package = "raven-echo", path = "/bin/echo" },
+    { package = "raven-uname", path = "/usr/bin/uname" },
+    { package = "raven-echo", path = "/usr/bin/echo" },
 ]
 
 [boot]
 cmdline = "console=ttyS0 test-exit=1"
 log_level = "info"
+
+[[initfs.files]]
+src = "etc/os-release"
+path = "/etc/os-release"
+mode = 0o644
 
 [[initfs.files]]
 src = "etc/raven/raven.toml"

@@ -80,7 +80,7 @@ int main(int argc, char **argv) {
         report("PRE");
         char *args[] = {"libc-test", "post", NULL};
         char *env[] = {NULL};
-        (void)execve("/bin/libc-test", args, env);
+        (void)execve("/usr/libexec/libc-test", args, env);
         _exit(127);
     }
     if (child < 0) {

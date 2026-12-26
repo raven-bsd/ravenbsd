@@ -112,7 +112,7 @@ wait = '^[0-9]+ 1 0 0 logd$'
 timeout_secs = 30
 
 [[step]]
-wait = '^[0-9]+ 1 0 0 /sbin/consd$'
+wait = '^[0-9]+ 1 0 0 /usr/libexec/consd$'
 timeout_secs = 30
 
 [[step]]
@@ -186,7 +186,7 @@ send = "grep root /etc/passwd\n"
 delay_ms = 100
 
 [[step]]
-wait = '^root:x:0:0:root:/root:/bin/brush$'
+wait = '^root:x:0:0:root:/root:/usr/bin/brush$'
 timeout_secs = 30
 
 [[step]]
@@ -298,7 +298,7 @@ wait = '^raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/poweroff\n"
+send = "/usr/libexec/poweroff\n"
 delay_ms = 100
 
 [[step]]

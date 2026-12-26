@@ -161,7 +161,7 @@ def main() -> int:
             tap_tail = console(child, "tail -30 /tmp/sshd-trace.log; M=Q; echo ${M}A",
                                "QA", 90)
             log("tap-log", tap_tail)
-            console(child, "/bin/brush /etc/ssh/trace-client.sh > /tmp/loop.log 2>&1 & "
+            console(child, "/usr/bin/brush /etc/ssh/trace-client.sh > /tmp/loop.log 2>&1 & "
                            "M=Q; echo ${M}S", "QS", 90)
             time.sleep(12)
             loop_tail = console(child, "tail -30 /tmp/sshd-trace.log; M=Q; echo ${M}B",

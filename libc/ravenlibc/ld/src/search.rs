@@ -16,8 +16,8 @@ pub const ALIASES: [&[u8]; 9] = [
     b"libexecinfo.so.1",
 ];
 
-/// The default search path.
-pub const DEFAULT_DIRS: [&[u8]; 3] = [b"/lib", b"/usr/lib", b"/usr/local/lib"];
+/// The default native library search path.
+pub const DEFAULT_DIRS: [&[u8]; 1] = [b"/usr/lib"];
 
 /// Map a requested name through the ring-2 alias table.
 #[must_use]

@@ -15,17 +15,21 @@ use crate::sync::Mutex;
 
 /// Read from the kernel's qualified random pool without waiting for entropy.
 pub fn getrandom_nonblock(out: &mut [u8]) -> Result<usize, Errno> {
+    getrandom_flags(out, 1)
+}
+
+/// Read from the kernel's qualified random pool, allowing the kernel to attempt qualification.
+pub fn getrandom(out: &mut [u8]) -> Result<usize, Errno> {
+    getrandom_flags(out, 0)
+}
+
+fn getrandom_flags(out: &mut [u8], flags: usize) -> Result<usize, Errno> {
     const GETRANDOM: usize = 0x08;
-    const GRND_NONBLOCK: usize = 1;
+    if out.is_empty() {
+        return Ok(0);
+    }
     // SAFETY: GETRANDOM writes at most `out.len()` bytes to the supplied live buffer.
-    let result = unsafe {
-        syscall3(
-            GETRANDOM,
-            out.as_mut_ptr() as usize,
-            out.len(),
-            GRND_NONBLOCK,
-        )
-    };
+    let result = unsafe { syscall3(GETRANDOM, out.as_mut_ptr() as usize, out.len(), flags) };
     Errno::from_ret(result)
 }
 

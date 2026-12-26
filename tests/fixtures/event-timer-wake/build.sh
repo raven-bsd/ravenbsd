@@ -37,7 +37,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -75,7 +75,7 @@ cp "$root/build/$arch/initfs.img" "$out/base.img"
 "$root/target/debug/raven-b70-overlay" \
     "$out/base.img" \
     "$out/initfs.img" \
-    "/sbin/event-probe=$out/event-timer-wake:0755" \
+    "/usr/libexec/event-probe=$out/event-timer-wake:0755" \
     "/etc/services.d/event-probe.toml=$root/tests/fixtures/event-timer-wake/event-probe.toml" \
     "/etc/svcd.conf=$root/tests/fixtures/event-timer-wake/svcd.conf"
 

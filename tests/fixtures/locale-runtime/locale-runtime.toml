@@ -3,7 +3,7 @@
 
 name = "locale-runtime"
 description = "Test service `locale-runtime` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/locale-runtime"
+exec = "/usr/bin/locale-runtime"
 needs = ["scheme:file", "consd"]
 grants = ["initfs"]
 readiness = "exit"

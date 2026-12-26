@@ -6,7 +6,7 @@
 # the merged FreeBSD-derived TCP code (connect/send/recv/close per cycle). The host driver
 # (scripts/tcp-soak-driver.py) sends exactly one command:
 #
-#   /bin/brush /etc/tcp-soak-workload.sh <cycles> <interval> [port]
+#   /usr/bin/brush /etc/tcp-soak-workload.sh <cycles> <interval> [port]
 #
 # Each cycle starts one `nc` echo listener in the background, runs one client
 # connect/send/recv/close round trip against it, reaps the listener, snapshots the socket
@@ -48,17 +48,17 @@ while [ "$n" -lt "$cycles" ]; do
     echo "tcp-cycle: $n"
     echo "tcp-port: $p"
 
-    /sbin/nc -l -p "$p" -e -w 30 &
-    /bin/sleep 1
-    /sbin/nc -s "$payload" -n 14 -w 30 127.0.0.1 "$p"
+    /usr/bin/nc -l -p "$p" -e -w 30 &
+    /usr/bin/sleep 1
+    /usr/bin/nc -s "$payload" -n 14 -w 30 127.0.0.1 "$p"
     echo "tcp-echo: $?"
     wait
     echo "tcp-wait: $?"
 
-    /sbin/netstat
+    /usr/bin/netstat
 
     echo "tcp-cycle-done: $n"
-    /bin/sleep "$interval"
+    /usr/bin/sleep "$interval"
 done
 echo "tcp-done"
 exit 0

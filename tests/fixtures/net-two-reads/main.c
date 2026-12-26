@@ -264,9 +264,9 @@ static int run_exec_parent(void) {
         if (length <= 0) {
             _exit(122);
         }
-        char *args[] = {(char *)"/bin/net-two-reads-reader", fd_text, NULL};
+        char *args[] = {(char *)"/usr/bin/net-two-reads-reader", fd_text, NULL};
         char *envp[] = {NULL};
-        execve("/bin/net-two-reads-reader", args, envp);
+        execve("/usr/bin/net-two-reads-reader", args, envp);
         _exit(121);
     }
     (void)close(connection);

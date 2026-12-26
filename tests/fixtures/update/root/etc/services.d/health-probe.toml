@@ -5,7 +5,7 @@
 # root service result rather than for "all services up".
 name = "health-probe"
 description = "Test service `health-probe` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/health-probe"
+exec = "/usr/libexec/health-probe"
 args = ["health-probe"]
 needs = ["scheme:file"]
 readiness = "exit"

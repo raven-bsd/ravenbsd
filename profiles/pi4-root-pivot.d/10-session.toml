@@ -6,11 +6,11 @@
 
 [[initfs.programs]]
 package = "raven-getty"
-path = "/bin/getty"
+path = "/usr/libexec/getty"
 
 [[initfs.programs]]
 package = "login"
-path = "/bin/login"
+path = "/usr/bin/login"
 
 [[initfs.files]]
 src = "profiles/release.d/login.service.manifest"

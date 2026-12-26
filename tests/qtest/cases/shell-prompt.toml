@@ -86,7 +86,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/brush --norc /tmp/prompt-probe.sh\n"
+send = "/usr/bin/brush --norc /tmp/prompt-probe.sh\n"
 delay_ms = 100
 
 [[step]]

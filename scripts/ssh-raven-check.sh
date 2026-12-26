@@ -6,7 +6,7 @@
 #
 # Build (or reuse a stamped build of) the exact `0.1.0-ufs` image, boot it on the
 # K194 tap, and run the host/guest checks in tests/fixtures/ssh-raven/check.py:
-# `ssh raven@<guest> /bin/ls /`, the same command as root, and the PTY-allocated
+# `ssh raven@<guest> /usr/bin/ls /`, the same command as root, and the PTY-allocated
 # `ssh -tt raven@<guest> pwd` login row. Logs and hashes go to the K704 evidence
 # directory in ravenbsd-prjmgmt; nothing is written into the product tree
 # except the build directory.

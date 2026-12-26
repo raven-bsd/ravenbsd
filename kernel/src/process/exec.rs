@@ -304,7 +304,7 @@ pub(crate) fn replace_image_from_user(
         // archive offset lets the loader map it zero-copy instead of asking the post-pivot file
         // server for a path the UFS root may not have.
         libc: match &interpreter {
-            Some(_) => crate::initfs::lookup("/lib/libc.so.1")
+            Some(_) => crate::initfs::lookup("/usr/lib/libc.so.1")
                 .map(|entry| entry.data_offset)
                 .unwrap_or(0),
             None => 0,
@@ -838,7 +838,7 @@ fn load_initfs_interpreter(
     let bias = crate::memory::aslr::interp_bias();
     let pc = elf.entry().checked_add(bias).ok_or(Errno::ENOEXEC)?;
     map_initfs_interpreter(space, &entry, &elf, bias)?;
-    let libc = crate::initfs::lookup("/lib/libc.so.1").map_or(0, |entry| entry.data_offset);
+    let libc = crate::initfs::lookup("/usr/lib/libc.so.1").map_or(0, |entry| entry.data_offset);
     Ok((pc, bias, libc))
 }
 

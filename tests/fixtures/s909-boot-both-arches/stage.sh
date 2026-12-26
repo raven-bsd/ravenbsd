@@ -64,7 +64,7 @@ check_dynamic() {
     if ! "$readelf" -h "$binary" | grep -q 'Type:[[:space:]]*DYN'; then
         fail "$label is not a dynamic PIE"
     fi
-    if ! "$readelf" -l "$binary" | grep -q 'Requesting program interpreter: /libexec/ld-elf.so.1'; then
+    if ! "$readelf" -l "$binary" | grep -q 'Requesting program interpreter: /usr/libexec/ld-elf.so.1'; then
         fail "$label has the wrong PT_INTERP"
     fi
     if ! "$readelf" -d "$binary" | grep -q 'NEEDED.*libc\.so\.1'; then

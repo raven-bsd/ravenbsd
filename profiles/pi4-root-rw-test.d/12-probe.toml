@@ -5,7 +5,7 @@
 
 [[initfs.files]]
 src = "build/fixtures/pi4-root/rw-probe"
-path = "/sbin/fsd-ufs-rw-probe"
+path = "/usr/libexec/fsd-ufs-rw-probe"
 mode = 0o755
 generated = true
 
@@ -15,7 +15,7 @@ path = "/etc/services.d/fsd-ufs-rw-probe.toml"
 
 [[initfs.files]]
 src = "build/fixtures/pi4-root/wlan/wlan-worker"
-path = "/sbin/wlan-worker"
+path = "/usr/libexec/wlan-worker"
 mode = 0o755
 generated = true
 

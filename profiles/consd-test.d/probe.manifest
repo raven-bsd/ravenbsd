@@ -3,7 +3,7 @@
 
 name = "consd-probe"
 description = "One-shot console-server probe."
-exec = "/sbin/consd-probe"
+exec = "/usr/libexec/consd-probe"
 needs = ["scheme:tty"]
 readiness = "exit"
 restart = "on-failure"

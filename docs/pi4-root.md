@@ -110,7 +110,7 @@ the same boot. `login`, `getty` and `brush` run from the UFS root.
   writes are gone. Real-card persistence is SD3; a host-backed writable emmc2 backend is a
   separate ticket.
 * **External spawned commands from the pivoted aarch64 brush fail** with
-  `Bad file descriptor (os error 9)` (`/bin/cat`, `/bin/uname`, `/sbin/mount`). The proof
+  `Bad file descriptor (os error 9)` (`/usr/bin/cat`, `/usr/bin/uname`, `/usr/bin/mount`). The proof
   therefore uses the shell's `read`/`echo` builtins for the marker I/O. The spawn defect is a
   libc/spawn owner ticket, not this profile.
 * The emmc2 test backend refuses images above 64 MiB, so the proof root is 48 MiB. The real SD
@@ -152,8 +152,8 @@ The root profile fragments are:
 The Pi 4 rootfs spec (`profiles/pi4-rootfs/rootfs.toml`) and the profile are in the tree. The
 parent profile must:
 
-* include `/sbin/devd` (with `grants = ["platform-root"]`), `/sbin/emmc2`, `/sbin/blockd`,
-  `/sbin/fsd-ufs` and `/sbin/vfsd`;
+* include `/usr/libexec/devd` (with `grants = ["platform-root"]`), `/usr/libexec/emmc2`,
+  `/usr/libexec/blockd`, `/usr/libexec/fsd-ufs` and `/usr/libexec/vfsd`;
 * ship the FAT boot files (`kernel8.img`, `config.txt`, `cmdline.txt`, DTB) and the UFS2 root
   partition populated from the SD1 rootfs spec;
 * keep `/etc/services.d` and `/etc` on the UFS root, with the initfs bootstrap remaining usable
@@ -184,7 +184,7 @@ a board result.
 3. Confirm `devd: dtb launch emmc2 bar=0 ...` and `emmc2: card rca=... capacity=...`.
 4. Confirm `blockd: gpt ok`, `fsd-ufs: mounted block:0 partition 1 ... mode=rw` and
    `svcd: root pivoted to UFS at /`.
-5. Log in, `ls /bin`, `df`, write a file under `/`, reboot, verify the file persists (real card).
+5. Log in, `ls /usr/bin`, `df`, write a file under `/`, reboot, verify the file persists (real card).
 6. Record the image SHA, SD device and the serial log path; hand the log to SD3.
 
 A missing or failed step is reported with the first failure, not retried into a pass.

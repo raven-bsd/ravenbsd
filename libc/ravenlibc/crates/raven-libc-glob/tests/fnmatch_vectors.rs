@@ -58,14 +58,14 @@ fn openbsd_fnm_test_vectors() {
 /// Both are OpenBSD implementation choices, not POSIX requirements; the musl result wins
 /// because `musl:src/regex/fnmatch.c` is the `COPY` donor (doc 07 4.3).
 fn is_known_difference(pattern: &[u8], string: &[u8], flags: u32) -> bool {
-    (pattern == b"/bin/[[:opper:][:alnum:]]*" && string == b"/bin/ls" && flags == 0)
+    (pattern == b"/usr/bin/[[:opper:][:alnum:]]*" && string == b"/usr/bin/ls" && flags == 0)
         || (pattern == b"te[r-T]t" && string == b"test" && flags == 0x10)
 }
 
 #[test]
 fn known_openbsd_differences_have_the_musl_result() {
     assert_eq!(
-        fnmatch(b"/bin/[[:opper:][:alnum:]]*", b"/bin/ls", 0, &Utf8Locale),
+        fnmatch(b"/usr/bin/[[:opper:][:alnum:]]*", b"/usr/bin/ls", 0, &Utf8Locale),
         0
     );
     assert_eq!(fnmatch(b"te[r-T]t", b"test", 0x10, &Utf8Locale), 1);

@@ -3,7 +3,7 @@
 
 name = "netd-restart"
 description = "Network restart test helper."
-exec = "/bin/svcctl"
+exec = "/usr/bin/svcctl"
 args = ["svcctl", "restart", "netd"]
 needs = ["netd-probe"]
 readiness = "exit"

@@ -452,6 +452,8 @@ fn validate_initfs_path(path: &str, source: &str) -> Result<()> {
     if !path.starts_with('/') || path.len() < 2 {
         bail!("{source}: initfs path `{path}` is not absolute");
     }
+    crate::rootfs::validate_native_destination(path)
+        .map_err(|error| anyhow::anyhow!("{source}: {error}"))?;
     Ok(())
 }
 

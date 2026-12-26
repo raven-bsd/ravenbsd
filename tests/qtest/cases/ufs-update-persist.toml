@@ -64,7 +64,7 @@ wait = '^raven# $'
 timeout_secs = 60
 
 [[step]]
-send = "/bin/cat /etc/ufs-update.txt\n"
+send = "/usr/bin/cat /etc/ufs-update.txt\n"
 delay_ms = 100
 
 [[step]]
@@ -102,7 +102,7 @@ wait = '^raven# $'
 timeout_secs = 60
 
 [[step]]
-send = "/bin/cat /etc/ufs-update.txt\n"
+send = "/usr/bin/cat /etc/ufs-update.txt\n"
 delay_ms = 100
 
 [[step]]

@@ -37,10 +37,10 @@ user=build/x86_64/user
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$user/raven-init:0755" \
-    "/sbin/pcid=$user/raven-pcid:0755" \
-    "/sbin/devd=$user/raven-devd:0755" \
-    "/sbin/virtio-blk=$user/virtio-blk:0755" \
-    "/sbin/s205-probe=$out/probe:0755" \
+    "/usr/libexec/pcid=$user/raven-pcid:0755" \
+    "/usr/libexec/devd=$user/raven-devd:0755" \
+    "/usr/libexec/virtio-blk=$user/virtio-blk:0755" \
+    "/usr/libexec/s205-probe=$out/probe:0755" \
     "/etc/services.d/pcid.toml=$root/etc/services.d/pcid.toml:0644" \
     "/etc/services.d/devd.toml=$root/tests/fixtures/virtio-blk/devd.manifest:0644" \
     "/etc/services.d/s205-probe.toml=$root/tests/fixtures/virtio-blk/probe.manifest:0644" \

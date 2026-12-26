@@ -4,10 +4,10 @@
 #
 # Build the B23 file fixture and pack build/fixtures/linuxd-files/initfs.img:
 #   /init             = the controller (starts initfsd, ramfsd, vfsd, linuxd)
-#   /sbin/linuxd      = the Linux personality server
-#   /sbin/initfsd     = the initfs: server
-#   /sbin/ramfsd      = the ramfs: server
-#   /sbin/vfsd        = the file: namespace server
+#   /usr/libexec/linuxd      = the Linux personality server
+#   /usr/libexec/initfsd     = the initfs: server
+#   /usr/libexec/ramfsd      = the ramfs: server
+#   /usr/libexec/vfsd        = the file: namespace server
 #   /hello            = the static musl file probe
 #   /data.txt         = the initfs file the probe reads
 #   /etc/mounts       = `/` on initfs: and `/tmp` on ramfs:
@@ -46,10 +46,10 @@ RUSTFLAGS="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     /init="$target_dir/$target/release/raven-b23-linux-files" \
-    /sbin/linuxd="$target_dir/$target/release/linuxd" \
-    /sbin/initfsd="$target_dir/$target/release/raven-initfsd" \
-    /sbin/ramfsd="$target_dir/$target/release/raven-ramfsd" \
-    /sbin/vfsd="$target_dir/$target/release/raven-vfsd" \
+    /usr/libexec/linuxd="$target_dir/$target/release/linuxd" \
+    /usr/libexec/initfsd="$target_dir/$target/release/raven-initfsd" \
+    /usr/libexec/ramfsd="$target_dir/$target/release/raven-ramfsd" \
+    /usr/libexec/vfsd="$target_dir/$target/release/raven-vfsd" \
     /hello="$out/hello" \
     /data.txt="$root/tests/fixtures/linuxd/files-data.txt" \
     /etc/mounts="$root/tests/fixtures/linuxd/files-mounts"

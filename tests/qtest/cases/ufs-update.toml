@@ -71,7 +71,7 @@ wait = '^raven# $'
 timeout_secs = 60
 
 [[step]]
-send = "/bin/cat /etc/ufs-update.txt\n"
+send = "/usr/bin/cat /etc/ufs-update.txt\n"
 delay_ms = 100
 
 [[step]]
@@ -83,7 +83,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/df -h /\n"
+send = "/usr/bin/df -h /\n"
 delay_ms = 100
 
 [[step]]
@@ -91,7 +91,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/mount\n"
+send = "/usr/libexec/mount\n"
 delay_ms = 100
 
 [[step]]
@@ -129,7 +129,7 @@ wait = '^raven# $'
 timeout_secs = 60
 
 [[step]]
-send = "/bin/cat /etc/ufs-update.txt\n"
+send = "/usr/bin/cat /etc/ufs-update.txt\n"
 delay_ms = 100
 
 [[step]]

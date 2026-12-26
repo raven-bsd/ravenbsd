@@ -269,24 +269,24 @@ def gate(args: argparse.Namespace) -> int:
         env = client_env(args.password)
         base = ssh_base(user="raven", guest=args.guest, known_hosts=known_hosts)
         rc, stdout, stderr = run_client(
-            argv=base + ["/bin/ls", "/"], env=env, log_path=raven_log
+            argv=base + ["/usr/bin/ls", "/"], env=env, log_path=raven_log
         )
         raven = {"rc": rc, "stdout": stdout, "stderr": stderr}
         if not command_row_ok(rc=rc, stdout=stdout, stderr=stderr):
             raise GateFailure(
                 "raven",
-                f"raven remote /bin/ls / rc={rc} status={remote_status(stderr)}; see {raven_log}",
+                f"raven remote /usr/bin/ls / rc={rc} status={remote_status(stderr)}; see {raven_log}",
             )
 
         base = ssh_base(user="root", guest=args.guest, known_hosts=known_hosts)
         rc, stdout, stderr = run_client(
-            argv=base + ["/bin/ls", "/"], env=env, log_path=root_log
+            argv=base + ["/usr/bin/ls", "/"], env=env, log_path=root_log
         )
         root = {"rc": rc, "stdout": stdout, "stderr": stderr}
         if not command_row_ok(rc=rc, stdout=stdout, stderr=stderr):
             raise GateFailure(
                 "root",
-                f"root remote /bin/ls / rc={rc} status={remote_status(stderr)}; see {root_log}",
+                f"root remote /usr/bin/ls / rc={rc} status={remote_status(stderr)}; see {root_log}",
             )
 
         base = ssh_base(user="raven", guest=args.guest, known_hosts=known_hosts,

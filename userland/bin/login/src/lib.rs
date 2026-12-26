@@ -33,7 +33,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// Default search path when `/etc/profile` has no `PATH`.
-pub const DEFAULT_PATH: &str = "/bin:/sbin";
+pub const DEFAULT_PATH: &str = "/usr/bin";
 /// Default home when `/etc/profile` has no `HOME`.
 pub const DEFAULT_HOME: &str = "/";
 /// Default terminal type when `/etc/profile` has no `TERM`.
@@ -45,7 +45,7 @@ pub const LOGIN_OK: i32 = 0;
 /// Authentication failed; getty re-prompts instead of starting a shell.
 pub const LOGIN_RETRY: i32 = 1;
 /// Default session shell for the root login. Both getty release images stage brush.
-pub const DEFAULT_SHELL: &str = "/bin/brush";
+pub const DEFAULT_SHELL: &str = "/usr/bin/brush";
 /// Longest accepted account/profile field.
 pub const MAX_FIELD: usize = 256;
 /// Longest accepted login name.

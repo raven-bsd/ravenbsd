@@ -179,7 +179,7 @@ fn get_preload_env() -> UResult<(String, PathBuf)> {
     // cannot use unwrap_or <https://github.com/rust-lang/rust/issues/143874>
     const LIBSTDBUF_DIR: &str = match option_env!("LIBSTDBUF_DIR") {
         Some(v) => v,
-        None => "/usr/local/libexec/coreutils",
+        None => "/usr/libexec/coreutils",
     };
 
     let (preload, extension) = preload_strings();

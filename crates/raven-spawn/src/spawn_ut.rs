@@ -134,7 +134,7 @@ fn base() -> u64 {
 
 #[test]
 fn temporary_stack_uses_only_the_initialized_suffix() {
-    let path = "/sbin/devd";
+    let path = "/usr/libexec/devd";
     let args = ["devd", "dtb", "launch"];
     let env = ["LANG=C"];
     let aux = [(AT_RANDOM, 0), (AT_EXECFN, 0)];
@@ -201,7 +201,7 @@ fn staged_image_len_covers_the_loadable_extent_not_the_file_size() {
 
 #[test]
 fn staged_image_len_keeps_a_script_to_its_first_line() {
-    let header = b"#!/bin/sh -e\n";
+    let header = b"#!/usr/bin/sh -e\n";
     assert_eq!(staged_image_len(header, 0x100_0000), Ok(SHEBANG_STAGE));
 }
 
@@ -816,13 +816,13 @@ fn shared_loader_names_the_child_before_it_runs() {
     let elf = child_elf(false, false);
     let long = "界".repeat(90);
     for (argv, expected) in [
-        (&[][..], "/sbin/consd"),
-        (&[""][..], "/sbin/consd"),
+        (&[][..], "/usr/libexec/consd"),
+        (&[""][..], "/usr/libexec/consd"),
         (&["consd", "--flag"][..], "consd"),
         (&[long.as_str()][..], &long[..255]),
     ] {
         let mut mock = Mock::default();
-        spawn_image_with(&elf, "/sbin/consd", &options(argv, &[]), &mut mock).unwrap();
+        spawn_image_with(&elf, "/usr/libexec/consd", &options(argv, &[]), &mut mock).unwrap();
         assert_eq!(mock.command_at_first_thread.as_deref(), Some(expected));
     }
 }
@@ -859,10 +859,10 @@ fn child_elf(interp: bool, partial_page: bool) -> Vec<u8> {
         put_u64(&mut elf, 128, 0x200);
         put_u64(&mut elf, 136, 0);
         put_u64(&mut elf, 144, 0);
-        put_u64(&mut elf, 152, 11);
-        put_u64(&mut elf, 160, 11);
+        put_u64(&mut elf, 152, 15);
+        put_u64(&mut elf, 160, 15);
         put_u64(&mut elf, 168, 1);
-        elf[0x200..0x20b].copy_from_slice(b"/lib/ld.so\0");
+        elf[0x200..0x20f].copy_from_slice(b"/usr/lib/ld.so\0");
     }
 
     elf[0x100..0x10b].copy_from_slice(&[
@@ -1175,7 +1175,7 @@ fn interpreter_at_zero_parses_before_biasing() {
 fn two_file_initfs(main: &[u8], interpreter: &[u8]) -> Vec<u8> {
     let mut builder = raven_initfs::InitfsBuilder::new();
     builder.add_file("/child", main, 0o755).unwrap();
-    builder.add_file("/lib/ld.so", interpreter, 0o755).unwrap();
+    builder.add_file("/usr/lib/ld.so", interpreter, 0o755).unwrap();
     builder.build()
 }
 
@@ -1225,8 +1225,8 @@ fn initfs_subrange_spawn_maps_from_the_declared_offsets() {
     let image = two_file_initfs(&main, &interpreter);
     let initfs = Initfs::parse(&image).unwrap();
     let child_entry = initfs.get("/child").expect("/child");
-    let interp_entry = initfs.get("/lib/ld.so").expect("/lib/ld.so");
-    assert_eq!(interpreter_path(child_entry.data), Ok(Some("/lib/ld.so")));
+    let interp_entry = initfs.get("/usr/lib/ld.so").expect("/usr/lib/ld.so");
+    assert_eq!(interpreter_path(child_entry.data), Ok(Some("/usr/lib/ld.so")));
 
     let mut mock = Mock::default();
     let child = spawn_initfs_image_with(
@@ -1341,7 +1341,7 @@ fn platform_and_execfn_point_into_the_stack() {
 #[test]
 fn execfn_uses_the_resolved_path_not_argv_zero() {
     let (buffer, _, sp0) = build(
-        "/bin/tool",
+        "/usr/bin/tool",
         &["tool"],
         &[],
         &[(AT_PLATFORM, 0), (AT_EXECFN, 0)],
@@ -1351,7 +1351,7 @@ fn execfn_uses_the_resolved_path_not_argv_zero() {
     let auxv0 = argv_null + 2 * WORD as u64;
     assert_eq!(word(&buffer, auxv0 + 2 * WORD as u64), AT_EXECFN);
     let execfn = word(&buffer, auxv0 + 3 * WORD as u64);
-    assert_eq!(bytes_at(&buffer, execfn), b"/bin/tool");
+    assert_eq!(bytes_at(&buffer, execfn), b"/usr/bin/tool");
 }
 
 #[test]
@@ -1410,7 +1410,7 @@ fn auxv_has_the_pg50_keys_and_at_base() {
     assert!(has(AT_EGID, Some(0)));
     assert!(has(AT_SECURE, Some(1)));
     let interp_elf = Elf::parse(&interpreter, target_machine(), USER_MIN..USER_END).unwrap();
-    assert_eq!(main_elf.interp(), Some("/lib/ld.so"));
+    assert_eq!(main_elf.interp(), Some("/usr/lib/ld.so"));
     assert_eq!(interp_elf.interp(), None);
 }
 
@@ -1860,7 +1860,7 @@ fn an_object_image_applies_credentials_with_the_same_open_handle() {
         image.len(),
         elf_reader(&image),
         |path| {
-            assert_eq!(path, "/lib/ld.so");
+            assert_eq!(path, "/usr/lib/ld.so");
             Ok(interpreter.clone())
         },
         "/child",
@@ -2088,7 +2088,7 @@ fn cwd_is_published_as_at_raven_cwd() {
         "/child",
         &[],
         &[],
-        b"/bin",
+        b"/usr/bin",
         &[(AT_RAVEN_CWD, 0)],
         &[0; 16],
         "x86_64",
@@ -2110,7 +2110,7 @@ fn cwd_is_published_as_at_raven_cwd() {
         index += 1;
     }
     let cwd = cwd.expect("AT_RAVEN_CWD is present");
-    assert_eq!(bytes_at(&buffer, cwd), b"/bin");
+    assert_eq!(bytes_at(&buffer, cwd), b"/usr/bin");
 }
 
 #[test]

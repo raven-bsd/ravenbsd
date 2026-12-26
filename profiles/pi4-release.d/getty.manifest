@@ -5,7 +5,7 @@
 # match the QEMU/UFS login environment while network/resolver schemes remain late-bound.
 name = "getty"
 description = "Console login prompt manager. Spawns login on the console and handles configured autologin."
-exec = "/bin/getty"
+exec = "/usr/libexec/getty"
 needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty", "syslogd", "usb-boot"]
 namespace = ["net", "resolv"]
 restart = "always"

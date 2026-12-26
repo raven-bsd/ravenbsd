@@ -3,7 +3,7 @@
 
 name = "sleep"
 description = "One-shot sleep utility service used by test profiles."
-exec = "/bin/sleep"
+exec = "/usr/bin/sleep"
 args = ["sleep", "--selftest"]
 readiness = "exit"
 restart = "on-failure"

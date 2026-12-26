@@ -3,7 +3,7 @@
 
 name = "x"
 description = "Service test fixture used by the svcd supervision tests."
-exec = "/sbin/testsvc"
+exec = "/usr/libexec/testsvc"
 args = ["x"]
 restart = "on-failure"
 restart_delay_ms = 300

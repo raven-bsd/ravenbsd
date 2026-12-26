@@ -44,7 +44,7 @@ wait = '^raven# '
 timeout_secs = 120
 
 [[step]]
-send = "/bin/brush -c 'time /bin/true' && echo brush-time-ok\n"
+send = "/usr/bin/brush -c 'time /usr/bin/true' && echo brush-time-ok\n"
 
 [[step]]
 wait = '^real\s+\d+m\d+\.\d+s$'
@@ -63,7 +63,7 @@ wait = '^brush-time-ok$'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/accounting\n"
+send = "/usr/bin/accounting\n"
 
 [[step]]
 wait = '^accounting: ok$'
@@ -193,7 +193,7 @@ wait = '^raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/poweroff\n"
+send = "/usr/libexec/poweroff\n"
 
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|command not found|bad ELF'

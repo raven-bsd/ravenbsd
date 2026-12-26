@@ -44,10 +44,10 @@ fn add_appends_in_order() {
 
 #[test]
 fn find_linear_exact() {
-    let sl = list(&[b"/bin/sh", b"/bin/csh"]);
-    assert_eq!(sl.find(b"/bin/sh", false), Some(0));
-    assert_eq!(sl.find(b"/bin/csh", false), Some(1));
-    assert_eq!(sl.find(b"/bin/zsh", false), None);
+    let sl = list(&[b"/usr/bin/sh", b"/usr/bin/csh"]);
+    assert_eq!(sl.find(b"/usr/bin/sh", false), Some(0));
+    assert_eq!(sl.find(b"/usr/bin/csh", false), Some(1));
+    assert_eq!(sl.find(b"/usr/bin/zsh", false), None);
     assert_eq!(sl.find(b"/BIN/SH", false), None);
 }
 

@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 name = "syslogd"
 description = "System log daemon. Records system and service logs and supports remote/system log clients."
-exec = "/sbin/syslogd"
+exec = "/usr/libexec/syslogd"
 needs = ["prepare", "logd", "vfsd"]
 readiness = "none"
 restart = "never"

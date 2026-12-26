@@ -2,17 +2,17 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K702-GREP-STAGE: assert the static /bin/grep staging of the 0.1.0-ufs image.
+# K702-GREP-STAGE: assert the static /usr/bin/grep staging of the 0.1.0-ufs image.
 #
 # libc `posix_spawn` refuses an interpreter image through `spawn_image_with_fdmap`,
-# so a dynamic /bin/grep would be reported as "command not found" by the shell. The
+# so a dynamic /usr/bin/grep would be reported as "command not found" by the shell. The
 # profile fragment stages the package, `STATIC_SHELL_PACKAGES` forces the static
 # link, and this check fails when either half is removed.
 #
 # Usage:
 #   sh scripts/grep-stage-check.sh [--image PATH]
 #
-# With --image the script also lists a built initfs and requires /bin/grep in it.
+# With --image the script also lists a built initfs and requires /usr/bin/grep in it.
 # Exit 0 only when every assertion passes.
 
 set -eu
@@ -89,10 +89,10 @@ binary=target/x86_64-unknown-none/debug/raven-grep
 
 if [ ! -f "$root/$fragment" ]; then
     bad "$fragment is missing"
-elif block_stages "$root/$fragment" raven-grep /bin/grep; then
-    ok "$fragment stages raven-grep -> /bin/grep"
+elif block_stages "$root/$fragment" raven-grep /usr/bin/grep; then
+    ok "$fragment stages raven-grep -> /usr/bin/grep"
 else
-    bad "$fragment does not stage raven-grep -> /bin/grep"
+    bad "$fragment does not stage raven-grep -> /usr/bin/grep"
 fi
 
 if ! grep -Fq 'const STATIC_SHELL_PACKAGES' "$root/xtask/src/initfs.rs"; then
@@ -120,10 +120,10 @@ if [ -n "$image" ]; then
         bad "image $image is missing"
     else
         list=$(cargo run -q -p raven-initfs --features std --example lsinitfs -- "$image")
-        if printf '%s\n' "$list" | awk '$1 == "/bin/grep" { found = 1 } END { exit !found }'; then
-            ok "$image contains /bin/grep"
+        if printf '%s\n' "$list" | awk '$1 == "/usr/bin/grep" { found = 1 } END { exit !found }'; then
+            ok "$image contains /usr/bin/grep"
         else
-            bad "$image does not contain /bin/grep"
+            bad "$image does not contain /usr/bin/grep"
         fi
     fi
 fi

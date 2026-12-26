@@ -74,9 +74,9 @@ fn start_services() -> Result<(), String> {
     let image = raven_rt::map_initfs().map_err(|_| "initfs map".to_string())?;
     let initfs = Initfs::parse(image).map_err(|_| "initfs parse".to_string())?;
     for (path, scheme) in [
-        ("/sbin/initfsd", "initfs:"),
-        ("/sbin/ramfsd", "ramfs:"),
-        ("/sbin/vfsd", "file:"),
+        ("/usr/libexec/initfsd", "initfs:"),
+        ("/usr/libexec/ramfsd", "ramfs:"),
+        ("/usr/libexec/vfsd", "file:"),
     ] {
         spawn(
             &initfs,

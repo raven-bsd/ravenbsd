@@ -16,8 +16,8 @@
 
 name = "sshd"
 description = "OpenSSH server. Listens for remote login and terminal sessions; optional and not boot-critical."
-exec = "/sbin/sshd"
-args = ["/sbin/sshd", "-D", "-E", "/tmp/sshd.log", "-f", "/etc/ssh/sshd_config"]
+exec = "/usr/libexec/sshd"
+args = ["/usr/libexec/sshd", "-D", "-E", "/tmp/sshd.log", "-f", "/etc/ssh/sshd_config"]
 needs = ["netd", "vfsd", "consd", "ptyd", "ssh-chmod", "ssh-hostkeys"]
 namespace = ["net", "resolv"]
 readiness = "file"

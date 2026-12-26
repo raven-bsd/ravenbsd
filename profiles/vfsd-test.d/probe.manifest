@@ -3,7 +3,7 @@
 
 name = "vfsd-probe"
 description = "One-shot VFS server probe."
-exec = "/sbin/vfsd-probe"
+exec = "/usr/libexec/vfsd-probe"
 needs = ["scheme:file", "scheme:slowfs", "scheme:slowfs-b"]
 readiness = "exit"
 restart = "on-failure"

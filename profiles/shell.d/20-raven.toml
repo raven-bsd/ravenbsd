@@ -2,6 +2,11 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 [[initfs.files]]
+src = "etc/os-release"
+path = "/etc/os-release"
+mode = 0o644
+
+[[initfs.files]]
 src = "etc/raven/raven.toml"
 path = "/etc/raven/raven.toml"
 

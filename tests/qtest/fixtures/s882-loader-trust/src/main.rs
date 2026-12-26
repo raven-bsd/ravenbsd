@@ -116,8 +116,8 @@ fn main(_args: raven_rt::Args) -> i32 {
     // The image's libc.so.1 dependency must stay resolvable from inside each probe directory,
     // because those directories are searched before the default /lib. Link the initfs library
     // in instead of copying 3 MiB into the RAM filesystem on every boot.
-    if raven_rt::fs::symlink("/tmp/s882-trusted/libc.so.1", "/lib/libc.so.1").is_err()
-        || raven_rt::fs::symlink("/tmp/s882-env/libc.so.1", "/lib/libc.so.1").is_err()
+    if raven_rt::fs::symlink("/tmp/s882-trusted/libc.so.1", "/usr/lib/libc.so.1").is_err()
+        || raven_rt::fs::symlink("/tmp/s882-env/libc.so.1", "/usr/lib/libc.so.1").is_err()
     {
         println!("s882: fixture=fail stage=symlink-libc");
         return 1;

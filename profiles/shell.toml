@@ -7,7 +7,7 @@ name = "shell"
 dynamic = true
 programs = [
     { package = "raven-init", path = "/init" },
-    { package = "raven-uname", path = "/bin/uname" },
+    { package = "raven-uname", path = "/usr/bin/uname" },
 ]
 
 [boot]

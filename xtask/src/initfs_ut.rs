@@ -86,7 +86,7 @@ fn assert_hosted_genet_profile(name: &str) {
         .iter()
         .find(|driver| driver.get("name").and_then(toml::Value::as_str) == Some("genet"))
         .unwrap();
-    assert_eq!(driver.get("exec").unwrap().as_str(), Some("/sbin/genet"));
+    assert_eq!(driver.get("exec").unwrap().as_str(), Some("/usr/libexec/genet"));
     let args = driver.get("args").unwrap().as_array().unwrap();
     for token in [
         "bar=0",
@@ -108,7 +108,7 @@ fn assert_hosted_genet_profile(name: &str) {
     );
     assert!(!profile.initfs.programs.iter().any(|p| p.package == "genet"));
     for (name, destination, mode) in [
-        ("bin/rump-host", "/sbin/genet", 0o755),
+        ("bin/rump-host", "/usr/libexec/genet", 0o755),
         ("NOTICE", "/usr/share/licenses/rump-genet/NOTICE", 0o644),
         (
             "SOURCE-LICENSES.txt",
@@ -199,16 +199,16 @@ fn every_userspace_program_links_dynamically_except_kernel_bootstrap_init() {
         "wget",
     ] {
         assert!(
-            !program_is_static(&program(package, "/bin/tool")),
+            !program_is_static(&program(package, "/usr/bin/tool")),
             "{package} must be dynamic"
         );
     }
-    assert!(!program_is_static(&program("raven-getty", "/bin/getty")));
-    assert!(!program_is_static(&program("login", "/bin/login")));
-    assert!(!program_is_static(&program("raven-other", "/bin/other")));
-    assert!(!program_is_static(&program("raven-vfsd", "/sbin/vfsd")));
-    assert!(!program_is_static(&program("raven-blockd", "/sbin/blockd")));
-    assert!(!program_is_static(&program("raven", "/usr/sbin/raven")));
+    assert!(!program_is_static(&program("raven-getty", "/usr/libexec/getty")));
+    assert!(!program_is_static(&program("login", "/usr/bin/login")));
+    assert!(!program_is_static(&program("raven-other", "/usr/bin/other")));
+    assert!(!program_is_static(&program("raven-vfsd", "/usr/libexec/vfsd")));
+    assert!(!program_is_static(&program("raven-blockd", "/usr/libexec/blockd")));
+    assert!(!program_is_static(&program("raven", "/usr/bin/raven")));
     assert!(program_is_static(&program("raven-init", "/init")));
 }
 
@@ -217,7 +217,7 @@ fn packed_image_round_trips_through_the_reader() {
     let mut builder = InitfsBuilder::new();
     builder.add_file("/init", b"init-binary", 0o755).unwrap();
     builder
-        .add_file("/bin/uname", b"uname-binary", 0o755)
+        .add_file("/usr/bin/uname", b"uname-binary", 0o755)
         .unwrap();
     let image = builder.build();
     let parsed = Initfs::parse(&image).unwrap();
@@ -225,7 +225,7 @@ fn packed_image_round_trips_through_the_reader() {
     let init = parsed.get("/init").unwrap();
     assert_eq!(init.data, b"init-binary");
     assert_eq!(init.mode, 0o755);
-    let uname = parsed.get("/bin/uname").unwrap();
+    let uname = parsed.get("/usr/bin/uname").unwrap();
     assert_eq!(uname.data, b"uname-binary");
 }
 
@@ -287,8 +287,8 @@ fn only_the_matching_arch_uutils_tree_is_detected() {
 #[test]
 fn a_partial_uutils_tree_reports_only_the_missing_names() {
     let profile = profile(&[
-        ("build/x86_64/uutils/ls", "/bin/ls"),
-        ("build/x86_64/uutils/cat", "/bin/cat"),
+        ("build/x86_64/uutils/ls", "/usr/bin/ls"),
+        ("build/x86_64/uutils/cat", "/usr/bin/cat"),
         ("etc/example", "/etc/example"),
     ]);
     let exists = |source: &str| source.ends_with("/ls");
@@ -297,16 +297,16 @@ fn a_partial_uutils_tree_reports_only_the_missing_names() {
 
 #[test]
 fn a_complete_uutils_tree_needs_no_build() {
-    let profile = profile(&[("build/x86_64/uutils/ls", "/bin/ls")]);
+    let profile = profile(&[("build/x86_64/uutils/ls", "/usr/bin/ls")]);
     assert!(uutils_missing(&profile, Arch::X86_64, |_| true).is_empty());
 }
 
 #[test]
 fn an_empty_uutils_tree_reports_every_required_name_once() {
     let profile = profile(&[
-        ("build/x86_64/uutils/ls", "/bin/ls"),
-        ("build/x86_64/uutils/cat", "/bin/cat"),
-        ("build/x86_64/uutils/ls", "/bin/ls-again"),
+        ("build/x86_64/uutils/ls", "/usr/bin/ls"),
+        ("build/x86_64/uutils/cat", "/usr/bin/cat"),
+        ("build/x86_64/uutils/ls", "/usr/bin/ls-again"),
     ]);
     assert_eq!(
         uutils_missing(&profile, Arch::X86_64, |_| false),
@@ -354,9 +354,9 @@ fn dynamic_stage_files_cover_x86_64_and_aarch64() {
     assert_eq!(
         dynamic_stage_files(Arch::X86_64, true),
         [
-            ("/lib/libc.so.1", "build/x86_64/libc.so.1".to_string()),
+            ("/usr/lib/libc.so.1", "build/x86_64/libc.so.1".to_string()),
             (
-                "/libexec/ld-elf.so.1",
+                "/usr/libexec/ld-elf.so.1",
                 "build/x86_64/ld-elf.so.1".to_string()
             ),
         ]
@@ -364,9 +364,9 @@ fn dynamic_stage_files_cover_x86_64_and_aarch64() {
     assert_eq!(
         dynamic_stage_files(Arch::Aarch64, true),
         [
-            ("/lib/libc.so.1", "build/aarch64/libc.so.1".to_string()),
+            ("/usr/lib/libc.so.1", "build/aarch64/libc.so.1".to_string()),
             (
-                "/libexec/ld-elf.so.1",
+                "/usr/libexec/ld-elf.so.1",
                 "build/aarch64/ld-elf.so.1".to_string()
             ),
         ]
@@ -409,7 +409,7 @@ fn a_dynamic_profile_requires_the_loader_and_libc_prerequisites() {
 
 #[test]
 fn staged_loader_or_dynamic_userland_needs_the_dynamic_runtime() {
-    let staged = profile(&[("build/x86_64/ld-elf.so.1", "/libexec/ld-elf.so.1")]);
+    let staged = profile(&[("build/x86_64/ld-elf.so.1", "/usr/libexec/ld-elf.so.1")]);
     assert!(stages_dynamic_runtime(&staged));
     let mut dynamic = profile(&[]);
     dynamic.initfs.dynamic = true;
@@ -424,8 +424,8 @@ fn a_staged_loader_requires_the_dynamic_prerequisites() {
     // rebuild the pair and its manifest from the current sources, so a staged loader is a
     // dynamic-runtime profile even when the `/bin` userland stays static.
     let staged = profile(&[
-        ("build/x86_64/libc.so.1", "/lib/libc.so.1"),
-        ("build/x86_64/ld-elf.so.1", "/libexec/ld-elf.so.1"),
+        ("build/x86_64/libc.so.1", "/usr/lib/libc.so.1"),
+        ("build/x86_64/ld-elf.so.1", "/usr/libexec/ld-elf.so.1"),
     ]);
     let plan = prerequisite_plan(&staged, Arch::X86_64, |_| false);
     assert!(
@@ -452,9 +452,9 @@ fn legacy_and_arch_brush_sources_select_the_arch_path() {
 
 #[test]
 fn brush_is_requested_only_when_the_profile_stages_it() {
-    let legacy = profile(&[("build/brush", "/bin/brush")]);
+    let legacy = profile(&[("build/brush", "/usr/bin/brush")]);
     assert!(brush_requested(&legacy, Arch::X86_64));
-    let arch = profile(&[("build/x86_64/brush", "/bin/brush")]);
+    let arch = profile(&[("build/x86_64/brush", "/usr/bin/brush")]);
     assert!(brush_requested(&arch, Arch::X86_64));
     assert!(!brush_requested(&arch, Arch::Aarch64));
     let none = profile(&[("etc/profile", "/etc/profile")]);
@@ -463,7 +463,7 @@ fn brush_is_requested_only_when_the_profile_stages_it() {
 
 #[test]
 fn brush_missing_checks_the_arch_path_not_the_legacy_source() {
-    let legacy = profile(&[("build/brush", "/bin/brush")]);
+    let legacy = profile(&[("build/brush", "/usr/bin/brush")]);
     assert!(brush_missing(&legacy, Arch::X86_64, |_| false));
     assert!(!brush_missing(&legacy, Arch::X86_64, |path| {
         path == "build/x86_64/brush"
@@ -505,7 +505,7 @@ fn source_path_maps_the_arch_placeholder_and_legacy_brush() {
 
 #[test]
 fn uutils_requested_detects_staged_sources_only() {
-    let staged = profile(&[("build/x86_64/uutils/ls", "/bin/ls")]);
+    let staged = profile(&[("build/x86_64/uutils/ls", "/usr/bin/ls")]);
     assert!(uutils_requested(&staged, Arch::X86_64));
     assert!(!uutils_requested(&staged, Arch::Aarch64));
     let other = profile(&[("etc/profile", "/etc/profile")]);
@@ -515,10 +515,10 @@ fn uutils_requested_detects_staged_sources_only() {
 #[test]
 fn prerequisite_plan_lists_every_missing_step_once() {
     let staged = profile(&[
-        ("build/brush", "/bin/brush"),
-        ("build/x86_64/uutils/ls", "/bin/ls"),
-        ("build/x86_64/uutils/cat", "/bin/cat"),
-        ("build/x86_64/uutils/ls", "/bin/ls-again"),
+        ("build/brush", "/usr/bin/brush"),
+        ("build/x86_64/uutils/ls", "/usr/bin/ls"),
+        ("build/x86_64/uutils/cat", "/usr/bin/cat"),
+        ("build/x86_64/uutils/ls", "/usr/bin/ls-again"),
         ("etc/profile", "/etc/profile"),
     ]);
     let plan = prerequisite_plan(&staged, Arch::X86_64, |_| false);
@@ -678,7 +678,7 @@ fn program_mode_defaults_to_0755_and_an_explicit_setuid_mode_round_trips() {
     let root = temp_profile(
         "program-mode",
         "[[initfs.programs]]\npackage = \"raven-init\"\npath = \"/init\"\n\n\
-         [[initfs.programs]]\npackage = \"su\"\npath = \"/bin/su\"\nmode = 0o4755\n",
+         [[initfs.programs]]\npackage = \"su\"\npath = \"/usr/bin/su\"\nmode = 0o4755\n",
     );
     let profile = Profile::load(&root, "program-mode").expect("profile");
     assert_eq!(profile.initfs.programs[0].mode, 0o755);
@@ -704,7 +704,7 @@ fn the_initfs_packer_carries_each_program_mode() {
         &mut builder,
         &Program {
             package: "su".to_string(),
-            path: "/bin/su".to_string(),
+            path: "/usr/bin/su".to_string(),
             mode: 0o4755,
             features: Vec::new(),
         },
@@ -714,7 +714,7 @@ fn the_initfs_packer_carries_each_program_mode() {
     let image = builder.build();
     let initfs = Initfs::parse(&image).expect("parse");
     assert_eq!(initfs.get("/init").expect("init").mode, 0o755);
-    assert_eq!(initfs.get("/bin/su").expect("su").mode, 0o4755);
+    assert_eq!(initfs.get("/usr/bin/su").expect("su").mode, 0o4755);
 }
 
 fn elf_header(machine: u16) -> Vec<u8> {

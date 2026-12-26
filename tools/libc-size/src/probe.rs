@@ -234,7 +234,7 @@ pub fn rust_dynamic_command(
         "-C".to_string(),
         "link-arg=-pie".to_string(),
         "-C".to_string(),
-        "link-arg=--dynamic-linker=/libexec/ld-elf.so.1".to_string(),
+        "link-arg=--dynamic-linker=/usr/libexec/ld-elf.so.1".to_string(),
         "-C".to_string(),
         "link-arg=-z".to_string(),
         "-C".to_string(),
@@ -358,7 +358,7 @@ pub fn c_link_dynamic_command(
     let args = vec![
         "-pie".to_string(),
         "--gc-sections".to_string(),
-        "--dynamic-linker=/libexec/ld-elf.so.1".to_string(),
+        "--dynamic-linker=/usr/libexec/ld-elf.so.1".to_string(),
         "-z".to_string(),
         "max-page-size=4096".to_string(),
         format!("-Map={}", map.display()),

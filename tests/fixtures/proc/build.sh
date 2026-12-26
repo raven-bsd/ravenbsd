@@ -50,7 +50,7 @@ build_exec_large() {
     if ! command -v ld.lld >/dev/null 2>&1; then
         host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
         if [ -n "$host" ]; then
-            lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+            lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
             if [ -x "$lld_dir/ld.lld" ]; then
                 PATH="$lld_dir:$PATH"
                 export PATH
@@ -97,7 +97,7 @@ build_exec_large() {
     link "$stage/obj/exec-large-child.o" "$stage/libc-child"
     : > "$stage/libplug.so"
     : > "$stage/libc.so.1"
-    # The libc-test profile packs /libexec/ld-elf.so.1 and the image verifier
+    # The libc-test profile packs /usr/libexec/ld-elf.so.1 and the image verifier
     # requires the staged loader to match build/<arch>/ld-elf.so.1.
     cp "$sysroot/libexec/ld-elf.so.1" "$stage/ld-elf.so.1"
     printf 'exec-large fixture: %s %s\n' "$stage/libc-test" "$stage/libc-child"

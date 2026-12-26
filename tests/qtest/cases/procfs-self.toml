@@ -170,7 +170,7 @@ wait = '^raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/bin/procfs-net-account\n"
+send = "/usr/bin/procfs-net-account\n"
 delay_ms = 100
 
 [[step]]
@@ -194,7 +194,7 @@ wait = '^raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/bin/ls -1 --classify=never /proc > /tmp/proc.list && grep -q '^1$' /tmp/proc.list && grep -q '^self$' /tmp/proc.list && echo proc-listed\n"
+send = "/usr/bin/ls -1 --classify=never /proc > /tmp/proc.list && grep -q '^1$' /tmp/proc.list && grep -q '^self$' /tmp/proc.list && echo proc-listed\n"
 delay_ms = 100
 
 [[step]]
@@ -206,7 +206,7 @@ wait = '^raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/poweroff\n"
+send = "/usr/libexec/poweroff\n"
 delay_ms = 100
 
 [[step]]

@@ -3,7 +3,7 @@
 
 name = "time-locale"
 description = "Test service `time-locale` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/time-locale"
+exec = "/usr/bin/time-locale"
 needs = ["scheme:file", "consd"]
 grants = ["initfs"]
 readiness = "exit"

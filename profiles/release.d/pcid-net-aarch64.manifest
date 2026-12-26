@@ -6,7 +6,7 @@
 # blob cannot churn the kernel blob lookup.
 name = "pcid"
 description = "PCI enumerator. Scans ACPI/ECAM PCI windows and serves the pci: scheme to devd."
-exec = "/sbin/pcid"
+exec = "/usr/libexec/pcid"
 provides = ["scheme:pci"]
 readiness = "scheme"
 ready_timeout_ms = 60_000

@@ -6,4 +6,4 @@
 
 [[initfs.programs]]
 package = "raven-dtrace"
-path = "/bin/dtrace"
+path = "/usr/bin/dtrace"

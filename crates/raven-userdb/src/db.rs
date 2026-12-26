@@ -26,7 +26,7 @@ pub const NOBODY_ID: u32 = 65_534;
 /// Kernel and 0.2.0 supplementary-group limit.
 pub const MAX_GROUPS: usize = 16;
 /// Default shell for a newly created regular account.
-pub const DEFAULT_SHELL: &str = "/bin/brush";
+pub const DEFAULT_SHELL: &str = "/usr/bin/brush";
 
 /// Request for [`Database::add_user`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

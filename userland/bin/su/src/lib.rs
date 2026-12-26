@@ -18,9 +18,9 @@ use raven_userdb::{PasswdEntry, ShadowEntry};
 /// The account used when the operand is omitted.
 pub const DEFAULT_USER: &str = "root";
 /// Fallback shell when the passwd record has none.
-pub const DEFAULT_SHELL: &str = "/bin/brush";
+pub const DEFAULT_SHELL: &str = "/usr/bin/brush";
 /// The session path used by `su`.
-pub const SESSION_PATH: &str = "/bin:/usr/bin:/sbin:/usr/sbin";
+pub const SESSION_PATH: &str = "/usr/bin";
 /// The synopsis printed after `usage: su`.
 pub const USAGE: &str = "[-] [-c command] [user]";
 

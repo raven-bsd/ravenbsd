@@ -4,7 +4,7 @@
 # K600-138: the normal posix_spawn stdio contract on the 0.1.0-ufs release image.
 #
 # The probe spawns a diagnostic child (fdmap version and standard fd flags) and then spawns
-# /bin/cat with a pipe as stdin, writing the exact 4 MiB the seed's `exec cat >` row moved.
+# /usr/bin/cat with a pipe as stdin, writing the exact 4 MiB the seed's `exec cat >` row moved.
 # Red: the child reports fdmap version 1 and the stream stops with EAGAIN. Green: version 5,
 # a blocking stdin and SPAWN_STREAM=PASS.
 
@@ -91,7 +91,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/spawn-stdio; echo SPAWNRC=$?\n"
+send = "/usr/bin/spawn-stdio; echo SPAWNRC=$?\n"
 delay_ms = 100
 
 [[step]]
@@ -107,7 +107,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/poweroff\n"
+send = "/usr/libexec/poweroff\n"
 delay_ms = 100
 
 [[step]]

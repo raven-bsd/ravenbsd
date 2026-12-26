@@ -4,7 +4,7 @@
 # One one-shot libc socketpair probe.
 name = "socketpair"
 description = "Test service `socketpair` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/libc-socketpair"
+exec = "/usr/bin/libc-socketpair"
 args = []
 readiness = "exit"
 restart = "never"

@@ -45,7 +45,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -107,8 +107,8 @@ cp "build/$arch/initfs.img" "$out/base.img"
 cargo build -q -p raven-b70-overlay
 overlay=$root/target/debug/raven-b70-overlay
 "$overlay" "$out/base.img" "$out/initfs.img" \
-    "/bin/proc-rlimit=$target_dir/$target/release/proc-rlimit-init:0755" \
-    "/bin/proc-rlimit-nofile=$out/proc-rlimit-nofile:0755" \
+    "/usr/bin/proc-rlimit=$target_dir/$target/release/proc-rlimit-init:0755" \
+    "/usr/bin/proc-rlimit-nofile=$out/proc-rlimit-nofile:0755" \
     "/etc/services.d/proc-rlimit.toml=$root/tests/fixtures/proc-rlimit/service.toml:0644" \
     "/etc/services.d/tooltest.toml=$root/tests/fixtures/proc-rlimit/tooltest.toml:0644" \
     "/etc/svcd.conf=$root/tests/fixtures/proc-rlimit/svcd.conf:0644"

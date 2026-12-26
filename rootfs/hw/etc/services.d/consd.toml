@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "consd"
-exec = "/sbin/consd"
+exec = "/usr/libexec/consd"
 needs = ["logd"]
 provides = ["scheme:tty"]
 readiness = "scheme"

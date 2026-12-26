@@ -3,7 +3,7 @@
 
 name = "date"
 description = "One-shot date utility service used by test profiles."
-exec = "/bin/date"
+exec = "/usr/bin/date"
 args = ["date", "--selftest"]
 readiness = "exit"
 restart = "on-failure"

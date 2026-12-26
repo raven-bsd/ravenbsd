@@ -16,15 +16,16 @@ image), **UNVERIFIED** (not checked on hardware).
 | | |
 |---|---|
 | Staged bundle | `build/tls/certs/ca-bundle.pem` — generated, never committed |
-| Installed bundle | `/addons/etc/ssl/certs/ca-bundle.pem` on the target image |
+| Installed bundle | `/usr/share/ca-certificates/ca-bundle.pem` on the target image |
 | Source | the host `ca-certificates` PEM bundle, or `--source <path>` |
 | Format | PEM, one or more `BEGIN CERTIFICATE` blocks, no private keys |
 | Helper | `sh addons/tls/certs/update-bundle.sh` |
 
-The add-on prefix is `/addons` (see `docs/tls.md`). The bundle is installed below that prefix,
-not under `/etc`: the `server` profile mounts a writable ramfs on `/etc`, so a trust store there
-would disappear on the next boot. The path is a packaging convention; the wrapper itself takes an
-explicit CA file and never reads an implicit environment variable.
+The distribution bundle is installed at `/usr/share/ca-certificates/ca-bundle.pem`, a static
+distribution-provided trust resource independent of `/etc` persistence or a writable ramfs on
+`/etc`. Administrator trust anchors belong in `/etc/ssl/certs/` and machine-specific private keys
+in `/etc/ssl/private/`. The wrapper itself takes an explicit CA file and never reads an implicit
+environment variable.
 
 ```sh
 sh addons/tls/certs/update-bundle.sh --check
@@ -34,7 +35,7 @@ sh addons/tls/certs/update-bundle.sh --install <image-root>
 
 `--check` prints the source path, certificate count, SHA-256 and first subject. `--stage` copies
 the bundle to `build/tls/certs/ca-bundle.pem`; `--install <root>` writes
-`<root>/addons/etc/ssl/certs/ca-bundle.pem`. The script rejects an empty bundle, a bundle with no
+`<root>/usr/share/ca-certificates/ca-bundle.pem`. The script rejects an empty bundle, a bundle with no
 PEM certificate and a bundle containing a private key. It uses the host openssl and never the
 network.
 
@@ -92,7 +93,7 @@ that the one-shot handshake cannot express without a second target boot.
 2. Run `sh addons/tls/certs/update-bundle.sh --check` and record the source path, certificate
    count, SHA-256 and first subject.
 3. Install with `--stage` or `--install <image-root>`; the target path is
-   `/addons/etc/ssl/certs/ca-bundle.pem`.
+   `/usr/share/ca-certificates/ca-bundle.pem`.
 4. Validate the staged bundle:
    * the certificate count is stable and non-zero;
    * no `BEGIN ... PRIVATE KEY` block is present;

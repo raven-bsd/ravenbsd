@@ -94,7 +94,7 @@ mod program {
             format!("HOME={}", target.home),
             format!("USER={}", target.name),
             format!("LOGNAME={}", target.name),
-            format!("PATH=/bin:/sbin:/usr/bin:/usr/sbin"),
+            format!("PATH=/usr/bin"),
             String::from("PWD=/"),
         ];
         if let Some(term) = args.env_get("TERM") {
@@ -139,7 +139,7 @@ mod program {
         }
         let path = args
             .env_get("PATH")
-            .unwrap_or("/bin:/sbin:/usr/bin:/usr/sbin");
+            .unwrap_or("/usr/bin");
         for directory in path.split(':') {
             if directory.is_empty() {
                 continue;

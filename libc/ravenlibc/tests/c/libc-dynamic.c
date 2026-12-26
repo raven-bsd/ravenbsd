@@ -147,7 +147,7 @@ int main(void)
     RL_CHECK("needed", check_needed());
 
     before = count_objects();
-    handle = dlopen("/lib/libplug.so", RTLD_NOW | RTLD_LOCAL);
+    handle = dlopen("/usr/lib/libplug.so", RTLD_NOW | RTLD_LOCAL);
     RL_CHECK("dlopen", handle != NULL);
 
     add = (int (*)(int, int))dlsym(handle, "plug_add");
@@ -161,12 +161,12 @@ int main(void)
     RL_CHECK("init", inited != NULL && *inited == 1);
 
     (void)dlerror();
-    symbol = dlopen("/lib/missing.so", RTLD_NOW);
+    symbol = dlopen("/usr/lib/missing.so", RTLD_NOW);
     error = dlerror();
     RL_CHECK("error", symbol == NULL && error != NULL && strstr(error, "missing.so") != NULL &&
                           dlerror() == NULL);
 
-    global = dlopen("/lib/libplug.so", RTLD_NOW | RTLD_GLOBAL);
+    global = dlopen("/usr/lib/libplug.so", RTLD_NOW | RTLD_GLOBAL);
     add = (int (*)(int, int))dlsym(RTLD_DEFAULT, "plug_add");
     RL_CHECK("global", global != NULL && add != NULL && add(1, 1) == 2);
     if (global != NULL) {

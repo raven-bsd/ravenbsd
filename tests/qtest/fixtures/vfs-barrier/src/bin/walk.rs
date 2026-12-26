@@ -51,7 +51,7 @@ fn run() -> Result<(), String> {
     let initfs = Initfs::parse(image).map_err(|_| "initfs parse".to_string())?;
     spawn(
         &initfs,
-        "/sbin/initfsd",
+        "/usr/libexec/initfsd",
         &SpawnOptions {
             args: &[],
             env: &[],
@@ -61,7 +61,7 @@ fn run() -> Result<(), String> {
     wait_scheme("initfs:")?;
     spawn(
         &initfs,
-        "/sbin/ramfsd",
+        "/usr/libexec/ramfsd",
         &SpawnOptions {
             args: &[],
             env: &[],
@@ -80,7 +80,7 @@ fn run() -> Result<(), String> {
     ];
     spawn(
         &initfs,
-        "/sbin/vfsd",
+        "/usr/libexec/vfsd",
         &SpawnOptions {
             args: &[],
             env: &barrier_env,

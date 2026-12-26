@@ -93,7 +93,7 @@ wait = '^first-login-net-ok$'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/mount\n"
+send = "/usr/libexec/mount\n"
 delay_ms = 100
 
 [[step]]
@@ -105,7 +105,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/df -h / && echo df-ok\n"
+send = "/usr/bin/df -h / && echo df-ok\n"
 delay_ms = 100
 
 [[step]]
@@ -117,7 +117,7 @@ wait = '^df-ok$'
 timeout_secs = 30
 
 [[step]]
-send = "test -x /bin/lsblk && echo d1\n"
+send = "test -x /usr/bin/lsblk && echo d1\n"
 delay_ms = 100
 
 [[step]]
@@ -125,7 +125,7 @@ wait = '^d1$'
 timeout_secs = 60
 
 [[step]]
-send = "test -x /sbin/newfs && echo d2\n"
+send = "test -x /usr/bin/newfs && echo d2\n"
 delay_ms = 100
 
 [[step]]
@@ -133,7 +133,7 @@ wait = '^d2$'
 timeout_secs = 60
 
 [[step]]
-send = "test -x /sbin/gpart && echo d3\n"
+send = "test -x /usr/bin/gpart && echo d3\n"
 delay_ms = 100
 
 [[step]]
@@ -141,7 +141,7 @@ wait = '^d3$'
 timeout_secs = 60
 
 [[step]]
-send = "test -x /bin/df && test -x /bin/stat && echo d4\n"
+send = "test -x /usr/bin/df && test -x /usr/bin/stat && echo d4\n"
 delay_ms = 100
 
 [[step]]
@@ -149,7 +149,7 @@ wait = '^d4$'
 timeout_secs = 60
 
 [[step]]
-send = "/bin/lsblk && echo lsblk-ok\n"
+send = "/usr/bin/lsblk && echo lsblk-ok\n"
 delay_ms = 100
 
 [[step]]
@@ -157,7 +157,7 @@ wait = '^lsblk-ok$'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/stat -f / >/dev/null && echo stat-f-ok\n"
+send = "/usr/bin/stat -f / >/dev/null && echo stat-f-ok\n"
 delay_ms = 100
 
 [[step]]
@@ -165,7 +165,7 @@ wait = '^stat-f-ok$'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/pfctl -n -f /etc/pf.conf && echo pfctl-ok\n"
+send = "/usr/bin/pfctl -n -f /etc/pf.conf && echo pfctl-ok\n"
 delay_ms = 100
 
 [[step]]
@@ -173,7 +173,7 @@ wait = '^pfctl-ok$'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/ifconfig eth0 && echo ifconfig-ok\n"
+send = "/usr/bin/ifconfig eth0 && echo ifconfig-ok\n"
 delay_ms = 100
 
 [[step]]
@@ -189,7 +189,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/ping 10.0.2.2\n"
+send = "/usr/bin/ping 10.0.2.2\n"
 delay_ms = 100
 
 [[step]]
@@ -197,7 +197,7 @@ wait = '^ping: [1-9][0-9]* packets transmitted, [1-9][0-9]* received, 0% packet 
 timeout_secs = 60
 
 [[step]]
-send = ". /bin/uutils-inventory\n"
+send = ". /usr/bin/uutils-inventory\n"
 delay_ms = 100
 
 [[step]]
@@ -269,7 +269,7 @@ wait = '^write-ok$'
 timeout_secs = 60
 
 [[step]]
-send = "/sbin/reboot\n"
+send = "/usr/libexec/reboot\n"
 delay_ms = 100
 
 [[step]]
@@ -297,7 +297,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/cat /persist.txt\n"
+send = "/usr/bin/cat /persist.txt\n"
 delay_ms = 100
 
 [[step]]
@@ -309,7 +309,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/poweroff\n"
+send = "/usr/libexec/poweroff\n"
 delay_ms = 100
 
 [[step]]

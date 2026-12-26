@@ -3,7 +3,7 @@
 
 [[initfs.programs]]
 package = "raven-ramfsd"
-path = "/sbin/ramfsd"
+path = "/usr/libexec/ramfsd"
 
 [[initfs.files]]
 src = "profiles/shell.d/ramfsd.service.manifest"

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-//! `wordexp` through the host `/bin/sh` (the donor's integration contract).
+//! `wordexp` through the host `/usr/bin/sh` (the donor's integration contract).
 //!
 //! `ShellRun` is implemented with `std::process::Command` here; the shipped implementation is
 //! the process crate's `posix_spawn` version. The FreeBSD `wordexp_test.c` file is absent from
@@ -43,7 +43,7 @@ impl ShellRun for HostShell {
         self.showerr = show_stderr;
         let script = String::from_utf8_lossy(script).into_owned();
         let arg = String::from_utf8_lossy(arg).into_owned();
-        let mut command = Command::new("/bin/sh");
+        let mut command = Command::new("/usr/bin/sh");
         command.arg("-c").arg(&script).arg("sh").arg(&arg);
         for (key, value) in &self.env {
             command.env(key, value);

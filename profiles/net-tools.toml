@@ -8,10 +8,10 @@ name = "net-tools"
 [initfs]
 programs = [
     { package = "raven-init", path = "/init" },
-    { package = "raven-logd", path = "/sbin/logd" },
-    { package = "netd", path = "/sbin/netd" },
-    { package = "raven-ifconfig", path = "/sbin/ifconfig" },
-    { package = "raven-nc", path = "/sbin/nc" },
+    { package = "raven-logd", path = "/usr/libexec/logd" },
+    { package = "netd", path = "/usr/libexec/netd" },
+    { package = "raven-ifconfig", path = "/usr/bin/ifconfig" },
+    { package = "raven-nc", path = "/usr/bin/nc" },
 ]
 
 files = [

@@ -3,28 +3,28 @@
 
 [[initfs.programs]]
 package = "raven-sleep"
-path = "/bin/sleep"
+path = "/usr/bin/sleep"
 
 [[initfs.programs]]
 package = "raven-date"
-path = "/bin/date"
+path = "/usr/bin/date"
 
 [[initfs.programs]]
 package = "raven-hostname"
-path = "/bin/hostname"
+path = "/usr/bin/hostname"
 
 [[initfs.programs]]
 package = "raven-dmesg"
-path = "/sbin/dmesg"
+path = "/usr/bin/dmesg"
 
 [[initfs.programs]]
 package = "raven-mount"
-path = "/sbin/mount"
+path = "/usr/bin/mount"
 
 [[initfs.programs]]
 package = "raven-umount"
-path = "/sbin/umount"
+path = "/usr/bin/umount"
 
 [[initfs.programs]]
 package = "raven-ps"
-path = "/bin/ps"
+path = "/usr/bin/ps"

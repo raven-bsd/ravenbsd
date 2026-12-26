@@ -62,7 +62,7 @@ pub(crate) fn build_setup_tui(root: &Path, arch: Arch, release: bool) -> Result<
     let target = crate::brush::target_for(arch);
     let target_dir = root
         .join("build/cargo")
-        .join(format!("raven-setup-{}", arch.as_str()));
+        .join(format!("raven-{}", arch.as_str()));
     let mut args = vec![
         "+ravenbsd".into(),
         "build".into(),
@@ -83,15 +83,15 @@ pub(crate) fn build_setup_tui(root: &Path, arch: Arch, release: bool) -> Result<
             .env_remove("CARGO_ENCODED_RUSTFLAGS"),
     )?;
     if code != 0 {
-        bail!("raven-setup build failed with exit code {code}");
+        bail!("raven build failed with exit code {code}");
     }
     let profile = if release { "release" } else { "debug" };
-    let staged = root.join("build").join(arch.as_str()).join("raven-setup");
+    let staged = root.join("build").join(arch.as_str()).join("raven");
     fs::copy(
-        target_dir.join(target).join(profile).join("raven-setup"),
+        target_dir.join(target).join(profile).join("raven"),
         &staged,
     )
-    .with_context(|| format!("stage raven-setup at {}", staged.display()))?;
+    .with_context(|| format!("stage raven at {}", staged.display()))?;
     if arch == Arch::Aarch64 {
         crate::build::patch_aarch64_textrel(&staged)?;
     }
@@ -143,7 +143,7 @@ pub(crate) const SETUP_MODULES: &[(&str, &str, &str)] = &[
 /// Compile and stage every built-in Raven Setup module under `build/<arch>/modules/<name>/`.
 ///
 /// Each staged directory contains the immutable `module.toml` and the executable renamed to the
-/// manifest's relative `executable` field, ready for `/usr/lib/raven/modules/<name>/`.
+/// manifest's relative `executable` field, ready for `/usr/libexec/raven/modules/<name>/`.
 pub(crate) fn build_setup_modules(root: &Path, arch: Arch, release: bool) -> Result<()> {
     let target = crate::brush::target_for(arch);
     let target_dir = root

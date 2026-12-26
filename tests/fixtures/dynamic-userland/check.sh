@@ -66,7 +66,7 @@ check_dynamic_file() {
     if ! "$readelf" -l "$binary" | grep -q 'INTERP'; then
         fail "$label has no PT_INTERP"
     fi
-    if ! "$readelf" -l "$binary" | grep -q '/libexec/ld-elf.so.1'; then
+    if ! "$readelf" -l "$binary" | grep -q '/usr/libexec/ld-elf.so.1'; then
         fail "$label has the wrong interpreter"
     fi
     if ! "$readelf" -d "$binary" | grep -q 'NEEDED.*libc\.so\.1'; then
@@ -89,7 +89,7 @@ check_static_file() {
 
 # Build a CRC index of every host file the initfs can stage. The image records each entry's
 # size and CRC-32, so a /bin path resolves to the exact artifact it was packed from even when
-# the package name differs from the staged path (`raven-sleep` -> `/bin/sleep`).
+# the package name differs from the staged path (`raven-sleep` -> `/usr/bin/sleep`).
 image="$out/initfs.img"
 probe="$out/dynamic-userland-probe.img"
 probe_list="$out/dynamic-userland-probe.txt"
@@ -114,7 +114,7 @@ lsinitfs "$probe" >"$probe_list"
 
 while read -r path size _mode crc; do
     case "$path" in
-        /bin/*) ;;
+        /usr/bin/*) ;;
         *) continue ;;
     esac
     source=$(awk -v size="$size" -v crc="$crc" \

@@ -3,31 +3,31 @@
 
 [[initfs.files]]
 src = "build/libc-test/libc-test"
-path = "/bin/libc-test"
+path = "/usr/libexec/libc-test"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/libc-test/libc-child"
-path = "/bin/libc-child"
+path = "/usr/libexec/libc-child"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/libc-test/libplug.so"
-path = "/lib/libplug.so"
+path = "/usr/lib/libplug.so"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/libc-test/libc.so.1"
-path = "/lib/libc.so.1"
+path = "/usr/lib/libc.so.1"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/libc-test/ld-elf.so.1"
-path = "/libexec/ld-elf.so.1"
+path = "/usr/libexec/ld-elf.so.1"
 mode = 0o755
 generated = true
 
@@ -50,7 +50,7 @@ path = "/etc/services.d/libc-test.toml"
 # K196: the pty: scheme for the libc-forkpty case.
 [[initfs.programs]]
 package = "raven-ptyd"
-path = "/sbin/ptyd"
+path = "/usr/libexec/ptyd"
 
 [[initfs.files]]
 src = "tests/qtest/cases/libc-forkpty-fixture/ptyd.toml"
@@ -59,7 +59,7 @@ path = "/etc/services.d/ptyd.toml"
 # K548 rev348: the Rust std Command canary for the brush child-fault.
 [[initfs.files]]
 src = "build/fixtures/exec-canary/exec-canary"
-path = "/bin/exec-canary"
+path = "/usr/libexec/exec-canary"
 mode = 0o755
 generated = true
 

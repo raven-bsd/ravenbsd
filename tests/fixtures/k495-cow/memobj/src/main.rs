@@ -7,7 +7,7 @@
 //! SHARED memory object inherited across fork, two SHARED mappings of one object in one process,
 //! and an object handle inherited across fork+exec. The K495 C blob is a published diagnostic
 //! fixture and stays byte-for-byte unchanged; this fixture replaces only the qtest service
-//! binary, which is overlaid as `/bin/libc-test`.
+//! binary, which is overlaid as `/usr/bin/libc-test`.
 
 #![no_std]
 #![no_main]
@@ -46,7 +46,7 @@ const C_DONE: usize = 16;
 const C_DATA_HANDLE: usize = 24;
 const C_CONTROL_HANDLE: usize = 32;
 
-const SERVICE_PATH: &[u8] = b"/bin/libc-test";
+const SERVICE_PATH: &[u8] = b"/usr/libexec/libc-test";
 const MODE_SHARED: &str = "shared-handle";
 
 /// Raw `proc_fork(src, flags) -> Handle` number (the ABI crate is reviewer-owned).

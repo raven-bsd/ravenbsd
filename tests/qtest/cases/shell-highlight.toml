@@ -75,7 +75,7 @@ wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/bin/brush -i --rcfile /etc/brush/brushrc\n"
+send = "/usr/bin/brush -i --rcfile /etc/brush/brushrc\n"
 delay_ms = 500
 
 [[step]]

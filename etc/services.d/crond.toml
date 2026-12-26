@@ -5,7 +5,7 @@
 # the image must mount a writable /var/cron (the P4y qtest mounts ramfs there).
 name = "crond"
 description = "Minimal cron daemon. Reads /var/cron/<user> and launches due jobs through the kernel."
-exec = "/sbin/crond"
+exec = "/usr/libexec/crond"
 needs = ["scheme:file"]
 readiness = "none"
 restart = "on-failure"

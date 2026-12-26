@@ -12,4 +12,4 @@ mode = 0o644
 
 [[initfs.programs]]
 package = "raven-pfctl"
-path = "/sbin/pfctl"
+path = "/usr/bin/pfctl"

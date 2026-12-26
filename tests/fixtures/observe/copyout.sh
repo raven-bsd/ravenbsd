@@ -19,7 +19,7 @@ clang --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -O2 -Wall -Wextra -
     -ffreestanding -fno-stack-protector -fno-pie -ffunction-sections -fdata-sections \
     -Iaddons/drivers/rump/include -I"$out" -c tests/fixtures/observe/copyout.c -o "$out/copyout.o"
 host=$(rustc -vV | sed -n 's/^host: //p')
-lld=$(rustc --print sysroot)/lib/rustlib/$host/bin/gcc-ld/ld.lld
+lld=$(rustc --print sysroot)/usr/lib/rustlib/$host/bin/gcc-ld/ld.lld
 "$lld" -static "-Txtask/brush-$arch.ld" -z max-page-size=4096 --gc-sections \
     "$sysroot/usr/lib/crt1.o" "$sysroot/usr/lib/crti.o" "$out/copyout.o" \
     "$sysroot/usr/lib/libc.a" "$sysroot/usr/lib/crtn.o" -o "$out/copyout"
@@ -27,5 +27,5 @@ readelf -WSl "$out/copyout"
 readelf -Ws "$out/copyout" | grep -E ' (initialized|zeroed)$'
 cargo build -q -p ufs-inject
 target/debug/ufs-inject --offset 17408 --size 268435456 "$out/root.img" \
-    put "$out/copyout" /bin/copyout --mode 0755
+    put "$out/copyout" /usr/bin/copyout --mode 0755
 sha256sum "$out/"*.img "$out/copyout"

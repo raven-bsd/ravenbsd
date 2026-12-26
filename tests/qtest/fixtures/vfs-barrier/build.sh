@@ -46,9 +46,9 @@ for pair in "initfs:count-1" "initfs-eagain:count-2"; do
     cargo run -q -p raven-initfs --features std --example mkinitfs -- \
         "$out/$image.img" \
         "/init=$root/build/qtest/vfs-barrier-target/$target/release/vfs-barrier-init:0755" \
-        "/sbin/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
-        "/sbin/ramfsd=$root/$target_dir/$target/release/raven-ramfsd:0755" \
-        "/sbin/vfsd=$root/$target_dir/$target/release/raven-vfsd:0755" \
+        "/usr/libexec/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
+        "/usr/libexec/ramfsd=$root/$target_dir/$target/release/raven-ramfsd:0755" \
+        "/usr/libexec/vfsd=$root/$target_dir/$target/release/raven-vfsd:0755" \
         "/etc/mounts=$out/mounts:0644" \
         "/etc/barrier-count=$out/$count:0644" \
         "/tmp/.keep=$out/keep:0644"
@@ -57,19 +57,19 @@ done
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs-cancel.img" \
     "/init=$root/build/qtest/vfs-barrier-target/$target/release/vfs-cancel-init:0755" \
-    "/sbin/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
-    "/sbin/ramfsd=$root/$target_dir/$target/release/raven-ramfsd:0755" \
-    "/sbin/vfsd=$root/$target_dir/$target/release/raven-vfsd:0755" \
-    "/sbin/vfs-cancel-client=$root/build/qtest/vfs-barrier-target/$target/release/vfs-cancel-client:0755" \
+    "/usr/libexec/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
+    "/usr/libexec/ramfsd=$root/$target_dir/$target/release/raven-ramfsd:0755" \
+    "/usr/libexec/vfsd=$root/$target_dir/$target/release/raven-vfsd:0755" \
+    "/usr/libexec/vfs-cancel-client=$root/build/qtest/vfs-barrier-target/$target/release/vfs-cancel-client:0755" \
     "/etc/mounts=$out/mounts:0644" \
     "/tmp/.keep=$out/keep:0644"
 
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs-walk.img" \
     "/init=$root/build/qtest/vfs-barrier-target/$target/release/walk:0755" \
-    "/sbin/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
-    "/sbin/ramfsd=$root/$target_dir/$target/release/raven-ramfsd:0755" \
-    "/sbin/vfsd=$root/$target_dir/$target/release/raven-vfsd:0755" \
+    "/usr/libexec/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
+    "/usr/libexec/ramfsd=$root/$target_dir/$target/release/raven-ramfsd:0755" \
+    "/usr/libexec/vfsd=$root/$target_dir/$target/release/raven-vfsd:0755" \
     "/etc/mounts=$out/mounts:0644" \
     "/etc/barrier-count=$out/count-1:0644" \
     "/tmp/.keep=$out/keep:0644"

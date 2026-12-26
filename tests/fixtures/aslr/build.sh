@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Build the K502/K534 ASLR probe as the libc-test profile's dynamic PIE /bin/libc-test for the
+# Build the K502/K534 ASLR probe as the libc-test profile's dynamic PIE /usr/libexec/libc-test for the
 # selected architecture. The generic dynamic case stages the loader, libc and plug-in; this script
 # then replaces the test binary with tests/fixtures/aslr/aslr.c. The qtest profile already runs
-# /bin/libc-test as init.
+# /usr/libexec/libc-test as init.
 
 set -eu
 
@@ -34,7 +34,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -69,14 +69,14 @@ if [ -f "$sysroot/usr/lib/libclang_rt.builtins.a" ]; then
 fi
 if [ -n "$builtins" ]; then
     "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld $linker_flavor \
-        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
         -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/obj/aslr.o" \
         "$out/obj/tls-stub.o" -L"$sysroot/lib" -L"$sysroot/usr/lib" -lc -lclang_rt.builtins \
         "$sysroot/usr/lib/crtn.o" -o "$out/libc-test"
 else
     "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld $linker_flavor \
-        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
         -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/obj/aslr.o" \
         "$out/obj/tls-stub.o" -L"$sysroot/lib" -L"$sysroot/usr/lib" -lc \
@@ -96,7 +96,7 @@ if ! "$readelf" -h "$out/libc-test" | grep -q 'Type:.*DYN'; then
     exit 1
 fi
 if ! "$readelf" -l "$out/libc-test" |
-    grep -q 'Requesting program interpreter: /libexec/ld-elf.so.1'; then
+    grep -q 'Requesting program interpreter: /usr/libexec/ld-elf.so.1'; then
     printf 'aslr: probe has no PT_INTERP ld-elf.so.1\n' >&2
     exit 1
 fi

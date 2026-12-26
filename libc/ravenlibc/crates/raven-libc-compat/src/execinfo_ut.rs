@@ -110,8 +110,8 @@ fn unreadable_memory_stops() {
 #[test]
 fn text_format() {
     let mut out = Vec::new();
-    format_symbol(&mut out, b"/lib/libc.so.1", b"malloc", 0x2a, 0x7f00);
-    assert_eq!(out, b"/lib/libc.so.1(malloc+0x2a) [0x7f00]");
+    format_symbol(&mut out, b"/usr/lib/libc.so.1", b"malloc", 0x2a, 0x7f00);
+    assert_eq!(out, b"/usr/lib/libc.so.1(malloc+0x2a) [0x7f00]");
     let mut out = Vec::new();
     format_symbol(&mut out, b"", b"", 0, 0);
     assert_eq!(out, b"(+0x0) [0x0]");

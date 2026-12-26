@@ -20,7 +20,7 @@ binary = package / "bin/rump-host"
 if "--dynamic" in sys.argv:
     headers = subprocess.check_output(["readelf", "-l", binary], text=True)
     needed = subprocess.check_output(["readelf", "-d", binary], text=True)
-    assert "/libexec/ld-elf.so.1" in headers, "missing dynamic interpreter"
+    assert "/usr/libexec/ld-elf.so.1" in headers, "missing dynamic interpreter"
     assert "Shared library: [libc.so.1]" in needed, "missing shared libc"
 for row in manifest["inputs"]:
     base = donor if row["source"] == "donor" else root

@@ -10,20 +10,20 @@ name = "modern-shell-test"
 [initfs]
 programs = [
     { package = "raven-init", path = "/init" },
-    { package = "raven-logd", path = "/sbin/logd" },
-    { package = "raven-sysd", path = "/sbin/sysd" },
-    { package = "raven-randd", path = "/sbin/randd" },
-    { package = "raven-zerod", path = "/sbin/zerod" },
-    { package = "raven-nulld", path = "/sbin/nulld" },
-    { package = "raven-initfsd", path = "/sbin/initfsd" },
-    { package = "raven-ramfsd", path = "/sbin/ramfsd" },
-    { package = "raven-vfsd", path = "/sbin/vfsd" },
-    { package = "raven-consd", path = "/sbin/consd" },
-    { package = "raven-rsh", path = "/bin/rsh" },
+    { package = "raven-logd", path = "/usr/libexec/logd" },
+    { package = "raven-sysd", path = "/usr/libexec/sysd" },
+    { package = "raven-randd", path = "/usr/libexec/randd" },
+    { package = "raven-zerod", path = "/usr/libexec/zerod" },
+    { package = "raven-nulld", path = "/usr/libexec/nulld" },
+    { package = "raven-initfsd", path = "/usr/libexec/initfsd" },
+    { package = "raven-ramfsd", path = "/usr/libexec/ramfsd" },
+    { package = "raven-vfsd", path = "/usr/libexec/vfsd" },
+    { package = "raven-consd", path = "/usr/libexec/consd" },
+    { package = "raven-rsh", path = "/usr/bin/rsh" },
 ]
 
 files = [
-    { src = "build/brush", path = "/bin/brush", mode = 0o755, generated = true },
+    { src = "build/brush", path = "/usr/bin/brush", mode = 0o755, generated = true },
     { src = "tests/brush/bash-compat.sh", path = "/etc/brush-compat.sh", mode = 0o755 },
     { src = "etc/brush/brushrc", path = "/etc/brush/brushrc", mode = 0o644 },
     { src = "etc/services.d/logd.toml", path = "/etc/services.d/logd.toml" },

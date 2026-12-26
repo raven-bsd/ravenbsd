@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K168: external spawn latency floor. Boots the release image under KVM 4 GiB (the budget in the
-# ticket is a KVM number; TCG cannot meet it), then measures the median of 11 `/bin/true` spawns
+# ticket is a KVM number; TCG cannot meet it), then measures the median of 11 `/usr/bin/true` spawns
 # with brush's EPOCHREALTIME (no helper process inside the interval) and reports `ls -lah /bin`.
 #
 # The gate is 45 ms: the pre-K168 image measured ~130 ms under heavy shared-host load and the
@@ -61,7 +61,7 @@ wait = '^raven# $'
 timeout_secs = 90
 
 [[step]]
-send = "vals=(); i=0; while [ $i -lt 11 ]; do s=${EPOCHREALTIME/./}; /bin/true; e=${EPOCHREALTIME/./}; vals+=($((e - s))); i=$((i+1)); done; i=1; while [ $i -lt 11 ]; do v=${vals[$i]}; j=$((i-1)); while [ $j -ge 0 ] && [ ${vals[$j]} -gt $v ]; do vals[$((j+1))]=${vals[$j]}; j=$((j-1)); done; vals[$((j+1))]=$v; i=$((i+1)); done; med=${vals[5]}; if [ $med -lt 45000 ]; then echo spawn-latency median=$med us PASS; else echo spawn-latency median=$med us FAIL; fi\n"
+send = "vals=(); i=0; while [ $i -lt 11 ]; do s=${EPOCHREALTIME/./}; /usr/bin/true; e=${EPOCHREALTIME/./}; vals+=($((e - s))); i=$((i+1)); done; i=1; while [ $i -lt 11 ]; do v=${vals[$i]}; j=$((i-1)); while [ $j -ge 0 ] && [ ${vals[$j]} -gt $v ]; do vals[$((j+1))]=${vals[$j]}; j=$((j-1)); done; vals[$((j+1))]=$v; i=$((i+1)); done; med=${vals[5]}; if [ $med -lt 45000 ]; then echo spawn-latency median=$med us PASS; else echo spawn-latency median=$med us FAIL; fi\n"
 delay_ms = 100
 
 [[step]]
@@ -69,7 +69,7 @@ wait = '^spawn-latency median=[0-9]+ us PASS$'
 timeout_secs = 120
 
 [[step]]
-send = "s=${EPOCHREALTIME/./}; /bin/ls -lah /bin; e=${EPOCHREALTIME/./}; echo ls-lah=$((e - s))\n"
+send = "s=${EPOCHREALTIME/./}; /usr/bin/ls -lah /bin; e=${EPOCHREALTIME/./}; echo ls-lah=$((e - s))\n"
 delay_ms = 100
 
 [[step]]

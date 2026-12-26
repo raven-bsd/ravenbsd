@@ -152,7 +152,7 @@ The kernel owns the load biases and the initial auxiliary vector; the loader own
 | initial PC | main entry | main entry | interpreter `e_entry` + `INTERP_BASE` |
 | `AT_EXECFN` | request path | request path | request path |
 | `AT_RAVEN_CWD` | request cwd or 0 | request cwd or 0 | request cwd or 0 |
-| `AT_RAVEN_LIBC` | 0 | 0 | `/lib/libc.so.1` boot initfs archive offset, or 0 if absent |
+| `AT_RAVEN_LIBC` | 0 | 0 | `/usr/lib/libc.so.1` boot initfs archive offset, or 0 if absent |
 
 The table names the selected biases; they need not be identical across launches. `AT_PHDR`
 is required for a dynamic main: an image whose program-header table is not covered by a
@@ -376,7 +376,7 @@ also require native exec observation and signed-session retirement. The independ
 in a static launcher, and runs the launcher as a `libc-test` service. The launcher replaces itself
 through `PROC_EXEC`; the expected serial is `dynamic-exec: launching`, `svcd: settled`,
 `init exited (0)`. The fixture's shape check fails if the target is not `ET_DYN`, has no
-`PT_INTERP /libexec/ld-elf.so.1`, or does not need `libc.so.1`. `dynamic-exec-aarch64` is the
+`PT_INTERP /usr/libexec/ld-elf.so.1`, or does not need `libc.so.1`. `dynamic-exec-aarch64` is the
 same check for the aarch64 sysroot (`cargo xtask libc-pack/libc-link --arch aarch64`). The
 real-libc aarch64 plugin transcript is `libc-dynamic: libc ok`, `libc-dynamic: tls ok`,
 `libc-dynamic: iterate ok`, `libc-dynamic: plug fini`, `libc-dynamic: dlclose ok`,

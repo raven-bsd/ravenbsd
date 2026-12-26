@@ -271,7 +271,7 @@ def run_image_build(arch: str, image: Path, log_path: Path) -> tuple[int, str]:
         "--arch",
         arch,
         "--profile",
-        "release",
+        "release-test",
         "--output",
         str(image.relative_to(ROOT)),
     ]
@@ -297,10 +297,18 @@ def run_image_build(arch: str, image: Path, log_path: Path) -> tuple[int, str]:
 
 
 def profile_fixtures() -> list[str]:
-    """Arch-selected fixture names staged by the release profile and its shell parent."""
+    """Arch-selected fixture names staged by the release-test profile and its parents."""
     names: set[str] = set()
-    candidates = [ROOT / "profiles" / "release.toml", ROOT / "profiles" / "shell.toml"]
-    for directory in (ROOT / "profiles" / "release.d", ROOT / "profiles" / "shell.d"):
+    candidates = [
+        ROOT / "profiles" / "release-test.toml",
+        ROOT / "profiles" / "release.toml",
+        ROOT / "profiles" / "shell.toml",
+    ]
+    for directory in (
+        ROOT / "profiles" / "release-test.d",
+        ROOT / "profiles" / "release.d",
+        ROOT / "profiles" / "shell.d",
+    ):
         candidates.extend(sorted(directory.glob("*.toml")))
     for path in candidates:
         try:
@@ -652,7 +660,7 @@ def gate(arch: str, accel: str, image: Path, evidence: Path, password: str, smp:
 
         nonzero_argv = client_argv(
             ssh=ssh, port=port, user="raven", known_hosts=str(known_hosts),
-            command="/bin/rsh -c 'exit 7'", allocate_pty=False,
+            command="/usr/bin/rsh -c 'exit 7'", allocate_pty=False,
         )
         nonzero_rc, nonzero_stdout, nonzero_stderr = run_client(
             argv=nonzero_argv, env=env, log_path=client_nonzero, timeout=CLIENT_TIMEOUT

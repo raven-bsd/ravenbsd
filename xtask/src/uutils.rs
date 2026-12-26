@@ -180,7 +180,7 @@ fn arch_for(options: &Options) -> Result<Arch> {
 /// This is the shared dynamic userland recipe S899 proved on brush: a std PIE keeps the C
 /// startup handoff, so the only startup object is the libc pack's `Scrt1.o`. The Raven std
 /// target defaults to `crt-static`; disabling that feature is what makes rustc emit the
-/// dynamic PIE link with `PT_INTERP /libexec/ld-elf.so.1` and `NEEDED libc.so.1`.
+/// dynamic PIE link with `PT_INTERP /usr/libexec/ld-elf.so.1` and `NEEDED libc.so.1`.
 fn link_plan(root: &Path, arch: Arch) -> String {
     let scrt = root.join("build").join(arch.as_str()).join("Scrt1.o");
     let shared =

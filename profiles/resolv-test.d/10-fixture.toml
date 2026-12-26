@@ -3,13 +3,13 @@
 
 [[initfs.files]]
 src = "build/fixtures/b15-resolv/dnsd"
-path = "/sbin/b15-dnsd"
+path = "/usr/libexec/b15-dnsd"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/b15-resolv/probe"
-path = "/sbin/b15-resolv-probe"
+path = "/usr/libexec/b15-resolv-probe"
 mode = 0o755
 generated = true
 

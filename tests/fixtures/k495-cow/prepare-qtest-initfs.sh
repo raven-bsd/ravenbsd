@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # S164 test-only: build the Rust C13 fixture and a libc-test-profile initfs whose one-shot
-# /bin/libc-test service is that fixture. The qtest installs the initfs over the libc-test
+# /usr/libexec/libc-test service is that fixture. The qtest installs the initfs over the libc-test
 # profile; the fixture runs the private fork COW rows, the shared-object rows and fork+exec and
 # exits. The published K495 C blob is not built or modified by this image.
 #
@@ -35,7 +35,7 @@ fi
 cargo xtask initfs --arch x86_64 --profile libc-test > "$out/cow-initfs-build.log" 2>&1
 
 target/debug/raven-b70-overlay build/x86_64/initfs.img "$out/cow-visibility-initfs.img" \
-    "/bin/libc-test=$out/k495-cow-fixture:0755" \
+    "/usr/libexec/libc-test=$out/k495-cow-fixture:0755" \
     > "$out/cow-overlay.log" 2>&1
 
 echo "cow-visibility: initfs $out/cow-visibility-initfs.img"

@@ -71,8 +71,9 @@ T2 TLS client must decide whether it needs the pthread build.
 ## Add-on boundary
 
 OpenSSL is **not** linked into the kernel, loader, system servers, base utilities or the regular
-`make image` target. The add-on is installed under the project's add-on prefix
-(`/addons` on a target image) and consumers link `libcrypto.a`/`libssl.a` or run
+`make image` target. Add-on executables, libraries and static resources are installed under the
+canonical native paths (`/usr/bin`, `/usr/lib`, `/usr/share/<package>/`, `/etc/<package>/`), with
+no separate add-on filesystem prefix; consumers link `libcrypto.a`/`libssl.a` or run
 `bin/openssl`. The C-free scaffold rule is unchanged; the add-on is a separate C process/library
 set and keeps its Apache-2.0 licence.
 

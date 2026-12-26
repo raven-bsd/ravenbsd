@@ -112,11 +112,11 @@ if [ "$build" -eq 1 ] || [ ! -f "$image" ]; then
     echo "soak: building the release initfs"
     RAVEN_USER_RELEASE=1 cargo xtask initfs --arch x86_64 --profile "$profile" >/dev/null
     cp build/x86_64/initfs.img "$out_root/base-initfs.img"
-    echo "soak: overlaying /bin/soak-sync and /etc/soak-workload.sh"
+    echo "soak: overlaying /usr/bin/soak-sync and /etc/soak-workload.sh"
     CARGO_TARGET_DIR="$out_root/host-target" \
         cargo run -q -p raven-b70-overlay -- \
             "$out_root/base-initfs.img" "$out_root/initfs.img" \
-            "/bin/soak-sync=$out_root/soak-sync:755" \
+            "/usr/bin/soak-sync=$out_root/soak-sync:755" \
             "/etc/soak-workload.sh=$root/tests/fixtures/soak/workload.sh:755"
     echo "soak: building the case-specific image"
     cargo xtask image --arch x86_64 --profile "$profile" \

@@ -4,7 +4,7 @@
 
 """Unit checks for the K704 SSH remote-command gate classifier.
 
-The failure modes are the contract: a 126 from the pre-fix `/bin/rsh` account
+The failure modes are the contract: a 126 from the pre-fix `/usr/bin/rsh` account
 shell, a missing remote status, an initfs spawn error and a PTY row without the
 account home must never be reported as a pass.
 """
@@ -24,7 +24,7 @@ class CommandRowTest(unittest.TestCase):
         self.assertTrue(check.command_row_ok(rc=0, stdout=LISTING, stderr=STATUS_OK))
 
     def test_exit_126_is_not_a_pass(self) -> None:
-        stderr = "rsh: /bin/ls: initfs is not mapped\n" + "debug1: Exit status 126\n"
+        stderr = "rsh: /usr/bin/ls: initfs is not mapped\n" + "debug1: Exit status 126\n"
         self.assertFalse(check.command_row_ok(rc=126, stdout="", stderr=stderr))
 
     def test_missing_remote_status_is_not_a_pass(self) -> None:
@@ -35,7 +35,7 @@ class CommandRowTest(unittest.TestCase):
         self.assertFalse(check.command_row_ok(rc=0, stdout=LISTING, stderr=stderr))
 
     def test_initfs_spawn_error_is_not_a_pass(self) -> None:
-        stderr = "rsh: /bin/ls: initfs is not mapped\n" + STATUS_OK
+        stderr = "rsh: /usr/bin/ls: initfs is not mapped\n" + STATUS_OK
         self.assertFalse(check.command_row_ok(rc=0, stdout=LISTING, stderr=stderr))
 
     def test_initfs_listing_is_not_a_ufs_listing(self) -> None:
@@ -59,7 +59,7 @@ class PtyRowTest(unittest.TestCase):
             check.pty_row_ok(
                 rc=0,
                 stdout="/home/raven\n",
-                stderr="rsh: /bin/pwd: initfs is not mapped\n",
+                stderr="rsh: /usr/bin/pwd: initfs is not mapped\n",
             )
         )
 

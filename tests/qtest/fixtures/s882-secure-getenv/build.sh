@@ -5,7 +5,7 @@
 # S882 secure-getenv fixture. Build the static C probe against the shipped headers and the
 # static libc, stage the libc-test profile's dynamic artifacts, and build the static parent that
 # writes the setuid and ordinary probe copies into /tmp and starts both through the product
-# spawner. The parent takes the libc-test profile's one-shot service slot (/bin/libc-test).
+# spawner. The parent takes the libc-test profile's one-shot service slot (/usr/libexec/libc-test).
 
 set -eu
 
@@ -63,7 +63,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -115,7 +115,7 @@ fi
 # The dynamic twin runs the same source through the shipped interpreter and libc.so.1, so the
 # loader's trust decision and libc's captured state must agree in one process.
 "$CC" --target="$cc_target" --sysroot="$sysroot" -fuse-ld=lld $lld_flag \
-    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
     -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
     -Wl,--error-limit=0 \
     "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$gen/s882-secure-getenv-pie.o" \
@@ -126,7 +126,7 @@ if ! "$readelf" -h "$gen/s882-secure-getenv-dynamic" | grep -q 'Type:.*DYN'; the
     exit 1
 fi
 if ! "$readelf" -l "$gen/s882-secure-getenv-dynamic" |
-    grep -q 'Requesting program interpreter: /libexec/ld-elf.so.1'; then
+    grep -q 'Requesting program interpreter: /usr/libexec/ld-elf.so.1'; then
     printf 's882-secure-getenv: dynamic probe has no PT_INTERP ld-elf.so.1\n' >&2
     exit 1
 fi
@@ -154,7 +154,7 @@ cp "$root/build/$arch/libc.so.1" "$profile/libc.so.1"
 : > "$profile/libc-child"
 : > "$profile/libplug.so"
 
-# The libc-test profile stages an unused /bin/exec-canary from build/fixtures/exec-canary.
+# The libc-test profile stages an unused /usr/libexec/exec-canary from build/fixtures/exec-canary.
 # That shared build directory is single-arch: switching arch reuses the other target and the
 # canary build fails, and a stale foreign ELF is rejected by the image staging check. Rebuild
 # it for this arch when needed; this test never runs the canary.

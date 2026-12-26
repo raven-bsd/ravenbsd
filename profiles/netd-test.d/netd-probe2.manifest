@@ -3,7 +3,7 @@
 
 name = "netd-probe2"
 description = "Second one-shot network server probe."
-exec = "/sbin/netd-probe"
+exec = "/usr/libexec/netd-probe"
 args = ["netd-probe", "second"]
 needs = ["netd-restart"]
 readiness = "exit"

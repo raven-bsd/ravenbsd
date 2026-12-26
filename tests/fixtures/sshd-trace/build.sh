@@ -49,7 +49,7 @@ find_lld() {
     fi
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     [ -n "$host" ] || return 1
-    directory=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+    directory=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
     [ -x "$directory/ld.lld" ] || return 1
     PATH="$directory:$PATH"
     export PATH
@@ -97,13 +97,13 @@ overlay=${CARGO_TARGET_DIR:-target}/debug/raven-b70-overlay
     "/etc/services.d/sshd.toml=$root/tests/fixtures/sshd-trace/sshd.service.toml:0644" \
     "/etc/services.d/sshd-trace-accept.toml=$root/tests/fixtures/sshd-trace/sshd-trace-accept.service.toml:0644" \
     "/etc/raven/conf.d/network.toml=$root/tests/fixtures/sshd-trace/network-static.toml:0644" \
-    "/sbin/sshd=$root/build/ssh/x86_64/bin/sshd:0755" \
-    "/bin/ssh=$root/build/ssh/x86_64/bin/ssh:0755" \
+    "/usr/libexec/sshd=$root/build/ssh/x86_64/bin/sshd:0755" \
+    "/usr/bin/ssh=$root/build/ssh/x86_64/bin/ssh:0755" \
     "/usr/libexec/sshd-session=$root/build/ssh/x86_64/libexec/sshd-session:0755" \
     "/usr/libexec/sshd-auth=$root/build/ssh/x86_64/libexec/sshd-auth:0755" \
-    "/bin/sshd-trace-askpass=$out/askpass:0755" \
-    "/bin/sshd-trace-accept=$out/accept-probe:0755" \
-    "/bin/sshd-trace-logdump=$out/logdump:0755" \
+    "/usr/bin/sshd-trace-askpass=$out/askpass:0755" \
+    "/usr/bin/sshd-trace-accept=$out/accept-probe:0755" \
+    "/usr/bin/sshd-trace-logdump=$out/logdump:0755" \
     "/etc/ssh/trace-client.sh=$root/tests/fixtures/sshd-trace/trace-client.sh:0644"
 
 image=$out/sshd-trace.img

@@ -8,7 +8,7 @@ use alloc::vec;
 
 fn base() -> Vec<String> {
     vec![
-        "PATH=/bin:/sbin".to_string(),
+        "PATH=/usr/bin".to_string(),
         "HOME=/".to_string(),
         "USER=root".to_string(),
     ]
@@ -16,7 +16,7 @@ fn base() -> Vec<String> {
 
 #[test]
 fn parses_assignments_and_command() {
-    let options = parse_args(["FOO=bar", "BAZ=qux", "/bin/whoami"]).unwrap();
+    let options = parse_args(["FOO=bar", "BAZ=qux", "/usr/bin/whoami"]).unwrap();
     assert!(!options.ignore);
     assert_eq!(
         options.assignments,
@@ -25,20 +25,20 @@ fn parses_assignments_and_command() {
             ("BAZ".to_string(), "qux".to_string())
         ]
     );
-    assert_eq!(options.command, vec!["/bin/whoami"]);
+    assert_eq!(options.command, vec!["/usr/bin/whoami"]);
 }
 
 #[test]
 fn parses_ignore_and_arguments_after_command() {
-    let options = parse_args(["-i", "FOO=bar", "/bin/echo", "-n", "hi"]).unwrap();
+    let options = parse_args(["-i", "FOO=bar", "/usr/bin/echo", "-n", "hi"]).unwrap();
     assert!(options.ignore);
-    assert_eq!(options.command, vec!["/bin/echo", "-n", "hi"]);
+    assert_eq!(options.command, vec!["/usr/bin/echo", "-n", "hi"]);
 }
 
 #[test]
 fn command_without_assignments_is_not_an_option() {
-    let options = parse_args(["/bin/echo", "-n"]).unwrap();
-    assert!(options.command == vec!["/bin/echo", "-n"]);
+    let options = parse_args(["/usr/bin/echo", "-n"]).unwrap();
+    assert!(options.command == vec!["/usr/bin/echo", "-n"]);
 }
 
 #[test]
@@ -68,11 +68,8 @@ fn merge_replaces_and_appends() {
 #[test]
 fn candidates_use_path_and_absolute_commands() {
     let paths = candidates("whoami", &base());
-    assert_eq!(
-        paths,
-        vec!["/bin/whoami".to_string(), "/sbin/whoami".to_string()]
-    );
-    assert_eq!(candidates("/bin/whoami", &base()), vec!["/bin/whoami"]);
+    assert_eq!(paths, vec!["/usr/bin/whoami".to_string()]);
+    assert_eq!(candidates("/usr/bin/whoami", &base()), vec!["/usr/bin/whoami"]);
 }
 
 #[test]

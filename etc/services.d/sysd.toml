@@ -3,7 +3,7 @@
 
 name = "sysd"
 description = "System information server. Serves sys: hostname, uname, version, kernel and uptime."
-exec = "/sbin/sysd"
+exec = "/usr/libexec/sysd"
 needs = ["logd"]
 provides = ["scheme:sys"]
 readiness = "scheme"

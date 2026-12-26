@@ -5,28 +5,28 @@
 
 [[initfs.programs]]
 package = "more"
-path = "/bin/more"
+path = "/usr/bin/more"
 
 [[initfs.programs]]
 package = "less"
-path = "/bin/less"
+path = "/usr/bin/less"
 
 [[initfs.programs]]
 package = "which"
-path = "/bin/which"
+path = "/usr/bin/which"
 
 [[initfs.programs]]
 package = "raven-logger"
-path = "/bin/logger"
+path = "/usr/bin/logger"
 
 [[initfs.programs]]
 package = "doas"
-path = "/bin/doas"
+path = "/usr/bin/doas"
 mode = 0o4755
 
 [[initfs.programs]]
 package = "raven-syslogd"
-path = "/sbin/syslogd"
+path = "/usr/libexec/syslogd"
 
 [[initfs.files]]
 src = "profiles/0.1.0-ufs.d/doas.conf"

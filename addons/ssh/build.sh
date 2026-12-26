@@ -21,7 +21,7 @@
 #
 # OpenSSH 10.6 splits the server into `sshd` (the listener), `sshd-session` and `sshd-auth`.
 # The target runtime paths are `/usr/libexec/sshd-session` and `/usr/libexec/sshd-auth`; the
-# build outputs are staged at `build/ssh/<arch>/libexec/` so K195 can install them there.
+# build outputs are staged at `build/ssh/<arch>/usr/libexec/` so K195 can install them there.
 # S870 adds the upstream file-transfer tools: `scp` and `sftp` under `/bin`, and
 # `sftp-server` under `/usr/libexec`. They use the same configure, dynamic PIE LDFLAGS and
 # shared OpenSSL stage as the B801 server binaries; no transfer source is modified.
@@ -90,7 +90,7 @@ find_lld() {
     fi
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     [ -n "$host" ] || return 1
-    directory=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+    directory=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
     [ -x "$directory/ld.lld" ] || return 1
     PATH="$directory:$PATH"
     export PATH
@@ -153,7 +153,7 @@ check_dynamic_binary() {
         readelf -d "$binary" | grep -Fq 'Shared library: [libcrypto.so.3]' ||
             die "${binary##*/} is not linked against libcrypto.so.3"
     fi
-    readelf -l "$binary" | grep -Fq 'Requesting program interpreter: /libexec/ld-elf.so.1' ||
+    readelf -l "$binary" | grep -Fq 'Requesting program interpreter: /usr/libexec/ld-elf.so.1' ||
         die "${binary##*/} does not request the Raven dynamic loader"
 }
 
@@ -246,7 +246,7 @@ configure() {
         ac_cv_func_snprintf=yes ac_cv_func_vsnprintf=yes ac_cv_func_arc4random_buf=yes \
         ac_cv_func_crypt=yes ac_cv_func_getpgrp=yes \
         CFLAGS="--target=$target --sysroot=$sysroot -D__ravenbsd__=1 -D__unix__=1 -fno-stack-protector -fPIE $fp_flags -I$t1_stage/include -include $compat/ssh_compat.h" \
-        LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 $sysroot/usr/lib/Scrt1.o $sysroot/usr/lib/crti.o -L$sysroot/lib -L$sysroot/usr/lib -L$t1_stage/lib" \
+        LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 $sysroot/usr/lib/Scrt1.o $sysroot/usr/lib/crti.o -L$sysroot/lib -L$sysroot/usr/lib -L$t1_stage/lib" \
         LIBS="-L$sysroot/lib -L$sysroot/usr/lib -L$t1_stage/lib -lcrypto -lc -lclang_rt.builtins $sysroot/usr/lib/crtn.o" \
         "$source/configure" --host="$host_triplet" --build=x86_64-pc-linux-gnu \
             --without-pie \
@@ -284,7 +284,7 @@ build() {
     (
         cd "$build"
         make -j"$jobs" ssh sshd sshd-session sshd-auth ssh-keygen scp sftp sftp-server \
-            SSH_PROGRAM=/bin/ssh \
+            SSH_PROGRAM=/usr/bin/ssh \
             EX_LIBS="-L$sysroot/usr/lib -L$t1/lib -lssl -lcrypto -lc -lclang_rt.builtins $sysroot/usr/lib/crtn.o -Wl,--error-limit=0"
     )
     strings "$build/sshd" | grep -Fq '/usr/libexec/sshd-session' ||
@@ -292,8 +292,8 @@ build() {
     strings "$build/sshd" | grep -Fq '/usr/libexec/sshd-auth' ||
         die "sshd does not embed the target sshd-auth path"
     for client in scp sftp; do
-        strings "$build/$client" | grep -Fxq '/bin/ssh' ||
-            die "$client does not embed the target /bin/ssh path"
+        strings "$build/$client" | grep -Fxq '/usr/bin/ssh' ||
+            die "$client does not embed the target /usr/bin/ssh path"
     done
     check_dynamic_outputs
     mkdir -p "$install/bin" "$install/libexec"
@@ -306,7 +306,7 @@ build() {
     log "built: $install/libexec/sshd-session $install/libexec/sshd-auth"
     log "built: $install/libexec/sftp-server"
     log "K195 staging: install libexec/sshd-session -> /usr/libexec/sshd-session; install libexec/sshd-auth -> /usr/libexec/sshd-auth"
-    log "S870 staging: install bin/scp -> /bin/scp; install bin/sftp -> /bin/sftp; install libexec/sftp-server -> /usr/libexec/sftp-server"
+    log "S870 staging: install bin/scp -> /usr/bin/scp; install bin/sftp -> /usr/bin/sftp; install libexec/sftp-server -> /usr/libexec/sftp-server"
 }
 
 build_version_wrapper() {
@@ -348,7 +348,7 @@ qtest_initfs() {
     cargo run -q -p raven-initfs --features std --example mkinitfs -- \
         "$output" \
         "/init=$init" \
-        "/bin/ssh-version=$install/bin/ssh-version" \
+        "/usr/libexec/ssh-version=$install/bin/ssh-version" \
         "/dev/null=$root/addons/ssh/qtest/dev-null" \
         "/etc/services.d/ssh-version.toml=$root/addons/ssh/qtest/ssh-version.toml" \
         "/etc/svcd.conf=$root/addons/ssh/qtest/svcd.conf"

@@ -5,7 +5,7 @@
 
 name = "abort-signal"
 description = "Test service `abort-signal` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/abort-signal"
+exec = "/usr/bin/abort-signal"
 needs = ["scheme:file", "consd"]
 grants = ["initfs"]
 readiness = "exit"

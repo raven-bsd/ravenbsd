@@ -6,15 +6,15 @@
 
 [[initfs.programs]]
 package = "raven-getty"
-path = "/bin/getty"
+path = "/usr/libexec/getty"
 
 [[initfs.programs]]
 package = "login"
-path = "/bin/login"
+path = "/usr/bin/login"
 
 [[initfs.programs]]
 package = "raven-ptyd"
-path = "/sbin/ptyd"
+path = "/usr/libexec/ptyd"
 
 [[initfs.files]]
 src = "profiles/0.1.0-ufs.d/ptyd.service.manifest"

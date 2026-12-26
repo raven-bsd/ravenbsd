@@ -11,6 +11,7 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use raven_abi::errno::Errno;
@@ -53,12 +54,15 @@ const WLAN_NAME: &str = "wlan";
 const WLAN_CONTROL_STACK: usize = 96 * 1024;
 
 enum WlanRequest {
-    Attach(EventQueue),
+    Attach {
+        queue: EventQueue,
+        static_config: Option<StaticConfig>,
+    },
     Carrier { mac: [u8; 6], mtu: u16 },
 }
 
 enum WlanResult {
-    Attached(Box<NicDevice>, NicConfig, bool),
+    Attached(Box<NicDevice>, NicConfig, bool, Vec<[u8; 4]>),
     Carrier(bool),
 }
 
@@ -69,11 +73,12 @@ static WLAN_WAKE: AtomicU32 = AtomicU32::new(0);
 /// Keep all WLAN provider calls off the packet and socket thread.
 pub struct WlanWorker {
     _thread: Thread,
+    static_config: Option<StaticConfig>,
 }
 
 impl WlanWorker {
     /// Register the completion event and start the process-lifetime worker.
-    pub fn start(queue: EventQueue) -> Result<Self, Errno> {
+    pub fn start(queue: EventQueue, static_config: Option<StaticConfig>) -> Result<Self, Errno> {
         let ready = event_create()?;
         let result = queue
             .add(ready, SIGNALED, WLAN_CONTROL_EVENT)
@@ -81,7 +86,10 @@ impl WlanWorker {
         if result.is_err() {
             let _ = raven_rt::handle_close(ready);
         }
-        result.map(|thread| Self { _thread: thread })
+        result.map(|thread| Self {
+            _thread: thread,
+            static_config,
+        })
     }
 
     /// Discard work for a provider that sent HUP, including a queued attachment.
@@ -104,10 +112,11 @@ impl WlanWorker {
                 return Ok(());
             }
             match result? {
-                WlanResult::Attached(device, config, notified) => {
+                WlanResult::Attached(device, config, notified, dns) => {
                     if let Some(port) = link.install(*device)? {
                         netd.attach_wlan(port, config, now, filter);
                     }
+                    netd.set_wlan_dns(dns);
                     netd.set_carrier(Interface::Wlan, true);
                     netd.set_wlan_notifications(notified);
                 }
@@ -115,11 +124,13 @@ impl WlanWorker {
             }
             return Ok(());
         }
-        let request = link
-            .identity()
-            .map_or(WlanRequest::Attach(queue), |(mac, mtu)| {
-                WlanRequest::Carrier { mac, mtu }
-            });
+        let request = link.identity().map_or(
+            WlanRequest::Attach {
+                queue,
+                static_config: self.static_config.clone(),
+            },
+            |(mac, mtu)| WlanRequest::Carrier { mac, mtu },
+        );
         if WLAN_CONTROL.lock().submit(request) {
             WLAN_WAKE.fetch_add(1, Ordering::Release);
             let _ = raven_rt::futex_wake(&WLAN_WAKE, 1);
@@ -138,17 +149,26 @@ fn wlan_worker(ready: usize) {
             continue;
         };
         let result = match request {
-            WlanRequest::Attach(queue) => open_ring(
-                WLAN_NAME,
-                NicMode::DhcpFirst,
-                None,
-                false,
+            WlanRequest::Attach {
                 queue,
-                WLAN_EVENT,
-            )
-            .map(|(device, config, notified)| {
-                WlanResult::Attached(Box::new(device), config, notified)
-            }),
+                static_config,
+            } => {
+                let dns = static_config
+                    .as_ref()
+                    .map(|config| config.dns.clone())
+                    .unwrap_or_default();
+                open_ring(
+                    WLAN_NAME,
+                    NicMode::DhcpFirst,
+                    static_config.as_ref(),
+                    false,
+                    queue,
+                    WLAN_EVENT,
+                )
+                .map(|(device, config, notified)| {
+                    WlanResult::Attached(Box::new(device), config, notified, dns)
+                })
+            }
             WlanRequest::Carrier { mac, mtu } => {
                 Ok(WlanResult::Carrier(carrier(WLAN_NAME, mac, mtu)))
             }

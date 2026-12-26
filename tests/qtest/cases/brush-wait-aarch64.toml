@@ -35,12 +35,12 @@ wait = '^raven# '
 timeout_secs = 60
 
 [[step]]
-send = "/bin/bw cost 0\n"
+send = "/usr/bin/bw cost 0\n"
 [[step]]
 wait = 'brush-wait: prompt reclaimed'
 timeout_secs = 15
 [[step]]
-send = "/bin/bw cost 3; echo short:$?; /bin/bw cost 30; echo long:$?\n"
+send = "/usr/bin/bw cost 3; echo short:$?; /usr/bin/bw cost 30; echo long:$?\n"
 [[step]]
 wait = '^long:[0-9]+$'
 timeout_secs = 85
@@ -48,7 +48,7 @@ timeout_secs = 85
 wait = '^raven# '
 timeout_secs = 15
 [[step]]
-send = "/bin/bw; echo race:$?; /bin/bw 37; echo instant:$?; /bin/bw signal; echo signal:$?\n"
+send = "/usr/bin/bw; echo race:$?; /usr/bin/bw 37; echo instant:$?; /usr/bin/bw signal; echo signal:$?\n"
 [[step]]
 wait = '^signal:[0-9]+$'
 timeout_secs = 30
@@ -56,7 +56,7 @@ timeout_secs = 30
 wait = '^raven# '
 timeout_secs = 15
 [[step]]
-send = "/bin/bw 14 | /bin/bw 23; echo pipeline:$? ${PIPESTATUS[@]}; /bin/brush -c 'exec /bin/bw 29'; echo exec:$?\n"
+send = "/usr/bin/bw 14 | /usr/bin/bw 23; echo pipeline:$? ${PIPESTATUS[@]}; /usr/bin/brush -c 'exec /usr/bin/bw 29'; echo exec:$?\n"
 [[step]]
 wait = '^exec:[0-9]+$'
 timeout_secs = 30
@@ -64,7 +64,7 @@ timeout_secs = 30
 wait = '^raven# '
 timeout_secs = 15
 [[step]]
-send = "/bin/bw fast || /bin/bw confirm $? & /bin/bw slow; echo foreground:$?; wait; echo jobs:$?; /bin/bw reaped\n"
+send = "/usr/bin/bw fast || /usr/bin/bw confirm $? & /usr/bin/bw slow; echo foreground:$?; wait; echo jobs:$?; /usr/bin/bw reaped\n"
 [[step]]
 wait = '^jobs:[0-9]+$'
 timeout_secs = 25
@@ -72,7 +72,7 @@ timeout_secs = 25
 wait = '^raven# '
 timeout_secs = 15
 [[step]]
-send = "/sbin/poweroff\n"
+send = "/usr/libexec/poweroff\n"
 
 [[expect]]
 regex = 'brush-wait: prompt reclaimed'

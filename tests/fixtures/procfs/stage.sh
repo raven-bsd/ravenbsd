@@ -46,14 +46,14 @@ if [ "${PROCFS_NET_ACCOUNT:-0}" = 1 ]; then
     probe=$root/build/qtest/procfs-net-account$suffix
     clang --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld \
         -D__ravenbsd__=1 -D__unix__=1 -O1 -Wall -Wextra -fPIE \
-        -nostdlib -nostartfiles -pie -Wl,-m,"$emulation" -Wl,--dynamic-linker,/libexec/ld-elf.so.1 \
+        -nostdlib -nostartfiles -pie -Wl,-m,"$emulation" -Wl,--dynamic-linker,/usr/libexec/ld-elf.so.1 \
         -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" \
         "$root/tests/fixtures/procfs/net-account.c" -L"$sysroot/lib" -L"$sysroot/usr/lib" \
         -lc "$sysroot/usr/lib/crtn.o" -o "$probe"
     cargo build -q -p ufs-inject
     "$root/target/debug/ufs-inject" --offset "$offset" --size "$size" "$disk" put \
-        "$probe" /bin/procfs-net-account --mode 0755
+        "$probe" /usr/bin/procfs-net-account --mode 0755
 fi
 
 if [ "${PROCFS_PS:-0}" != 1 ]; then
@@ -86,11 +86,11 @@ inject=$root/target/debug/ufs-inject
 "$inject" --offset "$offset" --size "$size" "$disk" mkdir /lib --parents
 "$inject" --offset "$offset" --size "$size" "$disk" mkdir /opt/k600/bin/procps-ng --parents
 "$inject" --offset "$offset" --size "$size" "$disk" put \
-    "$root/build/$arch/sysroot/libexec/ld-elf.so.1" /libexec/ld-elf.so.1 --mode 0755
+    "$root/build/$arch/sysroot/libexec/ld-elf.so.1" /usr/libexec/ld-elf.so.1 --mode 0755
 "$inject" --offset "$offset" --size "$size" "$disk" put \
-    "$root/build/$arch/sysroot/lib/libc.so.1" /lib/libc.so.1 --mode 0755
+    "$root/build/$arch/sysroot/lib/libc.so.1" /usr/lib/libc.so.1 --mode 0755
 "$inject" --offset "$offset" --size "$size" "$disk" put \
-    "$libproc2" /lib/libproc2.so.0 --mode 0755
+    "$libproc2" /usr/lib/libproc2.so.0 --mode 0755
 "$inject" --offset "$offset" --size "$size" "$disk" put \
     "$ps" /opt/k600/bin/procps-ng/ps --mode 0755
 echo "procfs-stage: staged procps package input"

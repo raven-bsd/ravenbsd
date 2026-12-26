@@ -5,7 +5,7 @@
 # so fsd-ufs must register `ufs` before vfsd starts.
 name = "vfsd"
 description = "Virtual filesystem broker. Mounts the table from /etc/mounts and routes file: operations."
-exec = "/sbin/vfsd"
+exec = "/usr/libexec/vfsd"
 needs = ["logd", "initfsd", "ramfsd", "nulld", "zerod", "randd", "fsd-ufs"]
 provides = ["scheme:file"]
 readiness = "scheme"

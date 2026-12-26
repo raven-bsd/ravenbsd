@@ -3,7 +3,7 @@
 
 name = "coretest"
 description = "Core test service used by low-level integration profiles."
-exec = "/sbin/coretest"
+exec = "/usr/libexec/coretest"
 needs = ["scheme:null", "scheme:zero", "scheme:rand", "scheme:sys", "scheme:log"]
 readiness = "exit"
 restart = "on-failure"

@@ -10,16 +10,16 @@ name = "pi4-root-test"
 [initfs]
 programs = [
     { package = "raven-init", path = "/init" },
-    { package = "raven-logd", path = "/sbin/logd" },
-    { package = "raven-initfsd", path = "/sbin/initfsd" },
-    { package = "raven-ramfsd", path = "/sbin/ramfsd" },
-    { package = "raven-nulld", path = "/sbin/nulld" },
-    { package = "raven-zerod", path = "/sbin/zerod" },
-    { package = "raven-randd", path = "/sbin/randd" },
-    { package = "raven-vfsd", path = "/sbin/vfsd" },
-    { package = "raven-blockd", path = "/sbin/blockd" },
-    { package = "fsd-ufs", path = "/sbin/fsd-ufs" },
-    { package = "emmc2", path = "/sbin/emmc2" },
+    { package = "raven-logd", path = "/usr/libexec/logd" },
+    { package = "raven-initfsd", path = "/usr/libexec/initfsd" },
+    { package = "raven-ramfsd", path = "/usr/libexec/ramfsd" },
+    { package = "raven-nulld", path = "/usr/libexec/nulld" },
+    { package = "raven-zerod", path = "/usr/libexec/zerod" },
+    { package = "raven-randd", path = "/usr/libexec/randd" },
+    { package = "raven-vfsd", path = "/usr/libexec/vfsd" },
+    { package = "raven-blockd", path = "/usr/libexec/blockd" },
+    { package = "fsd-ufs", path = "/usr/libexec/fsd-ufs" },
+    { package = "emmc2", path = "/usr/libexec/emmc2" },
 ]
 
 [boot]

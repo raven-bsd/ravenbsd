@@ -18,8 +18,8 @@ fn an_ordinary_name_is_unchanged() {
 #[test]
 fn join_inserts_one_slash() {
     let mut out = [0u8; 64];
-    let length = join(b"/lib", b"libc.so.1", &mut out).expect("join");
-    assert_eq!(&out[..length], b"/lib/libc.so.1");
+    let length = join(b"/usr/lib", b"libc.so.1", &mut out).expect("join");
+    assert_eq!(&out[..length], b"/usr/lib/libc.so.1");
 }
 
 #[test]
@@ -30,7 +30,7 @@ fn join_refuses_an_empty_directory() {
 
 #[test]
 fn absolute_and_slash_checks_work() {
-    assert!(is_absolute(b"/lib/x.so"));
+    assert!(is_absolute(b"/usr/lib/x.so"));
     assert!(!is_absolute(b"lib/x.so"));
     assert!(has_slash(b"lib/x.so"));
     assert!(!has_slash(b"libx.so"));

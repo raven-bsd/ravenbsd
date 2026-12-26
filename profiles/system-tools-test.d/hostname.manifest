@@ -3,7 +3,7 @@
 
 name = "hostname"
 description = "Sets the system hostname from configuration at boot."
-exec = "/bin/hostname"
+exec = "/usr/bin/hostname"
 args = ["hostname", "--selftest"]
 needs = ["scheme:sys"]
 readiness = "exit"

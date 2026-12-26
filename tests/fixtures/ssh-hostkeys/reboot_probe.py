@@ -112,20 +112,20 @@ def run_boot(gate, args, tag, disk):
         result["ssh"] = {"exit": ssh_exit, "output": ssh_output[-400:]}
 
         if ssh_exit is not None:
-            serial.send("/bin/ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key; "
+            serial.send("/usr/bin/ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key; "
                         "echo __K705_FP__")
             serial.expect(FINGERPRINT_PROMPT, 30, "fingerprint")
             result["fingerprint"] = last_fingerprint(serial.text)
-            serial.send("/bin/svcctl status sshd; /bin/svcctl status ssh-hostkeys; "
+            serial.send("/usr/bin/svcctl status sshd; /usr/bin/svcctl status ssh-hostkeys; "
                         "echo __K705_STATUS__")
             serial.expect(STATUS_PROMPT, 30, "status")
             result["sshd"] = last_status(serial.text, "sshd")
             result["ssh-hostkeys"] = last_status(serial.text, "ssh-hostkeys")
-            serial.send("/bin/cat /tmp/sshd.log; echo __K705_LOG__")
+            serial.send("/usr/bin/cat /tmp/sshd.log; echo __K705_LOG__")
             serial.expect(r"(?m)^__K705_LOG__$", 30, "sshd-log")
             result["sshd_log_tail"] = "\n".join(serial.text.splitlines()[-12:])
 
-        serial.send("/sbin/poweroff")
+        serial.send("/usr/bin/poweroff")
         serial.expect(r"(?m)^power: poweroff$", 120, "shutdown")
         result["qemu_exit"] = process.wait(timeout=60)
     except Exception as error:  # noqa: BLE001 - the probe records every outcome
@@ -139,7 +139,7 @@ def run_boot(gate, args, tag, disk):
                 serial.send("echo __K705_SYNC__")
                 serial.expect(r"(?m)^__K705_SYNC__$", 15, "sync")
                 break
-            serial.send("/sbin/poweroff")
+            serial.send("/usr/bin/poweroff")
             serial.expect(r"(?m)^power: poweroff$", 60, "shutdown")
             result["qemu_exit"] = process.wait(timeout=60)
         except Exception as cleanup:  # noqa: BLE001

@@ -3,7 +3,7 @@
 
 name = "consd"
 description = "Console server. Owns the console keyboard/display and provides the tty: scheme."
-exec = "/sbin/consd"
+exec = "/usr/libexec/consd"
 needs = ["logd", "scheme:kbd"]
 provides = ["scheme:tty"]
 readiness = "scheme"

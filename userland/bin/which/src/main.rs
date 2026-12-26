@@ -96,7 +96,7 @@ mod program {
         };
         let path = args
             .env_get("PATH")
-            .unwrap_or("/bin:/sbin:/usr/bin:/usr/sbin");
+            .unwrap_or("/usr/bin");
         let mut status = EXIT_OK;
         for name in &options.names {
             if !search(name, path, options.all) {

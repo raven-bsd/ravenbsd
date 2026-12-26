@@ -18,7 +18,7 @@ use crate::errors::SearchError;
 use crate::limits::{MAX_PATH_LEN, MAX_SEARCH_CANDIDATES, MAX_SEARCH_PATH_LEN};
 use crate::scope::ObjId;
 
-const DIRS: &[&[u8]] = &[b"/lib", b"/usr/lib", b"/usr/local/lib"];
+const DIRS: &[&[u8]] = &[b"/usr/lib"];
 
 fn origin_some(_: ObjId) -> Option<Vec<u8>> {
     Some(b"/opt/app".to_vec())
@@ -97,9 +97,7 @@ fn an_rpath_only_object_searches_its_rpath_then_the_defaults() {
         result,
         vec![
             b"/rpath/libz.so.1".to_vec(),
-            b"/lib/libz.so.1".to_vec(),
             b"/usr/lib/libz.so.1".to_vec(),
-            b"/usr/local/lib/libz.so.1".to_vec()
         ]
     );
 }
@@ -116,9 +114,7 @@ fn an_rpath_is_ignored_when_a_runpath_is_present() {
         result,
         vec![
             b"/runpath/libz.so.1".to_vec(),
-            b"/lib/libz.so.1".to_vec(),
             b"/usr/lib/libz.so.1".to_vec(),
-            b"/usr/local/lib/libz.so.1".to_vec()
         ]
     );
 }
@@ -143,7 +139,7 @@ fn the_main_program_rpath_is_not_used_for_the_main_program_itself() {
     let result = expand(&context, b"libz.so.1", Some(reference));
     assert_eq!(
         result.first().map(Vec::as_slice),
-        Some(&b"/lib/libz.so.1"[..])
+        Some(&b"/usr/lib/libz.so.1"[..])
     );
 }
 
@@ -160,9 +156,7 @@ fn ld_library_path_sits_between_rpath_and_runpath() {
         vec![
             b"/env/libz.so.1".to_vec(),
             b"/runpath/libz.so.1".to_vec(),
-            b"/lib/libz.so.1".to_vec(),
             b"/usr/lib/libz.so.1".to_vec(),
-            b"/usr/local/lib/libz.so.1".to_vec()
         ]
     );
 }
@@ -177,9 +171,7 @@ fn the_pre_conforming_order_puts_ld_library_path_first() {
         vec![
             b"/env/libz.so.1".to_vec(),
             b"/rpath/libz.so.1".to_vec(),
-            b"/lib/libz.so.1".to_vec(),
             b"/usr/lib/libz.so.1".to_vec(),
-            b"/usr/local/lib/libz.so.1".to_vec()
         ]
     );
 }
@@ -191,7 +183,7 @@ fn the_pre_conforming_order_ignores_nodeflib() {
     let mut reference = object(Some(b"/rpath"), None);
     reference.nodeflib = true;
     let result = expand(&context, b"libz.so.1", Some(reference));
-    assert!(result.contains(&b"/lib/libz.so.1".to_vec()));
+    assert!(result.contains(&b"/usr/lib/libz.so.1".to_vec()));
 }
 
 #[test]
@@ -242,9 +234,7 @@ fn an_unresolved_origin_left_a_candidate_out() {
     assert_eq!(
         result,
         vec![
-            b"/lib/libz.so.1".to_vec(),
             b"/usr/lib/libz.so.1".to_vec(),
-            b"/usr/local/lib/libz.so.1".to_vec()
         ]
     );
 }
@@ -257,9 +247,7 @@ fn secure_mode_ignores_ld_library_path() {
     assert_eq!(
         result,
         vec![
-            b"/lib/libz.so.1".to_vec(),
             b"/usr/lib/libz.so.1".to_vec(),
-            b"/usr/local/lib/libz.so.1".to_vec()
         ]
     );
 }
@@ -289,9 +277,7 @@ fn secure_mode_skips_a_relative_directory() {
     assert_eq!(
         result,
         vec![
-            b"/lib/libz.so.1".to_vec(),
             b"/usr/lib/libz.so.1".to_vec(),
-            b"/usr/local/lib/libz.so.1".to_vec()
         ]
     );
 }
@@ -315,9 +301,7 @@ fn empty_elements_are_skipped() {
     let expected: Vec<Vec<u8>> = vec![
         b"/one/libz.so.1".to_vec(),
         b"/two/libz.so.1".to_vec(),
-        b"/lib/libz.so.1".to_vec(),
         b"/usr/lib/libz.so.1".to_vec(),
-        b"/usr/local/lib/libz.so.1".to_vec(),
     ];
     assert_eq!(result, expected);
 }
@@ -330,7 +314,7 @@ fn a_leading_and_trailing_separator_is_skipped() {
         result.first().map(Vec::as_slice),
         Some(&b"/only/libz.so.1"[..])
     );
-    assert_eq!(result.len(), 4);
+    assert_eq!(result.len(), 2);
 }
 
 #[test]
@@ -452,9 +436,7 @@ fn a_reference_without_attributes_still_gets_the_defaults() {
     assert_eq!(
         result,
         vec![
-            b"/lib/libz.so.1".to_vec(),
             b"/usr/lib/libz.so.1".to_vec(),
-            b"/usr/local/lib/libz.so.1".to_vec()
         ]
     );
 }

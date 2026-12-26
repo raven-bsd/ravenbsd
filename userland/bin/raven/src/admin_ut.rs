@@ -168,7 +168,7 @@ fn users_root() -> PathBuf {
     };
     write(
         "etc/passwd",
-        "root:x:0:0:root:/root:/bin/rsh\nalice:x:1000:1000:Alice:/home/alice:/bin/rsh\n",
+        "root:x:0:0:root:/root:/usr/bin/rsh\nalice:x:1000:1000:Alice:/home/alice:/usr/bin/rsh\n",
         0o644,
     );
     write(
@@ -185,7 +185,7 @@ fn users_root() -> PathBuf {
     for directory in ["root", "home/alice"] {
         fs::create_dir_all(root.join(directory)).unwrap();
     }
-    write("bin/rsh", "#!/bin/rsh\n", 0o755);
+    write("bin/rsh", "#!/usr/bin/rsh\n", 0o755);
     root
 }
 
@@ -225,7 +225,7 @@ fn users_show_and_check_json_report_the_account() {
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("\"name\":\"alice\""));
     assert!(out.contains("\"home\":\"/home/alice\""));
-    assert!(out.contains("\"shell\":\"/bin/rsh\""));
+    assert!(out.contains("\"shell\":\"/usr/bin/rsh\""));
     assert!(!out.contains(ROOT_HASH));
     let (code, out, err) = run_users_json(&root, &["check"]);
     assert_eq!(code, 0, "{err}");

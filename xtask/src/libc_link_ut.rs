@@ -272,7 +272,7 @@ fn loader_manifest_renders_and_parses_the_contract() {
     assert_eq!(manifest.arch, "x86_64");
     assert_eq!(manifest.revision, "abc1234");
     assert_eq!(manifest.image_base, "0x1000");
-    assert_eq!(manifest.interpreter, "/libexec/ld-elf.so.1");
+    assert_eq!(manifest.interpreter, "/usr/libexec/ld-elf.so.1");
     assert_eq!(manifest.size, bytes.len() as u64);
     assert_eq!(
         manifest.crc32,

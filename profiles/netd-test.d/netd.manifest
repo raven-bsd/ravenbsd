@@ -3,7 +3,7 @@
 
 name = "netd"
 description = "Network stack server. Owns the socket table and NIC integration and serves the net: scheme."
-exec = "/sbin/netd"
+exec = "/usr/libexec/netd"
 needs = ["logd", "scheme:initfs"]
 provides = ["scheme:net"]
 readiness = "scheme"

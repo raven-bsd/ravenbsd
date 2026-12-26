@@ -51,13 +51,13 @@ regex = '^secure: ids-groups=ok$'
 regex = '^secure: case environment$'
 
 [[expect]]
-regex = '^probe: env PATH=/bin:/usr/bin:/sbin:/usr/sbin$'
+regex = '^probe: env PATH=/usr/bin$'
 
 [[expect]]
 regex = '^probe: env HOME=/home/alice$'
 
 [[expect]]
-regex = '^probe: env SHELL=/bin/brush$'
+regex = '^probe: env SHELL=/usr/bin/brush$'
 
 [[expect]]
 regex = '^probe: env USER=alice$'

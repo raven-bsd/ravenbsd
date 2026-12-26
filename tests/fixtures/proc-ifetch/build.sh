@@ -39,4 +39,4 @@ RUSTFLAGS="$rustflags" CARGO_TARGET_DIR="$target_dir" \
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
 	"$out/initfs.img" \
 	"/init=$target_dir/$target/release/raven-proc-ifetch-init" \
-	"/bin/proc-ifetch-child=$target_dir/$target/release/raven-proc-ifetch-child:0755"
+	"/usr/bin/proc-ifetch-child=$target_dir/$target/release/raven-proc-ifetch-child:0755"

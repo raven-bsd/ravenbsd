@@ -92,7 +92,7 @@ mod program {
             program.to_string()
         } else {
             let mut found = String::new();
-            for directory in ["/bin", "/sbin"] {
+            for directory in ["/usr/bin"] {
                 let candidate = format!("{directory}/{program}");
                 if fs::stat(&scheme(&candidate)).is_ok() {
                     found = candidate;

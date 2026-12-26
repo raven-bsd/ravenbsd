@@ -4,7 +4,7 @@
 #
 # K382 build the guest TX-ring stress client and pack a test-only initfs. The base is the
 # existing `server` profile (virtio-net, DHCP 10.0.2.15, netd, no shell/brush); this script only
-# overlays `/bin/virtio-tx` and its service manifest. No profile or product source is changed.
+# overlays `/usr/bin/virtio-tx` and its service manifest. No profile or product source is changed.
 
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
@@ -30,7 +30,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -82,7 +82,7 @@ cargo build -q -p raven-b70-overlay
 target_dir=${CARGO_TARGET_DIR:-$root/target}
 overlay=$target_dir/debug/raven-b70-overlay
 "$overlay" "$out/base.img" "$out/initfs.img" \
-    "/bin/virtio-tx=$out/virtio-tx:0755" \
+    "/usr/bin/virtio-tx=$out/virtio-tx:0755" \
     "/etc/services.d/virtio-tx.toml=$root/tests/fixtures/virtio-tx/virtio-tx.toml" \
     "/etc/drivers.toml=$drivers"
 

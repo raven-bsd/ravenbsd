@@ -47,7 +47,7 @@ static int check_enoent(void)
 
     checks += posix_spawnattr_init(&attr) == 0;
     (void)posix_spawnattr_destroy(&attr);
-    result = posix_spawn(&pid, "/bin/nope", NULL, NULL, child_argv, child_env);
+    result = posix_spawn(&pid, "/usr/bin/nope", NULL, NULL, child_argv, child_env);
     checks += result == ENOENT;
     checks += pid == -1;
     return checks >= 3;
@@ -61,7 +61,7 @@ static int check_spawnp(void)
     int result;
     int checks = 0;
 
-    checks += setenv("PATH", "/bin", 1) == 0;
+    checks += setenv("PATH", "/usr/bin", 1) == 0;
     checks += posix_spawnattr_init(&attr) == 0;
     (void)posix_spawnattr_destroy(&attr);
     result = posix_spawnp(&pid, "libc-child", NULL, NULL, child_argv, quiet_env);
@@ -91,7 +91,7 @@ static int check_exit_codes(void)
 
             checks += posix_spawnattr_init(&attr) == 0;
             (void)posix_spawnattr_destroy(&attr);
-            result = posix_spawn(&pid, "/bin/libc-child", NULL, NULL, child_argv, env);
+            result = posix_spawn(&pid, "/usr/libexec/libc-child", NULL, NULL, child_argv, env);
             checks += result == 0 && pid > 0;
             checks += result == 0 && wait_status(pid, &status);
             checks += WIFEXITED(status) && WEXITSTATUS(status) == codes[index];
@@ -145,7 +145,7 @@ static int check_getpid(void)
         return 0;
     }
     (void)posix_spawnattr_destroy(&attr);
-    result = posix_spawn(&child, "/bin/libc-child", NULL, NULL, child_argv, quiet_env);
+    result = posix_spawn(&child, "/usr/libexec/libc-child", NULL, NULL, child_argv, quiet_env);
     if (result != 0 || child <= 0) {
         return 0;
     }
@@ -167,7 +167,7 @@ int main(void)
     if (result == 0) {
         (void)posix_spawnattr_destroy(&attr);
     }
-    result = posix_spawn(&pid, "/bin/libc-child", NULL, NULL, child_argv, child_env);
+    result = posix_spawn(&pid, "/usr/libexec/libc-child", NULL, NULL, child_argv, child_env);
     if (result == 0 && pid > 0) {
         rl_out("libc-spawn: spawn ok");
         release_child();

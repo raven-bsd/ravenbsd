@@ -134,7 +134,7 @@ fn an_autotools_source_with_configure_does_not_run_autoreconf() {
     let temp = TempDir::new("builders-autoreconf-sh");
     let src = temp.join("src");
     std::fs::create_dir_all(&src).expect("src");
-    std::fs::write(src.join("configure"), "#!/bin/sh\n").expect("configure");
+    std::fs::write(src.join("configure"), "#!/usr/bin/sh\n").expect("configure");
     std::fs::write(src.join("configure.ac"), "AC_INIT([t], [1])\n").expect("configure.ac");
     let steps = plan(
         "ac",
@@ -155,7 +155,7 @@ fn an_autotools_tree_one_level_down_is_used_as_the_root() {
     let src = temp.join("src");
     let unix = src.join("unix");
     std::fs::create_dir_all(&unix).expect("unix");
-    std::fs::write(unix.join("configure"), "#!/bin/sh\n").expect("configure");
+    std::fs::write(unix.join("configure"), "#!/usr/bin/sh\n").expect("configure");
     let steps = plan(
         "ac",
         &package("ac"),
@@ -182,7 +182,7 @@ fn the_posix_subdirectory_wins_when_two_autotools_roots_exist() {
     for dir in ["unix", "win"] {
         let path = src.join(dir);
         std::fs::create_dir_all(&path).expect("dir");
-        std::fs::write(path.join("configure"), "#!/bin/sh\n").expect("configure");
+        std::fs::write(path.join("configure"), "#!/usr/bin/sh\n").expect("configure");
     }
     let steps = plan(
         "ac",

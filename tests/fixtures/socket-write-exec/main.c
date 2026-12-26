@@ -27,7 +27,7 @@
 
 #define HOST_IP "10.0.2.2"
 #define PORT 23096
-#define CHILD_PATH "/bin/socket-write-exec-child"
+#define CHILD_PATH "/usr/bin/socket-write-exec-child"
 #define CHILD_FD 7
 
 // raven-abi Syscall::DEBUG_WRITE (0x03): debug_write(ptr, len) -> bytes written.

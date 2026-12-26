@@ -6,7 +6,7 @@
 # package in the production profile.
 [[initfs.files]]
 src = "build/fixtures/b70-net/probe"
-path = "/sbin/b70-net-probe"
+path = "/usr/libexec/b70-net-probe"
 mode = 0o755
 generated = true
 

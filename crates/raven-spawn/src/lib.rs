@@ -70,7 +70,7 @@ pub const MAX_FILE_IMAGE: usize = 16 * 1024 * 1024;
 ///
 /// The file servers handle a multi-megabyte read in one request (the kernel capture window is
 /// 4 MiB), so a page-sized loop cost one IPC round trip per 4 KiB and dominated the spawn time:
-/// the 984 KiB `/bin/true` needed 240 round trips. One MiB keeps a 3.3 MiB tool at four reads
+/// the 984 KiB `/usr/bin/true` needed 240 round trips. One MiB keeps a 3.3 MiB tool at four reads
 /// while staying well inside both the capture window and [`MAX_FILE_IMAGE`].
 #[cfg(any(
     all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"),
@@ -453,7 +453,7 @@ pub fn spawn_with_fdmap<S: Sys>(
     // K139: pass the libc archive offset so the loader maps it from the initfs zero-copy
     // instead of copying it through the file server. Only dynamic mains need it.
     let libc = if interp.is_some() {
-        initfs.get("/lib/libc.so.1").map(|entry| entry.data_offset)
+        initfs.get("/usr/lib/libc.so.1").map(|entry| entry.data_offset)
     } else {
         None
     };
@@ -1068,7 +1068,7 @@ pub fn spawn_file_image_with<S: Sys>(
 /// Spawn a file image, separating the image-source path from the child executable path.
 ///
 /// The image is opened at `path` (for example `file:/root/bin/ssh-keygen`), while the loader
-/// receives `exec_path` (`/bin/ssh-keygen`) as `AT_EXECFN`. The two differ on a root-prefixed
+/// receives `exec_path` (`/usr/bin/ssh-keygen`) as `AT_EXECFN`. The two differ on a root-prefixed
 /// service launch: the image is read from the host/root mount, but the child's root makes the
 /// executable path relative to `/`. Conflating them made the loader open an empty or
 /// unreachable name.
@@ -1168,7 +1168,7 @@ pub fn read_file_handle(file: Handle) -> Result<Vec<u8>, SpawnError> {
 
 /// Return the scheme path used to open an executable image.
 ///
-/// A path that already names a scheme (`file:/bin/ls`, `tty:console`) is used unchanged. A bare
+/// A path that already names a scheme (`file:/usr/bin/ls`, `tty:console`) is used unchanged. A bare
 /// absolute path becomes `file:` followed by the path; a bare relative path is treated as
 /// root-relative because the loader callers (init and libc's spawner) resolve `cwd` first.
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
@@ -2457,7 +2457,7 @@ fn build_stack_in<'a>(
             .ok_or(SpawnError::TooLarge)?;
     }
     // `AT_EXECFN` is the resolved image path, not `argv[0]`: a shell passes the command word
-    // (`ssh-keygen`) while the dynamic loader must open the resolved path (`/bin/ssh-keygen`).
+    // (`ssh-keygen`) while the dynamic loader must open the resolved path (`/usr/bin/ssh-keygen`).
     strings_len = strings_len
         .checked_add(path.len())
         .and_then(|value| value.checked_add(1))

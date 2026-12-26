@@ -40,8 +40,8 @@ fixture_bin=$out/fixture-target/$target/release/s798-block-handle
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$user/raven-init:0755" \
-    "/sbin/blockd=$user/raven-blockd:0755" \
-    "/sbin/s798-block-handle=$fixture_bin:0755" \
+    "/usr/libexec/blockd=$user/raven-blockd:0755" \
+    "/usr/libexec/s798-block-handle=$fixture_bin:0755" \
     "/etc/services.d/s798disk.toml=$fixture/s798disk.toml:0644" \
     "/etc/services.d/blockd.toml=$fixture/blockd.toml:0644" \
     "/etc/services.d/s798client.toml=$fixture/client.toml:0644" \

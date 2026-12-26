@@ -3,7 +3,7 @@
 
 name = "brush"
 description = "Interactive shell and login session service for console sessions."
-exec = "/bin/brush"
+exec = "/usr/bin/brush"
 args = ["brush", "-i", "--input-backend", "minimal", "--rcfile", "/etc/brush/brushrc"]
 needs = ["consd", "vfsd", "ramfsd", "initfsd"]
 restart = "never"

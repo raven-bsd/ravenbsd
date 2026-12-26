@@ -21,12 +21,12 @@ inject() {
     target/debug/ufs-inject --offset 17408 --size 268435456 \
         "$out/root.img" put "$1" "$2" --mode 0755
 }
-inject "build/$arch/uutils/uptime" /bin/uptime
-inject "$out/kstat" /bin/kstat
-inject "$out/ps" /bin/ps
-inject "$out/dmesg" /sbin/dmesg
+inject "build/$arch/uutils/uptime" /usr/bin/uptime
+inject "$out/kstat" /usr/bin/kstat
+inject "$out/ps" /usr/bin/ps
+inject "$out/dmesg" /usr/bin/dmesg
 sh tests/fixtures/observe/accounting.sh
-inject build/fixtures/accounting/accounting /bin/accounting
+inject build/fixtures/accounting/accounting /usr/bin/accounting
 for name in free vmstat iostat procstat; do
-    inject "$out/observe" "/bin/$name"
+    inject "$out/observe" "/usr/bin/$name"
 done

@@ -555,7 +555,7 @@ fn child_elf(interp: bool, partial_page: bool) -> Vec<u8> {
         put_u64(&mut elf, 152, 11);
         put_u64(&mut elf, 160, 11);
         put_u64(&mut elf, 168, 1);
-        elf[0x200..0x20b].copy_from_slice(b"/lib/ld.so\0");
+        elf[0x200..0x20b].copy_from_slice(b"/usr/lib/ld.so\0");
     }
 
     elf[0x100..0x10b].copy_from_slice(&[
@@ -711,7 +711,7 @@ fn interp_elf() -> Vec<u8> {
 fn two_file_initfs(main: &[u8], interpreter: &[u8]) -> Vec<u8> {
     let mut builder = raven_initfs::InitfsBuilder::new();
     builder.add_file("/child", main, 0o755).unwrap();
-    builder.add_file("/lib/ld.so", interpreter, 0o755).unwrap();
+    builder.add_file("/usr/lib/ld.so", interpreter, 0o755).unwrap();
     builder.build()
 }
 
@@ -824,7 +824,7 @@ fn auxv_has_the_pg50_keys_and_at_base() {
     assert!(has(AT_EXECFN, Some(0)));
     assert!(has(AT_MINSIGSTKSZ, Some(8192)));
     let interp_elf = Elf::parse(&interpreter, target_machine(), USER_MIN..USER_END).unwrap();
-    assert_eq!(main_elf.interp(), Some("/lib/ld.so"));
+    assert_eq!(main_elf.interp(), Some("/usr/lib/ld.so"));
     assert_eq!(interp_elf.interp(), None);
 }
 

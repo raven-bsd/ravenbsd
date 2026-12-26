@@ -459,7 +459,7 @@ fn fixed_file_rows() -> Result<(), &'static str> {
 fn start_services() -> Result<(), &'static str> {
     let image = raven_rt::map_initfs().map_err(|_| "initfs map")?;
     let initfs = Initfs::parse(image).map_err(|_| "initfs parse")?;
-    for path in ["/sbin/initfsd", "/sbin/ramfsd", "/sbin/vfsd"] {
+    for path in ["/usr/libexec/initfsd", "/usr/libexec/ramfsd", "/usr/libexec/vfsd"] {
         spawn(
             &initfs,
             path,
@@ -470,8 +470,8 @@ fn start_services() -> Result<(), &'static str> {
         )
         .map_err(|_| "spawn service")?;
         let scheme = match path {
-            "/sbin/initfsd" => "initfs:",
-            "/sbin/ramfsd" => "ramfs:",
+            "/usr/libexec/initfsd" => "initfs:",
+            "/usr/libexec/ramfsd" => "ramfs:",
             _ => "file:",
         };
         wait_scheme(scheme)?;

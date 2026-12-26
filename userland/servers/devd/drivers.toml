@@ -12,15 +12,15 @@
 [[driver]]
 name = "genet"
 compatible = "brcm,bcm2711-genet-v5"
-exec = "/sbin/genet"
+exec = "/usr/libexec/genet"
 args = ["bar=0", "resources=dma+irq", "serve", "slots=platform"]
 
 [[driver]]
 name = "emmc2"
 compatible = "brcm,bcm2711-emmc2"
-exec = "/sbin/emmc2"
+exec = "/usr/libexec/emmc2"
 
 [[driver]]
 name = "pwm1"
 compatible = "brcm,bcm2835-pwm"
-exec = "/sbin/pwm"
+exec = "/usr/libexec/pwm"

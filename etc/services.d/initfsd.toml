@@ -3,7 +3,7 @@
 
 name = "initfsd"
 description = "Immutable initfs filesystem server. Serves the boot initfs image as initfs:."
-exec = "/sbin/initfsd"
+exec = "/usr/libexec/initfsd"
 needs = ["logd"]
 provides = ["scheme:initfs"]
 readiness = "scheme"

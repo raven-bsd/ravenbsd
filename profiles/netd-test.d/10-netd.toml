@@ -3,7 +3,7 @@
 
 [[initfs.files]]
 src = "build/fixtures/b12-netd/netd-probe"
-path = "/sbin/netd-probe"
+path = "/usr/libexec/netd-probe"
 mode = 0o755
 generated = true
 

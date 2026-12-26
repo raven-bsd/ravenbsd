@@ -6,7 +6,7 @@
 # signal runs the handler). It then forks again and reaps the second child while SIGCHLD
 # is unblocked, so the handler must run during the blocking wait. The wait loop accepts
 # EINTR and retries; the libc must not suppress the interrupted wait. It runs as
-# /bin/libc-test under the libc-test profile.
+# /usr/libexec/libc-test under the libc-test profile.
 
 name = "libc-signal-chld"
 arch = "x86_64"

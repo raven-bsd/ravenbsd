@@ -8,6 +8,6 @@
 
 name = "dtrace-collector"
 description = "Test service `dtrace-collector` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/dtrace-collector"
+exec = "/usr/bin/dtrace-collector"
 needs = ["getty"]
 restart = "never"

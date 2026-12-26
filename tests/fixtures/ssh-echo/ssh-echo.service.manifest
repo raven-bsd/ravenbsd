@@ -6,7 +6,7 @@
 
 name = "ssh-echo"
 description = "Test service `ssh-echo` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/ssh-echo"
+exec = "/usr/bin/ssh-echo"
 needs = ["scheme:net"]
 readiness = "none"
 restart = "never"

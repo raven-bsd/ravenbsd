@@ -3,7 +3,7 @@
 
 name = "netd-virtio-restart"
 description = "Virtio network restart test helper."
-exec = "/bin/svcctl"
+exec = "/usr/bin/svcctl"
 args = ["svcctl", "restart", "netd"]
 needs = ["netd-virtio-probe"]
 readiness = "exit"

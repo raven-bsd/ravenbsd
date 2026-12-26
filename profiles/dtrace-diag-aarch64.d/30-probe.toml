@@ -7,6 +7,6 @@
 
 [[initfs.files]]
 src = "build/fixtures/dtrace-aarch64/probe"
-path = "/bin/dtrace-probe"
+path = "/usr/libexec/dtrace-probe"
 mode = 0o755
 generated = true

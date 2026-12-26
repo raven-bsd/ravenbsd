@@ -3,7 +3,7 @@
 
 name = "crash"
 description = "Test service `crash` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/k68svc"
+exec = "/usr/libexec/k68svc"
 args = ["crash"]
 readiness = "exit"
 restart = "on-failure"

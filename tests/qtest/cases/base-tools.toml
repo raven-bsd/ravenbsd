@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # Draft only: copy to tests/qtest/cases/base-tools.toml after the Raven target build of
-# userland/uutils is unblocked and the profile installs build/x86_64/uutils/* at /bin/*.
+# userland/uutils is unblocked and the profile installs build/x86_64/uutils/* at /usr/bin/*.
 #
 # K26k budget (shell-test image, 84 MB initfs): measured boot ~33 s and whole case ~48 s.
 # Boot wait 120 s (3.6x), per-step 15 s (each command is sub-second), case 150 s (3.1x).

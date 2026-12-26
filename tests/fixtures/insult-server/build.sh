@@ -3,12 +3,12 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K217/K219: prepare the deterministic insult content server and the test initfs for the
-# eink-insult qtest. The release profile stages static /bin/curl and /bin/wget (K216), but the
+# eink-insult qtest. The release profile stages static /usr/bin/curl and /usr/bin/wget (K216), but the
 # existing static overlay still replaces them with the same K199 client builds for the test
 # initfs. The test initfs also carries /etc/eink-insult.sh (the one-send proof) and
 # /etc/eink-insult.txt (the server-owned expected bytes). /tmp is a ramfs mount in this image,
-# so an initfs /tmp file would be hidden; the release has /bin/brush but no /bin/sh, so the qtest
-# runs the script with /bin/brush.
+# so an initfs /tmp file would be hidden; the release has /usr/bin/brush but no /usr/bin/sh, so the qtest
+# runs the script with /usr/bin/brush.
 #
 # K219: the server uses the unique port 18083. The pre reads the pid file, kills and waits,
 # removes the pid file, starts the new process, and verifies both the process and the listening
@@ -128,8 +128,8 @@ echo "insult-server: overlaying static curl/wget and the one-send script into $o
 CARGO_TARGET_DIR="$out/host-target" \
     cargo run -q -p raven-b70-overlay -- \
         "$base" "$out/initfs.img" \
-        "/bin/curl=$out/curl-static:755" \
-        "/bin/wget=$out/wget-static:755" \
+        "/usr/bin/curl=$out/curl-static:755" \
+        "/usr/bin/wget=$out/wget-static:755" \
         "/etc/eink-insult.sh=$root/tests/fixtures/insult-server/eink-insult.sh:755" \
         "/etc/eink-insult.txt=$root/tests/fixtures/insult-server/insult.txt:644"
 

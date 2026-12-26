@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K531 test-only fixture. The release image stages it at /bin/tmp-writable; the qtest logs in as root
+# K531 test-only fixture. The release image stages it at /usr/libexec/tmp-writable; the qtest logs in as root
 # and runs it. No product source is changed.
 #
 # Usage: sh tests/fixtures/tmp-writable/build.sh [x86_64|aarch64]
@@ -49,7 +49,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH

@@ -16,7 +16,7 @@ A Rust user program links as a normal dynamic PIE with:
 -C linker=userland/linker/rust-lld-dynamic.sh
 -C code-model=small -C relocation-model=pic -C force-frame-pointers=yes
 -C link-arg=-pie -C link-arg=-Bdynamic
--C link-arg=-dynamic-linker -C link-arg=/libexec/ld-elf.so.1
+-C link-arg=-dynamic-linker -C link-arg=/usr/libexec/ld-elf.so.1
 -C link-arg=--image-base=0x400000
 -C link-arg=-z -C link-arg=max-page-size=4096
 -C link-arg=-z -C link-arg=common-page-size=4096
@@ -36,7 +36,7 @@ Built `raven-uname` with the recipe above:
 ```
 $ file .../raven-uname
 ELF 64-bit LSB pie executable, x86-64, dynamically linked,
-interpreter /libexec/ld-elf.so.1, stripped
+interpreter /usr/libexec/ld-elf.so.1, stripped
 
 $ readelf -l .../raven-uname | grep -E 'INTERP|DYNAMIC'
   INTERP  0x0000000000000270 ... 0x0000000000400270
@@ -53,19 +53,21 @@ The existing `tests/fixtures/dynamic-exec` C binary shows the same `PT_INTERP` a
 
 The switch is on: `profiles/shell.toml` and `profiles/release.toml` set
 `[initfs] dynamic = true`. `xtask/src/initfs.rs` stages `build/<arch>/libc.so.1` at
-`/lib/libc.so.1` and `build/<arch>/ld-elf.so.1` at `/libexec/ld-elf.so.1` for every dynamic
+`/usr/lib/libc.so.1` and `build/<arch>/ld-elf.so.1` at `/usr/libexec/ld-elf.so.1` for every dynamic
 profile, and requires `cargo xtask libc-link` when either is missing. The Rust dynamic link mode
 stays x86_64-only (`build::dynamic_supported`); other arches remain static and stage nothing.
 
-`init` and `/sbin` stay static: the kernel enters `/init` before the file service, so the early
-bootstrap cannot resolve `/libexec/ld-elf.so.1` from the initfs. `/bin` programs are the dynamic
-userland.
+`/init` stays static (the kernel enters it before the file service, so the early bootstrap cannot
+resolve `/usr/libexec/ld-elf.so.1` from the initfs); all other profile programs, including
+`/usr/libexec` daemons and `/usr/bin` tools, use the profile's dynamic/static policy. In the
+release layout `/usr/bin` holds the public userland and `/usr/libexec` the daemons and internal
+helpers; see [`filesystem-layout.md`](filesystem-layout.md).
 
 `tests/qtest/cases/dynamic-userland.toml` runs
 `tests/fixtures/dynamic-userland/check.sh` first. The pre script builds the `shell-test` initfs
-and asserts `raven-rsh`/`raven-uname` carry `PT_INTERP /libexec/ld-elf.so.1` and
-`DT_NEEDED libc.so.1`, `/init` and `/sbin/initfsd` stay static, and both runtime files exist.
-The boot then requires `rsh: ready`, i.e. the dynamic `/bin/rsh` reached `main`.
+and asserts `raven-rsh`/`raven-uname` carry `PT_INTERP /usr/libexec/ld-elf.so.1` and
+`DT_NEEDED libc.so.1`, `/init` and `/usr/libexec/initfsd` stay static, and both runtime files exist.
+The boot then requires `rsh: ready`, i.e. the dynamic `/usr/bin/rsh` reached `main`.
 
 ## Current boot block (C74o)
 

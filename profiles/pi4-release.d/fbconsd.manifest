@@ -7,7 +7,7 @@
 # boot or the UART login.
 name = "fbconsd"
 description = "Framebuffer console server. Renders console output on the display framebuffer."
-exec = "/sbin/fbconsd"
+exec = "/usr/libexec/fbconsd"
 provides = ["scheme:fb"]
 readiness = "scheme"
 ready_timeout_ms = 60_000

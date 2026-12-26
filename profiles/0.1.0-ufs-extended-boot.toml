@@ -18,7 +18,7 @@ extends = "base"
 [initfs]
 release = true
 # The bootstrap initfs is the runtime root: it carries the dynamic loader and libc so an
-# `execve` of a shared application resolves `/libexec/ld-elf.so.1` before the UFS pivot.
+# `execve` of a shared application resolves `/usr/libexec/ld-elf.so.1` before the UFS pivot.
 dynamic = true
 
 [boot]
@@ -27,67 +27,67 @@ log_level = "info"
 
 [[initfs.programs]]
 package = "raven-logd"
-path = "/sbin/logd"
+path = "/usr/libexec/logd"
 
 [[initfs.programs]]
 package = "raven-sysd"
-path = "/sbin/sysd"
+path = "/usr/libexec/sysd"
 
 [[initfs.programs]]
 package = "raven-randd"
-path = "/sbin/randd"
+path = "/usr/libexec/randd"
 
 [[initfs.programs]]
 package = "raven-zerod"
-path = "/sbin/zerod"
+path = "/usr/libexec/zerod"
 
 [[initfs.programs]]
 package = "raven-nulld"
-path = "/sbin/nulld"
+path = "/usr/libexec/nulld"
 
 [[initfs.programs]]
 package = "raven-consd"
-path = "/sbin/consd"
+path = "/usr/libexec/consd"
 
 [[initfs.programs]]
 package = "raven-initfsd"
-path = "/sbin/initfsd"
+path = "/usr/libexec/initfsd"
 
 [[initfs.programs]]
 package = "raven-ramfsd"
-path = "/sbin/ramfsd"
+path = "/usr/libexec/ramfsd"
 
 [[initfs.programs]]
 package = "procfsd"
-path = "/sbin/procfsd"
+path = "/usr/libexec/procfsd"
 
 [[initfs.programs]]
 package = "raven-vfsd"
-path = "/sbin/vfsd"
+path = "/usr/libexec/vfsd"
 
 [[initfs.programs]]
 package = "raven-pcid"
-path = "/sbin/pcid"
+path = "/usr/libexec/pcid"
 
 [[initfs.programs]]
 package = "raven-devd"
-path = "/sbin/devd"
+path = "/usr/libexec/devd"
 
 [[initfs.programs]]
 package = "virtio-blk"
-path = "/sbin/virtio-blk"
+path = "/usr/libexec/virtio-blk"
 
 [[initfs.programs]]
 package = "virtio-net"
-path = "/sbin/virtio-net"
+path = "/usr/libexec/virtio-net"
 
 [[initfs.programs]]
 package = "raven-blockd"
-path = "/sbin/blockd"
+path = "/usr/libexec/blockd"
 
 [[initfs.programs]]
 package = "fsd-ufs"
-path = "/sbin/fsd-ufs"
+path = "/usr/libexec/fsd-ufs"
 
 [[initfs.files]]
 src = "etc/services.d/logd.toml"
@@ -178,6 +178,6 @@ path = "/etc/mounts"
 # key and the session helpers.
 [[initfs.files]]
 src = "build/brush"
-path = "/bin/brush"
+path = "/usr/bin/brush"
 mode = 0o755
 generated = true

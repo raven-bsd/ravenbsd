@@ -4,7 +4,7 @@
 # The resolver reads the live DHCP lease from netd and writes the lease DNS
 # servers to /etc/resolv.conf. A static nameserver line in that file still wins.
 name = "resolvd"
-exec = "/sbin/resolvd"
+exec = "/usr/libexec/resolvd"
 needs = ["scheme:net", "scheme:file", "scheme:initfs"]
 provides = ["scheme:resolv"]
 readiness = "scheme"

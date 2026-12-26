@@ -4,7 +4,7 @@
 //! `getty`: print the console banner, retry the `login:` prompt, then start the session shell.
 //!
 //! The kernel has no `exec`, so the session is a small process chain: `getty` owns the `initfs`
-//! grant from its service manifest and uses it to spawn `/bin/login` and then the shell named by
+//! grant from its service manifest and uses it to spawn `/usr/bin/login` and then the shell named by
 //! login policy. `login` verifies the password and exits 0; a nonzero status re-prompts instead of
 //! ending the session. No process is setuid and no password is kept in this binary.
 
@@ -100,7 +100,7 @@ mod program {
                 args: &login_args,
                 env: &login_env,
             };
-            spawn_wait(&self.initfs, "/bin/login", &options, b"/")
+            spawn_wait(&self.initfs, "/usr/bin/login", &options, b"/")
         }
 
         fn enter_session(&mut self, account: &Account) -> Result<(), SessionError> {

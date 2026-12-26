@@ -147,7 +147,7 @@ build_qtest_initfs() {
 
     set -- \
         "/init=$target_dir/$target/release/raven-b32-linux-root" \
-        "/sbin/linuxd=$target_dir/$target/release/linuxd"
+        "/usr/libexec/linuxd=$target_dir/$target/release/linuxd"
     for file in $(find "$stage_root" -type f | sort); do
         relative=${file#"$stage_root"/}
         mode=$(stat -c '%a' "$file")

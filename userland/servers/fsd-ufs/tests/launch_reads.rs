@@ -70,12 +70,13 @@ fn image() -> Disk {
         };
         let mut ufs = format_journaled(disk, &opts, 1024 * 1024).unwrap();
         let root = ufs.root();
+        let usr = ufs.mkdir(root, b"usr", 0o755, 0, 0).unwrap();
         for (dir, name, size) in [
             (b"bin".as_slice(), b"true".as_slice(), 832 * 1024),
             (b"libexec".as_slice(), b"ld-elf.so.1".as_slice(), 192 * 1024),
             (b"lib".as_slice(), b"libc.so.1".as_slice(), 2560 * 1024),
         ] {
-            let parent = ufs.mkdir(root, dir, 0o755, 0, 0).unwrap();
+            let parent = ufs.mkdir(usr, dir, 0o755, 0, 0).unwrap();
             let ino = ufs.create(parent, name, 0o755, 0, 0).unwrap();
             let bytes: Vec<_> = (0..size).map(|i| (i % 251) as u8).collect();
             assert_eq!(ufs.write(ino, 0, &bytes).unwrap(), bytes.len());
@@ -92,9 +93,9 @@ fn image() -> Disk {
 
 fn launch(view: &mut UfsView<Disk>) -> Vec<Vec<u8>> {
     [
-        b"/bin/true".as_slice(),
-        b"/libexec/ld-elf.so.1".as_slice(),
-        b"/lib/libc.so.1".as_slice(),
+        b"/usr/bin/true".as_slice(),
+        b"/usr/libexec/ld-elf.so.1".as_slice(),
+        b"/usr/lib/libc.so.1".as_slice(),
     ]
     .iter()
     .map(|path| {
@@ -140,7 +141,7 @@ fn repeated_executable_and_library_reads_do_not_return_to_the_disk() {
 fn warm_executable_cache_observes_write_truncate_and_reextension() {
     let mut view = UfsView::mount(image(), false).unwrap();
     let original = launch(&mut view);
-    let ino = view.resolve(b"/bin/true").unwrap();
+    let ino = view.resolve(b"/usr/bin/true").unwrap();
     assert_eq!(view.write(ino, 4094, b"changed").unwrap(), 7);
     let mut expected = original[0].clone();
     expected[4094..4101].copy_from_slice(b"changed");
@@ -159,7 +160,7 @@ fn warm_touch_creation_stages_metadata_until_explicit_sync() {
     let (reads, writes) = (disk.reads.clone(), disk.writes.clone());
     let mut view = UfsView::mount(disk, false).unwrap();
     assert!(view.is_journaled());
-    let parent = view.resolve(b"/bin").unwrap();
+    let parent = view.resolve(b"/usr/bin").unwrap();
     reads.set(0);
     writes.set(0);
     let ino = view

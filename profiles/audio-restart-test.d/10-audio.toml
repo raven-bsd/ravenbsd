@@ -3,11 +3,11 @@
 
 [[initfs.programs]]
 package = "audiod"
-path = "/sbin/audiod"
+path = "/usr/libexec/audiod"
 
 [[initfs.files]]
 src = "build/fixtures/audio/client"
-path = "/bin/audio-client"
+path = "/usr/libexec/audio-client"
 mode = 0o755
 generated = true
 

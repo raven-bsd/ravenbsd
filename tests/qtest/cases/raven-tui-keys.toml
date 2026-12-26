@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K233: raw-key console gate. The UFS demo carries the target `/usr/sbin/raven`; the TUI is
+# K233: raw-key console gate. The UFS demo carries the target `/usr/libexec/raven`; the TUI is
 # forced on with RAVEN_TUI=1 and uses the console handle (RAVEN_TUI_RAW=1). Arrows/Tab/Enter/Esc
 # are sent as raw bytes WITHOUT a trailing newline, so a canonical line discipline would never
 # deliver them; the waits on the selected module/form prove raw mode and the `>` marker. The case
@@ -80,7 +80,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven config\n"
+send = "/usr/bin/raven config\n"
 delay_ms = 100
 
 [[step]]
@@ -144,7 +144,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven config\n"
+send = "/usr/bin/raven config\n"
 delay_ms = 100
 
 [[step]]
@@ -172,7 +172,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven --color always config\n"
+send = "/usr/bin/raven --color always config\n"
 delay_ms = 100
 
 [[step]]
@@ -192,7 +192,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven config\n"
+send = "/usr/bin/raven config\n"
 delay_ms = 100
 
 [[step]]
@@ -232,7 +232,7 @@ send = "cat /etc/passwd\n"
 delay_ms = 100
 
 [[step]]
-wait = '^consoleuser:x:1001:1001::/home/consoleuser:/bin/rsh$'
+wait = '^consoleuser:x:1001:1001::/home/consoleuser:/usr/bin/rsh$'
 timeout_secs = 30
 
 [[step]]
@@ -276,7 +276,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/login consoleuser\n"
+send = "/usr/bin/login consoleuser\n"
 delay_ms = 100
 
 [[step]]
@@ -296,7 +296,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/rsh -c 'echo console-shell-ok'\n"
+send = "/usr/bin/rsh -c 'echo console-shell-ok'\n"
 delay_ms = 100
 
 [[step]]

@@ -53,7 +53,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -98,16 +98,16 @@ locale_data=libc/ravenlibc/crates/raven-libc-locale/data/en_US.UTF-8
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$target_dir/$target/release/raven-init:0755" \
-    "/bin/time-locale=$out/time-locale:0755" \
-    "/sbin/logd=$target_dir/$target/release/raven-logd:0755" \
-    "/sbin/sysd=$target_dir/$target/release/raven-sysd:0755" \
-    "/sbin/randd=$target_dir/$target/release/raven-randd:0755" \
-    "/sbin/zerod=$target_dir/$target/release/raven-zerod:0755" \
-    "/sbin/nulld=$target_dir/$target/release/raven-nulld:0755" \
-    "/sbin/initfsd=$target_dir/$target/release/raven-initfsd:0755" \
-    "/sbin/ramfsd=$target_dir/$target/release/raven-ramfsd:0755" \
-    "/sbin/vfsd=$target_dir/$target/release/raven-vfsd:0755" \
-    "/sbin/consd=$target_dir/$target/release/raven-consd:0755" \
+    "/usr/bin/time-locale=$out/time-locale:0755" \
+    "/usr/libexec/logd=$target_dir/$target/release/raven-logd:0755" \
+    "/usr/libexec/sysd=$target_dir/$target/release/raven-sysd:0755" \
+    "/usr/libexec/randd=$target_dir/$target/release/raven-randd:0755" \
+    "/usr/libexec/zerod=$target_dir/$target/release/raven-zerod:0755" \
+    "/usr/libexec/nulld=$target_dir/$target/release/raven-nulld:0755" \
+    "/usr/libexec/initfsd=$target_dir/$target/release/raven-initfsd:0755" \
+    "/usr/libexec/ramfsd=$target_dir/$target/release/raven-ramfsd:0755" \
+    "/usr/libexec/vfsd=$target_dir/$target/release/raven-vfsd:0755" \
+    "/usr/libexec/consd=$target_dir/$target/release/raven-consd:0755" \
     "/etc/services.d/logd.toml=$root/etc/services.d/logd.toml:0644" \
     "/etc/services.d/sysd.toml=$root/etc/services.d/sysd.toml:0644" \
     "/etc/services.d/randd.toml=$root/etc/services.d/randd.toml:0644" \

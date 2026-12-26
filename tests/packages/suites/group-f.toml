@@ -60,7 +60,7 @@ timeout = 60
 
 [[package]]
 name = "openssl"
-files = ["usr/bin/openssl", "usr/lib/libcrypto.so.3", "usr/lib/libssl.so.3"]
+files = ["usr/bin/openssl", "usr/usr/lib/libcrypto.so.3", "usr/usr/lib/libssl.so.3"]
 suite = [{ command = "make test", status = "not-runnable", reason = "the upstream suite needs perl, a C compiler and the OpenSSL test recipes, none of which is installed in the guest" }]
 
 [[package.test]]

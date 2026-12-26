@@ -17,21 +17,21 @@ curl_out=/tmp/insult-curl.txt
 wget_out=/tmp/insult-wget.txt
 
 printf 'eink-body: '
-/bin/curl -s "$base/insult"
+/usr/bin/curl -s "$base/insult"
 echo
 
-/bin/curl -s -o "$curl_out" "$base/insult"
-/bin/wget -q -O "$wget_out" "$base/insult"
+/usr/bin/curl -s -o "$curl_out" "$base/insult"
+/usr/bin/wget -q -O "$wget_out" "$base/insult"
 
-/bin/wc -c < "$curl_out" > /tmp/curl-bytes
-/bin/wc -c < "$wget_out" > /tmp/wget-bytes
-/bin/wc -c < "$expected" > /tmp/expected-bytes
+/usr/bin/wc -c < "$curl_out" > /tmp/curl-bytes
+/usr/bin/wc -c < "$wget_out" > /tmp/wget-bytes
+/usr/bin/wc -c < "$expected" > /tmp/expected-bytes
 read curl_bytes < /tmp/curl-bytes
 read wget_bytes < /tmp/wget-bytes
 read expected_bytes < /tmp/expected-bytes
-/bin/cat "$curl_out" > /tmp/curl-text
-/bin/cat "$wget_out" > /tmp/wget-text
-/bin/cat "$expected" > /tmp/expected-text
+/usr/bin/cat "$curl_out" > /tmp/curl-text
+/usr/bin/cat "$wget_out" > /tmp/wget-text
+/usr/bin/cat "$expected" > /tmp/expected-text
 read curl_text < /tmp/curl-text
 read wget_text < /tmp/wget-text
 read expected_text < /tmp/expected-text
@@ -44,14 +44,14 @@ else
 fi
 
 printf 'eink-404: '
-/bin/curl -s -I "$base/missing"
+/usr/bin/curl -s -I "$base/missing"
 echo
 
-/bin/curl -s -f "$base/missing"
+/usr/bin/curl -s -f "$base/missing"
 echo "eink-f: $?"
 
 printf 'eink-redirect: '
-/bin/curl -s -L "$base/redirect"
+/usr/bin/curl -s -L "$base/redirect"
 echo
 
 echo "eink-done"

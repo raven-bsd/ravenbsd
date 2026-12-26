@@ -7,10 +7,10 @@
 #
 # The harness builds two fixtures against the current sysroot:
 #   hello      a static C program that uses stdio (the control: the static C start path works)
-#   hello-dyn  a shared application with PT_INTERP=/libexec/ld-elf.so.1 and DT_NEEDED libc.so.1
+#   hello-dyn  a shared application with PT_INTERP=/usr/libexec/ld-elf.so.1 and DT_NEEDED libc.so.1
 #
 # It then copies the profile images, installs both fixtures, boots the guest, and checks:
-#   K600-135-R01/R02  a shared app under /opt executes through /libexec/ld-elf.so.1
+#   K600-135-R01/R02  a shared app under /opt executes through /usr/libexec/ld-elf.so.1
 #   K600-135-R03      /bin/ssh-keygen completes without a rip=0 page fault
 #
 # Usage: sh tests/libc/dynamic-loader/run.sh [--candidate <sha>]

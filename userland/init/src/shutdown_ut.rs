@@ -6,7 +6,7 @@ use super::*;
 fn service(name: &str, needs: &[&str], provides: &[&str]) -> Manifest {
     Manifest {
         name: name.into(),
-        exec: alloc::format!("/sbin/{name}"),
+        exec: alloc::format!("/usr/libexec/{name}"),
         needs: needs.iter().map(|name| (*name).into()).collect(),
         provides: provides.iter().map(|name| (*name).into()).collect(),
         restart: Restart::Always,

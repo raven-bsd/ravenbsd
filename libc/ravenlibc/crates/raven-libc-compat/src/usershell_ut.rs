@@ -29,54 +29,54 @@ fn load(contents: Option<&[u8]>) -> Shells {
 
 #[test]
 fn parses_slash_lines_and_skips_others() {
-    let shells = load(Some(b"# comment\n/bin/sh\n\nnot-a-shell\n/usr/bin/csh\n"));
+    let shells = load(Some(b"# comment\n/usr/bin/sh\n\nnot-a-shell\n/usr/bin/csh\n"));
     assert_eq!(
         shells.entries(),
-        &[b"/bin/sh".to_vec(), b"/usr/bin/csh".to_vec()]
+        &[b"/usr/bin/sh".to_vec(), b"/usr/bin/csh".to_vec()]
     );
 }
 
 #[test]
 fn cuts_at_a_hash_and_newline() {
-    let shells = load(Some(b"/bin/sh # the shell\n/bin/ksh#alt\n"));
+    let shells = load(Some(b"/usr/bin/sh # the shell\n/usr/bin/ksh#alt\n"));
     assert_eq!(
         shells.entries(),
-        &[b"/bin/sh ".to_vec(), b"/bin/ksh".to_vec()]
+        &[b"/usr/bin/sh ".to_vec(), b"/usr/bin/ksh".to_vec()]
     );
 }
 
 #[test]
 fn missing_file_falls_back_to_bin_sh() {
     let shells = load(None);
-    assert_eq!(shells.entries(), &[b"/bin/sh".to_vec()]);
+    assert_eq!(shells.entries(), &[b"/usr/bin/sh".to_vec()]);
 }
 
 #[test]
 fn empty_file_falls_back_to_bin_sh() {
     let shells = load(Some(b"# nothing\n"));
-    assert_eq!(shells.entries(), &[b"/bin/sh".to_vec()]);
+    assert_eq!(shells.entries(), &[b"/usr/bin/sh".to_vec()]);
 }
 
 #[test]
 fn next_walks_then_returns_none() {
-    let mut shells = load(Some(b"/bin/sh\n/bin/csh\n"));
-    assert_eq!(shells.next().unwrap(), b"/bin/sh");
-    assert_eq!(shells.next().unwrap(), b"/bin/csh");
+    let mut shells = load(Some(b"/usr/bin/sh\n/usr/bin/csh\n"));
+    assert_eq!(shells.next().unwrap(), b"/usr/bin/sh");
+    assert_eq!(shells.next().unwrap(), b"/usr/bin/csh");
     assert!(shells.next().is_none());
 }
 
 #[test]
 fn rewind_restarts() {
-    let mut shells = load(Some(b"/bin/sh\n/bin/csh\n"));
+    let mut shells = load(Some(b"/usr/bin/sh\n/usr/bin/csh\n"));
     assert!(shells.next().is_some());
     shells.rewind();
-    assert_eq!(shells.next().unwrap(), b"/bin/sh");
+    assert_eq!(shells.next().unwrap(), b"/usr/bin/sh");
 }
 
 #[test]
 fn last_line_without_newline() {
-    let shells = load(Some(b"/bin/sh"));
-    assert_eq!(shells.entries(), &[b"/bin/sh".to_vec()]);
+    let shells = load(Some(b"/usr/bin/sh"));
+    assert_eq!(shells.entries(), &[b"/usr/bin/sh".to_vec()]);
 }
 
 #[test]

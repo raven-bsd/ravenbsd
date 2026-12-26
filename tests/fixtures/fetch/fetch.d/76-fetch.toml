@@ -7,8 +7,8 @@
 
 [[initfs.programs]]
 package = "curl"
-path = "/bin/curl"
+path = "/usr/bin/curl"
 
 [[initfs.programs]]
 package = "wget"
-path = "/bin/wget"
+path = "/usr/bin/wget"

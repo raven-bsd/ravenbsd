@@ -124,7 +124,7 @@ pub trait Session {
     fn write(&mut self, bytes: &[u8]) -> Result<(), SessionError>;
     /// Read one canonical line without its terminator.
     fn read_line(&mut self) -> Result<LineRead, SessionError>;
-    /// Run `/bin/login` for `username` and return its exit status.
+    /// Run `/usr/bin/login` for `username` and return its exit status.
     fn run_login(&mut self, username: &str) -> Result<i32, SessionError>;
     /// Switch the session process to the authenticated account before spawning the shell.
     fn enter_session(&mut self, account: &Account) -> Result<(), SessionError>;

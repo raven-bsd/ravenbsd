@@ -109,13 +109,13 @@ pub fn value<'a>(environment: &'a [String], name: &str) -> Option<&'a str> {
 /// Candidate absolute paths for `command`.
 ///
 /// A command containing `/` is used as written. Otherwise `PATH` is split on `:` and the command
-/// is appended to each directory. An empty `PATH` falls back to `/bin:/sbin`.
+/// is appended to each directory. An empty `PATH` falls back to `/usr/bin`.
 #[must_use]
 pub fn candidates(command: &str, environment: &[String]) -> Vec<String> {
     if command.contains('/') {
         return alloc::vec![command.to_string()];
     }
-    let path = value(environment, "PATH").unwrap_or("/bin:/sbin");
+    let path = value(environment, "PATH").unwrap_or("/usr/bin");
     path.split(':')
         .filter(|directory| !directory.is_empty())
         .map(|directory| alloc::format!("{directory}/{command}"))

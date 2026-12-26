@@ -260,7 +260,7 @@ int main(int argc, char **argv) {
 
     install_handler();
     const char *mode = argc > 1 ? argv[1] : "spawn";
-    char *default_target[] = {(char *)"/bin/ls", (char *)"/", NULL};
+    char *default_target[] = {(char *)"/usr/bin/ls", (char *)"/", NULL};
     char **target = argc > 2 ? &argv[2] : default_target;
     marker(mode);
     int rc = 0;

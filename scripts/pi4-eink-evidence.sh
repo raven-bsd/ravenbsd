@@ -209,7 +209,7 @@ pi4-eink-evidence: 3. boot: attach the UART, run scripts/pi4-serial.sh, and wait
 pi4-eink-evidence:    board marker and a brush login on the serial console
 pi4-eink-evidence: 4. network fetch: set url=... in /etc/einkd.conf, confirm DHCP/resolver
 pi4-eink-evidence:    readiness, and fetch the exact content URL from the board
-pi4-eink-evidence: 5. einkd --once: /sbin/einkd --config=/etc/einkd.conf --once (or
+pi4-eink-evidence: 5. einkd --once: /usr/libexec/einkd --config=/etc/einkd.conf --once (or
 pi4-eink-evidence:    svcctl start einkd); record the one-shot refresh and next_at line
 pi4-eink-evidence: 6. photo: photograph the panel, then sha256sum the photo and the serial log
 pi4-eink-evidence: 7. capture: sh scripts/pi4-eink-evidence.sh --serial /dev/ttyUSB0 \\

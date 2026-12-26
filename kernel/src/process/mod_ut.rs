@@ -20,7 +20,7 @@ fn truncation_is_byte_bounded_and_keeps_utf8() {
 fn argv_zero_wins_over_the_path() {
     let argv: &[&[u8]] = &[b"shell", b"-c"];
     assert_eq!(
-        command_from_argv(argv, b"/bin/shell").as_deref(),
+        command_from_argv(argv, b"/usr/bin/shell").as_deref(),
         Ok("shell")
     );
 }
@@ -28,20 +28,20 @@ fn argv_zero_wins_over_the_path() {
 #[test]
 fn an_empty_argv_falls_back_to_the_path() {
     assert_eq!(
-        command_from_argv(&[], b"/sbin/init").as_deref(),
-        Ok("/sbin/init")
+        command_from_argv(&[], b"/usr/libexec/init").as_deref(),
+        Ok("/usr/libexec/init")
     );
     assert_eq!(
-        command_from_argv(&[b""], b"/sbin/init").as_deref(),
-        Ok("/sbin/init")
+        command_from_argv(&[b""], b"/usr/libexec/init").as_deref(),
+        Ok("/usr/libexec/init")
     );
 }
 
 #[test]
 fn invalid_utf8_falls_back_to_the_path() {
     assert_eq!(
-        command_from_argv(&[&[0xff, 0xfe]], b"/bin/bad").as_deref(),
-        Ok("/bin/bad")
+        command_from_argv(&[&[0xff, 0xfe]], b"/usr/bin/bad").as_deref(),
+        Ok("/usr/bin/bad")
     );
 }
 

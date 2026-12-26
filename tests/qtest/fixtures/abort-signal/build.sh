@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # S1014: build the abort-signal probe against ravenlibc, pack the libc-test initfs and overlay
-# `/bin/abort-signal` plus its one-shot service. No product source is built or changed here.
+# `/usr/bin/abort-signal` plus its one-shot service. No product source is built or changed here.
 #
 # Usage: sh tests/qtest/fixtures/abort-signal/build.sh
 
@@ -32,7 +32,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -75,7 +75,7 @@ cp "$sysroot/libexec/ld-elf.so.1" "$root/build/libc-test/ld-elf.so.1"
 cargo run -q -p xtask -- initfs --arch "$arch" --profile libc-test
 cargo run -q -p raven-b70-overlay -- \
     "$root/build/$arch/initfs.img" "$out/initfs.img" \
-    "/bin/abort-signal=$probe:0755" \
+    "/usr/bin/abort-signal=$probe:0755" \
     "/etc/services.d/abort-signal.toml=$root/tests/qtest/fixtures/abort-signal/abort-signal.service.toml:0644" \
     "/etc/svcd.conf=$root/tests/qtest/fixtures/abort-signal/svcd.conf:0644"
 

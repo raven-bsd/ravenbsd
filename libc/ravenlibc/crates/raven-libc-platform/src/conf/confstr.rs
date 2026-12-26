@@ -31,7 +31,7 @@
 // RavenBSD: transpiled from openbsd:lib/libc/gen/confstr.c @
 // 4ce71f2817f675745b0596aaf04de4a122b1cc52; the `_CS_*` switch and the
 // LP64 width tables are kept; `_CS_PATH` is the Raven single-root value
-// `/bin:/usr/bin` (O-4), and the `_CS_POSIX_V7_THREADS_LDFLAGS` answer is the
+// `/usr/bin` (O-4), and the `_CS_POSIX_V7_THREADS_LDFLAGS` answer is the
 // empty string because ravenlibc has no `libpthread` library.
 
 //! `confstr`.
@@ -39,7 +39,7 @@
 use raven_abi::errno::Errno;
 use raven_libc_abi::sysconf;
 
-const CS_PATH: &[u8] = b"/bin:/usr/bin";
+const CS_PATH: &[u8] = b"/usr/bin";
 const V6_WIDTH: &[u8] = b"POSIX_V6_LP64_OFF64\nPOSIX_V6_LPBIG_OFFBIG";
 const V7_WIDTH: &[u8] = b"POSIX_V7_LP64_OFF64\nPOSIX_V7_LPBIG_OFFBIG";
 const LIBC_VERSION: &[u8] = b"ravenlibc 0.1.0";

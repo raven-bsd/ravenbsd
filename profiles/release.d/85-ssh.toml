@@ -20,43 +20,43 @@
 
 [[initfs.files]]
 src = "build/tls/{arch}/lib/libcrypto.so.3"
-path = "/lib/libcrypto.so.3"
+path = "/usr/lib/libcrypto.so.3"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/tls/{arch}/lib/libssl.so.3"
-path = "/lib/libssl.so.3"
+path = "/usr/lib/libssl.so.3"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/ssh/{arch}/bin/sshd"
-path = "/sbin/sshd"
+path = "/usr/libexec/sshd"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/ssh/{arch}/bin/ssh"
-path = "/bin/ssh"
+path = "/usr/bin/ssh"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/ssh/{arch}/bin/ssh-keygen"
-path = "/bin/ssh-keygen"
+path = "/usr/bin/ssh-keygen"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/ssh/{arch}/bin/scp"
-path = "/bin/scp"
+path = "/usr/bin/scp"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/ssh/{arch}/bin/sftp"
-path = "/bin/sftp"
+path = "/usr/bin/sftp"
 mode = 0o755
 generated = true
 
@@ -80,7 +80,7 @@ generated = true
 
 [[initfs.programs]]
 package = "raven-ptyd"
-path = "/sbin/ptyd"
+path = "/usr/libexec/ptyd"
 
 [[initfs.files]]
 src = "profiles/ssh.d/sshd_config"

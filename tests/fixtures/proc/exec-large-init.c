@@ -40,8 +40,8 @@ int main(void) {
 
     char pid_env[64];
     snprintf(pid_env, sizeof(pid_env), "PROC_EXEC_PID=%s", pid_text);
-    char *argv[] = {(char *)"/bin/libc-child", (char *)"alpha", (char *)"beta", NULL};
+    char *argv[] = {(char *)"/usr/libexec/libc-child", (char *)"alpha", (char *)"beta", NULL};
     char *envp[] = {pid_env, (char *)"PROC_EXEC_TOKEN=K220", NULL};
-    execve("/bin/libc-child", argv, envp);
+    execve("/usr/libexec/libc-child", argv, envp);
     return fail("exec", errno);
 }

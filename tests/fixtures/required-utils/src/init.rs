@@ -50,8 +50,8 @@ mod program {
         case(
             &initfs,
             "time",
-            "/bin/time",
-            &["/bin/time", "-p", "/bin/true"],
+            "/usr/bin/time",
+            &["/usr/bin/time", "-p", "/usr/bin/true"],
             &[],
             0,
             &mut pass,
@@ -60,8 +60,8 @@ mod program {
         case(
             &initfs,
             "times",
-            "/bin/times",
-            &["/bin/times"],
+            "/usr/bin/times",
+            &["/usr/bin/times"],
             &[],
             0,
             &mut pass,
@@ -70,8 +70,8 @@ mod program {
         case(
             &initfs,
             "tput",
-            "/bin/tput",
-            &["/bin/tput", "cols"],
+            "/usr/bin/tput",
+            &["/usr/bin/tput", "cols"],
             &[],
             0,
             &mut pass,
@@ -80,8 +80,8 @@ mod program {
         case(
             &initfs,
             "ulimit-default",
-            "/bin/ulimit",
-            &["/bin/ulimit", "-n"],
+            "/usr/bin/ulimit",
+            &["/usr/bin/ulimit", "-n"],
             &[],
             0,
             &mut pass,
@@ -90,8 +90,8 @@ mod program {
         case(
             &initfs,
             "ulimit-set",
-            "/bin/ulimit",
-            &["/bin/ulimit", "-n", "128"],
+            "/usr/bin/ulimit",
+            &["/usr/bin/ulimit", "-n", "128"],
             &[],
             0,
             &mut pass,
@@ -100,8 +100,8 @@ mod program {
         case(
             &initfs,
             "ulimit-get",
-            "/bin/ulimit",
-            &["/bin/ulimit", "-n"],
+            "/usr/bin/ulimit",
+            &["/usr/bin/ulimit", "-n"],
             &[],
             0,
             &mut pass,
@@ -110,8 +110,8 @@ mod program {
         case(
             &initfs,
             "lp",
-            "/bin/lp",
-            &["/bin/lp"],
+            "/usr/bin/lp",
+            &["/usr/bin/lp"],
             &[],
             1,
             &mut pass,
@@ -120,9 +120,9 @@ mod program {
         case(
             &initfs,
             "localedef",
-            "/bin/localedef",
+            "/usr/bin/localedef",
             &[
-                "/bin/localedef",
+                "/usr/bin/localedef",
                 "-i",
                 "/etc/locale",
                 "-f",
@@ -140,9 +140,9 @@ mod program {
         case(
             &initfs,
             "newgrp",
-            "/bin/newgrp",
-            &["/bin/newgrp", "users"],
-            &["SHELL=/bin/sh"],
+            "/usr/bin/newgrp",
+            &["/usr/bin/newgrp", "users"],
+            &["SHELL=/usr/bin/sh"],
             0,
             &mut pass,
             &mut fail,
@@ -182,9 +182,9 @@ mod program {
 
     fn start_services(initfs: &Initfs<'_>) -> Result<(), String> {
         for (path, scheme) in [
-            ("/sbin/initfsd", "initfs:"),
-            ("/sbin/ramfsd", "ramfs:"),
-            ("/sbin/vfsd", "file:"),
+            ("/usr/libexec/initfsd", "initfs:"),
+            ("/usr/libexec/ramfsd", "ramfs:"),
+            ("/usr/libexec/vfsd", "file:"),
         ] {
             spawn(
                 initfs,

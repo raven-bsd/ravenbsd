@@ -3,10 +3,10 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # Build the K600-139 env-library-path fixture:
-#   /lib/libplug.so  DT_NEEDED libc-child, no RPATH/RUNPATH
-#   /bin/libc-child  the second-level object (chain_value)
-#   /bin/libc-test   the program; it re-executes itself with LD_LIBRARY_PATH=/bin and then
-#                    dlopens /lib/libplug.so, so the env path is the only way to resolve the
+#   /usr/lib/libplug.so  DT_NEEDED libc-child, no RPATH/RUNPATH
+#   /usr/libexec/libc-child  the second-level object (chain_value)
+#   /usr/libexec/libc-test   the program; it re-executes itself with LD_LIBRARY_PATH=/bin and then
+#                    dlopens /usr/lib/libplug.so, so the env path is the only way to resolve the
 #                    middle object's own dependency.
 
 set -eu
@@ -70,7 +70,7 @@ fi
 
 if [ -n "$builtins" ]; then
     "$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" -fuse-ld=lld \
-        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
         -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
         -Wl,--error-limit=0 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/main.o" \
@@ -78,7 +78,7 @@ if [ -n "$builtins" ]; then
         "$sysroot/usr/lib/crtn.o" -o "$out/libc-test"
 else
     "$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" -fuse-ld=lld \
-        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
         -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
         -Wl,--error-limit=0 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/main.o" \

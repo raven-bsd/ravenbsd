@@ -3,6 +3,12 @@
 
 # Shell-visible first-party tools (K167)
 
+> Historical K167 report: the paths below are the pre-migration `/bin` and `/sbin` layout.
+> Current native images use the usr-only layout in
+> [`filesystem-layout.md`](filesystem-layout.md): public tools are under `/usr/bin`, daemons and
+> internal helpers under `/usr/libexec`, and `/init` is the only path that is unconditionally
+> static in `xtask/src/initfs.rs`.
+
 Status: **fixed and verified from the shell.** The release/shell `/bin` first-party tools are
 linked statically; `getty`/`login` remain dynamic so the loader/libc startup gate stays intact.
 
@@ -91,7 +97,7 @@ Artifact shapes:
 | Binary | ELF type | INTERP |
 |---|---|---|
 | `raven-uname`, `raven-ps`, `raven-date`, `raven-hostname`, `raven-sleep`, `raven-svcctl`, `man`, `raven-rsh` | `EXEC` | none |
-| `raven-getty`, `login` | `DYN` (PIE) | `/libexec/ld-elf.so.1` |
+| `raven-getty`, `login` | `DYN` (PIE) | `/usr/libexec/ld-elf.so.1` |
 
 `timeout 120 cargo xtask qtest --case base-tools --arch x86_64` → pass, with the transcript
 showing:

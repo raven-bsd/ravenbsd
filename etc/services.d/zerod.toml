@@ -3,7 +3,7 @@
 
 name = "zerod"
 description = "Zero device service. Provides the zero: scheme for /dev/zero."
-exec = "/sbin/zerod"
+exec = "/usr/libexec/zerod"
 needs = ["logd"]
 provides = ["scheme:zero"]
 readiness = "scheme"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! P12 `plat-client`: query the `plat:` scheme after `devd` launches `/sbin/platd`.
+//! P12 `plat-client`: query the `plat:` scheme after `devd` launches `/usr/libexec/platd`.
 
 #![no_std]
 #![no_main]

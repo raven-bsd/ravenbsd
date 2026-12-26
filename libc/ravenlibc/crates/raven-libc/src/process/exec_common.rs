@@ -79,7 +79,7 @@ pub(crate) fn run(
                     let fallback;
                     let (candidate, final_argv) = if attempt.shell_fallback {
                         fallback = raven_libc_proc::exec_path::script_argv(&argv, attempt.path)?;
-                        (b"/bin/sh".as_slice(), &fallback)
+                        (b"/usr/bin/sh".as_slice(), &fallback)
                     } else {
                         (attempt.path, &argv)
                     };

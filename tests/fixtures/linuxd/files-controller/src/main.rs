@@ -38,7 +38,7 @@ fn main(_args: raven_rt::Args) -> i32 {
             return 1;
         }
     };
-    let initfsd = match spawn_role(&initfs, "/sbin/initfsd", &[], &["INITFS_HANDLE=1"]) {
+    let initfsd = match spawn_role(&initfs, "/usr/libexec/initfsd", &[], &["INITFS_HANDLE=1"]) {
         Ok(handle) => handle,
         Err(error) => {
             println!("linux-files: FAIL spawn initfsd: {error:?}");
@@ -49,7 +49,7 @@ fn main(_args: raven_rt::Args) -> i32 {
         println!("linux-files: FAIL wait initfs: {}", error.description());
         return 1;
     }
-    let ramfsd = match spawn_role(&initfs, "/sbin/ramfsd", &[], &[]) {
+    let ramfsd = match spawn_role(&initfs, "/usr/libexec/ramfsd", &[], &[]) {
         Ok(handle) => handle,
         Err(error) => {
             println!("linux-files: FAIL spawn ramfsd: {error:?}");
@@ -60,7 +60,7 @@ fn main(_args: raven_rt::Args) -> i32 {
         println!("linux-files: FAIL wait ramfs: {}", error.description());
         return 1;
     }
-    let vfsd = match spawn_role(&initfs, "/sbin/vfsd", &[], &[]) {
+    let vfsd = match spawn_role(&initfs, "/usr/libexec/vfsd", &[], &[]) {
         Ok(handle) => handle,
         Err(error) => {
             println!("linux-files: FAIL spawn vfsd: {error:?}");
@@ -73,7 +73,7 @@ fn main(_args: raven_rt::Args) -> i32 {
     }
     println!("linux-files: file namespace ready");
 
-    let linuxd = match spawn_role(&initfs, "/sbin/linuxd", &["/sbin/linuxd", "/hello"], &[]) {
+    let linuxd = match spawn_role(&initfs, "/usr/libexec/linuxd", &["/usr/libexec/linuxd", "/hello"], &[]) {
         Ok(handle) => handle,
         Err(error) => {
             println!("linux-files: FAIL spawn linuxd: {error:?}");

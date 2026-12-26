@@ -47,7 +47,7 @@ const BASE: &str = "name = \"base\"\n[initfs]\nprograms = [{ package = \"raven-i
 fn cypress_firmware_cannot_be_added_to_initfs() {
     let tree = Tree::new();
     tree.write("proprietary/firmware/cypress/test.bin", "test");
-    tree.profile("base", &format!("{BASE}\n[[initfs.files]]\nsrc = './proprietary/firmware/cypress/test.bin'\npath = '/lib/test.bin'\n"));
+    tree.profile("base", &format!("{BASE}\n[[initfs.files]]\nsrc = './proprietary/firmware/cypress/test.bin'\npath = '/usr/lib/test.bin'\n"));
     let error = Profile::load(&tree.root, "base").unwrap_err();
     assert!(error.to_string().contains("proprietary"), "{error}");
 }
@@ -119,19 +119,19 @@ fn program_override_enables_features_without_duplicating_the_path() {
     tree.profile("base", BASE);
     tree.write(
         "profiles/base.d/10-fetch.toml",
-        "[[initfs.programs]]\npackage = \"curl\"\npath = \"/bin/curl\"\n",
+        "[[initfs.programs]]\npackage = \"curl\"\npath = \"/usr/bin/curl\"\n",
     );
     tree.profile("child", "name = \"child\"\nextends = \"base\"\n[boot]\ncmdline = \"console=ttyS0\"\nlog_level = \"info\"\n");
     tree.write(
         "profiles/child.d/20-tls.toml",
-        "[[initfs.program_overrides]]\npackage = \"curl\"\npath = \"/bin/curl\"\nfeatures = [\"tls\"]\n",
+        "[[initfs.program_overrides]]\npackage = \"curl\"\npath = \"/usr/bin/curl\"\nfeatures = [\"tls\"]\n",
     );
     let child = Profile::load(&tree.root, "child").unwrap();
     let programs: Vec<_> = child
         .initfs
         .programs
         .iter()
-        .filter(|program| program.path == "/bin/curl")
+        .filter(|program| program.path == "/usr/bin/curl")
         .collect();
     assert_eq!(programs.len(), 1);
     assert_eq!(programs[0].features, ["tls"]);
@@ -181,7 +181,7 @@ fn standard_ufs_images_install_the_optional_rtop_addon() {
             .initfs
             .files
             .iter()
-            .find(|file| file.path == "/bin/rtop")
+            .find(|file| file.path == "/usr/bin/rtop")
             .unwrap();
         assert!(executable.generated);
         assert_eq!(executable.mode, 0o755);
@@ -214,7 +214,7 @@ fn standard_ufs_images_install_the_optional_rtop_addon() {
 fn ufs_profile_enables_verified_fetch_tools_and_ca_bundle() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let profile = Profile::load_relaxed(root, "0.1.0-ufs").unwrap();
-    for path in ["/bin/curl", "/bin/wget"] {
+    for path in ["/usr/bin/curl", "/usr/bin/wget"] {
         let program = profile
             .initfs
             .programs
@@ -230,10 +230,18 @@ fn ufs_profile_enables_verified_fetch_tools_and_ca_bundle() {
         .initfs
         .files
         .iter()
-        .find(|file| file.path == "/addons/etc/ssl/certs/ca-bundle.pem")
+        .find(|file| file.path == "/usr/share/ca-certificates/ca-bundle.pem")
         .expect("CA bundle staged");
     assert_eq!(bundle.src, "build/tls/certs/ca-bundle.pem");
     assert!(bundle.generated);
+    assert!(
+        !profile
+            .initfs
+            .files
+            .iter()
+            .any(|file| file.path == "/addons" || file.path.starts_with("/addons/")),
+        "target files must not use the /addons prefix"
+    );
 }
 
 #[test]
@@ -415,7 +423,7 @@ fn external_bsp_generated_source_is_allowed() {
     tree.profile("base", BASE);
     tree.write(
         "profiles/base.d/bsp.toml",
-        "[[initfs.files]]\nsrc = \"../ravenbsd-rpi/build/aarch64/einkd\"\npath = \"/sbin/einkd\"\nmode = 493\ngenerated = true\n",
+        "[[initfs.files]]\nsrc = \"../ravenbsd-rpi/build/aarch64/einkd\"\npath = \"/usr/libexec/einkd\"\nmode = 493\ngenerated = true\n",
     );
     let profile = Profile::load(&tree.root, "base").unwrap();
     assert!(profile.initfs.files[0].generated);
@@ -617,7 +625,7 @@ fn pi4_rootfs_carries_the_qemu_ufs_userland_and_shell_environment() {
         .chain(ufs.initfs.files.iter().map(|file| file.path.as_str()))
     {
         // Pi supplies its own hardware network provider; virtio-net is intentionally omitted.
-        if path != "/sbin/virtio-net" && !staged.contains(path) {
+        if path != "/usr/libexec/virtio-net" && !staged.contains(path) {
             missing.push(path.to_string());
         }
     }
@@ -626,20 +634,19 @@ fn pi4_rootfs_carries_the_qemu_ufs_userland_and_shell_environment() {
         "Pi rootfs is missing QEMU UFS paths: {missing:?}"
     );
     for path in [
-        "/bin/dtrace",
+        "/usr/bin/dtrace",
         "/usr/share/man/man1/dtrace.1",
         "/etc/brush/brushrc",
         "/etc/brush/bobtheshell.sh",
         "/etc/brush-compat.sh",
-        "/bin/man",
-        "/bin/grep",
-        "/bin/ln",
-        "/bin/less",
-        "/bin/doas",
-        "/sbin/pfctl",
-        "/sbin/sshd",
+        "/usr/bin/man",
+        "/usr/bin/grep",
+        "/usr/bin/ln",
+        "/usr/bin/less",
+        "/usr/bin/doas",
+        "/usr/bin/pfctl",
+        "/usr/libexec/sshd",
         "/usr/bin/openrsync",
-        "/usr/sbin/raven",
     ] {
         assert!(staged.contains(path), "Pi rootfs must stage {path}");
     }
@@ -662,7 +669,7 @@ fn pi4_rootfs_carries_the_qemu_ufs_userland_and_shell_environment() {
         .find(|file| file.path == "/etc/passwd")
         .unwrap();
     let passwd = fs::read_to_string(root.join(&passwd.src)).unwrap();
-    assert!(passwd.contains("raven:x:1000:1000:raven:/home/raven:/bin/brush"));
+    assert!(passwd.contains("raven:x:1000:1000:raven:/home/raven:/usr/bin/brush"));
     let mounts = pi4
         .initfs
         .files
@@ -705,7 +712,7 @@ fn vfsd_probe_profile_keeps_its_static_fixture_contract() {
 fn resident_service(tree: &Tree, name: &str, body: &str) {
     tree.write(
         &format!("etc/services.d/{name}.toml"),
-        &format!("name = \"{name}\"\nexec = \"/sbin/{name}\"\n{body}"),
+        &format!("name = \"{name}\"\nexec = \"/usr/libexec/{name}\"\n{body}"),
     );
 }
 
@@ -976,6 +983,55 @@ fn a_disabled_service_needs_no_pin() {
         one_shot_restart_violations(&tree.root).unwrap(),
         Vec::<String>::new()
     );
+}
+
+#[test]
+fn production_profiles_stage_the_public_raven_executable() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for name in ["0.1.0-ufs", "pi4-rootfs", "pi4-radio"] {
+        let profile = Profile::load_relaxed(root, name).unwrap();
+        assert!(
+            profile
+                .initfs
+                .files
+                .iter()
+                .any(|file| file.path == "/usr/bin/raven"
+                    && file.src == "build/{arch}/raven"),
+            "{name} does not stage /usr/bin/raven"
+        );
+        assert!(
+            !profile
+                .initfs
+                .files
+                .iter()
+                .any(|file| file.path == "/usr/bin/raven-setup"),
+            "{name} still stages the competing /usr/bin/raven-setup"
+        );
+    }
+}
+
+#[test]
+fn production_release_does_not_stage_test_only_release_executables() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let release = Profile::load_relaxed(root, "release").unwrap();
+    let test = Profile::load_relaxed(root, "release-test").unwrap();
+    for path in [
+        "/usr/libexec/kill-term",
+        "/usr/libexec/tmp-writable",
+        "/usr/libexec/pty-path",
+        "/usr/libexec/exec",
+        "/usr/libexec/postchild-std",
+        "/usr/libexec/openpty-null",
+    ] {
+        assert!(
+            !release.initfs.files.iter().any(|file| file.path == path),
+            "production release stages test-only {path}"
+        );
+        assert!(
+            test.initfs.files.iter().any(|file| file.path == path),
+            "release-test is missing {path}"
+        );
+    }
 }
 
 #[test]

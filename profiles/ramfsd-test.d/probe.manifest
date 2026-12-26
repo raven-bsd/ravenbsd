@@ -3,7 +3,7 @@
 
 name = "ramfsd-probe"
 description = "One-shot ramfs server probe."
-exec = "/sbin/ramfsd-probe"
+exec = "/usr/libexec/ramfsd-probe"
 needs = ["scheme:ramfs"]
 readiness = "exit"
 restart = "on-failure"

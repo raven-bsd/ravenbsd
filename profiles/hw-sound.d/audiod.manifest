@@ -3,7 +3,7 @@
 
 name = "audiod"
 description = "Audio server. Owns the virtual audio device and serves audio requests to clients."
-exec = "/sbin/audiod"
+exec = "/usr/libexec/audiod"
 needs = ["logd", "scheme:hda"]
 provides = ["scheme:audio"]
 readiness = "scheme"

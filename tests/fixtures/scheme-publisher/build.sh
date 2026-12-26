@@ -26,9 +26,9 @@ RUSTFLAGS="$rustflags" CARGO_TARGET_DIR="$target_dir" \
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$target_dir/$target/release/raven-scheme-publisher-init" \
-    "/sbin/initfsd=$target_dir/$target/release/raven-initfsd" \
-    "/sbin/fake=$target_dir/$target/release/raven-scheme-publisher-fake" \
-    "/sbin/trusted=$target_dir/$target/release/raven-scheme-publisher-trusted:4755" \
-    "/sbin/probe=$target_dir/$target/release/raven-scheme-publisher-probe" \
-    "/bin/child=$target_dir/$target/release/raven-scheme-publisher-child:0755" \
-    "/bin/setuid-child=$target_dir/$target/release/raven-scheme-publisher-child:4755"
+    "/usr/libexec/initfsd=$target_dir/$target/release/raven-initfsd" \
+    "/usr/libexec/fake=$target_dir/$target/release/raven-scheme-publisher-fake" \
+    "/usr/libexec/trusted=$target_dir/$target/release/raven-scheme-publisher-trusted:4755" \
+    "/usr/libexec/probe=$target_dir/$target/release/raven-scheme-publisher-probe" \
+    "/usr/bin/child=$target_dir/$target/release/raven-scheme-publisher-child:0755" \
+    "/usr/bin/setuid-child=$target_dir/$target/release/raven-scheme-publisher-child:4755"

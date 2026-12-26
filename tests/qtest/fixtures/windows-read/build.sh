@@ -54,5 +54,5 @@ RUSTFLAGS="$rustflags" \
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$root/build/qtest/windows-read-target/$target/release/windows-read-init:0755" \
-    "/sbin/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
+    "/usr/libexec/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
     "/big.bin=$out/big.bin:0644"

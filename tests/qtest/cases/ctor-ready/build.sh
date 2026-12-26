@@ -50,7 +50,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -81,7 +81,7 @@ fixture=tests/qtest/cases/ctor-ready
 
 "$CC" $common -fPIE -c "$fixture/ctor-main.c" -o "$gen/ctor-main.o"
 "$CC" $common -fuse-ld=lld \
-    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
     -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
     -Wl,--export-dynamic -Wl,--enable-new-dtags -Wl,-rpath,/tmp/ctor \
     "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$gen/ctor-main.o" \
@@ -90,7 +90,7 @@ fixture=tests/qtest/cases/ctor-ready
 
 "$CC" $common -fPIE -c "$fixture/ctor-child.c" -o "$gen/ctor-child.o"
 "$CC" $common -fuse-ld=lld \
-    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
     -Wl,--image-base=0x500000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
     -Wl,--enable-new-dtags -Wl,-rpath,/tmp/ctor \
     "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$gen/ctor-child.o" \
@@ -104,7 +104,7 @@ for image in ctor-main ctor-child; do
         exit 1
     fi
     if ! "$readelf" -l "$gen/$image" |
-        grep -q 'Requesting program interpreter: /libexec/ld-elf.so.1'; then
+        grep -q 'Requesting program interpreter: /usr/libexec/ld-elf.so.1'; then
         printf 'ctor-ready: %s has no PT_INTERP ld-elf.so.1\n' "$image" >&2
         exit 1
     fi

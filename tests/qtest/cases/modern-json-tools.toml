@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # K79: the first-party `ps` keeps its human service view and gains NDJSON `--json` records.
-# The shell profile has the svc: services and ships /bin/ps, so the guest output is parsed
+# The shell profile has the svc: services and ships /usr/bin/ps, so the guest output is parsed
 # directly by the host regex matcher.
 
 name = "modern-json-tools"

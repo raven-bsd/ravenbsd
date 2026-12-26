@@ -4,7 +4,7 @@
 #
 # S882 loader-trust fixture. Build the dynamic test image, the trusted/attacker probe libraries
 # and the static parent that stages them into /tmp and starts both images through the product
-# spawner. The parent takes the libc-test profile's one-shot service slot (/bin/libc-test).
+# spawner. The parent takes the libc-test profile's one-shot service slot (/usr/libexec/libc-test).
 
 set -eu
 
@@ -62,7 +62,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -83,7 +83,7 @@ if [ -z "$readelf" ]; then
     fi
 fi
 
-# The libc-test profile stages an unused /bin/exec-canary from build/fixtures/exec-canary.
+# The libc-test profile stages an unused /usr/libexec/exec-canary from build/fixtures/exec-canary.
 # That shared build directory is single-arch: switching arch reuses the other target and the
 # canary build fails, and a stale foreign ELF is rejected by the image staging check. Rebuild
 # it for this arch when needed; this test never runs the canary.
@@ -107,7 +107,7 @@ common="--target=$cc_target --sysroot=$sysroot -std=gnu11 -O1 -g0 -D__ravenbsd__
 "$CC" $common -fPIE -c tests/qtest/fixtures/s882-loader-trust/s882-main.c -o "$gen/s882-main.o"
 
 "$CC" $common -fuse-ld=lld $lld_flag \
-    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
     -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
     -Wl,--enable-new-dtags -Wl,-rpath,/tmp/s882-trusted \
     "$gen/s882-main.o" -L"$gen" -l:libs882probe-trusted.so \
@@ -119,7 +119,7 @@ if ! "$readelf" -h "$gen/s882-main" | grep -q 'Type:.*DYN'; then
     exit 1
 fi
 if ! "$readelf" -l "$gen/s882-main" |
-    grep -q 'Requesting program interpreter: /libexec/ld-elf.so.1'; then
+    grep -q 'Requesting program interpreter: /usr/libexec/ld-elf.so.1'; then
     printf 's882-loader-trust: target has no PT_INTERP ld-elf.so.1\n' >&2
     exit 1
 fi

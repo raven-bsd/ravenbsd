@@ -4,7 +4,7 @@
 # Writes the static nameserver override used by phase 1.
 name = "b15-resolv-setup"
 description = "Setup helper for resolver integration tests."
-exec = "/sbin/b15-resolv-probe"
+exec = "/usr/libexec/b15-resolv-probe"
 args = ["b15-resolv-probe", "setup"]
 needs = ["scheme:file", "scheme:initfs"]
 readiness = "exit"

@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "rsh"
-exec = "/bin/rsh"
+exec = "/usr/bin/rsh"
 needs = ["consd", "vfsd", "ramfsd", "initfsd"]
 restart = "never"
 grants = ["initfs"]

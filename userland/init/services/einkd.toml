@@ -7,7 +7,7 @@
 # network readiness, never on the boot/getty path.
 name = "einkd"
 description = "E-ink display service. Drives the panel through platform and SPI interfaces."
-exec = "/sbin/einkd"
+exec = "/usr/libexec/einkd"
 args = ["einkd", "--dry-run", "--once"]
 needs = ["getty", "netd"]
 readiness = "none"

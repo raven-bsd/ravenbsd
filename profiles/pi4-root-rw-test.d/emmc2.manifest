@@ -4,7 +4,7 @@
 # Host-backed EMMC2 fake card. It loads the GPT+UFS image from initfs and serves `disk:`.
 name = "emmc2"
 description = "Pi 4 EMMC2 card driver. Provides the disk: scheme used by blockd for the SD/EMMC card."
-exec = "/sbin/emmc2"
+exec = "/usr/libexec/emmc2"
 args = ["test", "persist", "disk=initfs:/etc/pi4-root.img"]
 needs = ["logd", "scheme:initfs"]
 provides = ["scheme:disk"]

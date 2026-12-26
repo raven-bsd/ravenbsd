@@ -244,20 +244,15 @@ pub fn select_pager<'a>(
         .or(Some("less"))
 }
 
-/// Resolve the pager program through `/bin` and `/sbin` when it is a bare name.
+/// Resolve the pager program through `/usr/bin` when it is a bare name.
 #[must_use]
 pub fn resolve_pager(argv: &[String], exists: impl Fn(&str) -> bool) -> Option<String> {
     let program = argv.first()?;
     if program.contains('/') {
         return exists(program).then(|| program.clone());
     }
-    for directory in ["/bin", "/sbin"] {
-        let path = format!("{directory}/{program}");
-        if exists(&path) {
-            return Some(path);
-        }
-    }
-    None
+    let path = format!("/usr/bin/{program}");
+    exists(&path).then_some(path)
 }
 
 /// Apply the colour decision for a human writer.

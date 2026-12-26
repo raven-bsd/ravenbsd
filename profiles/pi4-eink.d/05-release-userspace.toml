@@ -6,130 +6,130 @@
 #
 # Release service and tool set: the shell services, network stack and platform
 # service, plus the REL1c getty/login accounts. Paths already supplied by `base`
-# (`/init`, `/bin/uname`, `/bin/echo`, the `/etc/raven` files) are not repeated.
+# (`/init`, `/usr/bin/uname`, `/usr/bin/echo`, the `/etc/raven` files) are not repeated.
 [[initfs.programs]]
 package = "raven-svcctl"
-path = "/bin/svcctl"
+path = "/usr/bin/svcctl"
 
 [[initfs.programs]]
 package = "raven-logd"
-path = "/sbin/logd"
+path = "/usr/libexec/logd"
 
 [[initfs.programs]]
 package = "raven-sysd"
-path = "/sbin/sysd"
+path = "/usr/libexec/sysd"
 
 [[initfs.programs]]
 package = "raven-randd"
-path = "/sbin/randd"
+path = "/usr/libexec/randd"
 
 [[initfs.programs]]
 package = "raven-zerod"
-path = "/sbin/zerod"
+path = "/usr/libexec/zerod"
 
 [[initfs.programs]]
 package = "raven-nulld"
-path = "/sbin/nulld"
+path = "/usr/libexec/nulld"
 
 [[initfs.programs]]
 package = "raven-initfsd"
-path = "/sbin/initfsd"
+path = "/usr/libexec/initfsd"
 
 [[initfs.programs]]
 package = "raven-ramfsd"
-path = "/sbin/ramfsd"
+path = "/usr/libexec/ramfsd"
 
 [[initfs.programs]]
 package = "raven-vfsd"
-path = "/sbin/vfsd"
+path = "/usr/libexec/vfsd"
 
 [[initfs.programs]]
 package = "raven-consd"
-path = "/sbin/consd"
+path = "/usr/libexec/consd"
 
 [[initfs.programs]]
 package = "raven-rsh"
-path = "/bin/rsh"
+path = "/usr/bin/rsh"
 
 [[initfs.programs]]
 package = "raven-sleep"
-path = "/bin/sleep"
+path = "/usr/bin/sleep"
 
 [[initfs.programs]]
 package = "raven-date"
-path = "/bin/date"
+path = "/usr/bin/date"
 
 [[initfs.programs]]
 package = "raven-hostname"
-path = "/bin/hostname"
+path = "/usr/bin/hostname"
 
 [[initfs.programs]]
 package = "raven-dmesg"
-path = "/sbin/dmesg"
+path = "/usr/bin/dmesg"
 
 [[initfs.programs]]
 package = "raven-mount"
-path = "/sbin/mount"
+path = "/usr/bin/mount"
 
 [[initfs.programs]]
 package = "raven-umount"
-path = "/sbin/umount"
+path = "/usr/bin/umount"
 
 [[initfs.programs]]
 package = "raven-ps"
-path = "/bin/ps"
+path = "/usr/bin/ps"
 
 [[initfs.programs]]
 package = "netd"
-path = "/sbin/netd"
+path = "/usr/libexec/netd"
 
 [[initfs.programs]]
 package = "resolvd"
-path = "/sbin/resolvd"
+path = "/usr/libexec/resolvd"
 
 [[initfs.programs]]
 package = "raven-ping"
-path = "/bin/ping"
+path = "/usr/bin/ping"
 
 [[initfs.programs]]
 package = "raven-route"
-path = "/sbin/route"
+path = "/usr/bin/route"
 
 [[initfs.programs]]
 package = "raven-netstat"
-path = "/sbin/netstat"
+path = "/usr/bin/netstat"
 
 [[initfs.programs]]
 package = "raven-platd"
-path = "/sbin/platd"
+path = "/usr/libexec/platd"
 
 [[initfs.programs]]
 package = "raven-pcid"
-path = "/sbin/pcid"
+path = "/usr/libexec/pcid"
 
 [[initfs.programs]]
 package = "raven-devd"
-path = "/sbin/devd"
+path = "/usr/libexec/devd"
 
 [[initfs.programs]]
 package = "genet"
-path = "/sbin/genet"
+path = "/usr/libexec/genet"
 
 [[initfs.programs]]
 package = "raven-getty"
-path = "/bin/getty"
+path = "/usr/libexec/getty"
 
 [[initfs.programs]]
 package = "login"
-path = "/bin/login"
+path = "/usr/bin/login"
 
 [[initfs.programs]]
 package = "pi4-xhci"
-path = "/sbin/pi4-xhci"
+path = "/usr/libexec/pi4-xhci"
 
 [[initfs.programs]]
 package = "usb-hid"
-path = "/sbin/usb-hid"
+path = "/usr/libexec/usb-hid"
 
 [[initfs.files]]
 src = "etc/services.d/logd.toml"

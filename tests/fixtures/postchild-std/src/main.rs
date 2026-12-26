@@ -18,7 +18,7 @@ fn marker(text: &str) {
 fn main() {
     marker(&format!("POSTCHILD start pid={}", std::process::id()));
 
-    let status = Command::new("/bin/ls").arg("/").status();
+    let status = Command::new("/usr/bin/ls").arg("/").status();
     marker(&format!("POSTCHILD child status={status:?}"));
 
     let mut set = HashSet::new();

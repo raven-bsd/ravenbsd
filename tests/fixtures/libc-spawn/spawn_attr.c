@@ -35,7 +35,7 @@ int main(void)
     RL_CHECK("setflags", posix_spawnattr_setflags(&attr, 0) == 0);
     RL_CHECK("adddup2", posix_spawn_file_actions_adddup2(&actions, 1, 1) == 0);
 
-    result = posix_spawnp(&pid, "/bin/libc-child", &actions, &attr, child_argv, child_env);
+    result = posix_spawnp(&pid, "/usr/libexec/libc-child", &actions, &attr, child_argv, child_env);
     RL_CHECK("spawn", result == 0 && pid > 0);
     if (result == 0 && waitpid(pid, &status, 0) == pid) {
         RL_CHECK("wait", WIFEXITED(status) && WEXITSTATUS(status) == 7);

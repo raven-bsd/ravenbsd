@@ -43,7 +43,7 @@ case "${1:-ramfs}" in
         sh tests/fixtures/k55-ufs/build.sh
         if [ "$1" = ufs-crypto ]; then
             feature=crypto
-            crypto=$root/build/tls/$arch/lib/libcrypto.so.3
+            crypto=$root/build/tls/$arch/usr/lib/libcrypto.so.3
             if [ ! -f "$crypto" ]; then
                 printf 'loader-lazy: run sh addons/tls/build.sh --arch %s first\n' "$arch" >&2
                 exit 2
@@ -84,7 +84,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -105,7 +105,7 @@ if [ -z "$readelf" ]; then
     fi
 fi
 
-# The libc-test profile stages an unused /bin/exec-canary; rebuild it for this arch.
+# The libc-test profile stages an unused /usr/libexec/exec-canary; rebuild it for this arch.
 canary=build/fixtures/exec-canary/exec-canary
 case "$arch" in
     x86_64) canary_machine=X86-64 ;;
@@ -182,7 +182,7 @@ fi
     "-DVF01_DIR=\"$directory\"" ${feature:+-DVF01_UFS} ${crypto:+-DVF01_CRYPTO} \
     -o "$gen/lazy-main.o"
 "$CC" $common -fuse-ld=lld $lld_flag \
-    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
     -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
     -Wl,--enable-new-dtags "-Wl,-rpath,$directory" \
     "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$gen/lazy-main.o" \
@@ -195,7 +195,7 @@ if ! "$readelf" -h "$gen/lazy-main" | grep -q 'Type:.*DYN'; then
     exit 1
 fi
 if ! "$readelf" -l "$gen/lazy-main" |
-    grep -q 'Requesting program interpreter: /libexec/ld-elf.so.1'; then
+    grep -q 'Requesting program interpreter: /usr/libexec/ld-elf.so.1'; then
     printf 'loader-lazy: target has no PT_INTERP ld-elf.so.1\n' >&2
     exit 1
 fi

@@ -12,7 +12,7 @@
 
 [[initfs.files]]
 src = "build/rc1/privilege/doas"
-path = "/bin/doas"
+path = "/usr/bin/doas"
 mode = 0o4755
 generated = true
 

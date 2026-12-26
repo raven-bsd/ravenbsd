@@ -19,8 +19,8 @@
 
 name = "ssh-hostkeys"
 description = "One-shot helper that generates or verifies SSH host keys."
-exec = "/bin/ssh-keygen"
-args = ["/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/tmp/ssh_host_ed25519_key"]
+exec = "/usr/bin/ssh-keygen"
+args = ["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/tmp/ssh_host_ed25519_key"]
 needs = ["vfsd"]
 readiness = "exit"
 restart = "never"

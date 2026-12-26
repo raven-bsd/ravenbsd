@@ -4,7 +4,7 @@
 # K232 net-two-reads service: bind the AF_INET listener after the net scheme is published.
 name = "net-two-reads"
 description = "Test service `net-two-reads` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/net-two-reads"
+exec = "/usr/bin/net-two-reads"
 needs = ["scheme:net"]
 readiness = "exit"
 restart = "never"

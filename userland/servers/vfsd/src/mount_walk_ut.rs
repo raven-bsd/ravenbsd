@@ -8,7 +8,7 @@ fn read_open_only_retries_when_its_own_provider_was_retired() {
     let table = table();
     let walk = MountWalk::new(table.clone());
     let other = MountWalk::new(table.clone());
-    let old = walk.resolve("/lib/firmware/inventory").unwrap().0;
+    let old = walk.resolve("/usr/lib/firmware/inventory").unwrap().0;
     let active = other.resolve("/other/file").unwrap().0;
     walk.resolve("/other/file").unwrap();
     let read = OpenFlags::from_linux(

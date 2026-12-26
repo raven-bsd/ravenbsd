@@ -4,10 +4,10 @@
 #
 # Build the S67 QEMU xHCI keyboard initfs:
 #   /init             raven-init (svcd)
-#   /sbin/pcid        PCI enumerator
-#   /sbin/devd        device manager (one-shot test mode)
-#   /sbin/xhci        the guest xHCI driver
-#   /bin/svcctl       service utility (kept for diagnostics)
+#   /usr/libexec/pcid        PCI enumerator
+#   /usr/libexec/devd        device manager (one-shot test mode)
+#   /usr/libexec/xhci        the guest xHCI driver
+#   /usr/bin/svcctl       service utility (kept for diagnostics)
 # plus the service manifests, drivers.toml and svcd.conf under /etc.
 #
 # The QEMU case supplies `-device qemu-xhci -device usb-kbd`.
@@ -30,10 +30,10 @@ RUSTFLAGS="$rustflags" \
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$target_dir/$target/release/raven-init:0755" \
-    "/bin/svcctl=$target_dir/$target/release/raven-svcctl:0755" \
-    "/sbin/pcid=$target_dir/$target/release/raven-pcid:0755" \
-    "/sbin/devd=$target_dir/$target/release/raven-devd:0755" \
-    "/sbin/xhci=$target_dir/$target/release/xhci:0755" \
+    "/usr/bin/svcctl=$target_dir/$target/release/raven-svcctl:0755" \
+    "/usr/libexec/pcid=$target_dir/$target/release/raven-pcid:0755" \
+    "/usr/libexec/devd=$target_dir/$target/release/raven-devd:0755" \
+    "/usr/libexec/xhci=$target_dir/$target/release/xhci:0755" \
     "/etc/services.d/pcid.toml=$root/tests/fixtures/usb-keyboard/etc/pcid.toml:0644" \
     "/etc/services.d/devd.toml=$root/tests/fixtures/usb-keyboard/etc/devd.toml:0644" \
     "/etc/drivers.toml=$root/tests/fixtures/usb-keyboard/etc/drivers.toml:0644" \

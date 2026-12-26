@@ -43,7 +43,7 @@ fn passwd_record_points_into_the_buffer() {
         gid: 0,
         gecos: "root".into(),
         dir: "/root".into(),
-        shell: "/bin/sh".into(),
+        shell: "/usr/bin/sh".into(),
     };
     let mut record = Passwd::ZERO;
     let mut buf = [0u8; 1024];
@@ -60,7 +60,7 @@ fn passwd_record_points_into_the_buffer() {
         );
         assert_eq!(
             crate::ffi::cstr::slice(record.pw_shell.cast::<core::ffi::c_char>()),
-            b"/bin/sh"
+            b"/usr/bin/sh"
         );
     }
     assert_eq!(record.pw_uid, 0);
@@ -79,7 +79,7 @@ fn short_passwd_buffer_is_range() {
         gid: 1,
         gecos: alloc::string::String::new(),
         dir: "/".into(),
-        shell: "/bin/sh".into(),
+        shell: "/usr/bin/sh".into(),
     };
     let mut record = Passwd::ZERO;
     let mut buf = [0u8; 4];

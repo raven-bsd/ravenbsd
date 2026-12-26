@@ -137,7 +137,7 @@ wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/bin/uname -a\n"
+send = "/usr/bin/uname -a\n"
 delay_ms = 100
 
 [[step]]
@@ -149,7 +149,7 @@ wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/bin/ps -e\n"
+send = "/usr/bin/ps -e\n"
 delay_ms = 100
 
 [[step]]

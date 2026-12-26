@@ -4,7 +4,7 @@
 # One-shot B44a client: 440 Hz through WRITE, then through the SET_BUFFER ring.
 name = "hw-sound-client"
 description = "Sound client service used by hardware audio tests."
-exec = "/bin/hw-sound-client"
+exec = "/usr/libexec/hw-sound-client"
 needs = ["scheme:audio"]
 grants = ["initfs"]
 readiness = "exit"

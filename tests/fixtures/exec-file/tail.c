@@ -37,7 +37,7 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    void *helper = dlopen("/lib/exec-tail-control.so", RTLD_NOW);
+    void *helper = dlopen("/usr/lib/exec-tail-control.so", RTLD_NOW);
     if (helper == NULL) {
         puts("exec-file: FAIL loading tail control library");
         return 1;

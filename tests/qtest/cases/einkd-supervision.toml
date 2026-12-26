@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # E1e/S85 BSP supervision gate (aarch64). The fixture initfs stages the separate ravenbsd-rpi
-# einkd binary at /sbin/einkd and a tiny /init wrapper starts it with --dry-run --once. No login,
+# einkd binary at /usr/libexec/einkd and a tiny /init wrapper starts it with --dry-run --once. No login,
 # service supervisor or x86 release image is involved; the boot/getty path is unchanged.
 name = "einkd-supervision"
 arch = "aarch64"

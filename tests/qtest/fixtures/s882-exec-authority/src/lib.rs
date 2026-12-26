@@ -32,14 +32,14 @@ use raven_rt::spawn::{
 };
 use raven_scheme::Client;
 
-const INITFS: &str = "/sbin/initfsd";
-const FAKE: &str = "/sbin/fake";
-const CHILD: &str = "/bin/child";
-const SETUID_CHILD: &str = "/bin/child-4755";
-const SETGID_CHILD: &str = "/bin/child-2755";
-const NOEXEC_CHILD: &str = "/bin/child-0644";
+const INITFS: &str = "/usr/libexec/initfsd";
+const FAKE: &str = "/usr/libexec/fake";
+const CHILD: &str = "/usr/bin/child";
+const SETUID_CHILD: &str = "/usr/bin/child-4755";
+const SETGID_CHILD: &str = "/usr/bin/child-2755";
+const NOEXEC_CHILD: &str = "/usr/bin/child-0644";
 /// A static image whose only behaviour is `exit(7)`; the authority rows load it from its file.
-const RUNNER: &str = "/bin/runner-4755";
+const RUNNER: &str = "/usr/bin/runner-4755";
 /// The control word the runner reads from its writable data segment.
 const DATA_MAGIC: u64 = 0x5338_3832_4441_5441;
 const FAKE_SCHEME: &str = "evil";
@@ -606,7 +606,7 @@ fn r09_data_alias_cannot_change_sealed_control() -> Result<(), &'static str> {
 fn r10_dynamic_interp_data_alias_cannot_change_sealed_control() -> Result<(), &'static str> {
     let mut sys = RtSys;
     let child = sys.proc_create().map_err(|_| "r10 create")?;
-    let main = establish_file_image_at(&mut sys, child, "/bin/dyn-main", MAIN_PIE_BASE)
+    let main = establish_file_image_at(&mut sys, child, "/usr/bin/dyn-main", MAIN_PIE_BASE)
         .map_err(|_| "r10 main")?;
     let interp = establish_file_image(&mut sys, child, RUNNER).map_err(|_| "r10 interp")?;
     let data_offset = interp.data_offset.ok_or("r10 data word")?;
@@ -630,7 +630,7 @@ fn r10_dynamic_interp_data_alias_cannot_change_sealed_control() -> Result<(), &'
             map::pack(prot::READ | prot::WRITE, map::SHARED),
         )
         .map_err(|_| "r10 interp alias")?;
-    let file = open_initfs("/bin/dyn-main")?;
+    let file = open_initfs("/usr/bin/dyn-main")?;
     let transition = sys.exec_cred(child, file, false, main.object, interp.object);
     let _ = Client::new().close(file);
     if transition != Ok(()) {

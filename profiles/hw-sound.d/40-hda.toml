@@ -19,13 +19,13 @@ path = "/etc/services.d/hw-sound-client.toml"
 
 [[initfs.files]]
 src = "build/fixtures/hw-sound/client"
-path = "/bin/hw-sound-client"
+path = "/usr/libexec/hw-sound-client"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/x86_64/user/hda-driver"
-path = "/sbin/hda-driver"
+path = "/usr/libexec/hda-driver"
 mode = 0o755
 generated = true
 

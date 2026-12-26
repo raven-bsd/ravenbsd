@@ -2,7 +2,7 @@
 /* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 
 /* K600-135: the static libcrypto start probe. It isolates the OpenSSL static initialisation
- * from the OpenSSH program code: the /bin/ssh and /bin/ssh-keygen page faults happen before
+ * from the OpenSSH program code: the /usr/bin/ssh and /usr/bin/ssh-keygen page faults happen before
  * their first output, and both link this library statically. */
 
 #include <openssl/crypto.h>

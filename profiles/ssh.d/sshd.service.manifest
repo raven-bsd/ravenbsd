@@ -18,8 +18,8 @@
 
 name = "sshd"
 description = "OpenSSH server. Listens for remote login and terminal sessions; optional and not boot-critical."
-exec = "/sbin/sshd"
-args = ["/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/sshd_config", "-o", "LogLevel=DEBUG3"]
+exec = "/usr/libexec/sshd"
+args = ["/usr/libexec/sshd", "-D", "-e", "-f", "/etc/ssh/sshd_config", "-o", "LogLevel=DEBUG3"]
 needs = ["netd", "vfsd", "consd", "ptyd", "ssh-hostkeys"]
 namespace = ["net", "resolv"]
 # K566: do not mark the service ready at spawn. sshd logs this exact line only after

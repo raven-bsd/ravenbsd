@@ -3,7 +3,7 @@
 #
 # K667: a persistent-root executable is read straight into its memory object and leaves the same
 # observable result as any other file image. The release image boots the root service set and the
-# login shell spawns `/bin/true` from its file image before printing the marker.
+# login shell spawns `/usr/bin/true` from its file image before printing the marker.
 
 name = "spawn-object"
 arch = "x86_64"
@@ -52,7 +52,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/true\n"
+send = "/usr/bin/true\n"
 delay_ms = 100
 
 [[step]]

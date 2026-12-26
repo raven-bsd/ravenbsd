@@ -285,7 +285,7 @@ mod program {
                     && live
                     && wiring.0
                     && device.path == "/emmc2bus/mmc@7e340000"
-                    && driver.exec == "/sbin/emmc2";
+                    && driver.exec == "/usr/libexec/emmc2";
                 let sdio = platform::sdio_worker(radio_probe && live, wiring.0, shared_disk);
                 let aux = radio.aux.filter(|_| radio_probe && live);
                 match spawn_platform(
@@ -426,7 +426,7 @@ mod program {
     ) -> Result<PlatformChild, String> {
         let mut plan = platform::plan(device, &driver.args)
             .map_err(|error| alloc::format!("{}: {error}", driver.name))?;
-        let is_owner = device.path == "/platd" && driver.exec == "/sbin/platd";
+        let is_owner = device.path == "/platd" && driver.exec == "/usr/libexec/platd";
         let root = Handle::ROOT_DEVICE;
         let mut handles = Vec::with_capacity(3);
         let mut dma_size = 0usize;
@@ -589,7 +589,7 @@ mod program {
         }
         spawn_granted(
             initfs,
-            "/sbin/platd",
+            "/usr/libexec/platd",
             worker.mode,
             &["platd", worker.mode, board],
             handles,
@@ -619,7 +619,7 @@ mod program {
         let compat_arg = format!("compat={board}");
         spawn_granted(
             initfs,
-            "/sbin/bwfm",
+            "/usr/libexec/bwfm",
             worker.mode,
             &["bwfm", &compat_arg],
             handles,

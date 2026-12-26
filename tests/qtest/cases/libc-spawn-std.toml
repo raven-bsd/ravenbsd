@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# P9c: a minimal std program calls std::process::Command::status for /bin/libc-child. This is
+# P9c: a minimal std program calls std::process::Command::status for /usr/libexec/libc-child. This is
 # the same posix_spawn path brush uses, isolated from brush's line editor and tokio runtime.
 
 name = "libc-spawn-std"

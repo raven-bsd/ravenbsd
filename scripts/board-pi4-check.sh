@@ -23,7 +23,7 @@ Usage: scripts/board-pi4-check.sh [options]
 
 Validate a captured Pi 4 board serial log. The log must be produced by
 scripts/pi4-serial.sh (or the same header format) and contain the release gates:
-login/password/raven# prompt, `/bin/uname`, dynamic NEEDED libc.so.1, GENET link
+login/password/raven# prompt, `/usr/bin/uname`, dynamic NEEDED libc.so.1, GENET link
 up/DHCP, a ping reply and `init exited (0)`.
 
 Options:
@@ -76,7 +76,7 @@ board-pi4-check: dry run for $log
 required markers:
   capture header  # image sha256: <64 hex>, # commit: <40 hex>, # device: /dev/...
   login           login: and password: and raven#
-  uname           /bin/uname output with RavenBSD and aarch64
+  uname           /usr/bin/uname output with RavenBSD and aarch64
   dynamic         NEEDED libc.so.1
   GENET           genet link up and a DHCP line
   ping            bytes from

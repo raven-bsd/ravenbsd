@@ -3,7 +3,7 @@
 
 name = "audio-client"
 description = "Audio test client service used to exercise the audio device stack."
-exec = "/bin/audio-client"
+exec = "/usr/libexec/audio-client"
 needs = ["scheme:audio"]
 grants = ["initfs"]
 readiness = "exit"

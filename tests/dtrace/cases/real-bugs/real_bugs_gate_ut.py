@@ -55,8 +55,8 @@ SSHD_TRACE = "\n".join(
 FOLLOW_TRACE = "\n".join(
     [
         line(20, 18, 57, "open", '"file:/opt/k600/netcat/nc", 0x18, 0x1', 67108877),
-        line(20, 18, 57, "open", '"file:/libexec/ld-elf.so.1", 0x19, 0x1', 83886093),
-        line(31, 20, 79, "open", '"file:/lib/libc.so.1", 0x13, 0x1', 6),
+        line(20, 18, 57, "open", '"file:/usr/libexec/ld-elf.so.1", 0x19, 0x1', 83886093),
+        line(31, 20, 79, "open", '"file:/usr/lib/libc.so.1", 0x13, 0x1', 6),
         line(31, 20, 79, "write", "0x5, 0x5000, 0x27", 39),
         line(32, 20, 80, "open", '"file:/tmp/k600-151.out", 0x16, 0x1', 7),
     ]

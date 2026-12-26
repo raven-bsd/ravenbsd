@@ -3,7 +3,7 @@
 
 name = "rst"
 description = "Test service `rst` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/srrestart"
+exec = "/usr/libexec/srrestart"
 args = ["worker"]
 provides = ["scheme:rst"]
 readiness = "scheme"

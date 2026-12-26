@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Copy a release initfs, add `/bin/ping-dns-dnsd`, and stage a test-only `/etc/resolv.conf`
+//! Copy a release initfs, add `/usr/bin/ping-dns-dnsd`, and stage a test-only `/etc/resolv.conf`
 //! with `nameserver 127.0.0.1` (the loopback DNS fixture).
 //!
 //! Usage: `ping-dns-patch <release-initfs> <ping-dns-dnsd> <output-initfs>`.
@@ -21,7 +21,7 @@ use raven_initfs::{Initfs, InitfsBuilder};
 
 const RESOLV_CONF: &str = "/etc/resolv.conf";
 const RESOLV_LINE: &[u8] = b"nameserver 127.0.0.1\n";
-const FIXTURE: &str = "/bin/ping-dns-dnsd";
+const FIXTURE: &str = "/usr/bin/ping-dns-dnsd";
 const GETTY_MANIFEST: &str = "/etc/services.d/getty.toml";
 const GETTY_NEEDS: &[u8] = b"\"scheme:resolv\", ";
 

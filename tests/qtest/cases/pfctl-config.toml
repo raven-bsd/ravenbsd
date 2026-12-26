@@ -5,7 +5,7 @@
 # run `pfctl -nv -f`, assert the normalized output and the exit code, then leave
 # the session. Budget: shell-test boot ~33 s, three commands, whole case ~60 s.
 # The profile `pfctl` is profiles/pfctl.toml + profiles/pfctl.d/ (raven-pfctl at
-# /sbin/pfctl on the shell-test session).
+# /usr/bin/pfctl on the shell-test session).
 
 name = "pfctl-config"
 arch = "x86_64"
@@ -51,7 +51,7 @@ wait = '^raven# $'
 timeout_secs = 15
 
 [[step]]
-send = "/sbin/pfctl -nv -f /tmp/pf.conf\n"
+send = "/usr/bin/pfctl -nv -f /tmp/pf.conf\n"
 delay_ms = 100
 
 [[step]]

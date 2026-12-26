@@ -45,11 +45,11 @@ fn main(_args: raven_rt::Args) -> i32 {
 fn run() -> Result<(), String> {
     let image = raven_rt::map_initfs().map_err(|error| format!("initfs: {error:?}"))?;
     let initfs = Initfs::parse(image).map_err(|_| "initfs parse".to_string())?;
-    spawn_server(&initfs, "/sbin/initfsd", &["INITFS_HANDLE=1"])?;
+    spawn_server(&initfs, "/usr/libexec/initfsd", &["INITFS_HANDLE=1"])?;
     wait_scheme("initfs:")?;
-    spawn_server(&initfs, "/sbin/ramfsd", &[])?;
+    spawn_server(&initfs, "/usr/libexec/ramfsd", &[])?;
     wait_scheme("ramfs:")?;
-    spawn_server(&initfs, "/sbin/vfsd", &[])?;
+    spawn_server(&initfs, "/usr/libexec/vfsd", &[])?;
     wait_scheme("file:")?;
     let client = Client::new();
 

@@ -26,7 +26,7 @@ cargo build -q -p raven-b70-overlay
 cargo xtask initfs --arch "$arch" --profile network-config-test > /dev/null
 cp build/"$arch"/initfs.img "$out/base.img"
 target/debug/raven-b70-overlay "$out/base.img" "$out/initfs.img" \
-    "/bin/conformance-probe=$root/build/conformance/polling/conformance-probe:0755" \
+    "/usr/bin/conformance-probe=$root/build/conformance/polling/conformance-probe:0755" \
     "/etc/services.d/polling-conformance.toml=$root/tests/conformance/polling/polling-conformance.service.toml:0644" \
     "/etc/svcd.conf=$root/tests/qtest/fixtures/fd-socket/poll/svcd.conf:0644"
 

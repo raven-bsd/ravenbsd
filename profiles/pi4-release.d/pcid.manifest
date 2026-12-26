@@ -4,7 +4,7 @@
 # VL805 firmware reset uses the mailbox service: do not race the platform launcher.
 name = "pcid"
 description = "PCI enumerator. Scans ACPI/ECAM PCI windows and serves the pci: scheme to devd."
-exec = "/sbin/pcid"
+exec = "/usr/libexec/pcid"
 needs = ["scheme:plat"]
 provides = ["scheme:pci"]
 readiness = "scheme"

@@ -47,8 +47,8 @@ if ! LC_ALL=C grep -qx 'package = "raven-grep"' profiles/0.1.0-ufs.d/51-grep.tom
     echo "uutils-tty: FAILED: the first-party grep package is not staged" >&2
     exit 1
 fi
-if ! LC_ALL=C grep -qx 'path = "/bin/grep"' profiles/0.1.0-ufs.d/51-grep.toml; then
-    echo "uutils-tty: FAILED: /bin/grep is not in the profile list" >&2
+if ! LC_ALL=C grep -qx 'path = "/usr/bin/grep"' profiles/0.1.0-ufs.d/51-grep.toml; then
+    echo "uutils-tty: FAILED: /usr/bin/grep is not in the profile list" >&2
     exit 1
 fi
 echo "uutils-tty: inventory uutils-staged=$actual grep=present"

@@ -58,7 +58,7 @@ fn direction(mode: &[u8]) -> Result<bool, Errno> {
     }
 }
 
-/// `popen`: run `/bin/sh -c command` with a pipe to its stdin or stdout.
+/// `popen`: run `/usr/bin/sh -c command` with a pipe to its stdin or stdout.
 ///
 /// # Safety
 /// `command` and `mode` are NUL-terminated strings.
@@ -92,7 +92,7 @@ pub unsafe extern "C" fn popen(command: *const c_char, mode: *const c_char) -> *
     let mut actions = PosixSpawnFileActionsT::ZERO;
     let mut pid: c_int = 0;
     let mut argv = [
-        c"/bin/sh".as_ptr().cast::<c_char>(),
+        c"/usr/bin/sh".as_ptr().cast::<c_char>(),
         c"-c".as_ptr().cast::<c_char>(),
         command.cast_mut(),
         core::ptr::null_mut(),
@@ -129,7 +129,7 @@ pub unsafe extern "C" fn popen(command: *const c_char, mode: *const c_char) -> *
             }
             crate::process::posix_spawn::posix_spawn(
                 &mut pid,
-                c"/bin/sh".as_ptr().cast(),
+                c"/usr/bin/sh".as_ptr().cast(),
                 &actions,
                 core::ptr::null(),
                 argv.as_mut_ptr(),

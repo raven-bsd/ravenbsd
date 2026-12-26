@@ -28,12 +28,12 @@
 #include <time.h>
 #include <unistd.h>
 
-#define SELF "/bin/libc-test"
-#define LARGE "/bin/libc-child"
+#define SELF "/usr/libexec/libc-test"
+#define LARGE "/usr/libexec/libc-child"
 #define LOCK_IMAGE "/tmp/exec-lock-target"
 #define LOCK_SCRIPT "/tmp/exec-lock-script"
 #define AUTH_IMAGE "/tmp/exec-authority"
-#define TAIL_PROBE "/bin/exec-tail-probe"
+#define TAIL_PROBE "/usr/libexec/exec-tail-probe"
 #define TAIL_IMAGE "/tmp/exec-tail-image"
 #define TEST_PAGE 4096UL
 #define EXEC_ACCESS (1u << 9)
@@ -281,7 +281,7 @@ static int script_mode(int argc, char **argv)
     emit(line);
     int ok = 0;
     if (strcmp(argv[1], "script-opt") == 0) {
-        ok = argc == 5 && strcmp(argv[0], "/bin/libc-test") == 0 &&
+        ok = argc == 5 && strcmp(argv[0], "/usr/libexec/libc-test") == 0 &&
              strcmp(argv[2], "/tmp/exec-script") == 0 && strcmp(argv[3], "one") == 0 &&
              strcmp(argv[4], "two") == 0;
     } else if (strcmp(argv[1], "script-rel-opt extra") == 0) {
@@ -685,7 +685,7 @@ static int expect_exec(const uint64_t *request, int error, const char *label)
 
 static int abi_rows(void)
 {
-    static const char prefix[] = "#!/bin/libc-test\n";
+    static const char prefix[] = "#!/usr/bin/libc-test\n";
     if (write_text("/tmp/e06-abi-script", prefix, 0755)) return 1;
     long file = open_exec_handle("file:" SELF);
     long script = open_exec_handle("file:/tmp/e06-abi-script");
@@ -1219,7 +1219,7 @@ static int failure_rows(void)
 
     /* A script whose interpreter is itself a script is refused. */
     if (write_text("/tmp/exec-loop", "#!/tmp/exec-loop\n", 0755) != 0 ||
-        write_text("/tmp/exec-inner", "#!/bin/libc-test script-opt\n", 0755) != 0 ||
+        write_text("/tmp/exec-inner", "#!/usr/libexec/libc-test script-opt\n", 0755) != 0 ||
         write_text("/tmp/exec-outer", "#!/tmp/exec-inner\n", 0755) != 0) {
         emit_errno("write scripts", errno);
         return 1;
@@ -1326,7 +1326,7 @@ static int pathname_child(void)
 
 static int script_rows(void)
 {
-    if (write_text("/tmp/exec-script", "#!/bin/libc-test script-opt\n", 0755) != 0 ||
+    if (write_text("/tmp/exec-script", "#!/usr/libexec/libc-test script-opt\n", 0755) != 0 ||
         write_text("/tmp/exec-rel-script", "#!exec-rel-interp script-rel-opt extra \t\n", 0755) != 0 ||
         copy_file(SELF, "/tmp/exec-rel-interp") != 0) {
         emit_errno("write script fixtures", errno);
@@ -1340,7 +1340,7 @@ static int script_rows(void)
         emit_errno("held script must not retry by pathname", errno);
         return 1;
     }
-    if (write_text("/tmp/exec-script-denied", "#!/bin/libc-test script-opt\n", 0644) != 0 ||
+    if (write_text("/tmp/exec-script-denied", "#!/usr/libexec/libc-test script-opt\n", 0644) != 0 ||
         execve("/tmp/exec-script-denied", deny_argv, empty_env) != -1 || errno != EACCES ||
         unlink("/tmp/exec-script-denied") != 0) {
         emit_errno("script execute permission", errno);

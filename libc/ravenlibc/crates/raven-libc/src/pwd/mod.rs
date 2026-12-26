@@ -51,7 +51,7 @@ mod k616_tests {
         let password = CString::new("x").unwrap();
         let gecos = CString::new("Alice").unwrap();
         let directory = CString::new("/home/alice").unwrap();
-        let shell = CString::new("/bin/rsh").unwrap();
+        let shell = CString::new("/usr/bin/rsh").unwrap();
         let mut source = Passwd::ZERO;
         source.pw_name = name.as_ptr() as *mut c_void;
         source.pw_passwd = password.as_ptr() as *mut c_void;
@@ -86,7 +86,7 @@ mod k616_tests {
         );
         assert_eq!(
             unsafe { crate::ffi::cstr::slice(copied.pw_shell.cast()) },
-            b"/bin/rsh"
+            b"/usr/bin/rsh"
         );
         assert!(copied.pw_class.is_null());
         assert_ne!(copied.pw_name, source.pw_name);

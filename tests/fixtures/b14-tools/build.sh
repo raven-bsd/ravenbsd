@@ -19,6 +19,6 @@ RUSTFLAGS="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     /init="$target_dir/$target/release/raven-b14-tools-init" \
-    /bin/ifconfig="$target_dir/$target/release/raven-ifconfig" \
-    /bin/nc="$target_dir/$target/release/raven-nc" \
-    /sbin/netd="$target_dir/$target/release/netd"
+    /usr/bin/ifconfig="$target_dir/$target/release/raven-ifconfig" \
+    /usr/bin/nc="$target_dir/$target/release/raven-nc" \
+    /usr/libexec/netd="$target_dir/$target/release/netd"

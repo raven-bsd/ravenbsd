@@ -3,7 +3,7 @@
 
 name = "worker"
 description = "Test service `worker` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/k68svc"
+exec = "/usr/libexec/k68svc"
 args = ["worker"]
 provides = ["scheme:k68"]
 readiness = "scheme"

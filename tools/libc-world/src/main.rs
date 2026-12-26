@@ -717,7 +717,7 @@ struct Tools {
 
 impl Tools {
     fn discover() -> Self {
-        let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string());
+        let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin".to_string());
         let find = |name: &str| find_tool(&path, name);
         let ar = find("llvm-ar").unwrap_or_else(|| "ar".to_string());
         Self {
@@ -1333,7 +1333,7 @@ fn pkg_config_wrapper(log: &Path, real: &str, link: LinkMode) -> String {
         return format!("{real} --static");
     };
     let path = directory.join("pkg-config-static");
-    let script = format!("#!/bin/sh\nexec {real} --static \"$@\"\n");
+    let script = format!("#!/usr/bin/sh\nexec {real} --static \"$@\"\n");
     if fs::write(&path, script).is_err() {
         return format!("{real} --static");
     }

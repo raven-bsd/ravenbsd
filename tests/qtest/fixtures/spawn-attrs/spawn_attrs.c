@@ -64,7 +64,7 @@ static int spawn_attribute_case(int flags, int pgroup, char *const env[])
         (void)posix_spawnattr_destroy(&attr);
         return -1;
     }
-    result = posix_spawn(&pid, "/bin/libc-child", &actions, &attr, child_argv, env);
+    result = posix_spawn(&pid, "/usr/libexec/libc-child", &actions, &attr, child_argv, env);
     (void)posix_spawn_file_actions_destroy(&actions);
     (void)posix_spawnattr_destroy(&attr);
     return result == 0 ? pid : -result;

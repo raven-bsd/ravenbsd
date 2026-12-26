@@ -399,7 +399,7 @@ send = "env\n"
 delay_ms = 100
 
 [[step]]
-wait = '^PATH=/bin:/sbin$'
+wait = '^PATH=/usr/bin$'
 timeout_secs = 30
 
 [[step]]
@@ -411,7 +411,7 @@ wait = '^USER=root$'
 timeout_secs = 30
 
 [[step]]
-wait = '^SHELL=/bin/rsh$'
+wait = '^SHELL=/usr/bin/rsh$'
 timeout_secs = 30
 
 [[step]]
@@ -419,7 +419,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/env -i P4D=only\n"
+send = "/usr/bin/env -i P4D=only\n"
 delay_ms = 100
 
 [[step]]
@@ -431,7 +431,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/env P4D=outer\n"
+send = "/usr/bin/env P4D=outer\n"
 delay_ms = 100
 
 [[step]]
@@ -443,7 +443,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/env -i FOO=bar /bin/whoami\n"
+send = "/usr/bin/env -i FOO=bar /usr/bin/whoami\n"
 delay_ms = 100
 
 [[step]]
@@ -579,7 +579,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "nice -n 5 /bin/nice\n"
+send = "nice -n 5 /usr/bin/nice\n"
 delay_ms = 100
 
 [[step]]
@@ -591,7 +591,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "nice -n 20 /bin/nice\n"
+send = "nice -n 20 /usr/bin/nice\n"
 delay_ms = 100
 
 [[step]]
@@ -603,7 +603,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "nice -n -5 /bin/nice\n"
+send = "nice -n -5 /usr/bin/nice\n"
 delay_ms = 100
 
 [[step]]
@@ -615,7 +615,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "nice -n 5 /bin/getconf ARG_MAX\n"
+send = "nice -n 5 /usr/bin/getconf ARG_MAX\n"
 delay_ms = 100
 
 [[step]]
@@ -627,7 +627,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "nohup /bin/whoami\n"
+send = "nohup /usr/bin/whoami\n"
 delay_ms = 100
 
 [[step]]
@@ -639,7 +639,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "nohup /bin/getconf NOPE; echo status=$?\n"
+send = "nohup /usr/bin/getconf NOPE; echo status=$?\n"
 delay_ms = 100
 
 [[step]]

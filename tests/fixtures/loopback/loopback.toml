@@ -7,7 +7,7 @@
 
 name = "loopback"
 description = "Test service `loopback` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/loopback"
+exec = "/usr/bin/loopback"
 needs = ["scheme:net"]
 readiness = "none"
 restart = "never"

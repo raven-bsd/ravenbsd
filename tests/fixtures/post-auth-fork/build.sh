@@ -29,7 +29,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -74,7 +74,7 @@ cp build/"$arch"/initfs.img "$out/base.img"
 cargo build -q -p raven-b70-overlay
 overlay=$root/target/debug/raven-b70-overlay
 "$overlay" "$out/base.img" "$out/initfs.img" \
-    "/bin/post-auth-fork=$out/post-auth-fork:0755" \
+    "/usr/bin/post-auth-fork=$out/post-auth-fork:0755" \
     "/etc/services.d/post-auth-fork.toml=$root/tests/fixtures/post-auth-fork/post-auth-fork.toml" \
     "/etc/svcd.conf=$root/tests/fixtures/post-auth-fork/svcd.conf"
 

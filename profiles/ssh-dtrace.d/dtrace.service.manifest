@@ -2,8 +2,8 @@
 # Diagnostic syscall tracer: enable entry/return and record all processes.
 name = "dtrace"
 description = "DTrace tracing service used by diagnostic and tracing profiles."
-exec = "/bin/rsh"
-args = ["/bin/rsh", "-c", "/bin/dtrace -e 1; /bin/dtrace -e 2; echo ready > /tmp/trace.ready; /bin/dtrace -p 0 -r 200000 -o /tmp/dtrace.log"]
+exec = "/usr/bin/rsh"
+args = ["/usr/bin/rsh", "-c", "/usr/bin/dtrace -e 1; /usr/bin/dtrace -e 2; echo ready > /tmp/trace.ready; /usr/bin/dtrace -p 0 -r 200000 -o /tmp/dtrace.log"]
 needs = ["vfsd", "tmpfs"]
 readiness = "file"
 ready_file = "/tmp/trace.ready"

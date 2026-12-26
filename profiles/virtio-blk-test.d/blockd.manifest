@@ -7,7 +7,7 @@
 # `block:`. Readiness `scheme` gates the probe until `block:` is registered.
 name = "blockd"
 description = "Block-device server. Scans the GPT of the configured disk (RAM image or disk: scheme) and serves it as the block: scheme."
-exec = "/sbin/blockd"
+exec = "/usr/libexec/blockd"
 needs = ["scheme:disk"]
 provides = ["scheme:block"]
 readiness = "scheme"

@@ -4,7 +4,7 @@
 # The update-health devd: launch the virtio-blk driver once and keep it serving `disk:`.
 name = "devd"
 description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
-exec = "/sbin/devd"
+exec = "/usr/libexec/devd"
 args = ["devd"]
 needs = ["scheme:pci"]
 provides = ["scheme:disk"]

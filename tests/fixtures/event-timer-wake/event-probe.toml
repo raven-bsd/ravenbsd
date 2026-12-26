@@ -6,7 +6,7 @@
 # svcd.conf propagates its exit status through `exit_when_exits`.
 name = "event-probe"
 description = "Test service `event-probe` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/event-probe"
+exec = "/usr/libexec/event-probe"
 needs = []
 readiness = "exit"
 restart = "never"

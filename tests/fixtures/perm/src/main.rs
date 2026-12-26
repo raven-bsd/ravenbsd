@@ -158,7 +158,7 @@ fn main(_args: raven_rt::Args) -> i32 {
 fn start_services() -> Result<(), &'static str> {
     let image = raven_rt::map_initfs().map_err(|_| "initfs map")?;
     let initfs = Initfs::parse(image).map_err(|_| "initfs parse")?;
-    for path in ["/sbin/initfsd", "/sbin/ramfsd", "/sbin/vfsd"] {
+    for path in ["/usr/libexec/initfsd", "/usr/libexec/ramfsd", "/usr/libexec/vfsd"] {
         spawn(
             &initfs,
             path,
@@ -169,8 +169,8 @@ fn start_services() -> Result<(), &'static str> {
         )
         .map_err(|_| "spawn service")?;
         let scheme = match path {
-            "/sbin/initfsd" => "initfs:",
-            "/sbin/ramfsd" => "ramfs:",
+            "/usr/libexec/initfsd" => "initfs:",
+            "/usr/libexec/ramfsd" => "ramfs:",
             _ => "file:",
         };
         wait_scheme(scheme)?;
@@ -202,7 +202,7 @@ fn root_setup() -> Result<(), &'static str> {
     fs::rmdir("/tmp/perm/gone").map_err(|_| "rmdir gone")?;
     create("/tmp/perm/root600", b"root-secret", 0o600).map_err(|_| "create root600")?;
     create("/tmp/perm/world644", b"world-readable", 0o644).map_err(|_| "create world644")?;
-    create("/tmp/perm/exec644", b"#!/bin/sh\n", 0o644).map_err(|_| "create exec644")?;
+    create("/tmp/perm/exec644", b"#!/usr/bin/sh\n", 0o644).map_err(|_| "create exec644")?;
     create("/tmp/perm/groupfile", b"group-readable", 0o640).map_err(|_| "create groupfile")?;
     create("/tmp/perm/xonly", b"execute-only", 0o111).map_err(|_| "create xonly")?;
     create("/tmp/sticky/rootfile", b"sticky", 0o644).map_err(|_| "create sticky file")?;

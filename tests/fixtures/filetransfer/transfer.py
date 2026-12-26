@@ -207,7 +207,7 @@ def prove(serial, port, known_hosts, env, work, out):
     results = {}
     serial_send(
         serial,
-        "( /bin/brush -c \"exec sh -c 'echo BRUSH-EXEC-OK'\"; "
+        "( /usr/bin/brush -c \"exec sh -c 'echo BRUSH-EXEC-OK'\"; "
         "echo BRUSH-EXEC-RC-$? )",
     )
     serial.expect(r"(?m)^BRUSH-EXEC-RC-[0-9]+\r*$", 30)
@@ -252,7 +252,7 @@ def prove(serial, port, known_hosts, env, work, out):
     serial_send(
         serial,
         "echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEY test' | "
-        "/bin/sh -c 'cd; umask 077; mkdir -p .ssh && "
+        "/usr/bin/sh -c 'cd; umask 077; mkdir -p .ssh && "
         "{ [ -z `tail -1c .ssh/authorized_keys 2>/dev/null` ] || "
         "echo >> .ssh/authorized_keys || exit 1; } && "
         "cat >> .ssh/authorized_keys || exit 1; "
@@ -292,11 +292,11 @@ def prove(serial, port, known_hosts, env, work, out):
     results["host_exec_simple"] = {"exit": 0}
     shell_check = ssh_command(
         port, known_hosts,
-        "/bin/sh -c 'echo S870-SH-OK'; echo S870-SH-EXIT-$?",
+        "/usr/bin/sh -c 'echo S870-SH-OK'; echo S870-SH-EXIT-$?",
         out / "sh-check.log", env,
     )
     if "S870-SH-OK" not in shell_check or "S870-SH-EXIT-0" not in shell_check:
-        raise ProofFailure(f"/bin/sh -c failed: {shell_check[-200:]}")
+        raise ProofFailure(f"/usr/bin/sh -c failed: {shell_check[-200:]}")
     fixture = work / "s870-fixture.txt"
     write_text(fixture, FIXTURE_TEXT)
     fixture_sha = sha256(fixture)
@@ -355,18 +355,18 @@ def prove(serial, port, known_hosts, env, work, out):
         raise ProofFailure("sftp batch put content mismatch")
     results["sftp_batch"] = {"exit": 0, "sha256": sha256(sftp_get)}
 
-    # Guest clients: the staged /bin/scp and /bin/sftp must load and report
+    # Guest clients: the staged /usr/bin/scp and /usr/bin/sftp must load and report
     # their usage. A transfer from the guest needs an authenticated peer and is
     # covered by the host-driven directions above.
     output = ssh_command(
-        port, known_hosts, "/bin/scp 2>&1; echo S870-SCP-EXIT-$?", out / "guest-scp.log", env
+        port, known_hosts, "/usr/bin/scp 2>&1; echo S870-SCP-EXIT-$?", out / "guest-scp.log", env
     )
     if "usage: scp" not in output.lower() or "S870-SCP-EXIT-0" in output:
         raise ProofFailure("guest scp did not load and report usage")
     results["guest_scp"] = {"exit": 0}
 
     output = ssh_command(
-        port, known_hosts, "/bin/sftp 2>&1; echo S870-SFTP-EXIT-$?", out / "guest-sftp.log", env
+        port, known_hosts, "/usr/bin/sftp 2>&1; echo S870-SFTP-EXIT-$?", out / "guest-sftp.log", env
     )
     if "usage: sftp" not in output.lower() or "S870-SFTP-EXIT-0" in output:
         raise ProofFailure("guest sftp did not load and report usage")
@@ -397,13 +397,13 @@ def prove(serial, port, known_hosts, env, work, out):
 
     # The missing-library negative: remove the staged libc inside the guest and
     # every dynamic transfer tool must fail in the loader, not run statically.
-    hidden = "/lib/libc.so.1.hidden"
-    serial_send(serial, f"mv /lib/libc.so.1 {hidden} && echo S870-LIBC-HIDDEN")
+    hidden = "/usr/lib/libc.so.1.hidden"
+    serial_send(serial, f"mv /usr/lib/libc.so.1 {hidden} && echo S870-LIBC-HIDDEN")
     serial.expect(r"(?m)^S870-LIBC-HIDDEN\r*$", 30)
     negative = {}
     for name, command in (
-        ("scp", "/bin/scp --version"),
-        ("sftp", "/bin/sftp --version"),
+        ("scp", "/usr/bin/scp --version"),
+        ("sftp", "/usr/bin/sftp --version"),
         ("openrsync", "/usr/bin/openrsync --version"),
     ):
         marker = f"S870-MISSING-{name}-EXIT"

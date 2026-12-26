@@ -8,27 +8,27 @@ size = 8388608
 
 [[programs]]
 package = "raven-uname"
-path = "/sbin/uname"
+path = "/usr/bin/uname"
 
 [[programs]]
 package = "raven-cat"
-path = "/bin/cat"
+path = "/usr/bin/cat"
 
 [[programs]]
 package = "raven-ls"
-path = "/bin/ls"
+path = "/usr/bin/ls"
 
 [[programs]]
 package = "raven-echo"
-path = "/bin/echo"
+path = "/usr/bin/echo"
 
 [[programs]]
 package = "raven-rsh"
-path = "/bin/rsh"
+path = "/usr/bin/rsh"
 
 [[programs]]
 package = "raven-consd"
-path = "/sbin/consd"
+path = "/usr/libexec/consd"
 
 [[files]]
 src = "rootfs/hw/etc/services.d/consd.toml"
@@ -68,6 +68,6 @@ path = "/etc/root-marker.txt"
 
 [[files]]
 src = "build/fixtures/k33-rootfs/k33-probe"
-path = "/sbin/k33-probe"
+path = "/usr/libexec/k33-probe"
 mode = 0o755
 generated = true

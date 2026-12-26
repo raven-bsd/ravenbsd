@@ -40,16 +40,16 @@ fn run(file: &[u8], path: Option<&[u8]>, results: Vec<Result<u8, Errno>>, prefix
 
 #[test]
 fn an_empty_name_is_enoent_without_an_attempt() {
-    let outcome = run(b"", Some(b"/bin"), vec![], b"execvp");
+    let outcome = run(b"", Some(b"/usr/bin"), vec![], b"execvp");
     assert_eq!(outcome.result, Err(ENOENT));
     assert!(outcome.attempts.is_empty());
 }
 
 #[test]
 fn an_absolute_name_is_tried_once() {
-    let outcome = run(b"/bin/x", Some(b"/a:/b"), vec![Ok(7)], b"execvp");
+    let outcome = run(b"/usr/bin/x", Some(b"/a:/b"), vec![Ok(7)], b"execvp");
     assert_eq!(outcome.result, Ok(7));
-    assert_eq!(outcome.attempts, vec![(b"/bin/x".to_vec(), false)]);
+    assert_eq!(outcome.attempts, vec![(b"/usr/bin/x".to_vec(), false)]);
 }
 
 #[test]
@@ -128,12 +128,9 @@ fn a_trailing_colon_is_current_directory() {
 
 #[test]
 fn an_unset_path_uses_defpath() {
-    let outcome = run(b"x", None, vec![Err(ENOENT), Ok(1)], b"execvp");
-    assert_eq!(
-        outcome.attempts,
-        vec![(b"/bin/x".to_vec(), false), (b"/usr/bin/x".to_vec(), false)]
-    );
-    assert_eq!(DEFPATH, b"/bin:/usr/bin");
+    let outcome = run(b"x", None, vec![Ok(1)], b"execvp");
+    assert_eq!(outcome.attempts, vec![(b"/usr/bin/x".to_vec(), false)]);
+    assert_eq!(DEFPATH, b"/usr/bin");
 }
 
 #[test]

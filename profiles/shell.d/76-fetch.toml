@@ -4,8 +4,8 @@
 # K199: stage the first-party HTTP tools in the shell/release/UFS profiles.
 [[initfs.programs]]
 package = "curl"
-path = "/bin/curl"
+path = "/usr/bin/curl"
 
 [[initfs.programs]]
 package = "wget"
-path = "/bin/wget"
+path = "/usr/bin/wget"

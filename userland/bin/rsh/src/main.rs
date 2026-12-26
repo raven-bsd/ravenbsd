@@ -53,7 +53,7 @@ mod program {
     /// Largest here-document body accepted (the pipe capacity is 64 KiB).
     const MAX_HEREDOC: usize = 16 * 1024;
     /// Commands searched for a bare program name.
-    const PATH: [&str; 2] = ["/bin", "/sbin"];
+    const PATH: [&str; 1] = ["/usr/bin"];
     /// Prompt shown before every line.
     const PROMPT: &[u8] = b"raven# ";
     /// Read chunk for one console line.
@@ -222,10 +222,10 @@ mod program {
             running: true,
             pending: Vec::new(),
         };
-        shell.vars.set("PATH", "/bin:/sbin");
+        shell.vars.set("PATH", "/usr/bin");
         shell.vars.set("HOME", "/");
         shell.vars.set("USER", "root");
-        shell.vars.set("SHELL", "/bin/rsh");
+        shell.vars.set("SHELL", "/usr/bin/rsh");
         shell.vars.set("PWD", &shell.cwd);
         for name in ["PATH", "HOME", "USER", "SHELL", "PWD"] {
             shell.exported.push(name.to_string());
@@ -499,7 +499,7 @@ mod program {
                 }
                 // The stage applies its own redirections in the child shell.
                 let source = command.render();
-                match self.spawn_program("/bin/rsh", &["/bin/rsh", "-c", &source], &io) {
+                match self.spawn_program("/usr/bin/rsh", &["/usr/bin/rsh", "-c", &source], &io) {
                     Ok(child) => children.push(child),
                     Err(message) => {
                         raven_rt::eprintln!("rsh: {}", message);

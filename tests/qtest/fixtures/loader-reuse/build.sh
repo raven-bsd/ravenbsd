@@ -53,7 +53,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -74,7 +74,7 @@ if [ -z "$readelf" ]; then
     fi
 fi
 
-# The libc-test profile stages an unused /bin/exec-canary; rebuild it for this arch.
+# The libc-test profile stages an unused /usr/libexec/exec-canary; rebuild it for this arch.
 canary=build/fixtures/exec-canary/exec-canary
 case "$arch" in
     x86_64) canary_machine=X86-64 ;;
@@ -90,7 +90,7 @@ fixture=tests/qtest/fixtures/loader-reuse
 
 "$CC" $common -fPIE -c "$fixture/maps-reuse.c" -o "$gen/maps-reuse.o"
 "$CC" $common -fuse-ld=lld $lld_flag \
-    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
     -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
     "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$gen/maps-reuse.o" \
     -L"$sysroot/lib" -L"$sysroot/usr/lib" -Wl,--no-as-needed -lc -Wl,--as-needed \
@@ -101,7 +101,7 @@ if ! "$readelf" -h "$gen/maps-reuse" | grep -q 'Type:.*DYN'; then
     exit 1
 fi
 if ! "$readelf" -l "$gen/maps-reuse" |
-    grep -q 'Requesting program interpreter: /libexec/ld-elf.so.1'; then
+    grep -q 'Requesting program interpreter: /usr/libexec/ld-elf.so.1'; then
     printf 'loader-reuse: target has no PT_INTERP ld-elf.so.1\n' >&2
     exit 1
 fi

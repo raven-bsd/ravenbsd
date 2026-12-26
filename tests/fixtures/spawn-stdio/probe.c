@@ -11,7 +11,7 @@
  * scheme doorbell, so the child aborts the multi-megabyte stream with EAGAIN.
  *
  * The probe reproduces the session shape without sshd and without a timing race:
- *   1. It spawns /bin/spawn-stdio-reader with an empty input pipe as fd 0, a file as fd 1 and a
+ *   1. It spawns /usr/bin/spawn-stdio-reader with an empty input pipe as fd 0, a file as fd 1 and a
  *      status pipe as fd 2. The child announces READY with the inherited fdmap version and the
  *      standard fd flags (R01 evidence), then performs its first read while the pipe is empty.
  *   2. Red: that read returns EAGAIN immediately and the child reports READ_ERR. Green: the read
@@ -185,7 +185,7 @@ static void stream_child(void)
     }
     char *const argv[] = { "spawn-stdio-reader", NULL };
     pid_t pid = -1;
-    result = posix_spawn(&pid, "/bin/spawn-stdio-reader", &actions, NULL, argv, environ);
+    result = posix_spawn(&pid, "/usr/bin/spawn-stdio-reader", &actions, NULL, argv, environ);
     posix_spawn_file_actions_destroy(&actions);
     close(input[0]);
     close(status[1]);
@@ -334,7 +334,7 @@ static void file_child(void)
     }
     char *const argv[] = { "spawn-stdio-reader", NULL };
     pid_t pid = -1;
-    result = posix_spawn(&pid, "/bin/spawn-stdio-reader", &actions, NULL, argv, environ);
+    result = posix_spawn(&pid, "/usr/bin/spawn-stdio-reader", &actions, NULL, argv, environ);
     posix_spawn_file_actions_destroy(&actions);
     close(input);
     close(output);

@@ -31,7 +31,7 @@ regex = '^loader: RavenBSD loader 0\.1 \(x86_64\)$'
 regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
 
 [[expect]]
-regex = '^-rwsr-xr-x .* /bin/su$'
+regex = '^-rwsr-xr-x .* /usr/bin/su$'
 
 [[expect]]
 regex = '^uid=1000\(raven\) gid=1000\(raven\)'
@@ -67,11 +67,11 @@ timeout_secs = 300
 
 # The installed mode: setuid root, no group/world write.
 [[step]]
-send = "ls -l /bin/su\n"
+send = "ls -l /usr/bin/su\n"
 delay_ms = 100
 
 [[step]]
-wait = '^-rwsr-xr-x .* /bin/su$'
+wait = '^-rwsr-xr-x .* /usr/bin/su$'
 timeout_secs = 30
 
 [[step]]
@@ -134,7 +134,7 @@ wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/poweroff\n"
+send = "/usr/libexec/poweroff\n"
 delay_ms = 100
 
 [[step]]

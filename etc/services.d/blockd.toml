@@ -6,7 +6,7 @@
 # virtio-blk driver instead (the test profile does exactly that).
 name = "blockd"
 description = "Block-device server. Scans the GPT of the configured disk (RAM image or disk: scheme) and serves it as the block: scheme."
-exec = "/sbin/blockd"
+exec = "/usr/libexec/blockd"
 needs = ["scheme:initfs"]
 provides = ["scheme:block"]
 readiness = "scheme"

@@ -27,7 +27,7 @@ fn driver(name: &str, vendor: u16, product: u16) -> DriverSpec {
         vendor,
         device: product,
         compatible: None,
-        exec: String::from("/sbin/test"),
+        exec: String::from("/usr/libexec/test"),
         args: Vec::new(),
         cycles: 1,
     }

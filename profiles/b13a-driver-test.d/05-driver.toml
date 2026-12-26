@@ -3,6 +3,6 @@
 
 [[initfs.files]]
 src = "build/fixtures/b13a-driver/b13a-driver"
-path = "/sbin/b13a-driver"
+path = "/usr/libexec/b13a-driver"
 mode = 0o755
 generated = true

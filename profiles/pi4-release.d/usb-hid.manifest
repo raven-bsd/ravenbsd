@@ -6,7 +6,7 @@
 # UART getty/login stays independent and a missing keyboard leaves `READ` on EAGAIN.
 name = "usb-hid"
 description = "USB HID input driver/service for keyboard and pointer devices."
-exec = "/sbin/usb-hid"
+exec = "/usr/libexec/usb-hid"
 provides = ["scheme:kbd"]
 readiness = "scheme"
 ready_timeout_ms = 60_000

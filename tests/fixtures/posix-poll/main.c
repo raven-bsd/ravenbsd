@@ -318,7 +318,7 @@ static int pty_exec_close(void) {
                 _exit(12);
             (void)close(master);
         }
-        execl("/bin/libc-test", "libc-test", "exec-row-child", (char *)NULL);
+        execl("/usr/libexec/libc-test", "libc-test", "exec-row-child", (char *)NULL);
         _exit(127);
     }
     if (child < 0)

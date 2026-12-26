@@ -20,12 +20,12 @@ fn lenient_service_state_keeps_observation_working_for_incomplete_graphs() {
     let root = scratch("lenient");
     std::fs::write(
         root.join("etc/services.d/a.toml"),
-        "name = \"a\"\ndescription = \"test a\"\nexec = \"/bin/a\"\nneeds = [\"b\"]\n",
+        "name = \"a\"\ndescription = \"test a\"\nexec = \"/usr/bin/a\"\nneeds = [\"b\"]\n",
     )
     .expect("a");
     std::fs::write(
         root.join("etc/services.d/b.toml"),
-        "name = \"b\"\ndescription = \"test b\"\nexec = \"/bin/b\"\nneeds = [\"scheme:missing\"]\n",
+        "name = \"b\"\ndescription = \"test b\"\nexec = \"/usr/bin/b\"\nneeds = [\"scheme:missing\"]\n",
     )
     .expect("b");
     let error = load_services(&root).expect_err("strict graph");

@@ -5,7 +5,7 @@
 # quits each one so devd can launch the next function.
 name = "msix-probe"
 description = "Test service `msix-probe` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/msix-probe"
+exec = "/usr/libexec/msix-probe"
 args = ["msix-probe"]
 needs = ["scheme:nic"]
 readiness = "exit"

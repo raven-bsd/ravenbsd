@@ -38,7 +38,7 @@ fn input(name: &str) -> Vec<u8> {
 
 impl Kernel for Source {
     fn open(&self, path: &str, flags: u32) -> Result<Handle, Errno> {
-        let name = path.strip_prefix("file:/lib/firmware/cypress/").unwrap();
+        let name = path.strip_prefix("file:/usr/lib/firmware/cypress/").unwrap();
         assert_eq!(
             flags,
             u32::from(

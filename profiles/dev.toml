@@ -9,8 +9,8 @@ name = "dev"
 [initfs]
 programs = [
     { package = "raven-init", path = "/init" },
-    { package = "raven-uname", path = "/bin/uname" },
-    { package = "raven-echo", path = "/bin/echo" },
+    { package = "raven-uname", path = "/usr/bin/uname" },
+    { package = "raven-echo", path = "/usr/bin/echo" },
 ]
 
 [boot]

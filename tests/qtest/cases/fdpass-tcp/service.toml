@@ -7,7 +7,7 @@
 
 name = "fdpass-tcp"
 description = "Test service `fdpass-tcp` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/fdpass"
+exec = "/usr/bin/fdpass"
 needs = ["scheme:net"]
 readiness = "none"
 restart = "never"

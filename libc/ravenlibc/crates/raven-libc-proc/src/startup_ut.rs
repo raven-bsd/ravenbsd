@@ -187,14 +187,14 @@ fn split_progname_accepts_non_utf8() {
 #[test]
 fn progname_prefers_argv_zero() {
     assert_eq!(
-        progname_sources(Some(b"/bin/sh"), Some(b"/bin/bash")),
-        b"/bin/sh"
+        progname_sources(Some(b"/usr/bin/sh"), Some(b"/usr/bin/bash")),
+        b"/usr/bin/sh"
     );
 }
 
 #[test]
 fn progname_falls_back_to_execfn() {
-    assert_eq!(progname_sources(None, Some(b"/bin/sh")), b"/bin/sh");
+    assert_eq!(progname_sources(None, Some(b"/usr/bin/sh")), b"/usr/bin/sh");
 }
 
 #[test]

@@ -30,7 +30,7 @@ pub const MAIN_PIE_BASE: u64 = 0x0000_1000_0000_0000;
 pub const INTERP_BASE: u64 = 0x0000_1800_0000_0000;
 
 /// Guest path of the Linux root tree staged by the B32 recipe. A `PT_INTERP` path is absolute
-/// inside the Linux root (`/lib/ld-musl-x86_64.so.1`), so the server tries the initfs path as-is
+/// inside the Linux root (`/usr/lib/ld-musl-x86_64.so.1`), so the server tries the initfs path as-is
 /// and then this root prefix.
 pub const LINUX_ROOT: &str = "/compat/linux";
 

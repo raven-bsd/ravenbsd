@@ -5,7 +5,7 @@
 
 [[initfs.programs]]
 package = "ed"
-path = "/bin/ed"
+path = "/usr/bin/ed"
 
 [[initfs.files]]
 src = "profiles/shell.d/mounts"

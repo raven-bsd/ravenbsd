@@ -40,10 +40,10 @@ printf '/ initfs:\n' > "$out/etc-mounts"
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     /init="$target_dir/$target/release/raven-guest-root-fixture" \
-    /sbin/initfsd="$guest/initfsd" \
-    /sbin/ramfsd="$guest/ramfsd" \
-    /sbin/vfsd="$guest/vfsd" \
-    /sbin/g1wrap="$guest/g1wrap" \
+    /usr/libexec/initfsd="$guest/initfsd" \
+    /usr/libexec/ramfsd="$guest/ramfsd" \
+    /usr/libexec/vfsd="$guest/vfsd" \
+    /usr/libexec/g1wrap="$guest/g1wrap" \
     /etc/mounts="$out/etc-mounts"
 
 # The fixture is a standalone package; its generated lockfile is not part of the tree.

@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # C74o regression: build a normally linked Rust PIE with PT_INTERP and DT_NEEDED libc.so.1, then
-# embed it in the static dynamic-exec launcher and stage it as /bin/libc-test. The PIE does not
+# embed it in the static dynamic-exec launcher and stage it as /usr/libexec/libc-test. The PIE does not
 # export a C main; before the start-ABI fix the loader rejected libc's strong undefined main.
 
 set -eu
@@ -39,7 +39,7 @@ fi
 
 target_dir=${CARGO_TARGET_DIR:-$root/target}
 RUSTFLAGS="-C relocation-model=pic -C link-arg=-pie \
-    -C link-arg=--dynamic-linker=/libexec/ld-elf.so.1 \
+    -C link-arg=--dynamic-linker=/usr/libexec/ld-elf.so.1 \
     -C link-arg=-L$sysroot/usr/lib -C link-arg=-L$sysroot/lib -C link-arg=-lc" \
     CARGO_TARGET_DIR="$target_dir" \
     cargo build --manifest-path "$root/tests/fixtures/rtld-relative/rust-pie/Cargo.toml" \
@@ -51,7 +51,7 @@ if ! "$readelf" -h "$pie" | grep -q 'Type:.*DYN'; then
     exit 1
 fi
 if ! "$readelf" -l "$pie" |
-    grep -q 'Requesting program interpreter: /libexec/ld-elf.so.1'; then
+    grep -q 'Requesting program interpreter: /usr/libexec/ld-elf.so.1'; then
     printf 'rtld-relative-rust: target has no PT_INTERP ld-elf.so.1\n' >&2
     exit 1
 fi

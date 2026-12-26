@@ -300,7 +300,7 @@ fn execute(
         .env_clear()
         .env(
             "PATH",
-            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin".to_string()),
         )
         .env("HOME", workdir)
         .env("TZ", "UTC")

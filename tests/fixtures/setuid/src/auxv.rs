@@ -20,7 +20,7 @@ use raven_setuid::wait;
 
 entry!(main);
 
-const INITFSD: &str = "/sbin/initfsd";
+const INITFSD: &str = "/usr/libexec/initfsd";
 
 fn main(_args: raven_rt::Args) -> i32 {
     if let Err(step) = run() {
@@ -36,10 +36,10 @@ fn run() -> Result<(), &'static str> {
     let image = raven_rt::map_initfs().map_err(|_| "initfs map")?;
     let initfs = Initfs::parse(image).map_err(|_| "initfs parse")?;
     let options = SpawnOptions {
-        args: &["/bin/child", "auxv"],
+        args: &["/usr/bin/child", "auxv"],
         env: &[],
     };
-    let child = spawn(&initfs, "/bin/child", &options).map_err(|_| "spawn child")?;
+    let child = spawn(&initfs, "/usr/bin/child", &options).map_err(|_| "spawn child")?;
     match wait(child) {
         Ok(0) => Ok(()),
         _ => Err("child wait"),

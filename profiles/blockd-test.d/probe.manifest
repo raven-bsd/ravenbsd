@@ -3,7 +3,7 @@
 
 name = "blockd-probe"
 description = "One-shot probe for the block-device server."
-exec = "/sbin/blockd-probe"
+exec = "/usr/libexec/blockd-probe"
 needs = ["scheme:block"]
 readiness = "exit"
 restart = "on-failure"

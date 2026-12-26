@@ -3,7 +3,7 @@
 
 [[initfs.files]]
 src = "build/fixtures/initfsd-probe/probe"
-path = "/sbin/initfsd-probe"
+path = "/usr/libexec/initfsd-probe"
 mode = 0o755
 generated = true
 

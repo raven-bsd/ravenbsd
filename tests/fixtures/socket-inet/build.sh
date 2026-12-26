@@ -4,7 +4,7 @@
 #
 # Build the K230 AF_INET socket fixture and pack a test-only initfs. The base image is the
 # `network-config-test` profile (virtio-net, netd static 10.0.2.15, ravenlibc); the fixture
-# overlays `/bin/socket-inet`, its service manifest and a test-only `/etc/svcd.conf`.
+# overlays `/usr/bin/socket-inet`, its service manifest and a test-only `/etc/svcd.conf`.
 
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
@@ -30,7 +30,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -75,7 +75,7 @@ cp build/"$arch"/initfs.img "$out/base.img"
 cargo build -q -p raven-b70-overlay
 overlay=$root/target/debug/raven-b70-overlay
 "$overlay" "$out/base.img" "$out/initfs.img" \
-    "/bin/socket-inet=$out/socket-inet:0755" \
+    "/usr/bin/socket-inet=$out/socket-inet:0755" \
     "/etc/services.d/socket-inet.toml=$root/tests/fixtures/socket-inet/socket-inet.toml" \
     "/etc/svcd.conf=$root/tests/fixtures/socket-inet/svcd.conf"
 

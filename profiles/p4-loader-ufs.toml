@@ -6,7 +6,7 @@ extends = "fsd-ufs-rw-test"
 
 [[initfs.files]]
 src = "build/fixtures/loader-lazy/ufs/ld-elf.so.1"
-path = "/libexec/ld-elf.so.1"
+path = "/usr/libexec/ld-elf.so.1"
 mode = 0o755
 generated = true
 
@@ -16,6 +16,6 @@ log_level = "info"
 
 [[initfs.files]]
 src = "build/fixtures/loader-lazy/ufs/libc.so.1"
-path = "/lib/libc.so.1"
+path = "/usr/lib/libc.so.1"
 mode = 0o755
 generated = true

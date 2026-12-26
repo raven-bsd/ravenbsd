@@ -366,7 +366,7 @@ fn lookup_parsing_does_not_require_shadow() {
 
 #[test]
 fn cross_file_validation_rejects_unknown_references() {
-    let bad_passwd = "root:x:0:4000:root:/root:/bin/brush\n";
+    let bad_passwd = "root:x:0:4000:root:/root:/usr/bin/brush\n";
     assert!(Database::parse(bad_passwd, GROUP, SHADOW).is_err());
     let bad_group = "wheel:x:0:missing\nusers:x:100:\n";
     assert!(Database::parse(PASSWD, bad_group, SHADOW).is_err());
@@ -377,7 +377,7 @@ fn cross_file_validation_rejects_unknown_references() {
 
 #[test]
 fn duplicate_rows_are_rejected() {
-    let duplicate = format!("{PASSWD}root:x:0:0:root:/root:/bin/brush\n");
+    let duplicate = format!("{PASSWD}root:x:0:0:root:/root:/usr/bin/brush\n");
     assert!(Database::parse(&duplicate, GROUP, SHADOW).is_err());
     let duplicate_group = format!("{GROUP}wheel:x:0:root\n");
     assert!(Database::parse(PASSWD, &duplicate_group, SHADOW).is_err());
@@ -387,7 +387,7 @@ fn duplicate_rows_are_rejected() {
 
 #[test]
 fn unicode_is_not_silently_accepted() {
-    let line = "álice:x:1000:1000::/home/alice:/bin/brush";
+    let line = "álice:x:1000:1000::/home/alice:/usr/bin/brush";
     assert!(PasswdEntry::parse(line, 1).is_err());
 }
 

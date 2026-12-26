@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # C64e: a minimal Rust std filesystem client. The pre step builds the probe
-# into the libc-test profile's /bin/libc-test slot; the target runs it under
+# into the libc-test profile's /usr/libexec/libc-test slot; the target runs it under
 # the one-shot libc-test profile and the case asserts the real std::fs calls.
 
 name = "std-fs"

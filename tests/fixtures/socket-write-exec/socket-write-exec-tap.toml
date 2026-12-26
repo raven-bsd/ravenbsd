@@ -6,8 +6,8 @@
 
 name = "socket-write-exec"
 description = "Test service `socket-write-exec` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/socket-write-exec"
-args = ["/bin/socket-write-exec", "--accept"]
+exec = "/usr/bin/socket-write-exec"
+args = ["/usr/bin/socket-write-exec", "--accept"]
 needs = ["scheme:net"]
 readiness = "none"
 restart = "never"

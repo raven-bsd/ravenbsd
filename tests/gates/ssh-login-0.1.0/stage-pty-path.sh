@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# S85k: stage the release profile's /bin/pty-path for the image target.
+# S85k: stage the release profile's /usr/libexec/pty-path for the image target.
 #
-# profiles/release.d/89-ssh-tty.toml stages build/fixtures/pty-path/pty-path
+# profiles/release-test.d/89-ssh-tty.toml stages build/fixtures/pty-path/pty-path
 # without an {arch} placeholder, and tests/fixtures/pty-path/build.sh builds
 # x86_64 only. The initfs builder rejects that binary for aarch64 as a foreign
 # ELF, so this gate prerequisite compiles the same K570 fixture source with the

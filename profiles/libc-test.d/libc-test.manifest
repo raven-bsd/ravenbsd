@@ -3,7 +3,7 @@
 
 name = "libc-test"
 description = "Libc regression test service used by test images."
-exec = "/bin/libc-test"
+exec = "/usr/libexec/libc-test"
 needs = ["scheme:file", "consd"]
 grants = ["initfs"]
 readiness = "exit"

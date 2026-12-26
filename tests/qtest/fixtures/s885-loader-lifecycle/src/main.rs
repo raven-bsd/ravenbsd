@@ -109,7 +109,7 @@ fn main(_args: raven_rt::Args) -> i32 {
     }
     // The main image has DT_RUNPATH /tmp/s885, so its libc.so.1 lookup probes that directory
     // first; link the initfs library in instead of copying 3 MiB into the RAM filesystem.
-    if raven_rt::fs::symlink("/tmp/s885/libc.so.1", "/lib/libc.so.1").is_err() {
+    if raven_rt::fs::symlink("/tmp/s885/libc.so.1", "/usr/lib/libc.so.1").is_err() {
         println!("s885: fixture=fail stage=symlink-libc");
         return 1;
     }

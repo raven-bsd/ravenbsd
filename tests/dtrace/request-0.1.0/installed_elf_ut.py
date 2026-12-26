@@ -48,7 +48,7 @@ class InstalledElfTest(unittest.TestCase):
         struct.pack_into("<HH", data, 16, 3, 62)
         struct.pack_into("<Q", data, 32, 64)
         struct.pack_into("<HH", data, 54, 56, 3)
-        interp = b"/libexec/ld-elf.so.1\0"
+        interp = b"/usr/libexec/ld-elf.so.1\0"
         data[384:384 + len(interp)] = interp
         data[512:523] = b"\0libc.so.1\0"
         for index, header in enumerate([

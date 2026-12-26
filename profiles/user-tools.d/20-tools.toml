@@ -6,31 +6,31 @@
 
 [[initfs.programs]]
 package = "useradd"
-path = "/bin/useradd"
+path = "/usr/bin/useradd"
 
 [[initfs.programs]]
 package = "adduser"
-path = "/bin/adduser"
+path = "/usr/bin/adduser"
 
 [[initfs.programs]]
 package = "passwd"
-path = "/bin/passwd"
+path = "/usr/bin/passwd"
 
 [[initfs.programs]]
 package = "groupadd"
-path = "/bin/groupadd"
+path = "/usr/bin/groupadd"
 
 [[initfs.programs]]
 package = "su"
-path = "/bin/su"
+path = "/usr/bin/su"
 
 [[initfs.programs]]
 package = "id"
-path = "/bin/id"
+path = "/usr/bin/id"
 
 [[initfs.programs]]
 package = "whoami"
-path = "/bin/whoami"
+path = "/usr/bin/whoami"
 
 [[initfs.files]]
 src = "docs/man1/useradd.1"

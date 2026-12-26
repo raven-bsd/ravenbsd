@@ -1378,7 +1378,7 @@ fn rewrite_start_stack(
             }
             AT_RANDOM => validate_stack_pointer(start, end, value, 16)?,
             AT_RAVEN_LIBC => {
-                let offset = initfs::lookup("/lib/libc.so.1").map(|entry| entry.data_offset);
+                let offset = initfs::lookup("/usr/lib/libc.so.1").map(|entry| entry.data_offset);
                 write_stack_word(
                     space,
                     start,

@@ -13,13 +13,13 @@ RUSTFLAGS="-C relocation-model=static -C force-frame-pointers=yes -C link-arg=-T
     cargo build --release --target "$target" -p raven-init -p raven-logd -p raven-syslogd \
         -p raven-initfsd -p raven-ramfsd -p raven-vfsd -p raven-log-follow
 for service in logd initfsd ramfsd; do
-    set -- "$@" "/sbin/$service=$dir/raven-$service" \
+    set -- "$@" "/usr/libexec/$service=$dir/raven-$service" \
         "/etc/services.d/$service.toml=etc/services.d/$service.toml"
 done
 for service in vfsd prepare syslogd check; do
     set -- "$@" "/etc/services.d/$service.toml=$src/$service.toml"
 done
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
-    "$out/initfs.img" "/init=$dir/raven-init" "/sbin/vfsd=$dir/raven-vfsd" \
-    "/sbin/syslogd=$dir/syslogd" "/sbin/probe=$dir/raven-log-follow" \
+    "$out/initfs.img" "/init=$dir/raven-init" "/usr/libexec/vfsd=$dir/raven-vfsd" \
+    "/usr/libexec/syslogd=$dir/syslogd" "/usr/libexec/probe=$dir/raven-log-follow" \
     "/etc/mounts=$src/mounts" "/etc/svcd.conf=tests/fixtures/service-restart/svcd.conf" "$@"

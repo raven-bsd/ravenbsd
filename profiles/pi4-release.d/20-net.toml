@@ -8,4 +8,4 @@
 
 [[initfs.programs]]
 package = "raven-ifconfig"
-path = "/sbin/ifconfig"
+path = "/usr/bin/ifconfig"

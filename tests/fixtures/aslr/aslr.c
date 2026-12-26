@@ -215,7 +215,7 @@ int main(int argc, char **argv) {
         pid_t pid = fork();
         if (pid == 0) {
             close(pipefd[0]);
-            char *args[] = { "/bin/libc-test", "child", fd_text, NULL };
+            char *args[] = { "/usr/libexec/libc-test", "child", fd_text, NULL };
             execv(args[0], args);
             _exit(1);
         }

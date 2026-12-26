@@ -58,7 +58,7 @@ fn run() -> Result<(), &'static str> {
         args: &[],
         env: &[],
     };
-    let _initfsd = spawn(&initfs_image, "/sbin/initfsd", &options).map_err(|_| "spawn initfsd")?;
+    let _initfsd = spawn(&initfs_image, "/usr/libexec/initfsd", &options).map_err(|_| "spawn initfsd")?;
 
     let client = Client::new();
     wait_open(&client, "initfs:/", O_RDONLY | O_DIRECTORY)?;
@@ -70,11 +70,11 @@ fn run() -> Result<(), &'static str> {
         args: &rootfs_args,
         env: &[],
     };
-    let _rootfsd = spawn(&initfs_image, "/sbin/ramfsd", &rootfs_options)
+    let _rootfsd = spawn(&initfs_image, "/usr/libexec/ramfsd", &rootfs_options)
         .map_err(|_| "spawn rootfsd")?;
     wait_open(&client, "rootfs:", O_RDONLY | O_DIRECTORY)?;
 
-    let _vfsd = spawn(&initfs_image, "/sbin/vfsd", &options).map_err(|_| "spawn vfsd")?;
+    let _vfsd = spawn(&initfs_image, "/usr/libexec/vfsd", &options).map_err(|_| "spawn vfsd")?;
     wait_open(&client, "file:/", O_RDONLY | O_DIRECTORY)?;
 
     let root_args = ["g1wrap", "root"];
@@ -82,7 +82,7 @@ fn run() -> Result<(), &'static str> {
         args: &root_args,
         env: &[],
     };
-    let setup = spawn(&initfs_image, "/sbin/g1wrap", &root_options).map_err(|_| "spawn g1wrap")?;
+    let setup = spawn(&initfs_image, "/usr/libexec/g1wrap", &root_options).map_err(|_| "spawn g1wrap")?;
     let mut code = -1i32;
     RtSys
         .proc_wait(setup, &mut code)

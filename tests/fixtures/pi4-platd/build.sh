@@ -4,9 +4,9 @@
 #
 # Build the P12 platd fixture:
 #   /init                    raven-init (svcd)
-#   /sbin/devd               devd with the root-device grant
-#   /sbin/platd              the platform server, launched by devd
-#   /bin/plat-client         the plat: scheme checks
+#   /usr/libexec/devd               devd with the root-device grant
+#   /usr/libexec/platd              the platform server, launched by devd
+#   /usr/bin/plat-client         the plat: scheme checks
 # plus the P8 fixture DTB, a platd driver table and the service files.
 
 set -eu
@@ -42,9 +42,9 @@ RUSTFLAGS="$rustflags" \
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$target_dir/$target/release/raven-init:0755" \
-    "/sbin/devd=$target_dir/$target/release/raven-devd:0755" \
-    "/sbin/platd=$target_dir/$target/release/raven-platd:0755" \
-    "/bin/plat-client=$target_dir/$target/release/pi4-platd-client:0755" \
+    "/usr/libexec/devd=$target_dir/$target/release/raven-devd:0755" \
+    "/usr/libexec/platd=$target_dir/$target/release/raven-platd:0755" \
+    "/usr/bin/plat-client=$target_dir/$target/release/pi4-platd-client:0755" \
     "/etc/pi4.dtb=$out/pi4-platd.dtb:0644" \
     "/etc/drivers.toml=$root/tests/fixtures/pi4-platd/etc/drivers.toml:0644" \
     "/etc/services.d/devd.toml=$root/tests/fixtures/pi4-platd/etc/devd.toml:0644" \

@@ -3,7 +3,7 @@
 #
 # Standalone fixture crate (its own workspace): the K228 soak workload uses this static
 # binary to exercise the product `file:` Sync call. It is built by scripts/soak.sh and
-# staged into the soak initfs at /bin/soak-sync; it is not a root workspace member.
+# staged into the soak initfs at /usr/bin/soak-sync; it is not a root workspace member.
 
 [package]
 name = "raven-soak-sync"

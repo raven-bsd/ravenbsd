@@ -8,7 +8,7 @@
 # flush queue independently of QEMU.
 #
 # Vehicle: the shell-test rsh console, the same vehicle as `console-input-shell`. The earlier
-# login-session vehicle cannot run on current master: `login` hardcodes `/bin/brush`, and brush
+# login-session vehicle cannot run on current master: `login` hardcodes `/usr/bin/brush`, and brush
 # faults at startup on the console (`rip=0x8972ea`, `init exited (-11)`); that defect is outside
 # K142 Owns and is reported with its serial. The consd/ttyd/UART path under test is unchanged.
 # The rsh console has no `for` builtin, so the multi-line burst is a file read rather than a loop.

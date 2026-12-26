@@ -3,7 +3,7 @@
 
 name = "netd-virtio-probe"
 description = "One-shot virtio network probe."
-exec = "/sbin/netd-probe"
+exec = "/usr/libexec/netd-probe"
 args = ["netd-probe", "virtio"]
 needs = ["scheme:net"]
 readiness = "exit"

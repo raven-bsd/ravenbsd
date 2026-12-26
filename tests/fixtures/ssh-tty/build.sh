@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K434 S8 test-only tty fixture. Build the binary that profiles/release.d/89-ssh-tty.toml stages at
-# /bin/tty. No product source is changed.
+# K434 S8 test-only tty fixture. Build the binary that profiles/release-test.d/89-ssh-tty.toml stages at
+# /usr/bin/tty. No product source is changed.
 #
 # Usage: sh tests/fixtures/ssh-tty/build.sh [x86_64|aarch64]
 # Output: build/fixtures/ssh-tty/<arch>/tty
@@ -55,7 +55,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH

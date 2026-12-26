@@ -9,42 +9,42 @@ const ROOT_SHADOW: &str = "root:$6$rounds=5000$G3aRZtaEHFI9mxqP$NWDGRfLCpNbICW5P
 
 #[test]
 fn root_passwd_entry_is_selected() {
-    let text = "nobody:x:65534:65534:nobody:/:/bin/false\nroot:x:0:0:root:/:/bin/rsh\n";
+    let text = "nobody:x:65534:65534:nobody:/:/usr/bin/false\nroot:x:0:0:root:/:/usr/bin/rsh\n";
     let entry = parse_root_passwd(text).expect("root entry");
     assert_eq!(entry.name, "root");
     assert_eq!((entry.uid, entry.gid), (0, 0));
     assert_eq!(entry.home, "/");
     // The root session shell is login policy; the passwd field stays account metadata.
     assert_eq!(entry.shell, DEFAULT_SHELL);
-    assert_eq!(entry.shell, "/bin/brush");
+    assert_eq!(entry.shell, "/usr/bin/brush");
 }
 
 #[test]
 fn malformed_and_non_root_passwd_lines_are_rejected() {
-    assert!(parse_root_passwd("root:x:0:0:root:/:/bin/rsh:extra\n").is_none());
-    assert!(parse_root_passwd("nobody:x:65534:65534:nobody:/:/bin/false\n").is_none());
-    assert!(parse_root_passwd("root:x:0:0:root::/bin/rsh\n").is_none());
-    assert!(parse_root_passwd("root:x:-1:0:root:/:/bin/rsh\n").is_none());
-    assert!(parse_root_passwd("root:x:0:notanid:root:/:/bin/rsh\n").is_none());
+    assert!(parse_root_passwd("root:x:0:0:root:/:/usr/bin/rsh:extra\n").is_none());
+    assert!(parse_root_passwd("nobody:x:65534:65534:nobody:/:/usr/bin/false\n").is_none());
+    assert!(parse_root_passwd("root:x:0:0:root::/usr/bin/rsh\n").is_none());
+    assert!(parse_root_passwd("root:x:-1:0:root:/:/usr/bin/rsh\n").is_none());
+    assert!(parse_root_passwd("root:x:0:notanid:root:/:/usr/bin/rsh\n").is_none());
     assert!(parse_root_passwd("").is_none());
 }
 
 #[test]
 fn profile_values_override_defaults() {
     let profile = parse_profile(
-        "# comment\n\nPATH=/usr/bin:/bin\nHOME=/root\nTERM=xterm\nUSER=root\nSHELL=/bin/brush\n",
+        "# comment\n\nPATH=/usr/bin\nHOME=/root\nTERM=xterm\nUSER=root\nSHELL=/usr/bin/brush\n",
     );
-    assert_eq!(profile.path, "/usr/bin:/bin");
+    assert_eq!(profile.path, "/usr/bin");
     assert_eq!(profile.home, "/root");
     assert_eq!(profile.term, "xterm");
     assert_eq!(profile.user, "root");
-    assert_eq!(profile.shell, "/bin/brush");
+    assert_eq!(profile.shell, "/usr/bin/brush");
 }
 
 #[test]
 fn profile_ignores_unknown_and_malformed_lines() {
-    let profile = parse_profile("PATH=/bin\nWHAT=ever\nNO_EQUALS\nTERM=\n");
-    assert_eq!(profile.path, "/bin");
+    let profile = parse_profile("PATH=/usr/bin\nWHAT=ever\nNO_EQUALS\nTERM=\n");
+    assert_eq!(profile.path, "/usr/bin");
     assert_eq!(profile.home, DEFAULT_HOME);
     assert_eq!(profile.term, "");
 }
@@ -87,13 +87,13 @@ fn any_account_with_a_shadow_record_can_authenticate() {
 #[test]
 fn passwd_entries_are_looked_up_by_name() {
     let text =
-        "root:x:0:0:root:/root:/bin/rsh\nalice:x:1000:1000:Alice:/home/alice:/bin/tui-demo\n";
+        "root:x:0:0:root:/root:/usr/bin/rsh\nalice:x:1000:1000:Alice:/home/alice:/usr/libexec/tui-demo\n";
     let entries = parse_passwd(text);
     assert_eq!(entries.len(), 2);
     let alice = find_passwd(text, "alice").expect("alice");
     assert_eq!((alice.uid, alice.gid), (1000, 1000));
     assert_eq!(alice.home, "/home/alice");
-    assert_eq!(alice.shell, "/bin/tui-demo");
+    assert_eq!(alice.shell, "/usr/libexec/tui-demo");
     assert!(find_passwd(text, "bob").is_none());
 }
 

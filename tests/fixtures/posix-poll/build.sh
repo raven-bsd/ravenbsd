@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # Build the K548 posix-poll guest client into build/libc-test/libc-test. The
-# libc-test profile stages it as /bin/libc-test and runs it as the one-shot
+# libc-test profile stages it as /usr/libexec/libc-test and runs it as the one-shot
 # service, so the pty server is available for the write-only pty-slave case.
 
 set -eu
@@ -29,7 +29,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH

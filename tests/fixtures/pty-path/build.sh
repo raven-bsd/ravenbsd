@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K570 test-only pty path fixture. Build the /bin/pty-path probe and the /bin/exec helper used by
+# K570 test-only pty path fixture. Build the /usr/libexec/pty-path probe and the /usr/libexec/exec helper used by
 # the test-only pty-path image overlay for the architecture selected by RAVEN_QT_ARCH. The helper
 # stands in for the POSIX `exec` builtin that the release rsh login shell does not implement, so
 # the gate probe stays in the SSH session's controlling terminal. No product source is changed.
@@ -57,7 +57,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH

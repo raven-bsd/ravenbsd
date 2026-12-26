@@ -33,7 +33,7 @@ static long call(long op, word a, word b, word c, word d, word e, word f)
 #define CONTROL ((volatile unsigned *)0x66000000UL)
 enum { EXIT_FIRST, SIBLING_EXIT, EXTERNAL_EXIT, RETURN_FRAME, KILL_FIRST, KILL_READY };
 static unsigned char stacks[4][32768] __attribute__((aligned(4096)));
-static const char file[] = "file:/bin/libc-test";
+static const char file[] = "file:/usr/libexec/libc-test";
 static long image;
 
 static void submit(const char *name)

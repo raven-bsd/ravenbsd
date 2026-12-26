@@ -14,7 +14,7 @@ fn shell(temp: &TempDir, script: &str) -> RunSpec {
     );
     spec.env = vec![(
         "PATH".to_string(),
-        std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
+        std::env::var("PATH").unwrap_or_else(|_| "/usr/bin".to_string()),
     )];
     spec
 }
@@ -115,7 +115,7 @@ fn a_missing_program_is_an_error() {
 #[test]
 fn with_env_replaces_a_duplicate() {
     let spec = RunSpec::new("true", Vec::new(), "/tmp", "/tmp/x.log", 1)
-        .with_env("PATH", "/bin")
+        .with_env("PATH", "/usr/bin")
         .with_env("PATH", "/usr/bin");
     assert_eq!(spec.env.iter().filter(|(key, _)| key == "PATH").count(), 1);
     assert!(

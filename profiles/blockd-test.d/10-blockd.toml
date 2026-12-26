@@ -3,7 +3,7 @@
 
 [[initfs.programs]]
 package = "raven-blockd"
-path = "/sbin/blockd"
+path = "/usr/libexec/blockd"
 
 [[initfs.files]]
 src = "etc/services.d/blockd.toml"

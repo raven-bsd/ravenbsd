@@ -3,19 +3,19 @@
 
 [[initfs.programs]]
 package = "audiod"
-path = "/sbin/audiod"
+path = "/usr/libexec/audiod"
 
 [[initfs.programs]]
 package = "raven-play"
-path = "/bin/play"
+path = "/usr/bin/play"
 
 [[initfs.programs]]
 package = "raven-beep"
-path = "/bin/beep"
+path = "/usr/bin/beep"
 
 [[initfs.programs]]
 package = "raven-mixer"
-path = "/bin/mixer"
+path = "/usr/bin/mixer"
 
 [[initfs.files]]
 src = "profiles/audio-null-test.d/audiod.manifest"

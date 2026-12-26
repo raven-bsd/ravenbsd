@@ -3,7 +3,7 @@
 
 [[initfs.programs]]
 package = "man"
-path = "/bin/man"
+path = "/usr/bin/man"
 
 [[initfs.files]]
 src = "etc/man.conf"

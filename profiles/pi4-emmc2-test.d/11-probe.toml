@@ -6,7 +6,7 @@
 
 [[initfs.files]]
 src = "build/fixtures/pi4-emmc2/probe"
-path = "/sbin/pi4-emmc2-probe"
+path = "/usr/libexec/pi4-emmc2-probe"
 mode = 0o755
 generated = true
 

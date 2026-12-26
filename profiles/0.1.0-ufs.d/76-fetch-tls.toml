@@ -7,16 +7,16 @@
 
 [[initfs.program_overrides]]
 package = "curl"
-path = "/bin/curl"
+path = "/usr/bin/curl"
 features = ["tls"]
 
 [[initfs.program_overrides]]
 package = "wget"
-path = "/bin/wget"
+path = "/usr/bin/wget"
 features = ["tls"]
 
 [[initfs.files]]
 src = "build/tls/certs/ca-bundle.pem"
-path = "/addons/etc/ssl/certs/ca-bundle.pem"
+path = "/usr/share/ca-certificates/ca-bundle.pem"
 mode = 0o644
 generated = true

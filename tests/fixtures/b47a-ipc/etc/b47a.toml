@@ -3,6 +3,6 @@
 
 name = "b47a"
 description = "Test service `b47a` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/b47a-svc"
+exec = "/usr/libexec/b47a-svc"
 args = ["b47a"]
 restart = "never"

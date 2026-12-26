@@ -121,7 +121,7 @@ int main(void) {
         reader_argv[3] = cloexec_fd;
         reader_argv[4] = shared_fd;
         reader_argv[5] = NULL;
-        execve("/bin/libc-child", reader_argv, reader_envp);
+        execve("/usr/libexec/libc-child", reader_argv, reader_envp);
         return fail("child execve");
     }
 

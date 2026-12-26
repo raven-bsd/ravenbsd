@@ -645,7 +645,7 @@ pub fn next_shell(list: &mut ShellCursor, fs: &dyn FileSource) -> Option<String>
             }
         }
         if list.entries.is_empty() {
-            list.entries.push("/bin/sh".to_string());
+            list.entries.push("/usr/bin/sh".to_string());
         }
     }
     let value = list.entries.get(list.pos).cloned();

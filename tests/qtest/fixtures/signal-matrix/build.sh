@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # S959: build the libc signal-matrix probe against ravenlibc, pack the libc-test initfs and overlay
-# `/bin/signal-matrix` plus its one-shot service. The service writes the matrix rows to the serial
+# `/usr/bin/signal-matrix` plus its one-shot service. The service writes the matrix rows to the serial
 # console and `exit_when_exits` ends the boot. No product source is built or changed here.
 #
 # Usage: sh tests/qtest/fixtures/signal-matrix/build.sh
@@ -33,7 +33,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -76,7 +76,7 @@ cp "$sysroot/libexec/ld-elf.so.1" "$root/build/libc-test/ld-elf.so.1"
 cargo run -q -p xtask -- initfs --arch "$arch" --profile libc-test
 cargo run -q -p raven-b70-overlay -- \
     "$root/build/$arch/initfs.img" "$out/initfs.img" \
-    "/bin/signal-matrix=$probe:0755" \
+    "/usr/bin/signal-matrix=$probe:0755" \
     "/etc/services.d/signal-matrix.toml=$root/tests/qtest/fixtures/signal-matrix/signal-matrix.service.toml:0644" \
     "/etc/svcd.conf=$root/tests/qtest/fixtures/signal-matrix/svcd.conf:0644"
 

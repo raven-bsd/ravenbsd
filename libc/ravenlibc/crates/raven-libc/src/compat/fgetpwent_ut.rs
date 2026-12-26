@@ -23,21 +23,21 @@ fn parsed(line: &[u8]) -> raven_libc_pwd::Passwd {
 
 #[test]
 fn parse_keeps_every_field_and_drops_the_newline() {
-    let entry = parsed(b"root:x:0:0:root:/root:/bin/sh\n");
+    let entry = parsed(b"root:x:0:0:root:/root:/usr/bin/sh\n");
     assert_eq!(entry.name, "root");
     assert_eq!(entry.passwd, "x");
     assert_eq!(entry.uid, 0);
     assert_eq!(entry.gid, 0);
     assert_eq!(entry.gecos, "root");
     assert_eq!(entry.dir, "/root");
-    assert_eq!(entry.shell, "/bin/sh");
+    assert_eq!(entry.shell, "/usr/bin/sh");
 }
 
 #[test]
 fn parse_accepts_a_crlf_line() {
-    let entry = parsed(b"alice:x:1000:1000:Alice:/home/alice:/bin/rsh\r\n");
+    let entry = parsed(b"alice:x:1000:1000:Alice:/home/alice:/usr/bin/rsh\r\n");
     assert_eq!(entry.name, "alice");
-    assert_eq!(entry.shell, "/bin/rsh");
+    assert_eq!(entry.shell, "/usr/bin/rsh");
 }
 
 #[test]

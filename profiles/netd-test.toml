@@ -10,10 +10,10 @@ name = "netd-test"
 [initfs]
 programs = [
     { package = "raven-init", path = "/init" },
-    { package = "raven-logd", path = "/sbin/logd" },
-    { package = "raven-initfsd", path = "/sbin/initfsd" },
-    { package = "netd", path = "/sbin/netd" },
-    { package = "raven-svcctl", path = "/bin/svcctl" },
+    { package = "raven-logd", path = "/usr/libexec/logd" },
+    { package = "raven-initfsd", path = "/usr/libexec/initfsd" },
+    { package = "netd", path = "/usr/libexec/netd" },
+    { package = "raven-svcctl", path = "/usr/bin/svcctl" },
 ]
 
 [boot]

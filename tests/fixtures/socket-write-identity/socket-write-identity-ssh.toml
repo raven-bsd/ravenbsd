@@ -6,7 +6,7 @@
 
 name = "socket-write-identity"
 description = "Test service `socket-write-identity` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/socket-write-identity"
+exec = "/usr/bin/socket-write-identity"
 needs = ["scheme:net"]
 readiness = "none"
 restart = "never"

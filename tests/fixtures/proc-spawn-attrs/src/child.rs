@@ -154,11 +154,11 @@ mod program {
             Ok(initfs) => initfs,
             Err(_) => return 6,
         };
-        let Some(entry) = initfs.get("/bin/proc-attrs-child") else {
+        let Some(entry) = initfs.get("/usr/bin/proc-attrs-child") else {
             return 7;
         };
         let argv: [&[u8]; 2] = [b"proc-attrs-exec", b"exec-check"];
-        match raven_rt::exec::exec_image(entry.data, b"/bin/proc-attrs-child", &argv, &[], &[]) {
+        match raven_rt::exec::exec_image(entry.data, b"/usr/bin/proc-attrs-child", &argv, &[], &[]) {
             Ok(()) => 8,
             Err(_) => 9,
         }

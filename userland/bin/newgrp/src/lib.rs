@@ -21,9 +21,9 @@ use alloc::vec::Vec;
 use raven_userdb::{GroupEntry, PasswdEntry};
 
 /// Fallback shell when neither `$SHELL` nor the passwd record names one.
-pub const DEFAULT_SHELL: &str = "/bin/brush";
+pub const DEFAULT_SHELL: &str = "/usr/bin/brush";
 /// The session path used for a login-style shell.
-pub const SESSION_PATH: &str = "/bin:/usr/bin:/sbin:/usr/sbin";
+pub const SESSION_PATH: &str = "/usr/bin";
 /// The synopsis printed after `usage: newgrp`.
 pub const USAGE: &str = "[-l] [group]";
 /// Diagnostic for a non-member without a usable group password.

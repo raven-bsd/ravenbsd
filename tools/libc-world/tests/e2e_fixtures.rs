@@ -153,7 +153,7 @@ fn fake_lld_bin(temp: &Path) -> PathBuf {
     let bin = temp.join("bin");
     fs::create_dir_all(&bin).expect("bin");
     let lld = bin.join("ld.lld");
-    fs::write(&lld, "#!/bin/sh\nexit 0\n").expect("lld");
+    fs::write(&lld, "#!/usr/bin/sh\nexit 0\n").expect("lld");
     use std::os::unix::fs::PermissionsExt as _;
     let mut permissions = fs::metadata(&lld).expect("meta").permissions();
     permissions.set_mode(0o755);

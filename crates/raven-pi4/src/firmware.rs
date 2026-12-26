@@ -7,7 +7,7 @@ use crate::{bcdc, bluetooth, radio, sdio};
 use sha2::{Digest, Sha256};
 
 /// Installation directory on the pivoted, persistent radio root.
-pub const UFS_DIRECTORY: &str = "/lib/firmware/cypress";
+pub const UFS_DIRECTORY: &str = "/usr/lib/firmware/cypress";
 
 /// Reviewed package in the source tree, shared by build and provenance checks.
 pub const SOURCE_DIRECTORY: &str = "proprietary/firmware/cypress";

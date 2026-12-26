@@ -3,8 +3,8 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # Build the E06 file-based exec fixture for the exec-file profile:
-#   /bin/libc-test   static driver (failure boundaries, scripts, renamed fd)
-#   /bin/libc-child  >8 MiB dynamic PIE with PT_INTERP ld-elf.so.1
+#   /usr/libexec/libc-test   static driver (failure boundaries, scripts, renamed fd)
+#   /usr/libexec/libc-child  >8 MiB dynamic PIE with PT_INTERP ld-elf.so.1
 # exec-file adds the RX-tail PIE and its control library to the libc-test service stack.
 # The transition driver uses the base profile and does not need those two files.
 
@@ -45,7 +45,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -97,7 +97,7 @@ compile_pie() {
 
 link_pie() {
     "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld $linker_flavor \
-        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
         -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
         -Wl,--error-limit=0 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$1" \
@@ -127,7 +127,7 @@ if ! "$readelf" -h "$out/libc-child" | grep -q 'Type:.*DYN'; then
     exit 1
 fi
 if ! "$readelf" -l "$out/libc-child" |
-    grep -q 'Requesting program interpreter: /libexec/ld-elf.so.1'; then
+    grep -q 'Requesting program interpreter: /usr/libexec/ld-elf.so.1'; then
     echo "exec-file fixture: large child has no PT_INTERP" >&2
     exit 1
 fi

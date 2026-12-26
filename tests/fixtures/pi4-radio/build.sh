@@ -66,7 +66,7 @@ sed 's/^needs = .*/needs = ["scheme:initfs"]/' \
     profiles/pi4-radio.d/netd.manifest > "$out/netd.toml"
 cat > "$out/probe.toml" <<EOF
 name = "radio-probe"
-exec = "/sbin/radio-probe"
+exec = "/usr/libexec/radio-probe"
 args = ["radio-probe", "$mode"]
 needs = ["scheme:net"]
 namespace = ["net", "wlan"]
@@ -84,7 +84,7 @@ if [ "$mode" = hosted ]; then
     # the WLAN ring and first console byte are still unclaimed.
     cat > "$out/ungranted.toml" <<EOF
 name = "ungranted"
-exec = "/sbin/radio-probe"
+exec = "/usr/libexec/radio-probe"
 args = ["radio-probe", "ungranted"]
 needs = ["scheme:wlan", "scheme:btkbd", "scheme:air"]
 namespace = ["wlan", "btkbd", "air"]
@@ -102,7 +102,7 @@ EOF
         if [ "$service" = wlan ]; then needs='"scheme:air"'; fi
         cat > "$out/$service.toml" <<EOF
 name = "$service"
-exec = "/sbin/radio-probe"
+exec = "/usr/libexec/radio-probe"
 args = ["radio-probe", "$service-sim"]
 needs = [$needs]
 provides = ["scheme:$service"]
@@ -127,14 +127,14 @@ fi
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$user/raven-init:0755" \
-    "/sbin/initfsd=$user/raven-initfsd:0755" \
+    "/usr/libexec/initfsd=$user/raven-initfsd:0755" \
     "/etc/services.d/initfsd.toml=$out/initfsd.toml:0644" \
     "/etc/pf.conf=$pf:0644" \
-    "/sbin/pcid=$user/raven-pcid:0755" \
-    "/sbin/devd=$user/raven-devd:0755" \
-    "/sbin/virtio-net=$user/virtio-net:0755" \
-    "/sbin/netd=$user/netd:0755" \
-    "/sbin/radio-probe=$out/probe/$target/release/pi4-radio-probe:0755" \
+    "/usr/libexec/pcid=$user/raven-pcid:0755" \
+    "/usr/libexec/devd=$user/raven-devd:0755" \
+    "/usr/libexec/virtio-net=$user/virtio-net:0755" \
+    "/usr/libexec/netd=$user/netd:0755" \
+    "/usr/libexec/radio-probe=$out/probe/$target/release/pi4-radio-probe:0755" \
     "/etc/services.d/pcid.toml=etc/services.d/pcid.toml:0644" \
     "/etc/services.d/devd.toml=$out/devd.toml:0644" \
     "/etc/services.d/netd.toml=$out/netd.toml:0644" \

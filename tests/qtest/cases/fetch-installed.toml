@@ -32,10 +32,10 @@ regex = '(?i)^.*login:'
 regex = '(?i)^password: ?$'
 
 [[expect]]
-regex = '^-rwxr-xr-x .* /bin/curl$'
+regex = '^-rwxr-xr-x .* /usr/bin/curl$'
 
 [[expect]]
-regex = '^-rwxr-xr-x .* /bin/wget$'
+regex = '^-rwxr-xr-x .* /usr/bin/wget$'
 
 [[expect]]
 regex = '^curl 0\.1\.0 \(RavenBSD\)$'
@@ -91,15 +91,15 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/ls -l /bin/curl /bin/wget\n"
+send = "/usr/bin/ls -l /usr/bin/curl /usr/bin/wget\n"
 delay_ms = 100
 
 [[step]]
-wait = '^-rwxr-xr-x .* /bin/wget$'
+wait = '^-rwxr-xr-x .* /usr/bin/wget$'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/curl --version; echo curl-version=$?\n"
+send = "/usr/bin/curl --version; echo curl-version=$?\n"
 delay_ms = 100
 
 [[step]]
@@ -111,7 +111,7 @@ wait = '^curl-version=0$'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/wget --version; echo wget-version=$?\n"
+send = "/usr/bin/wget --version; echo wget-version=$?\n"
 delay_ms = 100
 
 [[step]]
@@ -123,7 +123,7 @@ wait = '^wget-version=0$'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/curl http://10.0.2.2:18082/known.txt; echo; echo curl-fetch=$?\n"
+send = "/usr/bin/curl http://10.0.2.2:18082/known.txt; echo; echo curl-fetch=$?\n"
 delay_ms = 100
 
 [[step]]
@@ -135,7 +135,7 @@ wait = '^curl-fetch=0$'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/wget -O /tmp/installed-wget.txt http://10.0.2.2:18082/known.txt; echo wget-fetch=$?; /bin/cat /tmp/installed-wget.txt; echo\n"
+send = "/usr/bin/wget -O /tmp/installed-wget.txt http://10.0.2.2:18082/known.txt; echo wget-fetch=$?; /usr/bin/cat /tmp/installed-wget.txt; echo\n"
 delay_ms = 100
 
 [[step]]

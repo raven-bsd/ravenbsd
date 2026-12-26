@@ -48,7 +48,7 @@ fn driver(device_id: Option<u32>) -> DriverSpec {
         vendor: 0,
         device: 0,
         compatible: Some(COMPATIBLE.to_string()),
-        exec: "/sbin/virtio-net".to_string(),
+        exec: "/usr/libexec/virtio-net".to_string(),
         args,
         cycles: 1,
     }

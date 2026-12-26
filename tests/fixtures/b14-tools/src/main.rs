@@ -19,9 +19,9 @@ use raven_scheme::Client;
 
 entry!(main);
 
-const NETD_PATH: &str = "/sbin/netd";
-const IFCONFIG_PATH: &str = "/bin/ifconfig";
-const NC_PATH: &str = "/bin/nc";
+const NETD_PATH: &str = "/usr/libexec/netd";
+const IFCONFIG_PATH: &str = "/usr/bin/ifconfig";
+const NC_PATH: &str = "/usr/bin/nc";
 const RETRIES: usize = 200_000;
 
 fn map_initfs() -> Option<Initfs<'static>> {

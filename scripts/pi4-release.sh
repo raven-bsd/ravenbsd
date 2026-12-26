@@ -224,8 +224,8 @@ initfs_paths() {
     }
     strings "$initfs" > "$work/initfs.strings"
     missing=0
-    for path in /sbin/vfsd /sbin/netd /sbin/platd /sbin/genet /sbin/pcid /sbin/devd \
-        /bin/rsh /bin/login /bin/getty /bin/brush /bin/ls /bin/ping; do
+    for path in /usr/libexec/vfsd /usr/libexec/netd /usr/libexec/platd /usr/libexec/genet /usr/libexec/pcid /usr/libexec/devd \
+        /usr/bin/rsh /usr/bin/login /usr/libexec/getty /usr/bin/brush /usr/bin/ls /usr/bin/ping; do
         if grep -Fq -- "$path" "$work/initfs.strings"; then
             echo "pi4-release: initfs path $path ok"
         else

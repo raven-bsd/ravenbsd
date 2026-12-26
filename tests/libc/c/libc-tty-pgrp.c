@@ -5,7 +5,7 @@
  * K493: tcgetpgrp/tcsetpgrp over the pty server's foreground group.
  *
  * The controller opens a pty master, sets its own process group as the foreground group, forks
- * and execs /bin/libc-test in child mode (the descriptor survives), then checks the non-tty and
+ * and execs /usr/libexec/libc-test in child mode (the descriptor survives), then checks the non-tty and
  * cross-session errors. The child only reads tcgetpgrp and exits.
  */
 
@@ -18,7 +18,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define SELF "/bin/libc-test"
+#define SELF "/usr/libexec/libc-test"
 
 static int child_mode(int argc, char **argv) {
     int fd = argc > 2 ? atoi(argv[2]) : -1;

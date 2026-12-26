@@ -13,14 +13,14 @@ RUSTFLAGS="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=
     cargo build -q -p raven-init -p usb-hid -p pi4-xhci -p raven-usb-startup-fixture --target "$target" --release
 cat > "$out/kbd.toml" <<'EOF'
 name = "usb-hid"
-exec = "/sbin/usb-hid"
+exec = "/usr/libexec/usb-hid"
 provides = ["scheme:kbd"]
 readiness = "scheme"
 restart = "never"
 EOF
 cat > "$out/gate.toml" <<'EOF'
 name = "usb-boot"
-exec = "/sbin/pi4-xhci"
+exec = "/usr/libexec/pi4-xhci"
 args = ["pi4-xhci", "boot-wait"]
 needs = ["scheme:kbd", "producer"]
 readiness = "exit"
@@ -29,13 +29,13 @@ required = false
 EOF
 cat > "$out/getty.toml" <<'EOF'
 name = "getty"
-exec = "/bin/probe"
+exec = "/usr/bin/probe"
 needs = ["usb-boot"]
 restart = "never"
 EOF
 cat > "$out/producer.toml" <<EOF
 name = "producer"
-exec = "/bin/probe"
+exec = "/usr/bin/probe"
 args = ["probe", "$mode"]
 needs = ["scheme:kbd"]
 readiness = "exit"
@@ -52,9 +52,9 @@ echo 'exit_when_exits = "getty"' > "$out/svcd.conf"
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$target_dir/$target/release/raven-init:0755" \
-    "/sbin/usb-hid=$target_dir/$target/release/usb-hid:0755" \
-    "/sbin/pi4-xhci=$target_dir/$target/release/pi4-xhci:0755" \
-    "/bin/probe=$target_dir/$target/release/usb-startup-probe:0755" \
+    "/usr/libexec/usb-hid=$target_dir/$target/release/usb-hid:0755" \
+    "/usr/libexec/pi4-xhci=$target_dir/$target/release/pi4-xhci:0755" \
+    "/usr/bin/probe=$target_dir/$target/release/usb-startup-probe:0755" \
     "/etc/services.d/kbd.toml=$out/kbd.toml:0644" \
     "/etc/services.d/gate.toml=$out/gate.toml:0644" \
     "/etc/services.d/getty.toml=$out/getty.toml:0644" \

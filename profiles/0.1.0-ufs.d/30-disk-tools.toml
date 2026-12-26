@@ -7,17 +7,17 @@
 
 [[initfs.programs]]
 package = "lsblk"
-path = "/bin/lsblk"
+path = "/usr/bin/lsblk"
 mode = 0o755
 
 [[initfs.programs]]
 package = "newfs"
-path = "/sbin/newfs"
+path = "/usr/bin/newfs"
 mode = 0o755
 
 [[initfs.programs]]
 package = "gpart"
-path = "/sbin/gpart"
+path = "/usr/bin/gpart"
 mode = 0o755
 
 [[initfs.files]]

@@ -3,7 +3,7 @@
 
 [[initfs.programs]]
 package = "raven-consd-probe"
-path = "/sbin/consd-probe"
+path = "/usr/libexec/consd-probe"
 
 [[initfs.files]]
 src = "profiles/consd-test.d/probe.manifest"

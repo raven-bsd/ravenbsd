@@ -3,7 +3,7 @@
 
 [[initfs.files]]
 src = "build/fixtures/k15-blk/probe"
-path = "/sbin/k15-probe"
+path = "/usr/libexec/k15-probe"
 mode = 0o755
 generated = true
 

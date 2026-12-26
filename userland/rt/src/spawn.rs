@@ -32,7 +32,7 @@ pub fn spawn_verified_with<S: Sys>(
         let mut spawn = |interpreter: Option<(&[u8], u64)>| {
             let libc = interpreter.and_then(|_| {
                 initfs
-                    .find_metadata("/lib/libc.so.1")
+                    .find_metadata("/usr/lib/libc.so.1")
                     .map(|file| file.data_offset)
             });
             spawn_initfs_image_with(

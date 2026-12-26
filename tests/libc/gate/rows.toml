@@ -239,7 +239,7 @@ title = "file-tools regression"
 required = true
 kind = "argv"
 argv = ["cargo", "xtask", "qtest", "--case", "file-tools", "--arch", "x86_64"]
-note = "C74n on 6af246ac: `file-tools-test` stages `/bin/raven-tooltest` and `/etc/services.d/tooltest.toml`; in-tree qtest passes in 53.3 s with `tooltest: ok`, `svcd: settled`, `init exited (0)`."
+note = "C74n on 6af246ac: `file-tools-test` stages `/usr/bin/raven-tooltest` and `/etc/services.d/tooltest.toml`; in-tree qtest passes in 53.3 s with `tooltest: ok`, `svcd: settled`, `init exited (0)`."
 evidence = "build/libc-gate/5.2.file-tools.txt"
 source = "LEAD-TICKET-CHECKLIST 8"
 

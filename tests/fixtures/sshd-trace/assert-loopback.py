@@ -4,7 +4,7 @@
 """K547 loopback-only session-close assertion.
 
 No tap and no NIC. The guest boots with the DEBUG3 sshd, the console starts the
-guest loopback client through the ELF askpass, and `/bin/sshd-trace-logdump`
+guest loopback client through the ELF askpass, and `/usr/bin/sshd-trace-logdump`
 writes only the close-sequence lines through the kernel debug writer. The
 script asserts the measured order:
 
@@ -136,11 +136,11 @@ def main() -> int:
             child.expect(r"(?i)password: ?", timeout=30)
             child.sendline("raven")
             child.expect("raven# ", timeout=120)
-            console(child, "/bin/brush /etc/ssh/trace-client.sh > /tmp/loop.log 2>&1 & "
+            console(child, "/usr/bin/brush /etc/ssh/trace-client.sh > /tmp/loop.log 2>&1 & "
                            "M=Q; echo ${M}S", "QS", 90)
             time.sleep(20)
             console(child, "cat /tmp/loop.log; M=Q; echo ${M}L", "QL", 60)
-            console(child, "/bin/sshd-trace-logdump", "LOGDONE", 90)
+            console(child, "/usr/bin/sshd-trace-logdump", "LOGDONE", 90)
             state = "collected"
         finally:
             child.close(force=True)

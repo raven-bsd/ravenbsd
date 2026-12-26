@@ -11,7 +11,7 @@ case "${1:-build}" in
         # shell on UFS when testing a new binary on an existing fixture.
         mcopy -o -i "$out/esp.img@@1M" ::/raven/initfs.img "$out/base.img"
         cargo run -q -p raven-b70-overlay -- "$out/base.img" "$out/initfs.img" \
-            "/bin/brush=$PWD/build/aarch64/brush:0755"
+            "/usr/bin/brush=$PWD/build/aarch64/brush:0755"
         mcopy -o -i "$out/esp.img@@1M" "$out/initfs.img" ::/raven/initfs.img
         ;;
     probe) ;;
@@ -23,7 +23,7 @@ clang --target=aarch64-unknown-ravenbsd --sysroot="$sysroot" -O2 -Wall -Wextra -
     -ffreestanding -fno-stack-protector -fno-pie -ffunction-sections -fdata-sections \
     -Iaddons/drivers/rump/include -I"$out" -c tests/fixtures/brush-wait/probe.c -o "$out/probe.o"
 host=$(rustc -vV | sed -n 's/^host: //p')
-lld=$(rustc --print sysroot)/lib/rustlib/$host/bin/gcc-ld/ld.lld
+lld=$(rustc --print sysroot)/usr/lib/rustlib/$host/bin/gcc-ld/ld.lld
 "$lld" -static -Txtask/brush-aarch64.ld -z max-page-size=4096 --gc-sections \
     "$sysroot/usr/lib/crt1.o" "$sysroot/usr/lib/crti.o" "$out/probe.o" \
     "$sysroot/usr/lib/libc.a" "$sysroot/usr/lib/crtn.o" -o "$out/probe"
@@ -38,5 +38,5 @@ inject() {
     target/debug/ufs-inject --offset 17408 --size 268435456 \
         "$out/root.img" put "$1" "$2" --mode 0755
 }
-inject "$out/probe" /bin/bw
-inject build/aarch64/brush /bin/brush
+inject "$out/probe" /usr/bin/bw
+inject build/aarch64/brush /usr/bin/brush

@@ -31,7 +31,7 @@ impl MemoryBackend {
                     configured: true,
                     enabled: true,
                     required: true,
-                    exec: Some("/sbin/logd".to_owned()),
+                    exec: Some("/usr/libexec/logd".to_owned()),
                     args: Vec::new(),
                     needs: Vec::new(),
                     provides: vec!["scheme:log".to_owned()],
@@ -53,7 +53,7 @@ impl MemoryBackend {
                     configured: true,
                     enabled: false,
                     required: false,
-                    exec: Some("/sbin/syslogd".to_owned()),
+                    exec: Some("/usr/libexec/syslogd".to_owned()),
                     args: vec!["-s".to_owned()],
                     needs: vec!["scheme:log".to_owned()],
                     provides: Vec::new(),
@@ -715,12 +715,12 @@ fn live_backend_reads_manifests_updates_enable_file_and_is_honest_about_host_lif
     std::fs::create_dir_all(&services_dir).expect("services dir");
     std::fs::write(
         services_dir.join("logd.toml"),
-        "name = \"logd\"\ndescription = \"log sink\"\nexec = \"/sbin/logd\"\n",
+        "name = \"logd\"\ndescription = \"log sink\"\nexec = \"/usr/libexec/logd\"\n",
     )
     .expect("logd manifest");
     std::fs::write(
         services_dir.join("syslogd.toml"),
-        "name = \"syslogd\"\ndescription = \"system log daemon\"\nexec = \"/sbin/syslogd\"\nenable = false\n",
+        "name = \"syslogd\"\ndescription = \"system log daemon\"\nexec = \"/usr/libexec/syslogd\"\nenable = false\n",
     )
     .expect("syslogd manifest");
     let mut backend = LiveServicesBackend::at(&root);

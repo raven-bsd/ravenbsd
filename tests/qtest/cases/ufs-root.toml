@@ -90,7 +90,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/uname -a\n"
+send = "/usr/bin/uname -a\n"
 delay_ms = 100
 
 [[step]]
@@ -98,7 +98,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/ls -lah /\n"
+send = "/usr/bin/ls -lah /\n"
 delay_ms = 100
 
 [[step]]
@@ -106,7 +106,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/ls /bin\n"
+send = "/usr/bin/ls /bin\n"
 delay_ms = 100
 
 [[step]]
@@ -114,7 +114,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/df -h\n"
+send = "/usr/bin/df -h\n"
 delay_ms = 100
 
 [[step]]
@@ -122,7 +122,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/mount\n"
+send = "/usr/libexec/mount\n"
 delay_ms = 100
 
 [[step]]
@@ -130,7 +130,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/ping 10.0.2.2\n"
+send = "/usr/bin/ping 10.0.2.2\n"
 delay_ms = 100
 
 [[step]]

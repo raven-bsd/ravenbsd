@@ -21,7 +21,7 @@
 #include <unistd.h>
 
 #define PORT 23097
-#define CHILD_PATH "/bin/socket-write-identity-ssh-child"
+#define CHILD_PATH "/usr/bin/socket-write-identity-ssh-child"
 #define CHILD_FD 7
 
 // raven-abi Syscall::DEBUG_WRITE (0x03): debug_write(ptr, len) -> bytes written.
@@ -129,7 +129,7 @@ int main(void) {
     }
     say_value("socket-write-identity: accepted ino=", (long)accepted_stat.st_ino, "\n");
 
-    // K434 rev 18 shell shape: exec /bin/rsh with the socket on fd 1/2 and no RSH_FD* variables.
+    // K434 rev 18 shell shape: exec /usr/bin/rsh with the socket on fd 1/2 and no RSH_FD* variables.
     // Without the libc stdio-handle publication the shell falls back to tty:console and the
     // sentinels reach the serial console instead of this host connection.
     child = fork();
@@ -149,11 +149,11 @@ int main(void) {
         if (connection != 0 && connection != 1 && connection != 2) {
             close(connection);
         }
-        arguments[0] = "/bin/rsh";
+        arguments[0] = "/usr/bin/rsh";
         arguments[1] = "-c";
         arguments[2] = "echo ID1-STDOUT; echo ID2-STDERR 1>&2";
         arguments[3] = NULL;
-        execv("/bin/rsh", arguments);
+        execv("/usr/bin/rsh", arguments);
         say_value("socket-write-identity: shell exec errno=", errno, "\n");
         _exit(3);
     }

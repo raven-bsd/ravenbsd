@@ -6,7 +6,7 @@
 # provides plat:, so readiness is the scheme rather than an exit.
 name = "pcid"
 description = "PCI enumerator. Scans ACPI/ECAM PCI windows and serves the pci: scheme to devd."
-exec = "/sbin/devd"
+exec = "/usr/libexec/devd"
 args = ["devd", "dtb", "launch"]
 provides = ["scheme:plat", "scheme:dev"]
 readiness = "scheme"

@@ -7,8 +7,8 @@
 
 name = "sshd-trace-accept"
 description = "Test service `sshd-trace-accept` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/sshd-trace-accept"
-args = ["/bin/sshd-trace-accept"]
+exec = "/usr/bin/sshd-trace-accept"
+args = ["/usr/bin/sshd-trace-accept"]
 needs = ["scheme:net"]
 readiness = "none"
 restart = "never"

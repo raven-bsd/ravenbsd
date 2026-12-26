@@ -24,12 +24,12 @@ markers showed:
 | `relocate_all` | 12–17 ms |
 | enter main | 3–6 ms |
 
-Inside `load_needed_objects`, the loader opened `/lib/libc.so.1` through `file:` and copied each
+Inside `load_needed_objects`, the loader opened `/usr/lib/libc.so.1` through `file:` and copied each
 segment with `PREAD`:
 
 | Operation | Time |
 |---|---:|
-| open `file:/lib/libc.so.1` | 58 ms |
+| open `file:/usr/lib/libc.so.1` | 58 ms |
 | 8 ELF-header/program-header reads (56–64 B) | 12–17 ms each |
 | map R segment (0x2724c bytes) | 261 ms |
 | map RX segment (0x109054 bytes) | **1 517 ms** |
@@ -42,7 +42,7 @@ layout cost.
 
 ## Fix
 
-1. The spawner (`crates/raven-spawn`) looks up `/lib/libc.so.1` in the initfs and passes its
+1. The spawner (`crates/raven-spawn`) looks up `/usr/lib/libc.so.1` in the initfs and passes its
    **archive offset** in `AT_RAVEN_LIBC` (`0x7007`). It does not parse libc with `raven-elf`: a
    shared object has `e_entry = 0`, which the executable-only parser correctly rejects.
 2. The loader (`libc/ravenlibc/ld/src/raw/libc.rs`) maps the header page from `Handle::INITFS` at a

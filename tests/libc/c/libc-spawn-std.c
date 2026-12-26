@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
  *
- * P2r libc native-spawn command name: posix_spawn /bin/libc-child with argv[0]
+ * P2r libc native-spawn command name: posix_spawn /usr/libexec/libc-child with argv[0]
  * "libc-spawn-std-child" and check both the parent's PROC_PID_INFO view and the child's
  * PROC_SELF_INFO view.
  */
@@ -46,7 +46,7 @@ int main(void)
     rl_out("libc-spawn-std: start");
     RL_REQUIRE(posix_spawnattr_init(&attr) == 0);
     (void)posix_spawnattr_destroy(&attr);
-    result = posix_spawn(&pid, "/bin/libc-child", NULL, NULL, argv, envp);
+    result = posix_spawn(&pid, "/usr/libexec/libc-child", NULL, NULL, argv, envp);
     RL_REQUIRE(result == 0 && pid > 0);
     RL_CHECK("parent cmd",
              rl_proc_pid_info(pid, words, 41) == 0 && command_is(words, "libc-spawn-std-child"));

@@ -317,7 +317,7 @@ fn a_nested_source_archive_is_unpacked_into_the_source_root() {
     let inner = temp.join("inner");
     let tree = inner.join("gcc-14.2.0");
     fs::create_dir_all(tree.join("gcc")).expect("inner tree");
-    write(&tree.join("configure"), "#!/bin/sh\n");
+    write(&tree.join("configure"), "#!/usr/bin/sh\n");
     write(&tree.join("gcc/Makefile.in"), "all:\n");
     let inner_tar = temp.join("gcc-14.2.0-dfsg.tar.gz");
     if !make_tar(&inner, "gcc-14.2.0", &inner_tar) {
@@ -346,7 +346,7 @@ fn a_nested_source_archive_is_unpacked_into_the_source_root() {
 
     assert_eq!(
         fs::read_to_string(src.join("configure")).expect("configure"),
-        "#!/bin/sh\n"
+        "#!/usr/bin/sh\n"
     );
     assert!(src.join("gcc/Makefile.in").is_file());
 }

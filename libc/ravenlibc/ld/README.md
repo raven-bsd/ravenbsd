@@ -5,7 +5,7 @@ Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # raven-libc-rtld
 
-`/libexec/ld-elf.so.1`, the RavenBSD dynamic loader.
+`/usr/libexec/ld-elf.so.1`, the RavenBSD dynamic loader.
 
 The crate is `no_std` on the target, allocation-free in its own objects (the C52 views use the
 loader's pool), and host-testable behind the `mapper::Platform` seam. The mapping, loading,

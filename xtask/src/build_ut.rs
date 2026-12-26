@@ -135,7 +135,7 @@ fn aarch64_dynamic_user_rustflags_are_pie() {
         "link-arg=-pie",
         "link-arg=-Bdynamic",
         "link-arg=-dynamic-linker",
-        "link-arg=/libexec/ld-elf.so.1",
+        "link-arg=/usr/libexec/ld-elf.so.1",
         "link-arg=--image-base=0x400000",
         "link-arg=-z",
         "link-arg=max-page-size=4096",
@@ -299,7 +299,7 @@ fn release_summary_names_the_code_model() {
 #[test]
 fn caller_profile_vars_are_dropped() {
     let vars = vec![
-        ("PATH".to_string(), "/bin".to_string()),
+        ("PATH".to_string(), "/usr/bin".to_string()),
         ("CARGO_PROFILE_RELEASE_LTO".to_string(), "fat".to_string()),
         ("CARGO_PROFILE_DEV_OPT_LEVEL".to_string(), "0".to_string()),
         ("RUSTFLAGS".to_string(), "-Cfoo".to_string()),

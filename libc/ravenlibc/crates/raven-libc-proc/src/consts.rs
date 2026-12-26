@@ -194,4 +194,4 @@ pub const AT_RAVEN_ABI: usize = 0x7006;
 pub const AT_RAVEN_TIMEPAGE: usize = 0x7007;
 
 /// Default `PATH` used when the environment has no `PATH`.
-pub const DEFPATH: &[u8] = b"/bin:/usr/bin";
+pub const DEFPATH: &[u8] = b"/usr/bin";

@@ -419,7 +419,7 @@ fn map_initfs_image() -> Result<&'static [u8], Errno> {
 
 /// Spawn this binary with `argv[1] = role` (a child with the ELF mapped and one running thread).
 fn spawn_role(initfs: &Initfs<'_>, role: &str) -> Result<Handle, Errno> {
-    spawn_role_at(initfs, "/bin/s36-lifecycle", role)
+    spawn_role_at(initfs, "/usr/bin/s36-lifecycle", role)
 }
 
 fn spawn_role_at(initfs: &Initfs<'_>, program: &str, role: &str) -> Result<Handle, Errno> {
@@ -729,7 +729,7 @@ fn timeout_churn_part(initfs: &Initfs<'_>) -> Result<(), &'static str> {
 
 /// Open the fixture binary through vfsd, retrying until the file scheme is ready.
 fn open_map_file(client: &Client) -> Result<Handle, Errno> {
-    let paths = ["file:/bin/s36-lifecycle", "file:/bin/brush", "file:/init"];
+    let paths = ["file:/usr/bin/s36-lifecycle", "file:/usr/bin/brush", "file:/init"];
     let mut attempt = 0usize;
     while attempt < 100 {
         for path in paths {
@@ -1520,10 +1520,10 @@ fn main(args: raven_rt::Args) -> i32 {
         return 0;
     }
 
-    // The pager-lifetime initfs stages the same binary as `/bin/pager-lifetime`; run only the
+    // The pager-lifetime initfs stages the same binary as `/usr/bin/pager-lifetime`; run only the
     // C18 rows there so the dedicated case does not depend on the other lifecycle rows.
-    if initfs.get("/bin/pager-lifetime").is_some() {
-        if let Err(message) = pager_lifetime_part(&initfs, "/bin/pager-lifetime") {
+    if initfs.get("/usr/bin/pager-lifetime").is_some() {
+        if let Err(message) = pager_lifetime_part(&initfs, "/usr/bin/pager-lifetime") {
             fail(message);
         }
         return 0;
@@ -1531,7 +1531,7 @@ fn main(args: raven_rt::Args) -> i32 {
 
     // S169: the C16 initfs stages a marker, so the contract rows run without the unrelated
     // lock/map lifecycle rows.
-    if initfs.get("/bin/c16-marker").is_some() {
+    if initfs.get("/usr/bin/c16-marker").is_some() {
         if let Err(message) = terminate_part(&initfs) {
             fail(message);
         }
@@ -1621,7 +1621,7 @@ fn main(args: raven_rt::Args) -> i32 {
         fail(message);
     }
     // C18 lifetime row: pager frames release on owning-process exit and on file truncation.
-    if let Err(message) = pager_lifetime_part(&initfs, "/bin/s36-lifecycle") {
+    if let Err(message) = pager_lifetime_part(&initfs, "/usr/bin/s36-lifecycle") {
         fail(message);
     }
 

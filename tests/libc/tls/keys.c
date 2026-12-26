@@ -8,7 +8,7 @@
  * Thread 2's destructor re-sets its own key; the destructor must run PTHREAD_DESTRUCTOR_ITERATIONS
  * (4) times and then stop.
  *
- * The fixture runs as /bin/libc-test under the libc-test profile. */
+ * The fixture runs as /usr/libexec/libc-test under the libc-test profile. */
 
 #include <errno.h>
 #include <pthread.h>

@@ -6,7 +6,7 @@
 
 name = "socket-read-efault"
 description = "Test service `socket-read-efault` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/socket-read-efault"
+exec = "/usr/bin/socket-read-efault"
 needs = ["scheme:net"]
 readiness = "none"
 restart = "never"

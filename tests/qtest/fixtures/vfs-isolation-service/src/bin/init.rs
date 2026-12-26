@@ -70,10 +70,10 @@ fn main(args: raven_rt::Args) -> i32 {
 fn run() -> Result<(), &'static str> {
     let image = map_initfs_image().map_err(|_| "initfs map")?;
     let initfs = Initfs::parse(image).map_err(|_| "initfs parse")?;
-    start(&initfs, "/sbin/initfsd", "initfs:")?;
-    start(&initfs, "/sbin/ramfsd", "ramfs:")?;
+    start(&initfs, "/usr/libexec/initfsd", "initfs:")?;
+    start(&initfs, "/usr/libexec/ramfsd", "ramfs:")?;
     start(&initfs, "/server", "slow:")?;
-    start(&initfs, "/sbin/vfsd", "file:")?;
+    start(&initfs, "/usr/libexec/vfsd", "file:")?;
     println!("vf08-isolation: services ready");
 
     write_file("file:/tmp/unrelated", b"unrelated")?;

@@ -8,7 +8,7 @@
 # --arch aarch64` re-runs the same contract on the aarch64 build of the same profile.
 #
 # The `pre` step stages the pair under `build/qtest/` and verifies that the staged `/bin`
-# artifacts are dynamic PIEs whose PT_INTERP is `/libexec/ld-elf.so.1` and whose DT_NEEDED
+# artifacts are dynamic PIEs whose PT_INTERP is `/usr/libexec/ld-elf.so.1` and whose DT_NEEDED
 # includes `libc.so.1`, so a static image cannot pass by reaching the prompt.
 
 name = "s909-boot-both-arches"
@@ -59,7 +59,7 @@ regex = '^date: selftest ok$'
 regex = '^RavenBSD 0\.1\.0$'
 
 [[expect]]
-regex = '^root:x:0:0:root:/root:/bin/brush$'
+regex = '^root:x:0:0:root:/root:/usr/bin/brush$'
 
 [[expect]]
 regex = '^power: poweroff$'
@@ -88,7 +88,7 @@ wait = 'raven# '
 timeout_secs = 300
 
 [[step]]
-send = "/bin/uname -a\n"
+send = "/usr/bin/uname -a\n"
 delay_ms = 100
 
 [[step]]
@@ -100,7 +100,7 @@ wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/bin/date --selftest\n"
+send = "/usr/bin/date --selftest\n"
 delay_ms = 100
 
 [[step]]
@@ -128,7 +128,7 @@ send = "grep root /etc/passwd\n"
 delay_ms = 100
 
 [[step]]
-wait = '^root:x:0:0:root:/root:/bin/brush$'
+wait = '^root:x:0:0:root:/root:/usr/bin/brush$'
 timeout_secs = 30
 
 [[step]]
@@ -136,7 +136,7 @@ wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/poweroff\n"
+send = "/usr/libexec/poweroff\n"
 delay_ms = 100
 
 [[step]]

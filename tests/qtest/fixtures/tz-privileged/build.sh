@@ -6,7 +6,7 @@
 # libc, stage the libc-test profile's dynamic artifacts, and build the static parent that writes
 # the attacker zone plus the setuid and ordinary probe copies into /tmp and starts both through
 # the product spawner. The parent takes the libc-test profile's one-shot service slot
-# (/bin/libc-test).
+# (/usr/libexec/libc-test).
 
 set -eu
 
@@ -64,7 +64,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -127,7 +127,7 @@ cp "$root/build/$arch/libc.so.1" "$profile/libc.so.1"
 : > "$profile/libc-child"
 : > "$profile/libplug.so"
 
-# The libc-test profile stages an unused /bin/exec-canary from build/fixtures/exec-canary.
+# The libc-test profile stages an unused /usr/libexec/exec-canary from build/fixtures/exec-canary.
 # That shared build directory is single-arch: switching arch reuses the other target and the
 # canary build fails, and a stale foreign ELF is rejected by the image staging check. Rebuild
 # it for this arch when needed; this test never runs the canary.

@@ -157,7 +157,7 @@ for name in lat_proc lat_fs lat_tcp lat_pipe lat_mem_rd bw_mem; do
     }
     interpreter=$(readelf -l "$binary" | sed -n 's/.*interpreter: \(.*\)]/\1/p' | head -n 1)
     needed=$(readelf -d "$binary" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | tr '\n' ' ')
-    if [ "$interpreter" != "/libexec/ld-elf.so.1" ] ||
+    if [ "$interpreter" != "/usr/libexec/ld-elf.so.1" ] ||
        ! printf '%s' "$needed" | grep -q 'libc\.so\.1'; then
         echo "K600-191: $name is not a Raven target build: interpreter '${interpreter}', NEEDED '${needed}'" >&2
         exit 1
@@ -169,4 +169,4 @@ done
 }
 programs=$(find "$binary_dir" -maxdepth 1 -type f ! -name '*.*' | wc -l)
 
-echo "K600-191: lmbench built (steps ${steps}; ${programs} target programs; interpreter /libexec/ld-elf.so.1; NEEDED libc.so.1; ${host_symbols} glibc-versioned symbols; 0 failed libc probes)"
+echo "K600-191: lmbench built (steps ${steps}; ${programs} target programs; interpreter /usr/libexec/ld-elf.so.1; NEEDED libc.so.1; ${host_symbols} glibc-versioned symbols; 0 failed libc probes)"

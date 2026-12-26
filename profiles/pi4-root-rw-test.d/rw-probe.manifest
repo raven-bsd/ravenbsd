@@ -4,7 +4,7 @@
 # One-shot write/unmount/remount probe for the read-write UFS root.
 name = "fsd-ufs-rw-probe"
 description = "One-shot read-write UFS probe."
-exec = "/sbin/fsd-ufs-rw-probe"
+exec = "/usr/libexec/fsd-ufs-rw-probe"
 needs = ["scheme:ufs", "scheme:file"]
 readiness = "exit"
 restart = "never"

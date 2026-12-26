@@ -4,7 +4,7 @@
 # The one-shot listing runs in the wave after devd, so `devd stopped 0` is deterministic.
 name = "svcctl-list"
 description = "One-shot service-control listing helper used by test profiles."
-exec = "/bin/svcctl"
+exec = "/usr/bin/svcctl"
 args = ["svcctl", "list"]
 needs = ["devd"]
 readiness = "exit"

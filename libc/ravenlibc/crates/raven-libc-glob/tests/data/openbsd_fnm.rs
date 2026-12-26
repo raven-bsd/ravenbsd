@@ -10,9 +10,9 @@
 
 /// The OpenBSD `fnm_test.in` vectors: `(pattern, string, flags, expected)`.
 pub const VECTORS: &[(&[u8], &[u8], u32, i32)] = &[
-    (b"/bin/[[:alpha:][:alnum:]]*", b"/bin/ls", 0x2, 0),
-    (b"/bin/[[:upper:]][[:alnum:]]", b"/bin/ls", 0x10, 0),
-    (b"/bin/[[:opper:][:alnum:]]*", b"/bin/ls", 0x0, 1),
+    (b"/usr/bin/[[:alpha:][:alnum:]]*", b"/usr/bin/ls", 0x2, 0),
+    (b"/usr/bin/[[:upper:]][[:alnum:]]", b"/usr/bin/ls", 0x10, 0),
+    (b"/usr/bin/[[:opper:][:alnum:]]*", b"/usr/bin/ls", 0x0, 1),
     (b"[[:alpha:][:alnum:]]*.c", b"foo1.c", 0x4, 0),
     (b"[[:upper:]]*", b"FOO", 0x0, 0),
     (b"[![:space:]]*", b"bar", 0x0, 0),

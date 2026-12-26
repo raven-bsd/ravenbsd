@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K434 S8 test-fixture build. The binary is staged at /bin/openpty-null by
-# profiles/release.d/90-ssh-openpty.toml. No product source is changed.
+# K434 S8 test-fixture build. The binary is staged at /usr/libexec/openpty-null by
+# profiles/release-test.d/90-ssh-openpty.toml. No product source is changed.
 #
 # Usage: sh tests/fixtures/ssh-openpty/build.sh [x86_64|aarch64]
 # Output: build/fixtures/ssh-openpty/<arch>/openpty-null
@@ -55,7 +55,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH

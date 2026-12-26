@@ -6,7 +6,7 @@
 
 name = "virtio-tx"
 description = "Virtio transmit-path test service."
-exec = "/bin/virtio-tx"
+exec = "/usr/bin/virtio-tx"
 needs = ["scheme:net"]
 readiness = "none"
 restart = "never"

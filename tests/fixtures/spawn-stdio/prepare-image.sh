@@ -22,5 +22,5 @@ for binary in spawn-stdio spawn-stdio-reader; do
         echo "spawn-stdio: fixture $binary missing; run build.sh first" >&2
         exit 2
     }
-    "$inject" --offset 17408 "$work/root.img" put "$work/$binary" "/bin/$binary" --mode 0755
+    "$inject" --offset 17408 "$work/root.img" put "$work/$binary" "/usr/bin/$binary" --mode 0755
 done

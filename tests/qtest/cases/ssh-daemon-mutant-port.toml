@@ -58,7 +58,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "SSH_DAEMON_PROBE_MUTATION=port /bin/sshd-daemon-probe\n"
+send = "SSH_DAEMON_PROBE_MUTATION=port /usr/bin/sshd-daemon-probe\n"
 delay_ms = 100
 
 [[step]]

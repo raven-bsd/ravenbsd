@@ -272,8 +272,8 @@ main(void)
 	char inventory[160], blob_path[160], alias[96];
 	assert(bwfm_test_paths(0x4345, 6, "raspberrypi,4-model-b",
 	    inventory, blob_path, alias) == 0);
-	assert(strcmp(inventory, "/lib/firmware/cypress/SHA256SUMS") == 0);
-	assert(strcmp(blob_path, "/lib/firmware/cypress/wifi/cyfmac43455-sdio.clm_blob") == 0);
+	assert(strcmp(inventory, "/usr/lib/firmware/cypress/SHA256SUMS") == 0);
+	assert(strcmp(blob_path, "/usr/lib/firmware/cypress/wifi/cyfmac43455-sdio.clm_blob") == 0);
 	assert(strcmp(alias, "brcmfmac43455-sdio.clm_blob") == 0);
 	assert(bwfm_test_paths(0x4345, 9, "raspberrypi,4-model-b",
 	    inventory, blob_path, alias) != 0);

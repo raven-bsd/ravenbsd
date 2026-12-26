@@ -64,7 +64,7 @@ wait = '^raven# $'
 timeout_secs = 300
 
 [[step]]
-send = "/bin/http-fetch http://10.0.2.2:18080/known.txt\n"
+send = "/usr/bin/http-fetch http://10.0.2.2:18080/known.txt\n"
 delay_ms = 100
 
 [[step]]

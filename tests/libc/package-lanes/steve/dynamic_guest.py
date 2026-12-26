@@ -246,7 +246,7 @@ COMMANDS = {
     "rustc-cargo": "{bin} --print target-list",
     # readelf parses a known guest ELF (the base libc) and prints its header;
     # the default `addr2line --help` is usage text, not a toolchain operation.
-    "binutils": "{bin} -h /lib/libc.so.1",
+    "binutils": "{bin} -h /usr/lib/libc.so.1",
     "ruby": "{bin} --disable-gems -e 'puts 1 + 1'",
     "m4": "echo 'define(x,ok)x' > /tmp/k600.m4; {bin} /tmp/k600.m4",
     "patch": "{bin} --help",
@@ -714,7 +714,7 @@ def raven_artifact(needed: list[str], interp: str | None) -> bool:
     if "libc.so.1" in needed:
         return True
     if interp is not None:
-        return interp == "/libexec/ld-elf.so.1"
+        return interp == "/usr/libexec/ld-elf.so.1"
     return not needed
 
 
@@ -1087,8 +1087,8 @@ def stage_group(
     inject(image, ["mkdir", "/lib", "--parents"])
     inject(image, ["mkdir", "/opt/k600/lib", "--parents"])
     inject(image, ["mkdir", "/usr/bin", "--parents"])
-    inject(image, ["put", str(sysroot / "libexec/ld-elf.so.1"), "/libexec/ld-elf.so.1", "--mode", "0755", "--parents"])
-    inject(image, ["put", str(sysroot / "lib/libc.so.1"), "/lib/libc.so.1", "--mode", "0755", "--parents"])
+    inject(image, ["put", str(sysroot / "libexec/ld-elf.so.1"), "/usr/libexec/ld-elf.so.1", "--mode", "0755", "--parents"])
+    inject(image, ["put", str(sysroot / "lib/libc.so.1"), "/usr/lib/libc.so.1", "--mode", "0755", "--parents"])
     probe_dir = out / f"stage-{group_index}"
     fresh_stage_dir(probe_dir)
     staged: dict[str, list[str]] = {}
@@ -1284,7 +1284,7 @@ def run_group(
         first = next((row for row in pending if row["mode"] != "none"), None)
         if first is not None:
             target = first.get("bin_path") or f"/lib/{first.get('shared').name if first.get('shared') else ''}"
-            serial.send(f"ls -l {target} /libexec/ld-elf.so.1 /lib/libc.so.1; echo K600-DIAG")
+            serial.send(f"ls -l {target} /usr/libexec/ld-elf.so.1 /usr/lib/libc.so.1; echo K600-DIAG")
             serial.expect(r"(?m)^K600-DIAG$", 60, "diagnostic")
             (out / "boot-diag.txt").write_text(serial.text[-4000:], encoding="utf-8")
         while pending:

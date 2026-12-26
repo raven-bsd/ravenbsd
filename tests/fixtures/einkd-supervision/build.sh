@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Build the aarch64 einkd supervision fixture: the BSP einkd binary at /sbin/einkd and a tiny
+# Build the aarch64 einkd supervision fixture: the BSP einkd binary at /usr/libexec/einkd and a tiny
 # /init wrapper that starts it with --dry-run --once. The qtest boots this initfs directly; it
 # does not log in to the x86 release image.
 
@@ -36,6 +36,6 @@ cp "$bsp/target/$target/release/einkd-supervision" "$out/init"
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     /init="$out/init" \
-    /sbin/einkd="$out/einkd"
+    /usr/libexec/einkd="$out/einkd"
 
 printf 'einkd-supervision: staged %s/initfs.img\n' "$out"

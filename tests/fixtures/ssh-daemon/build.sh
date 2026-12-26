@@ -59,7 +59,7 @@ find_lld() {
     fi
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     [ -n "$host" ] || return 1
-    directory=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+    directory=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
     [ -x "$directory/ld.lld" ] || return 1
     PATH="$directory:$PATH"
     export PATH
@@ -94,8 +94,8 @@ clang --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" -fuse-ld=lld \
 cargo build -q -p raven-b70-overlay
 overlay=${CARGO_TARGET_DIR:-target}/debug/raven-b70-overlay
 "$overlay" build/x86_64/initfs.img "$out/initfs.img" \
-    "/bin/sshd-daemon-probe=$out/probe:0755" \
-    "/bin/sshd-daemon-askpass=$out/askpass:0755"
+    "/usr/bin/sshd-daemon-probe=$out/probe:0755" \
+    "/usr/bin/sshd-daemon-askpass=$out/askpass:0755"
 
 image=$out/ssh-daemon.img
 if [ ! -f "$image" ] || [ "$out/initfs.img" -nt "$image" ]; then

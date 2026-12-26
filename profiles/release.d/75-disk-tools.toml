@@ -6,7 +6,7 @@
 #
 # Build the tools through the release profile's dynamic userland path.
 # `disk-tool-svcctl`/`-mount`/`-umount` are the same
-# first-party tools at test-only paths (their normal `/bin/svcctl` and `/sbin/mount` paths are
+# first-party tools at test-only paths (their normal `/usr/bin/svcctl` and `/usr/libexec/mount` paths are
 # owned by the shell fragment).
 #
 # The driver entry lives in the single shared `/etc/drivers.toml` staged by 20-net; this
@@ -16,45 +16,45 @@
 
 [[initfs.programs]]
 package = "lsblk"
-path = "/bin/lsblk"
+path = "/usr/bin/lsblk"
 mode = 0o755
 
 [[initfs.programs]]
 package = "newfs"
-path = "/sbin/newfs"
+path = "/usr/bin/newfs"
 mode = 0o755
 
 [[initfs.programs]]
 package = "gpart"
-path = "/sbin/gpart"
+path = "/usr/bin/gpart"
 mode = 0o755
 
 [[initfs.programs]]
 package = "raven-svcctl"
-path = "/sbin/disk-tool-svcctl"
+path = "/usr/libexec/disk-tool-svcctl"
 mode = 0o755
 
 [[initfs.programs]]
 package = "raven-mount"
-path = "/sbin/disk-tool-mount"
+path = "/usr/libexec/disk-tool-mount"
 mode = 0o755
 
 [[initfs.programs]]
 package = "raven-umount"
-path = "/sbin/disk-tool-umount"
+path = "/usr/libexec/disk-tool-umount"
 mode = 0o755
 
 [[initfs.programs]]
 package = "virtio-blk"
-path = "/sbin/virtio-blk"
+path = "/usr/libexec/virtio-blk"
 
 [[initfs.programs]]
 package = "raven-blockd"
-path = "/sbin/blockd"
+path = "/usr/libexec/blockd"
 
 [[initfs.programs]]
 package = "fsd-ufs"
-path = "/sbin/fsd-ufs"
+path = "/usr/libexec/fsd-ufs"
 
 [[initfs.files]]
 src = "userland/init/services/blockd.toml"

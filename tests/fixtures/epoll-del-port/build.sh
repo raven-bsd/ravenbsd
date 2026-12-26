@@ -40,7 +40,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -78,7 +78,7 @@ cp "$root/build/$arch/initfs.img" "$out/base.img"
 "$root/target/debug/raven-b70-overlay" \
     "$out/base.img" \
     "$out/initfs.img" \
-    "/sbin/netd-probe=$out/epoll-del-port:0755" \
+    "/usr/libexec/netd-probe=$out/epoll-del-port:0755" \
     "/etc/services.d/netd-probe.toml=$root/tests/fixtures/epoll-del-port/probe.toml" \
     "/etc/services.d/netd.toml=$root/etc/services.d/netd.toml" \
     "/etc/svcd.conf=$root/tests/fixtures/epoll-del-port/svcd.conf"

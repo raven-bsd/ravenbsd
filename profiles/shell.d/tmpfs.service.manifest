@@ -6,8 +6,8 @@
 
 name = "tmpfs"
 description = "Writable tmpfs service providing the /tmp mount with sticky permissions."
-exec = "/sbin/ramfsd"
-args = ["/sbin/ramfsd", "--scheme", "tmpfs", "--root-mode", "1777"]
+exec = "/usr/libexec/ramfsd"
+args = ["/usr/libexec/ramfsd", "--scheme", "tmpfs", "--root-mode", "1777"]
 needs = ["logd"]
 provides = ["scheme:tmpfs"]
 shutdown_storage = true

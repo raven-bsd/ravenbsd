@@ -30,7 +30,7 @@ release = true
 # fragment, which the soak profile does not stage, so stage the same ptyd service here.
 [[initfs.programs]]
 package = "raven-ptyd"
-path = "/sbin/ptyd"
+path = "/usr/libexec/ptyd"
 
 [[initfs.files]]
 src = "profiles/ssh.d/ptyd.service.manifest"

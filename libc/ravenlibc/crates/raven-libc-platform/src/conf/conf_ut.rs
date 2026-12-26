@@ -24,5 +24,5 @@ fn pathconf_and_fpathconf_agree_on_constants() {
 
 #[test]
 fn confstr_path_is_stable() {
-    assert_eq!(confstr(ids::_CS_PATH, None), Ok(14));
+    assert_eq!(confstr(ids::_CS_PATH, None), Ok(9));
 }

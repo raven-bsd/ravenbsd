@@ -243,7 +243,7 @@ fn raw_getrandom(buffer: &mut [u8]) -> Result<usize, Errno> {
 fn start_services() -> Result<(), String> {
     let image = raven_rt::map_initfs().map_err(|_| "initfs map".to_string())?;
     let initfs = Initfs::parse(image).map_err(|_| "initfs parse".to_string())?;
-    for path in ["/sbin/initfsd", "/sbin/ramfsd", "/sbin/vfsd"] {
+    for path in ["/usr/libexec/initfsd", "/usr/libexec/ramfsd", "/usr/libexec/vfsd"] {
         spawn(
             &initfs,
             path,
@@ -254,8 +254,8 @@ fn start_services() -> Result<(), String> {
         )
         .map_err(|_| format!("spawn {path}"))?;
         let scheme = match path {
-            "/sbin/initfsd" => "initfs:",
-            "/sbin/ramfsd" => "ramfs:",
+            "/usr/libexec/initfsd" => "initfs:",
+            "/usr/libexec/ramfsd" => "ramfs:",
             _ => "file:",
         };
         wait_scheme(scheme)?;

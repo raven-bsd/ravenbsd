@@ -93,7 +93,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/cat /etc/raven/ufs-root-marker; echo cat=$?\n"
+send = "/usr/bin/cat /etc/raven/ufs-root-marker; echo cat=$?\n"
 delay_ms = 100
 
 [[step]]
@@ -105,7 +105,7 @@ wait = '^cat=0$'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/uname -a; echo uname=$?\n"
+send = "/usr/bin/uname -a; echo uname=$?\n"
 delay_ms = 100
 
 [[step]]
@@ -113,7 +113,7 @@ wait = '^uname=0$'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/mount; echo mount=$?\n"
+send = "/usr/bin/mount; echo mount=$?\n"
 delay_ms = 100
 
 [[step]]
@@ -125,7 +125,7 @@ wait = '^mount=0$'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/echo k182-persist > /persist-marker && /bin/cat /persist-marker; echo persist=$?\n"
+send = "/usr/bin/echo k182-persist > /persist-marker && /usr/bin/cat /persist-marker; echo persist=$?\n"
 delay_ms = 100
 
 [[step]]

@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # Build the K600-138 spawn-stdio probes against the current sysroot:
-#   spawn-stdio        the posix_spawn parent: pipe stdin, spawn /bin/cat, 4 MiB stream
+#   spawn-stdio        the posix_spawn parent: pipe stdin, spawn /usr/bin/cat, 4 MiB stream
 #   spawn-stdio-child  the spawned diagnostic: fdmap version and standard fd status
 
 set -eu
@@ -28,7 +28,7 @@ fi
 CC=${CC:-clang}
 command -v ld.lld >/dev/null 2>&1 || {
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
-    lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+    lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
     [ -x "$lld_dir/ld.lld" ] || { echo "spawn-stdio: ld.lld not found" >&2; exit 2; }
     PATH="$lld_dir:$PATH"
     export PATH

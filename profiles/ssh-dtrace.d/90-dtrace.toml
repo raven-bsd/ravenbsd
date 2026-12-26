@@ -3,7 +3,7 @@
 # Stage the DTrace consumer and the boot-time syscall tracer service.
 [[initfs.programs]]
 package = "raven-dtrace"
-path = "/bin/dtrace"
+path = "/usr/bin/dtrace"
 
 [[initfs.files]]
 src = "profiles/ssh-dtrace.d/dtrace.service.manifest"

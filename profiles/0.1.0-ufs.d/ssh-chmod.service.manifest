@@ -8,8 +8,8 @@
 
 name = "ssh-chmod"
 description = "One-shot helper that prepares SSH runtime directory permissions."
-exec = "/bin/chmod"
-args = ["/bin/chmod", "0755", "/var/empty"]
+exec = "/usr/bin/chmod"
+args = ["/usr/bin/chmod", "0755", "/var/empty"]
 needs = ["vfsd"]
 readiness = "exit"
 restart = "never"

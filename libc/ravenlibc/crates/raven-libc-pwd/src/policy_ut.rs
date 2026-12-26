@@ -48,7 +48,7 @@ fn policy_source_reads_files_when_files_is_listed() {
     let mut files = FakeFiles::new();
     files.put(
         "/etc/passwd",
-        b"alice:x:1000:1000:Alice:/home/alice:/bin/sh\n",
+        b"alice:x:1000:1000:Alice:/home/alice:/usr/bin/sh\n",
     );
     let source = PolicySource::new(&files, policy(b"passwd: files\n", Database::Passwd));
     let entry = PasswdSource::by_name(&source, "alice")

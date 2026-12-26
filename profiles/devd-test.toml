@@ -8,9 +8,9 @@ name = "devd-test"
 [initfs]
 programs = [
     { package = "raven-init", path = "/init" },
-    { package = "raven-svcctl", path = "/bin/svcctl" },
-    { package = "raven-pcid", path = "/sbin/pcid" },
-    { package = "raven-devd", path = "/sbin/devd" },
+    { package = "raven-svcctl", path = "/usr/bin/svcctl" },
+    { package = "raven-pcid", path = "/usr/libexec/pcid" },
+    { package = "raven-devd", path = "/usr/libexec/devd" },
 ]
 
 [boot]

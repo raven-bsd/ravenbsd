@@ -63,19 +63,19 @@ echo "hdmi-console: packing initfs" >&2
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$root/build/$arch/user/raven-init:0755" \
-    "/bin/login=$root/build/$arch/user/login:0755" \
-    "/sbin/getty=$root/build/$arch/user/raven-getty:0755" \
-    "/bin/rsh=$root/build/$arch/user/raven-rsh:0755" \
-    "/bin/brush=$root/build/$arch/user/raven-rsh:0755" \
-    "/sbin/logd=$root/build/$arch/user/raven-logd:0755" \
-    "/sbin/consd=$root/build/$arch/user/raven-consd:0755" \
-    "/sbin/vfsd=$root/build/$arch/user/raven-vfsd:0755" \
-    "/sbin/ramfsd=$root/build/$arch/user/raven-ramfsd:0755" \
-    "/sbin/initfsd=$root/build/$arch/user/raven-initfsd:0755" \
-    "/sbin/nulld=$root/build/$arch/user/raven-nulld:0755" \
-    "/sbin/zerod=$root/build/$arch/user/raven-zerod:0755" \
-    "/sbin/randd=$root/build/$arch/user/raven-randd:0755" \
-    "/sbin/hdmi-console-probe=$out/target/$target/release/hdmi-console-probe:0755" \
+    "/usr/bin/login=$root/build/$arch/user/login:0755" \
+    "/usr/libexec/getty=$root/build/$arch/user/raven-getty:0755" \
+    "/usr/bin/rsh=$root/build/$arch/user/raven-rsh:0755" \
+    "/usr/bin/brush=$root/build/$arch/user/raven-rsh:0755" \
+    "/usr/libexec/logd=$root/build/$arch/user/raven-logd:0755" \
+    "/usr/libexec/consd=$root/build/$arch/user/raven-consd:0755" \
+    "/usr/libexec/vfsd=$root/build/$arch/user/raven-vfsd:0755" \
+    "/usr/libexec/ramfsd=$root/build/$arch/user/raven-ramfsd:0755" \
+    "/usr/libexec/initfsd=$root/build/$arch/user/raven-initfsd:0755" \
+    "/usr/libexec/nulld=$root/build/$arch/user/raven-nulld:0755" \
+    "/usr/libexec/zerod=$root/build/$arch/user/raven-zerod:0755" \
+    "/usr/libexec/randd=$root/build/$arch/user/raven-randd:0755" \
+    "/usr/libexec/hdmi-console-probe=$out/target/$target/release/hdmi-console-probe:0755" \
     "/etc/passwd=$root/tests/fixtures/hdmi-console/etc/passwd:0644" \
     "/etc/group=$root/tests/fixtures/hdmi-console/etc/group:0644" \
     "/etc/shadow=$root/tests/fixtures/hdmi-console/etc/shadow:0600" \

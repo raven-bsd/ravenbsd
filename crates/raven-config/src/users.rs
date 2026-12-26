@@ -662,17 +662,18 @@ pub fn validate_group_action(
             },
             None => None,
         };
-        let editing_root = existing
-            .is_some_and(|group| group.name == ROOT_GROUP || group.gid == 0);
+        let editing_root = existing.is_some_and(|group| group.name == ROOT_GROUP || group.gid == 0);
         if !valid_name(&spec.name) {
             errors.push(error(
                 "group_name",
                 "name must start with a letter or underscore and use letters, digits, . _ - (max 31)",
             ));
         }
-        if accounts.groups.iter().any(|group| {
-            group.name == spec.name && Some(group.name.as_str()) != editing
-        }) {
+        if accounts
+            .groups
+            .iter()
+            .any(|group| group.name == spec.name && Some(group.name.as_str()) != editing)
+        {
             errors.push(error("group_name", "a group with this name already exists"));
         }
         if !editing_root && spec.name == ROOT_GROUP {
@@ -709,10 +710,7 @@ pub fn validate_group_action(
                 ));
             }
             if accounts.user(member).is_none() {
-                errors.push(error(
-                    "members",
-                    format!("user `{member}` does not exist"),
-                ));
+                errors.push(error("members", format!("user `{member}` does not exist")));
             }
         }
         if let Some(existing) = existing
@@ -742,10 +740,7 @@ pub fn validate_group_action(
                 )]);
             };
             if group.name == ROOT_GROUP || group.gid == 0 {
-                return Err(vec![error(
-                    "delete",
-                    "the root group cannot be deleted",
-                )]);
+                return Err(vec![error("delete", "the root group cannot be deleted")]);
             }
             if accounts.users.iter().any(|user| user.gid == group.gid) {
                 return Err(vec![error(
@@ -1253,15 +1248,11 @@ fn write_accounts(root: &Path, accounts: &Accounts) -> Result<ApplyOutcome, User
             cleanup(&[&passwd_path, &shadow_path, &group_path, &autologin_path]);
             return Err(error);
         }
-        if write_passwd
-            && let Err(error) = fs::rename(temp_path(&passwd_path), &passwd_path)
-        {
+        if write_passwd && let Err(error) = fs::rename(temp_path(&passwd_path), &passwd_path) {
             cleanup(&[&passwd_path, &shadow_path, &group_path, &autologin_path]);
             return Err(io_error(&passwd_path, error));
         }
-        if write_shadow
-            && let Err(error) = fs::rename(temp_path(&shadow_path), &shadow_path)
-        {
+        if write_shadow && let Err(error) = fs::rename(temp_path(&shadow_path), &shadow_path) {
             if write_passwd {
                 restore(&passwd_path, &passwd_old, 0o644);
             }
@@ -1269,9 +1260,7 @@ fn write_accounts(root: &Path, accounts: &Accounts) -> Result<ApplyOutcome, User
             let _ = sync_account_directory(root);
             return Err(io_error(&shadow_path, error));
         }
-        if write_group
-            && let Err(error) = fs::rename(temp_path(&group_path), &group_path)
-        {
+        if write_group && let Err(error) = fs::rename(temp_path(&group_path), &group_path) {
             if write_shadow {
                 restore(&shadow_path, &shadow_old, 0o600);
             }

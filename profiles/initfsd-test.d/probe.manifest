@@ -3,7 +3,7 @@
 
 name = "initfsd-probe"
 description = "One-shot initfs-server probe."
-exec = "/sbin/initfsd-probe"
+exec = "/usr/libexec/initfsd-probe"
 needs = ["scheme:initfs"]
 readiness = "exit"
 restart = "on-failure"

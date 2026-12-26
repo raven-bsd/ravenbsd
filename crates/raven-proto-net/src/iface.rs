@@ -891,6 +891,37 @@ impl IfaceResponse {
         Ok(interfaces)
     }
 
+    /// Decode the count plus route records returned by `IfaceRequest::RouteList`.
+    pub fn decode_route_list(buffer: &[u8]) -> Result<alloc::vec::Vec<RouteInfo>, DecodeError> {
+        let mut reader = Reader::new(buffer);
+        let version = reader.get_u16().map_err(DecodeError::from)?;
+        if version != PROTOCOL_VERSION {
+            return Err(DecodeError::version());
+        }
+        if reader.get_u16().map_err(DecodeError::from)? != 0
+            || reader.get_u16().map_err(DecodeError::from)? != TAG_COUNT
+        {
+            return Err(DecodeError::tag());
+        }
+        let count = reader.get_u16().map_err(DecodeError::from)?;
+        let mut routes = alloc::vec::Vec::new();
+        for _ in 0..count {
+            if reader.get_u16().map_err(DecodeError::from)? != PROTOCOL_VERSION {
+                return Err(DecodeError::version());
+            }
+            if reader.get_u16().map_err(DecodeError::from)? != 0
+                || reader.get_u16().map_err(DecodeError::from)? != TAG_ROUTE_INFO
+            {
+                return Err(DecodeError::malformed());
+            }
+            routes.push(RouteInfo::read(&mut reader)?);
+        }
+        if !reader.is_empty() {
+            return Err(DecodeError::trailing());
+        }
+        Ok(routes)
+    }
+
     /// Build an error response.
     pub const fn error(errno: Errno) -> Self {
         Self::Err(errno)

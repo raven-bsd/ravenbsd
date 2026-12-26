@@ -48,10 +48,10 @@ def elf(path, data, arch):
     if path == "/init":
         require(interp is None, "/init must not request an interpreter")
         category = "required-static-first-init"
-    elif path == "/libexec/ld-elf.so.1":
+    elif path == "/usr/libexec/ld-elf.so.1":
         require(interp is None and dynamic, "invalid self-bootstrapping loader")
         category = "self-bootstrapping-dynamic-loader"
-    elif interp == "/libexec/ld-elf.so.1":
+    elif interp == "/usr/libexec/ld-elf.so.1":
         require(etype == 3 and "libc.so.1" in needed, f"{path}: invalid dynamic application")
         category = "dynamic-application"
     elif etype == 3 and dynamic and path.startswith("/lib/"):

@@ -4,7 +4,7 @@
 # Pi 4 EMMC2/blockd staging fragment.
 #
 # This installs the service declarations for the SD path: the EMMC2 driver exposes `disk:0` and
-# blockd consumes it. The driver program (`/sbin/emmc2`) and its `[[initfs.programs]]` entry are the
+# blockd consumes it. The driver program (`/usr/libexec/emmc2`) and its `[[initfs.programs]]` entry are the
 # integration step, so the fragment stays file-only, both manifests are `enable = false`, and the
 # existing `pi4` profile remains buildable. When the driver service entry lands, add the two
 # program entries here, set `enable = true`, and add the `emmc2` package to the Pi image.

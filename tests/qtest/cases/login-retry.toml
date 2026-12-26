@@ -36,7 +36,7 @@ regex = '^Login incorrect$'
 regex = '^shell=brush$'
 
 [[expect]]
-regex = '^path=/bin:/sbin:/usr/bin:/usr/sbin$'
+regex = '^path=/usr/bin$'
 
 [[expect]]
 regex = '^home=/root$'
@@ -48,7 +48,7 @@ regex = '^term=vt100$'
 regex = '^user=root$'
 
 [[expect]]
-regex = '^user-shell=/bin/brush$'
+regex = '^user-shell=/usr/bin/brush$'
 
 [[expect]]
 regex = '^logname=root$'
@@ -135,7 +135,7 @@ send = "printf 'path=%s\\n' \"$PATH\"\n"
 delay_ms = 100
 
 [[step]]
-wait = '^path=/bin:/sbin:/usr/bin:/usr/sbin$'
+wait = '^path=/usr/bin$'
 timeout_secs = 30
 
 [[step]]
@@ -167,7 +167,7 @@ send = "printf 'user-shell=%s\\n' \"$SHELL\"\n"
 delay_ms = 100
 
 [[step]]
-wait = '^user-shell=/bin/brush$'
+wait = '^user-shell=/usr/bin/brush$'
 timeout_secs = 30
 
 [[step]]
@@ -211,7 +211,7 @@ wait = '^tty=yes$'
 timeout_secs = 30
 
 [[step]]
-send = "H=$(/bin/brush --help); case \"$H\" in *$'\\e['*) echo help-pipe=color;; *) echo help-pipe=plain;; esac\n"
+send = "H=$(/usr/bin/brush --help); case \"$H\" in *$'\\e['*) echo help-pipe=color;; *) echo help-pipe=plain;; esac\n"
 delay_ms = 100
 
 [[step]]
@@ -219,7 +219,7 @@ wait = '^help-pipe=plain$'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/brush --help\n"
+send = "/usr/bin/brush --help\n"
 delay_ms = 100
 
 [[step]]

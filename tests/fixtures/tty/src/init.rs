@@ -74,9 +74,9 @@ mod program {
     }
 
     fn run() -> Result<(), &'static str> {
-        start_service("/sbin/initfsd", "initfs:")?;
-        start_service("/sbin/ttyd", "ttyd:session")?;
-        start_service("/sbin/ptyd", "pty:master")?;
+        start_service("/usr/libexec/initfsd", "initfs:")?;
+        start_service("/usr/libexec/ttyd", "ttyd:session")?;
+        start_service("/usr/libexec/ptyd", "pty:master")?;
         let image = raven_rt::map_initfs().map_err(|_| "initfs map")?;
         let initfs = Initfs::parse(image).map_err(|_| "initfs parse")?;
         let mode = fs::read_to_vec("initfs:/etc/tty-mode").map_err(|_| "mode")?;
@@ -315,7 +315,7 @@ mod program {
         let sid_text = format!("{sid}");
         let (pid, _child) = spawn_program(
             initfs,
-            "/bin/tty-ctl-child",
+            "/usr/bin/tty-ctl-child",
             &["tty-ctl-child", sid_text.as_str()],
         )?;
         set_pgid(pid)?;
@@ -347,7 +347,7 @@ mod program {
         let done = wait_child_opts(pid, 0)?;
         let sig = ttin && ttou && exited(done) == Some(0);
 
-        let (hup, _hup_child) = spawn_program(initfs, "/bin/tty-hup-child", &["tty-hup-child"])?;
+        let (hup, _hup_child) = spawn_program(initfs, "/usr/bin/tty-hup-child", &["tty-hup-child"])?;
         let _ = wait_child_opts(hup, 0)?;
         sleep_ms(500);
 
@@ -398,7 +398,7 @@ mod program {
     }
 
     fn spawn_child(initfs: &Initfs<'_>) -> Result<(i32, Handle), &'static str> {
-        spawn_program(initfs, "/bin/tty-child", &["tty-child", "sleep"])
+        spawn_program(initfs, "/usr/bin/tty-child", &["tty-child", "sleep"])
     }
 
     fn child_pid(child: Handle) -> Result<i32, &'static str> {

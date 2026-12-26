@@ -33,8 +33,8 @@
 
 //! `getusershell`/`setusershell`/`endusershell` (donor-map 15 T3, 02 X31).
 //!
-//! The donor's compiled default list (`/bin/sh`, `/bin/csh`) is replaced by the ticket's rule:
-//! `/etc/shells` when readable, otherwise the single entry `/bin/sh`. Lines must start with
+//! The donor's compiled default list (`/usr/bin/sh`, `/usr/bin/csh`) is replaced by the ticket's rule:
+//! `/etc/shells` when readable, otherwise the single entry `/usr/bin/sh`. Lines must start with
 //! `/`; the text is cut at `#` or the newline.
 
 use alloc::vec::Vec;
@@ -44,7 +44,7 @@ use crate::seams::ReadFile;
 /// `_PATH_SHELLS`.
 pub const PATH_SHELLS: &[u8] = b"/etc/shells";
 /// The single fallback shell.
-pub const FALLBACK_SHELL: &[u8] = b"/bin/sh";
+pub const FALLBACK_SHELL: &[u8] = b"/usr/bin/sh";
 
 /// The parsed `/etc/shells` and its cursor.
 #[derive(Clone, Debug, Default)]
@@ -54,7 +54,7 @@ pub struct Shells {
 }
 
 impl Shells {
-    /// Load `/etc/shells` through the seam, or the single `/bin/sh` entry.
+    /// Load `/etc/shells` through the seam, or the single `/usr/bin/sh` entry.
     #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)] // the split is bounded by the read buffer
     pub fn load<R: ReadFile>(r: &mut R) -> Self {
         let mut contents = Vec::new();

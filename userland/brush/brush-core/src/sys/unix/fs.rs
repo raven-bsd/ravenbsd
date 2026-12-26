@@ -88,7 +88,11 @@ pub(crate) fn get_default_executable_search_paths() -> Vec<PathBuf> {
     {
         std::env::split_paths(ANDROID_DEFPATH).collect()
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ravenbsd")]
+    {
+        vec!["/usr/bin".into()]
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ravenbsd")))]
     {
         // standard hard-coded defaults for executable search path
         vec![
@@ -120,7 +124,11 @@ pub fn get_default_standard_utils_paths() -> Vec<PathBuf> {
     {
         std::env::split_paths(ANDROID_DEFPATH).collect()
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ravenbsd")]
+    {
+        vec!["/usr/bin".into()]
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ravenbsd")))]
     {
         // standard hard-coded defaults
         vec![

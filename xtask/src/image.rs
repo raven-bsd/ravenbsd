@@ -75,7 +75,7 @@ fn ufs_boot_profile(root: &Path, profile_name: &str) -> Option<String> {
 ///
 /// The bootstrap initfs carries the same pair for the kernel `execve` interpreter lookup, but the
 /// post-pivot file namespace is the UFS root: a spawned shared application reads
-/// `/libexec/ld-elf.so.1` and `/lib/libc.so.1` through `file:`. A dynamic release without them in
+/// `/usr/libexec/ld-elf.so.1` and `/usr/lib/libc.so.1` through `file:`. A dynamic release without them in
 /// the root cannot start any shared program.
 fn stage_dynamic_root(root: &Path, arch: Arch, profile: &Profile, ufs: &Path) -> Result<()> {
     if !profile.initfs.dynamic || !build::dynamic_supported(arch) {

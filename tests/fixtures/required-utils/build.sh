@@ -35,7 +35,7 @@ RUSTFLAGS="$rustflags" \
         -p raven-initfsd -p raven-ramfsd -p raven-vfsd --target "$target" --release
 
 cat >"$out/etc/passwd" <<'EOF'
-root:x:0:0:root:/root:/bin/sh
+root:x:0:0:root:/root:/usr/bin/sh
 EOF
 
 cat >"$out/etc/group" <<'EOF'
@@ -66,18 +66,18 @@ EOF
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$target_dir/$target/release/required-utils-init:0755" \
-    "/bin/time=$target_dir/$target/release/time:0755" \
-    "/bin/times=$target_dir/$target/release/times:0755" \
-    "/bin/tput=$target_dir/$target/release/tput:0755" \
-    "/bin/ulimit=$target_dir/$target/release/ulimit:0755" \
-    "/bin/localedef=$target_dir/$target/release/localedef:0755" \
-    "/bin/lp=$target_dir/$target/release/lp:0755" \
-    "/bin/newgrp=$target_dir/$target/release/newgrp:0755" \
-    "/bin/true=$target_dir/$target/release/required-utils-true:0755" \
-    "/bin/sh=$target_dir/$target/release/required-utils-shell:0755" \
-    "/sbin/initfsd=$target_dir/$target/release/raven-initfsd:0755" \
-    "/sbin/ramfsd=$target_dir/$target/release/raven-ramfsd:0755" \
-    "/sbin/vfsd=$target_dir/$target/release/raven-vfsd:0755" \
+    "/usr/bin/time=$target_dir/$target/release/time:0755" \
+    "/usr/bin/times=$target_dir/$target/release/times:0755" \
+    "/usr/bin/tput=$target_dir/$target/release/tput:0755" \
+    "/usr/bin/ulimit=$target_dir/$target/release/ulimit:0755" \
+    "/usr/bin/localedef=$target_dir/$target/release/localedef:0755" \
+    "/usr/bin/lp=$target_dir/$target/release/lp:0755" \
+    "/usr/bin/newgrp=$target_dir/$target/release/newgrp:0755" \
+    "/usr/bin/true=$target_dir/$target/release/required-utils-true:0755" \
+    "/usr/bin/sh=$target_dir/$target/release/required-utils-shell:0755" \
+    "/usr/libexec/initfsd=$target_dir/$target/release/raven-initfsd:0755" \
+    "/usr/libexec/ramfsd=$target_dir/$target/release/raven-ramfsd:0755" \
+    "/usr/libexec/vfsd=$target_dir/$target/release/raven-vfsd:0755" \
     "/etc/passwd=$out/etc/passwd:0644" \
     "/etc/group=$out/etc/group:0644" \
     "/etc/shadow=$out/etc/shadow:0644" \

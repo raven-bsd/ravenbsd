@@ -338,7 +338,7 @@ static int exec_child(const char *tag, int fd, int negative) {
         char *argv[] = { "libc-test", "pty-privsep-exec-child", fd_text,
                          negative ? "negative" : "exec1", NULL };
         char *envp[] = { NULL };
-        (void)execve("/bin/libc-test", argv, envp);
+        (void)execve("/usr/libexec/libc-test", argv, envp);
         _exit(127);
     }
     return child;
@@ -394,7 +394,7 @@ int main(int argc, char **argv) {
         if (strcmp(mode, "exec1") == 0) {
             char *again[] = { "libc-test", "pty-privsep-exec-child", argv[2], "run", NULL };
             char *envp[] = { NULL };
-            (void)execve("/bin/libc-test", again, envp);
+            (void)execve("/usr/libexec/libc-test", again, envp);
             _exit(127);
         }
         if (negative)

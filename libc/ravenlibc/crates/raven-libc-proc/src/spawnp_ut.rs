@@ -17,7 +17,7 @@ fn a_plain_name_needs_a_search() {
 
 #[test]
 fn a_name_with_a_slash_is_direct() {
-    assert_eq!(spawnp_prechecks(b"/bin/sh"), Ok(false));
+    assert_eq!(spawnp_prechecks(b"/usr/bin/sh"), Ok(false));
     assert_eq!(spawnp_prechecks(b"./sh"), Ok(false));
 }
 

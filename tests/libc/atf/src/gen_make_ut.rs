@@ -238,7 +238,7 @@ fn tests_sh_are_recorded() {
         "shell",
         &[
             ("Makefile", "TESTS_SH+= t_shell\n"),
-            ("t_shell.sh", "#!/bin/sh\n"),
+            ("t_shell.sh", "#!/usr/bin/sh\n"),
         ],
     );
     let scan = super::scan(&root).expect("scan");

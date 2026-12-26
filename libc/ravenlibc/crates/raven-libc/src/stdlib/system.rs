@@ -190,7 +190,7 @@ impl<B: ProcBackend, P: SystemProcess> SystemBackend for ShellSystem<'_, B, P> {
             self.backend,
             &mut env,
             &ctx,
-            b"/bin/sh",
+            b"/usr/bin/sh",
             false,
             None,
             None,
@@ -319,7 +319,7 @@ impl SystemProcess for RealProcess {
     }
 }
 
-/// Run `command` through `/bin/sh -c`; NULL returns 1 (a shell is available).
+/// Run `command` through `/usr/bin/sh -c`; NULL returns 1 (a shell is available).
 ///
 /// # Safety
 /// `command` is NULL or a NUL-terminated string.

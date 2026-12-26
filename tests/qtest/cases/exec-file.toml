@@ -88,7 +88,7 @@ regex = '^exec-file: pathname ok pid-match=1 token=1 argc=4 signal=default$'
 regex = '^exec-file: pathname child ok$'
 
 [[expect]]
-regex = '^exec-file: script ok opt=script-opt path=/tmp/exec-script argv0=/bin/libc-test extras=one,two argc=5$'
+regex = '^exec-file: script ok opt=script-opt path=/tmp/exec-script argv0=/usr/libexec/libc-test extras=one,two argc=5$'
 
 [[expect]]
 regex = '^exec-file: script child ok$'

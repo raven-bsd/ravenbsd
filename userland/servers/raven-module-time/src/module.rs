@@ -196,7 +196,7 @@ impl LiveTimeBackend {
         if self.root != Path::new("/") {
             return Ok(());
         }
-        let output = Command::new("/bin/svcctl")
+        let output = Command::new("/usr/bin/svcctl")
             .args([action, SNTPD_NAME])
             .output()
             .map_err(|error| {

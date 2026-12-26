@@ -4,17 +4,19 @@
 # Required paths in the Pi 4 SD UFS2 root. The staging tree is checked exactly;
 # the raw UFS fallback checks the basename strings found in directory entries.
 /init
-/bin/brush
-/bin/ls
-/bin/uname
-/sbin/ping
-/sbin/netd
-/sbin/vfsd
-/sbin/initfsd
+/usr/bin/brush
+/usr/bin/ls
+/usr/bin/uname
+/usr/bin/ping
+/usr/bin/raven
+/usr/libexec/netd
+/usr/libexec/vfsd
+/usr/libexec/initfsd
 /etc/passwd
 /etc/group
 /etc/shadow
 /etc/profile
+/usr/share/ca-certificates/ca-bundle.pem
 /etc/motd
 /etc/drivers.toml
 /etc/pi4.dtb

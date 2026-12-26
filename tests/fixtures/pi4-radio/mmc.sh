@@ -36,20 +36,20 @@ if [ "${1:-}" = workers ]; then
 [[driver]]
 name = "emmc2"
 compatible = "brcm,bcm2711-emmc2"
-exec = "/sbin/emmc2"
+exec = "/usr/libexec/emmc2"
 args = ["bar=0", "resources=dma+irq", "test-clocks"]
 [[driver]]
 name = "platd"
 compatible = "raven,pi4-platform"
-exec = "/sbin/platd"
+exec = "/usr/libexec/platd"
 args = ["bar=0", "bar=1", "resources=dma", "dma_size=256", "mailbox=3:64", "gpio=4:180", "dma=5:256"]
 EOF
     user=build/aarch64/user
     cargo run -q -p raven-initfs --features std --example mkinitfs -- \
         "$out/workers.img" "/init=$user/raven-init:0755" \
-        "/sbin/devd=$user/raven-devd:0755" \
-        "/sbin/platd=$out/probe/$target/release/examples/aux-owner:0755" \
-        "/sbin/emmc2=$out/probe/$target/release/examples/mmc:0755" \
+        "/usr/libexec/devd=$user/raven-devd:0755" \
+        "/usr/libexec/platd=$out/probe/$target/release/examples/aux-owner:0755" \
+        "/usr/libexec/emmc2=$out/probe/$target/release/examples/mmc:0755" \
         "/etc/services.d/devd.toml=$out/devd.toml:0644" \
         "/etc/svcd.conf=$out/svcd.conf:0644" "/etc/drivers.toml=$out/drivers.toml:0644"
 fi

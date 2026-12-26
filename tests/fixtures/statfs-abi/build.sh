@@ -36,10 +36,10 @@ rustc +ravenbsd --target x86_64-unknown-ravenbsd --edition 2024 -O \
     -C link-arg="$root/build/x86_64/crtn.o"
 
 # The probe runs from the shell image: statfs(2) needs vfsd and the filesystem servers, which a
-# bare /init cannot provide. Rebuild the shell-test initfs with /bin/statfs-abi added.
+# bare /init cannot provide. Rebuild the shell-test initfs with /usr/bin/statfs-abi added.
 cargo xtask initfs --arch x86_64 --profile shell-test >/dev/null
 cargo run -q --manifest-path "$root/tests/fixtures/statfs-abi/Cargo.toml" \
     --bin statfs-initfs-add -- \
     "$root/build/x86_64/initfs.img" \
     "$out/initfs.img" \
-    /bin/statfs-abi "$out/probe" 0755
+    /usr/bin/statfs-abi "$out/probe" 0755

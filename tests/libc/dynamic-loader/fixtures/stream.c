@@ -7,7 +7,7 @@
  * The child's stdin/stdout must be blocking, or a multi-megabyte stream aborts with EAGAIN
  * ("cat: -: Resource temporarily unavailable"). This probe reproduces the server side exactly:
  * it makes the pipe read end non-blocking, forks, gives the child that descriptor as stdin and
- * a file as stdout, and execs /bin/cat. The parent then writes 4 MiB. The stream passes only
+ * a file as stdout, and execs /usr/bin/cat. The parent then writes 4 MiB. The stream passes only
  * when the child reads every byte of the blocking stream.
  */
 
@@ -77,7 +77,7 @@ int main(void) {
         }
         close(pipefd[0]);
         close(out);
-        execl("/bin/cat", "cat", (char *)0);
+        execl("/usr/bin/cat", "cat", (char *)0);
         _exit(127);
     }
 

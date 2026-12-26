@@ -6,7 +6,7 @@
 # so login still works when it is unavailable.
 name = "procfsd"
 description = "Read-only procfs provider. Serves the proc: scheme mounted at /proc."
-exec = "/sbin/procfsd"
+exec = "/usr/libexec/procfsd"
 needs = ["logd"]
 # Allow later netd registration without making networking a boot dependency of /proc.
 namespace = ["net"]

@@ -4,7 +4,7 @@
 # One-shot target smoke for the OpenSSH add-on: run the upstream sshd version command and exit.
 name = "ssh-version"
 description = "Test service `ssh-version` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/ssh-version"
+exec = "/usr/libexec/ssh-version"
 args = []
 readiness = "exit"
 restart = "never"

@@ -11,7 +11,7 @@ use alloc::vec;
 fn service(name: &str) -> Manifest {
     Manifest {
         name: name.to_string(),
-        exec: alloc::format!("/sbin/{name}"),
+        exec: alloc::format!("/usr/libexec/{name}"),
         ..Manifest::default()
     }
 }

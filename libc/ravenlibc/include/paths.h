@@ -38,8 +38,8 @@
 
 #include <sys/cdefs.h>
 
-#define _PATH_BSHELL "/bin/sh"
-#define _PATH_DEFPATH "/bin:/sbin"
+#define _PATH_BSHELL "/usr/bin/sh"
+#define _PATH_DEFPATH "/usr/bin"
 #define _PATH_DEV "/dev/"
 #define _PATH_MAILDIR "/var/mail"
 #define _PATH_MOUNTED "/etc/mtab"

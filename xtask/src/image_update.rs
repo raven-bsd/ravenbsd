@@ -1305,8 +1305,8 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             );
         }
         for (path, name) in [
-            ("/lib/libc.so.1", "libc.so.1"),
-            ("/libexec/ld-elf.so.1", "ld-elf.so.1"),
+            ("/usr/lib/libc.so.1", "libc.so.1"),
+            ("/usr/libexec/ld-elf.so.1", "ld-elf.so.1"),
         ] {
             let host = out.join(name);
             ensure!(

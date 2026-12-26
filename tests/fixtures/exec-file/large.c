@@ -290,7 +290,7 @@ static int phdrs_in_first_page(const Elf64_Ehdr *header)
 
 static int main_elf_rows(const struct startup_auxv *aux)
 {
-    static const char interpreter[] = "/libexec/ld-elf.so.1";
+    static const char interpreter[] = "/usr/libexec/ld-elf.so.1";
     const Elf64_Ehdr *header = (const Elf64_Ehdr *)__ehdr_start;
     if (!target_pie_header(header)) {
         puts("exec-file: FAIL main ELF header");
@@ -462,7 +462,7 @@ static void *map_initfs(uint64_t offset, size_t length)
 
 static uint64_t initfs_libc_offset(void)
 {
-    static const char path[] = "/lib/libc.so.1";
+    static const char path[] = "/usr/lib/libc.so.1";
     void *first_page = map_initfs(0, PAGE);
     if (first_page == MAP_FAILED) {
         return 0;
@@ -656,7 +656,7 @@ int main(int argc, char **argv, char **envp)
         interpreter_elf_rows(aux.base) || bootstrap_libc_rows(aux.libc)) {
         return 1;
     }
-    if (strcmp((const char *)(uintptr_t)aux.execfn, "/bin/libc-child") != 0 ||
+    if (strcmp((const char *)(uintptr_t)aux.execfn, "/usr/libexec/libc-child") != 0 ||
         strcmp((const char *)(uintptr_t)aux.cwd, "/tmp") != 0) {
         puts("exec-file: FAIL executed path or cwd auxv");
         return 1;

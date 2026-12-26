@@ -56,13 +56,13 @@ fn operand_and_option_errors_are_reported() {
 
 #[test]
 fn the_environment_uses_the_account_record() {
-    let alice = user("alice", "/home/alice", "/bin/brush");
+    let alice = user("alice", "/home/alice", "/usr/bin/brush");
     let login_environment = environment(&alice, true);
     assert!(login_environment.contains(&"HOME=/home/alice".to_string()));
-    assert!(login_environment.contains(&"SHELL=/bin/brush".to_string()));
+    assert!(login_environment.contains(&"SHELL=/usr/bin/brush".to_string()));
     assert!(login_environment.contains(&"USER=alice".to_string()));
     assert!(login_environment.contains(&"LOGNAME=alice".to_string()));
-    assert!(login_environment.contains(&"PATH=/bin:/usr/bin:/sbin:/usr/sbin".to_string()));
+    assert!(login_environment.contains(&"PATH=/usr/bin".to_string()));
     assert!(login_environment.contains(&"PWD=/home/alice".to_string()));
     let non_login = environment(&alice, false);
     assert!(non_login.contains(&"PWD=/".to_string()));
@@ -74,7 +74,7 @@ fn an_empty_shell_uses_the_default() {
     assert_eq!(shell_path(&nobody), DEFAULT_SHELL);
     let session = environment(&nobody, true);
     assert!(session.contains(&"HOME=/".to_string()));
-    assert!(session.contains(&"SHELL=/bin/brush".to_string()));
+    assert!(session.contains(&"SHELL=/usr/bin/brush".to_string()));
 }
 
 #[test]
@@ -116,12 +116,12 @@ fn supplementary_groups_drop_the_primary() {
 fn commands_are_passed_with_c_after_the_shell_argv0() {
     let options = parse_args(["-c", "echo hello", "root"]).expect("parse");
     assert_eq!(
-        shell_arguments("/bin/brush", &options),
-        vec!["/bin/brush", "-c", "echo hello"]
+        shell_arguments("/usr/bin/brush", &options),
+        vec!["/usr/bin/brush", "-c", "echo hello"]
     );
     let interactive = parse_args([]).expect("interactive");
     assert_eq!(
-        shell_arguments("/bin/brush", &interactive),
-        vec!["/bin/brush"]
+        shell_arguments("/usr/bin/brush", &interactive),
+        vec!["/usr/bin/brush"]
     );
 }

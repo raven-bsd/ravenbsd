@@ -3,7 +3,7 @@
 
 # One-shot client that lists /root/etc and reads /root/etc/hostname through vfsd.
 name = "k33-probe"
-exec = "/sbin/k33-probe"
+exec = "/usr/libexec/k33-probe"
 args = ["k33-probe"]
 needs = ["scheme:file"]
 readiness = "exit"

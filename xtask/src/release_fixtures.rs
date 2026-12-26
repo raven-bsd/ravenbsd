@@ -72,7 +72,7 @@ pub(crate) fn build(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
             "-nostdlib".into(),
             "-nostartfiles".into(),
             "-pie".into(),
-            "-Wl,-dynamic-linker,/libexec/ld-elf.so.1".into(),
+            "-Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1".into(),
             "-Wl,--image-base=0x400000,-z,max-page-size=4096,-z,common-page-size=4096".into(),
             runtime.join("Scrt1.o").display().to_string(),
             runtime.join("crti.o").display().to_string(),
@@ -142,11 +142,16 @@ mod tests {
     #[test]
     fn only_dynamic_profiles_request_release_fixture_rebuilds() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let release = Profile::load(root, "release").unwrap();
+        let release = Profile::load(root, "release-test").unwrap();
         for (fixture, _, binary) in C_FIXTURES {
             assert!(requested(&release, fixture, binary));
         }
         assert!(requested(&release, "postchild-std", "postchild-std"));
+        let production = Profile::load(root, "release").unwrap();
+        for (fixture, _, binary) in C_FIXTURES {
+            assert!(!requested(&production, fixture, binary));
+        }
+        assert!(!requested(&production, "postchild-std", "postchild-std"));
         for name in ["base", "vfsd-test", "0.1.0-ufs"] {
             let profile = Profile::load(root, name).unwrap();
             assert!(!requested(&profile, "postchild-std", "postchild-std"));

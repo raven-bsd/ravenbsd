@@ -58,7 +58,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/dtrace -c && /bin/dtrace -e 1 && /bin/brush -c '/opt/k600/bin/k135hello'; /bin/dtrace -d 1 -r 16384; echo TA-DONE\n"
+send = "/usr/bin/dtrace -c && /usr/bin/dtrace -e 1 && /usr/bin/brush -c '/opt/k600/bin/k135hello'; /usr/bin/dtrace -d 1 -r 16384; echo TA-DONE\n"
 delay_ms = 200
 
 [[step]]
@@ -70,7 +70,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/dtrace -c && /bin/dtrace -e 1 && /bin/brush -c 'exec /opt/k600/bin/k135hello'; /bin/dtrace -d 1 -r 16384; echo TB-DONE\n"
+send = "/usr/bin/dtrace -c && /usr/bin/dtrace -e 1 && /usr/bin/brush -c 'exec /opt/k600/bin/k135hello'; /usr/bin/dtrace -d 1 -r 16384; echo TB-DONE\n"
 delay_ms = 200
 
 [[step]]
@@ -82,7 +82,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/dtrace -c && /bin/dtrace -e 1 && /bin/ssh-keygen -q -t ed25519 -N '' -f /root/k135key; /bin/dtrace -d 1 -r 16384; echo TC-DONE\n"
+send = "/usr/bin/dtrace -c && /usr/bin/dtrace -e 1 && /usr/bin/ssh-keygen -q -t ed25519 -N '' -f /root/k135key; /usr/bin/dtrace -d 1 -r 16384; echo TC-DONE\n"
 delay_ms = 200
 
 [[step]]
@@ -94,7 +94,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/poweroff\n"
+send = "/usr/libexec/poweroff\n"
 delay_ms = 100
 
 [[step]]

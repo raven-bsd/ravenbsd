@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # K434 rev209 control for aarch64-ssh-client: the same release image binaries and the same
-# console dialogue on x86_64. `/bin/true` and `/bin/ssh -V` must print their markers; a red x86
+# console dialogue on x86_64. `/usr/bin/true` and `/usr/bin/ssh -V` must print their markers; a red x86
 # row means the input pattern or shell, not aarch64, is at fault.
 
 name = "x86_64-ssh-client"
@@ -49,7 +49,7 @@ wait = '^raven# $'
 timeout_secs = 300
 
 [[step]]
-send = "/bin/true; echo SPAWN-TRUE:$?\n"
+send = "/usr/bin/true; echo SPAWN-TRUE:$?\n"
 delay_ms = 100
 
 [[step]]
@@ -61,7 +61,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/ssh -V 2>&1; echo SSHTOOL:$?\n"
+send = "/usr/bin/ssh -V 2>&1; echo SSHTOOL:$?\n"
 delay_ms = 100
 
 [[step]]

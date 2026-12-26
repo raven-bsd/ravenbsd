@@ -3,4 +3,4 @@
 
 [[initfs.programs]]
 package = "raven-svcctl"
-path = "/bin/svcctl"
+path = "/usr/bin/svcctl"

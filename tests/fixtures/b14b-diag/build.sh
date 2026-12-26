@@ -19,7 +19,7 @@ RUSTFLAGS="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     /init="$target_dir/$target/release/raven-b14b-diag-init" \
-    /bin/ping="$target_dir/$target/release/raven-ping" \
-    /bin/route="$target_dir/$target/release/raven-route" \
-    /bin/netstat="$target_dir/$target/release/raven-netstat" \
-    /sbin/netd="$target_dir/$target/release/netd"
+    /usr/bin/ping="$target_dir/$target/release/raven-ping" \
+    /usr/bin/route="$target_dir/$target/release/raven-route" \
+    /usr/bin/netstat="$target_dir/$target/release/raven-netstat" \
+    /usr/libexec/netd="$target_dir/$target/release/netd"

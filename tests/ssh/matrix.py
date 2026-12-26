@@ -1804,7 +1804,7 @@ def row_s8() -> None:
 
     fixture_ok = False
     fixture_detail = "fixture capture unavailable"
-    fixture_run = ssh_run(["/bin/openpty-null"], "s8-openpty-null.log",
+    fixture_run = ssh_run(["/usr/libexec/openpty-null"], "s8-openpty-null.log",
                           user=ROOT_USER, timeout=15)
     clean = fixture_run["stdout"].decode("utf-8", "replace")
     (OUT / "s8-openpty-null.raw.log").write_text(clean, encoding="utf-8")
@@ -2062,7 +2062,7 @@ def row_close_probe(console: SerialConsole | None) -> None:
         ps_text = console_cr_capture(
             console, "ps -e; echo K434-$((17*13))", "close-ps.log", "K434-221")
         debug_mark = len(console.buffer)
-        console.send(b"/sbin/sshd -d -p 2222 -f /etc/ssh/sshd_config &")
+        console.send(b"/usr/libexec/sshd -d -p 2222 -f /etc/ssh/sshd_config &")
         time.sleep(0.3)
         console.send(b"\r")
         time.sleep(0.2)

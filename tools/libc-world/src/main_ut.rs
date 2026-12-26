@@ -66,13 +66,13 @@ fn find_tool_finds_sh() {
 
 #[test]
 fn find_tool_returns_none_for_an_absent_name() {
-    assert!(find_tool("/usr/bin:/bin", "definitely-not-a-tool-xyz").is_none());
+    assert!(find_tool("/usr/bin", "definitely-not-a-tool-xyz").is_none());
 }
 
 #[test]
 fn find_tool_accepts_an_absolute_path() {
-    let path = find_tool("/usr/bin:/bin", "sh").expect("sh");
-    assert_eq!(find_tool("/usr/bin:/bin", &path), Some(path));
+    let path = find_tool("/usr/bin", "sh").expect("sh");
+    assert_eq!(find_tool("/usr/bin", &path), Some(path));
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn tools(temp: &TempDir) -> Tools {
         pkg_config: "pkg-config".to_string(),
         cmake: Some("cmake".to_string()),
         ninja: Some("ninja".to_string()),
-        path: std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
+        path: std::env::var("PATH").unwrap_or_else(|_| "/usr/bin".to_string()),
     }
 }
 

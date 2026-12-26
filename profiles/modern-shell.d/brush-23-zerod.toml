@@ -3,7 +3,7 @@
 
 [[initfs.programs]]
 package = "raven-zerod"
-path = "/sbin/zerod"
+path = "/usr/libexec/zerod"
 
 [[initfs.files]]
 src = "etc/services.d/zerod.toml"

@@ -3,7 +3,7 @@
 
 name = "sntpd"
 description = "SNTP time synchronization daemon. Updates the system clock from configured servers."
-exec = "/sbin/sntpd"
+exec = "/usr/libexec/sntpd"
 args = ["sntpd", "time.cloudflare.com", "time.google.com"]
 needs = ["scheme:net", "scheme:resolv"]
 restart = "on-failure"

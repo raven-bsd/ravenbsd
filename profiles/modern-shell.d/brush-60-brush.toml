@@ -5,11 +5,11 @@
 
 [[initfs.programs]]
 package = "raven-rsh"
-path = "/bin/rsh"
+path = "/usr/bin/rsh"
 
 [[initfs.files]]
 src = "build/brush"
-path = "/bin/brush"
+path = "/usr/bin/brush"
 mode = 0o755
 generated = true
 

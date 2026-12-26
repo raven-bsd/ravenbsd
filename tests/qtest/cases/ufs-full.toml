@@ -62,7 +62,7 @@ regex = '452608\s+524288\s+2\s+ufs-root'
 regex = '^usage: newfs'
 
 [[expect]]
-regex = '^/bin/ed$'
+regex = '^/usr/bin/ed$'
 
 [[expect]]
 regex = '^ufs: +2[0-4][0-9]M +[0-9.]+[KMG]? +[0-9.]+[KMG]? +[0-9]+% /$'
@@ -155,11 +155,11 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "ls /bin/ed\n"
+send = "ls /usr/bin/ed\n"
 delay_ms = 100
 
 [[step]]
-wait = '^/bin/ed$'
+wait = '^/usr/bin/ed$'
 timeout_secs = 30
 
 [[step]]

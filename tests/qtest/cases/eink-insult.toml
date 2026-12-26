@@ -10,7 +10,7 @@
 # K219: the fixture uses the unique port 18083; the pre stops its previous pid, waits, and
 # verifies the listening socket before the guest boots.
 #
-# K199 stages /bin/curl and /bin/wget; K216 may make them static. Until then the K201 pre
+# K199 stages /usr/bin/curl and /usr/bin/wget; K216 may make them static. Until then the K201 pre
 # overlays statically linked copies into the test initfs. The expected body is the server-owned
 # insult.txt staged at /etc/eink-insult.txt; it is not hard-coded in this qtest.
 
@@ -85,7 +85,7 @@ wait = '^raven# $'
 timeout_secs = 60
 
 [[step]]
-send = "/bin/brush /etc/eink-insult.sh\n"
+send = "/usr/bin/brush /etc/eink-insult.sh\n"
 delay_ms = 100
 
 [[step]]

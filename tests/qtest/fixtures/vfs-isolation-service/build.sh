@@ -41,7 +41,7 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$out/target/$target/release/raven-vfs-iso-init" \
     "/server=$out/target/$target/release/raven-vfs-iso-slow" \
-    "/sbin/vfsd=$target_dir/$target/release/raven-vfsd" \
-    "/sbin/initfsd=$target_dir/$target/release/raven-initfsd" \
-    "/sbin/ramfsd=$target_dir/$target/release/raven-ramfsd" \
+    "/usr/libexec/vfsd=$target_dir/$target/release/raven-vfsd" \
+    "/usr/libexec/initfsd=$target_dir/$target/release/raven-initfsd" \
+    "/usr/libexec/ramfsd=$target_dir/$target/release/raven-ramfsd" \
     "/etc/mounts=$fixture/mounts:0644"

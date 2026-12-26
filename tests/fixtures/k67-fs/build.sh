@@ -23,7 +23,7 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     /init="$target_dir/x86_64-unknown-none/release/raven-k67-fs" \
     /client="$target_dir/x86_64-unknown-none/release/raven-k67-client" \
-    /sbin/initfsd="$target_dir/x86_64-unknown-none/release/raven-initfsd" \
-    /sbin/ramfsd="$target_dir/x86_64-unknown-none/release/raven-ramfsd" \
-    /sbin/vfsd="$target_dir/x86_64-unknown-none/release/raven-vfsd" \
+    /usr/libexec/initfsd="$target_dir/x86_64-unknown-none/release/raven-initfsd" \
+    /usr/libexec/ramfsd="$target_dir/x86_64-unknown-none/release/raven-ramfsd" \
+    /usr/libexec/vfsd="$target_dir/x86_64-unknown-none/release/raven-vfsd" \
     /etc/mounts="$root/tests/fixtures/k67-fs/etc/mounts"

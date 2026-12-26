@@ -3,7 +3,7 @@
 
 [[initfs.programs]]
 package = "raven-sntpd"
-path = "/sbin/sntpd"
+path = "/usr/libexec/sntpd"
 
 [[initfs.files]]
 src = "profiles/pi4-rootfs.d/sntpd.manifest"

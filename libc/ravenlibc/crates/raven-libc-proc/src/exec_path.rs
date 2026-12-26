@@ -46,7 +46,7 @@ use crate::limits::PATH_MAX;
 pub struct Attempt<'a> {
     /// Candidate path.
     pub path: &'a [u8],
-    /// The closure must run `/bin/sh <path>` with the remaining arguments.
+    /// The closure must run `/usr/bin/sh <path>` with the remaining arguments.
     pub shell_fallback: bool,
 }
 

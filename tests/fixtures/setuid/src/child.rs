@@ -119,12 +119,12 @@ fn auxv_row(args: &raven_rt::Args, random: &[u8; 16]) -> i32 {
 /// request is built directly and `PROC_EXEC` applies the kernel's 16 MiB bound.
 fn exec_self(previous: &str) -> Result<(), raven_abi::errno::Errno> {
     let client = Client::new();
-    let handle = client.open("initfs:/bin/child", u32::from(OpenFlags::READ.to_wire()))?;
+    let handle = client.open("initfs:/usr/bin/child", u32::from(OpenFlags::READ.to_wire()))?;
     let image =
         raven_rt::spawn::read_file_handle(handle).map_err(|_| raven_abi::errno::Errno::EIO)?;
     let _ = client.close(handle);
 
-    let path = b"/bin/child";
+    let path = b"/usr/bin/child";
     let arguments: [&[u8]; 3] = [path, b"auxv", previous.as_bytes()];
     let mut strings = Vec::new();
     let mut offsets = Vec::new();

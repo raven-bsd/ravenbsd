@@ -79,7 +79,7 @@ fn finds_groups_by_name_and_numeric_gid() {
 
 #[test]
 fn membership_allows_root_primary_and_explicit_members() {
-    let alice = user("alice", 100, "/home/alice", "/bin/brush");
+    let alice = user("alice", 100, "/home/alice", "/usr/bin/brush");
     let users = group("users", 100, &[]);
     let staff = group("staff", 50, &["alice"]);
     let wheel = group("wheel", 0, &[]);
@@ -91,22 +91,22 @@ fn membership_allows_root_primary_and_explicit_members() {
 
 #[test]
 fn shell_plan_prefers_the_environment_shell() {
-    let alice = user("alice", 100, "/home/alice", "/bin/brush");
-    let plan = shell_plan(&alice, Some("/bin/sh"), false);
-    assert_eq!(plan.shell, "/bin/sh");
+    let alice = user("alice", 100, "/home/alice", "/usr/bin/brush");
+    let plan = shell_plan(&alice, Some("/usr/bin/sh"), false);
+    assert_eq!(plan.shell, "/usr/bin/sh");
     assert!(plan.args.is_empty());
     assert!(plan.env.is_empty());
     let plan = shell_plan(&alice, None, false);
-    assert_eq!(plan.shell, "/bin/brush");
+    assert_eq!(plan.shell, "/usr/bin/brush");
     let plan = shell_plan(&alice, None, true);
     assert_eq!(plan.args, vec!["-brush".to_string()]);
     assert!(plan.env.contains(&"HOME=/home/alice".to_string()));
-    assert!(plan.env.contains(&"SHELL=/bin/brush".to_string()));
+    assert!(plan.env.contains(&"SHELL=/usr/bin/brush".to_string()));
     assert!(plan.env.contains(&"USER=alice".to_string()));
     assert!(plan.env.contains(&"LOGNAME=alice".to_string()));
     assert!(
         plan.env
-            .contains(&"PATH=/bin:/usr/bin:/sbin:/usr/sbin".to_string())
+            .contains(&"PATH=/usr/bin".to_string())
     );
     assert!(plan.env.contains(&"PWD=/home/alice".to_string()));
 }

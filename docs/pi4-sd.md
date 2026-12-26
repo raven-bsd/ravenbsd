@@ -12,7 +12,21 @@ Date: 2026-11-18. Ticket: SD1. Host-only image lane; board evidence belongs to S
 | Partition | Type GUID | LBA | Size | Contents |
 |---|---|---|---|---|
 | BOOT | EFI System `28732ac1-1ff8-d211-ba4b-00a0c93ec93b` | 2048..452607 | 220 MiB FAT32 | `config.txt`, `cmdline.txt`, flat `kernel8.img`, `bcm2711-rpi-4-b.dtb`, firmware and the `overlays/` (`disable-bt.dtbo`, `overlay_map.dtb`) |
-| ROOT | FreeBSD UFS `516e7cb6-6ecf-11d6-8ff8-00022d09712b` | 452608..976895 | 256 MiB UFS2 | release userland, services, `/etc`, `/root`, shell/network/disk tools |
+| ROOT | FreeBSD UFS `516e7cb6-6ecf-11d6-8ff8-00022d09712b` | 452608..976895 | 256 MiB UFS2 | usr-only release userland, services, `/etc`, `/root`, shell/network/disk tools |
+
+The UFS root follows the usr-only layout in
+[`docs/filesystem-layout.md`](filesystem-layout.md): public tools live in `/usr/bin`
+(including `brush`, `rsh`, `rtop` and `raven`), daemons and helpers in
+`/usr/libexec` (including `ld-elf.so.1` and the Raven Setup modules under
+`/usr/libexec/raven/modules`), libraries/firmware in `/usr/lib`, and the distribution
+CA bundle at `/usr/share/ca-certificates/ca-bundle.pem`. Legacy
+`/bin`, `/sbin`, `/usr/sbin`, `/lib`, `/libexec`, `/lib64`, `/usr/lib64` and
+`/usr/local` are absent, with no compatibility symlinks. The image carries a
+regular `/etc/os-release`, no `/etc/hostid`, and no `/etc/machine-id` (init
+generates it atomically only when absent on first boot). The public administration
+executable is `/usr/bin/raven`; `raven setup` launches the interactive setup TUI
+and `raven service` manages native services. Production images do not install the
+legacy `raven` admin implementation.
 
 The protective MBR, primary/backup GPT headers and entry arrays are written explicitly;
 the FAT partition is built by the deterministic `FatImageBuilder`, then re-created with
@@ -62,8 +76,8 @@ device and all children, the root disk/partition, the target size and an explici
 
 1. Flash the image to a Pi 4 SD card with `pi4-install.sh --flash` (or `dd` on a non-root device).
 2. Connect the UART at 115200 8N1 and capture the release markers: kernel banner, `login:`.
-3. Log in as root (development password), then run `ls /bin`, `uname -a` and `ping 10.0.2.2`
-   with 0% packet loss; exit cleanly.
+3. Log in as root (development password), then run `ls /usr/bin`, `uname -a` and
+   `ping 10.0.2.2` with 0% packet loss; exit cleanly.
 4. Record the board transcript in the SD3 report. This host-only note does not claim a board run.
 
 ## Donor reconciliation (DR-52/DR-57)

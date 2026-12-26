@@ -136,7 +136,7 @@ int main(int argc, char **argv) {
     if (child == 0) {
         char *args[] = {"libc-test", "child", NULL};
         char *env[] = {NULL};
-        (void)execve("/bin/libc-test", args, env);
+        (void)execve("/usr/libexec/libc-test", args, env);
         _exit(127);
     }
     uint64_t exec_ret_ns = now_ns();
@@ -160,7 +160,7 @@ int main(int argc, char **argv) {
     if (canary != NULL) {
         char *spawn_args[] = {"libc-test", "spawn-child", NULL};
         char *spawn_env[] = {NULL};
-        if (posix_spawn(&spawned, "/bin/libc-test", NULL, NULL, spawn_args, spawn_env) == 0) {
+        if (posix_spawn(&spawned, "/usr/libexec/libc-test", NULL, NULL, spawn_args, spawn_env) == 0) {
             int spawn_status = 0;
             (void)waitpid(spawned, &spawn_status, 0);
         } else {
@@ -185,7 +185,7 @@ int main(int argc, char **argv) {
                 pid_t socket_child = -1;
                 char *socket_args[] = {"libc-test", "spawn-child", NULL};
                 char *socket_env[] = {NULL};
-                if (posix_spawn(&socket_child, "/bin/libc-test", &actions, NULL,
+                if (posix_spawn(&socket_child, "/usr/libexec/libc-test", &actions, NULL,
                                 socket_args, socket_env) == 0) {
                     int socket_status = 0;
                     (void)waitpid(socket_child, &socket_status, 0);
@@ -231,7 +231,7 @@ int main(int argc, char **argv) {
                                                POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
                 char *spawnp_args[] = {"libc-test", "spawn-child", NULL};
                 char *spawnp_env[] = {"PATH=/bin", "HOME=/root", "USER=root",
-                                      "SHELL=/bin/brush",
+                                      "SHELL=/usr/bin/brush",
                                       "SSH_CONNECTION=10.0.2.2 12345 10.0.2.15 22",
                                       "SSH_CLIENT=10.0.2.2 12345 22", "TERM=xterm", NULL};
                 pid_t spawnp_child = -1;
@@ -304,7 +304,7 @@ int main(int argc, char **argv) {
                 (void)dup2(sv4[0], 1);
                 pid_t inh_child = -1;
                 char *inh_args[] = {"libc-test", "spawn-child", NULL};
-                if (posix_spawn(&inh_child, "/bin/libc-test", &empty_actions, &empty_attr,
+                if (posix_spawn(&inh_child, "/usr/libexec/libc-test", &empty_actions, &empty_attr,
                                 inh_args, environ) == 0) {
                     int inh_status = 0;
                     (void)waitpid(inh_child, &inh_status, 0);
@@ -349,7 +349,7 @@ int main(int argc, char **argv) {
                 pid_t dup_child = -1;
                 char *dup_args[] = {"libc-test", "spawn-child", NULL};
                 char *dup_env[] = {NULL};
-                if (posix_spawn(&dup_child, "/bin/libc-test", &dup_actions, NULL, dup_args,
+                if (posix_spawn(&dup_child, "/usr/libexec/libc-test", &dup_actions, NULL, dup_args,
                                 dup_env) == 0) {
                     int dup_status = 0;
                     (void)waitpid(dup_child, &dup_status, 0);
@@ -395,7 +395,7 @@ int main(int argc, char **argv) {
                 (void)posix_spawn_file_actions_adddup2(&same_actions, 1, 1);
                 pid_t same_child = -1;
                 char *same_args[] = {"libc-test", "spawn-child", NULL};
-                if (posix_spawn(&same_child, "/bin/libc-test", &same_actions, &same_attr,
+                if (posix_spawn(&same_child, "/usr/libexec/libc-test", &same_actions, &same_attr,
                                 same_args, environ) == 0) {
                     int same_status = 0;
                     (void)waitpid(same_child, &same_status, 0);
@@ -435,7 +435,7 @@ int main(int argc, char **argv) {
             (void)posix_spawn_file_actions_addchdir_np(&chdir_actions, "/");
             pid_t chdir_child = -1;
             char *chdir_args[] = {"libc-test", "spawn-child", NULL};
-            if (posix_spawn(&chdir_child, "/bin/libc-test", &chdir_actions, NULL, chdir_args,
+            if (posix_spawn(&chdir_child, "/usr/libexec/libc-test", &chdir_actions, NULL, chdir_args,
                             environ) == 0) {
                 int chdir_status = 0;
                 (void)waitpid(chdir_child, &chdir_status, 0);
@@ -463,7 +463,7 @@ int main(int argc, char **argv) {
         heap_env[0] = strdup("PATH=/bin");
         if (heap_args[0] != NULL && heap_args[1] != NULL && heap_env[0] != NULL) {
             pid_t heap_child = -1;
-            if (posix_spawn(&heap_child, "/bin/libc-test", NULL, NULL, heap_args, heap_env) == 0) {
+            if (posix_spawn(&heap_child, "/usr/libexec/libc-test", NULL, NULL, heap_args, heap_env) == 0) {
                 int heap_status = 0;
                 (void)waitpid(heap_child, &heap_status, 0);
             } else {
@@ -520,7 +520,7 @@ int main(int argc, char **argv) {
     (void)setenv("HOME", "/home/raven", 1);
     (void)setenv("USER", "raven", 1);
     (void)setenv("LOGNAME", "raven", 1);
-    (void)setenv("SHELL", "/bin/brush", 1);
+    (void)setenv("SHELL", "/usr/bin/brush", 1);
     (void)setenv("PWD", "/home/raven", 1);
     (void)setenv("TERM", "xterm-256color", 1);
     (void)setenv("SSH_CONNECTION", "10.0.2.2 12345 10.0.2.15 22", 1);
@@ -543,7 +543,7 @@ int main(int argc, char **argv) {
     pid_t rust_canary = fork();
     if (rust_canary == 0) {
         char *rust_args[] = {"exec-canary", NULL};
-        (void)execve("/bin/exec-canary", rust_args, environ);
+        (void)execve("/usr/libexec/exec-canary", rust_args, environ);
         _exit(127);
     }
     if (rust_canary > 0) {

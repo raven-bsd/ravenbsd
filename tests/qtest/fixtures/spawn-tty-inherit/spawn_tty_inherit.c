@@ -23,7 +23,7 @@ static int spawn_three_tty(void)
     int status = 0;
     int result;
 
-    result = posix_spawn(&pid, "/bin/libc-child", NULL, NULL, child_argv, child_env);
+    result = posix_spawn(&pid, "/usr/libexec/libc-child", NULL, NULL, child_argv, child_env);
     if (result != 0) {
         return 0;
     }

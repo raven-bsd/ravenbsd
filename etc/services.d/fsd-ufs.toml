@@ -5,7 +5,7 @@
 # and serves the mounted tree as `ufs:`; vfsd attaches it at a mount point.
 name = "fsd-ufs"
 description = "UFS filesystem server. Selects a GPT partition from block: and serves it as the ufs: scheme."
-exec = "/sbin/fsd-ufs"
+exec = "/usr/libexec/fsd-ufs"
 needs = ["scheme:block"]
 provides = ["scheme:ufs"]
 shutdown_storage = true

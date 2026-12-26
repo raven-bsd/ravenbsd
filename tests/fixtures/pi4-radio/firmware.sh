@@ -7,17 +7,17 @@ set -eu
 umask 077
 out=build/fixtures/pi4-radio-firmware
 stage=$out/root
-package=${PI4_RADIO_STAGING:?provide the pi4-radio rootfs-staging directory}/lib/firmware/cypress
+package=${PI4_RADIO_STAGING:?provide the pi4-radio rootfs-staging directory}/usr/lib/firmware/cypress
 test -d "$package"
 rm -rf "$stage"
-mkdir -p "$stage/lib/firmware" "$stage/etc/services.d" "$stage/sbin"
-cp -Rp "$package" "$stage/lib/firmware/"
+mkdir -p "$stage/usr/lib/firmware" "$stage/etc/services.d" "$stage/usr/libexec"
+cp -Rp "$package" "$stage/usr/lib/firmware/"
 wifi=$(cat "$package/SHA256SUMS" "$package"/wifi/* | wc -c)
 bt=$(cat "$package/SHA256SUMS" "$package"/bluetooth/* | wc -c)
-cp "$1" "$stage/sbin/radio-probe"
+cp "$1" "$stage/usr/libexec/radio-probe"
 cat > "$stage/etc/services.d/radio-probe.toml" <<EOF
 name = "radio-probe"
-exec = "/sbin/radio-probe"
+exec = "/usr/libexec/radio-probe"
 args = ["radio-probe", "firmware", "$wifi", "$bt"]
 needs = ["scheme:file"]
 namespace = ["file"]

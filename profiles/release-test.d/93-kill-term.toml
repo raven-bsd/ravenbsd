@@ -5,6 +5,6 @@
 # tests/fixtures/kill-term/build.sh and never contains product code.
 [[initfs.files]]
 src = "build/fixtures/kill-term/{arch}/kill-term"
-path = "/bin/kill-term"
+path = "/usr/libexec/kill-term"
 mode = 0o755
 generated = true

@@ -497,7 +497,7 @@ fn live_backend_reads_and_updates_timezone_and_sntpd_settings() {
     std::fs::create_dir_all(&services).expect("dirs");
     std::fs::write(
         services.join("sntpd.toml"),
-        "name = \"sntpd\"\ndescription = \"SNTP clock daemon\"\nexec = \"/sbin/sntpd\"\nargs = [\"sntpd\", \"time.cloudflare.com\", \"time.google.com\"]\n",
+        "name = \"sntpd\"\ndescription = \"SNTP clock daemon\"\nexec = \"/usr/libexec/sntpd\"\nargs = [\"sntpd\", \"time.cloudflare.com\", \"time.google.com\"]\n",
     )
     .expect("manifest");
     let mut backend = LiveTimeBackend::at(&root);

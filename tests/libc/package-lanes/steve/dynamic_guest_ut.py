@@ -475,7 +475,7 @@ class RunpathStagingTest(unittest.TestCase):
                 ["libc.so.6", "libstdc++.so.6"], "/lib64/ld-linux-x86-64.so.2"
             )
         )
-        self.assertTrue(dg.raven_artifact(["libc.so.1"], "/libexec/ld-elf.so.1"))
+        self.assertTrue(dg.raven_artifact(["libc.so.1"], "/usr/libexec/ld-elf.so.1"))
         self.assertTrue(dg.raven_artifact([], None))
 
     def test_find_binary_accepts_a_build_tree_script(self):
@@ -538,7 +538,7 @@ class BinutilsCommandTest(unittest.TestCase):
         command = dg.COMMANDS["binutils"]
         self.assertNotIn("--help", command)
         self.assertIn("-h", command)
-        self.assertIn("/lib/libc.so.1", command)
+        self.assertIn("/usr/lib/libc.so.1", command)
 
     def test_binutils_row_prefers_readelf(self):
         # `addr2line` sorts before `readelf`, so the fallback would pick the

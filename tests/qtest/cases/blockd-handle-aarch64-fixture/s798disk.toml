@@ -5,7 +5,7 @@
 # product blockd has to invalidate and reacquire its cached handle.
 name = "s798disk"
 description = "Test service `s798disk` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/s798-block-handle"
+exec = "/usr/libexec/s798-block-handle"
 args = ["driver"]
 provides = ["scheme:disk"]
 readiness = "scheme"

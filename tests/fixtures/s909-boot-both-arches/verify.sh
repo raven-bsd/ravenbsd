@@ -92,7 +92,7 @@ check_case() {
             require_regex "$log" '^RavenBSD \S+ 0\.1 RavenBSD 0\.1 \(\S+\) #' "$file"
             ;;
         aarch64-ufs-login)
-            require_regex "$log" '^root:x:0:0:root:/root:/bin/brush$' "$file"
+            require_regex "$log" '^root:x:0:0:root:/root:/usr/bin/brush$' "$file"
             require_regex "$log" '^power: poweroff$' "$file"
             ;;
         dynamic-userland)
@@ -102,7 +102,7 @@ check_case() {
             ;;
         s909-boot-both-arches)
             require_regex "$log" '^date: selftest ok$' "$file"
-            require_regex "$log" '^root:x:0:0:root:/root:/bin/brush$' "$file"
+            require_regex "$log" '^root:x:0:0:root:/root:/usr/bin/brush$' "$file"
             require_regex "$log" '^power: poweroff$' "$file"
             ;;
         *)

@@ -3,7 +3,7 @@
 
 [[initfs.programs]]
 package = "procfsd"
-path = "/sbin/procfsd"
+path = "/usr/libexec/procfsd"
 
 [[initfs.files]]
 src = "etc/services.d/procfsd.toml"
@@ -11,7 +11,7 @@ path = "/etc/services.d/procfsd.toml"
 
 [[initfs.files]]
 src = "build/{arch}/rtop"
-path = "/bin/rtop"
+path = "/usr/bin/rtop"
 mode = 493
 generated = true
 

@@ -9,6 +9,6 @@
 name = "virtio-net"
 vendor = 0x1af4
 device = 0x1041
-exec = "/sbin/virtio-net"
+exec = "/usr/libexec/virtio-net"
 args = ["bar=4", "resources=dma+irq", "serve", "tx-stall"]
 cycles = 1

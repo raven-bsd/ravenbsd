@@ -97,10 +97,10 @@ fn missing_metadata_is_secure() {
 #[test]
 fn at_secure_hides_everything() {
     let mut env = EnvTable::new();
-    env.adopt_initial(&[leak(b"PATH=/bin\0")]);
+    env.adopt_initial(&[leak(b"PATH=/usr/bin\0")]);
     assert_eq!(
         secure_getenv(&env, b"PATH", false),
-        Some(b"/bin".as_slice())
+        Some(b"/usr/bin".as_slice())
     );
     assert_eq!(secure_getenv(&env, b"PATH", true), None);
 }

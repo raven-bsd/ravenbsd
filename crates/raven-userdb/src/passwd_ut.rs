@@ -5,7 +5,7 @@
 
 use super::*;
 
-const ALICE: &str = "alice:x:1000:1000:Alice Example:/home/alice:/bin/brush";
+const ALICE: &str = "alice:x:1000:1000:Alice Example:/home/alice:/usr/bin/brush";
 
 #[test]
 fn a_record_round_trips() {
@@ -15,7 +15,7 @@ fn a_record_round_trips() {
     assert_eq!(entry.gid, 1000);
     assert_eq!(entry.gecos, "Alice Example");
     assert_eq!(entry.home, "/home/alice");
-    assert_eq!(entry.shell, "/bin/brush");
+    assert_eq!(entry.shell, "/usr/bin/brush");
     assert_eq!(entry.render(), ALICE);
 }
 
@@ -42,7 +42,7 @@ fn field_counts_are_exact() {
 
 #[test]
 fn the_password_field_must_be_x() {
-    let line = "alice:secret:1000:1000::/home/alice:/bin/brush";
+    let line = "alice:secret:1000:1000::/home/alice:/usr/bin/brush";
     assert!(matches!(
         PasswdEntry::parse(line, 1),
         Err(DbError::InvalidField {
@@ -54,12 +54,12 @@ fn the_password_field_must_be_x() {
 
 #[test]
 fn ids_are_decimal() {
-    let line = "alice:x:ten:1000::/home/alice:/bin/brush";
+    let line = "alice:x:ten:1000::/home/alice:/usr/bin/brush";
     assert!(PasswdEntry::parse(line, 1).is_err());
 }
 
 #[test]
 fn paths_are_absolute() {
-    let line = "alice:x:1000:1000::home/alice:/bin/brush";
+    let line = "alice:x:1000:1000::home/alice:/usr/bin/brush";
     assert!(PasswdEntry::parse(line, 1).is_err());
 }

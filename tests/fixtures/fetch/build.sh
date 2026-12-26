@@ -250,14 +250,14 @@ build_initfs() {
         http)
             cargo run -q -p raven-b70-overlay -- \
                 "$base" "$out/http-initfs.img" \
-                "/bin/curl=$out/curl-http:755" \
-                "/bin/wget=$out/wget-http:755" >/dev/null
+                "/usr/bin/curl=$out/curl-http:755" \
+                "/usr/bin/wget=$out/wget-http:755" >/dev/null
             ;;
         https)
             cargo run -q -p raven-b70-overlay -- \
                 "$base" "$out/https-initfs.img" \
-                "/bin/curl=$out/curl-tls:755" \
-                "/bin/wget=$out/wget-tls:755" \
+                "/usr/bin/curl=$out/curl-tls:755" \
+                "/usr/bin/wget=$out/wget-tls:755" \
                 "/tls-ca.pem=$certs/ca.pem:644" \
                 "/tls-untrusted.pem=$certs/untrusted-ca.pem:644" >/dev/null
             ;;

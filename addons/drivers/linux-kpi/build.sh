@@ -51,7 +51,7 @@ for tool in clang llvm-ar; do
 done
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
-    directory=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+    directory=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
     [ -x "$directory/ld.lld" ] || {
         echo "linux-kpi: ld.lld is required" >&2
         exit 2
@@ -72,7 +72,7 @@ cp -a libc/ravenlibc/arch/x86_64/include/. "$sysroot/usr/include/"
 cp -a libc/ravenlibc/abi/generated/include/. "$sysroot/usr/include/"
 cp "$root/build/x86_64/libc.a" "$root/build/x86_64/crt1.o" \
     "$root/build/x86_64/crti.o" "$root/build/x86_64/crtn.o" "$sysroot/usr/lib/"
-cp "$(clang --print-resource-dir)/lib/linux/libclang_rt.builtins-x86_64.a" \
+cp "$(clang --print-resource-dir)/usr/lib/linux/libclang_rt.builtins-x86_64.a" \
     "$sysroot/usr/lib/libclang_rt.builtins.a"
 
 for header in \

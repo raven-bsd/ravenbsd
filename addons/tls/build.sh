@@ -82,7 +82,7 @@ find_lld() {
     fi
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     [ -n "$host" ] || return 1
-    directory=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+    directory=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
     [ -x "$directory/ld.lld" ] || return 1
     PATH="$directory:$PATH"
     export PATH
@@ -203,7 +203,7 @@ build() {
         cd "$build"
         make -j"$jobs" build_sw \
             EX_LIBS="-L$sysroot/lib -L$sysroot/usr/lib -lc -lclang_rt.builtins $root/build/tls/tls_compat.o -Wl,--error-limit=0" \
-            BIN_LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 $sysroot/usr/lib/Scrt1.o $sysroot/usr/lib/crti.o" \
+            BIN_LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 $sysroot/usr/lib/Scrt1.o $sysroot/usr/lib/crti.o" \
             BIN_EX_LIBS="-L$sysroot/lib -L$sysroot/usr/lib -lc -lclang_rt.builtins $root/build/tls/tls_compat.o $sysroot/usr/lib/crtn.o -Wl,--error-limit=0"
     )
     mkdir -p "$install/bin" "$install/lib" "$install/include"
@@ -252,7 +252,7 @@ qtest_initfs() {
     cargo run -q -p raven-initfs --features std --example mkinitfs -- \
         "$output" \
         "/init=$init" \
-        "/bin/openssl-version=$install/bin/openssl-version" \
+        "/usr/libexec/openssl-version=$install/bin/openssl-version" \
         "/etc/services.d/openssl.toml=$root/tests/tls/openssl-version.d/openssl.toml" \
         "/etc/svcd.conf=$root/tests/tls/openssl-version.d/svcd.conf"
     log "qtest initfs: $output"

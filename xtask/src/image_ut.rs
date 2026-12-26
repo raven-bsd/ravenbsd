@@ -21,7 +21,7 @@ fn both_release_profiles_ship_the_dynamic_dtrace_cli_without_autostart() {
             .initfs
             .programs
             .iter()
-            .filter(|program| program.path == "/bin/dtrace")
+            .filter(|program| program.path == "/usr/bin/dtrace")
             .collect();
         assert_eq!(programs.len(), 1, "{name} must install exactly one dtrace");
         assert_eq!(programs[0].package, "raven-dtrace");

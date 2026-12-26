@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # K274: the pfctl qtest image. The shell test session (serial console root shell
-# with one-shot services) plus raven-pfctl at /sbin/pfctl. Profile fragments are
+# with one-shot services) plus raven-pfctl at /usr/bin/pfctl. Profile fragments are
 # keyed by the profile name, so this base file pairs with profiles/pfctl.d/.
 name = "pfctl"
 extends = "shell"

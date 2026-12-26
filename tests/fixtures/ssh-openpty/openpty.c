@@ -4,7 +4,7 @@
 // K434 S8 test-first fixture: the exact call OpenSSH makes in sshpty.c:63,
 // `openpty(ptyfd, ttyfd, NULL, NULL, NULL)`. FreeBSD lib/libutil/pty.c:74 allows a NULL name
 // (`if (name) strcpy(name, slavename);`); NetBSD lib/libutil/pty.c:77 says `name may be NULL`.
-// This fixture is test tooling only, staged by profiles/release.d/90-ssh-openpty.toml.
+// This fixture is test tooling only, staged by profiles/release-test.d/90-ssh-openpty.toml.
 
 #include <errno.h>
 #include <libutil.h>

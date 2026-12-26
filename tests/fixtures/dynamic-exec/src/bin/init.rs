@@ -22,8 +22,8 @@ static DYNAMIC: &[u8] = include_bytes!(env!("DYNAMIC_EXEC_IMAGE"));
 
 fn main(_args: raven_rt::Args) -> i32 {
     println!("dynamic-exec: launching");
-    let argv: [&[u8]; 1] = [&b"/bin/dynamic-exec"[..]];
-    match raven_rt::exec::exec_image(DYNAMIC, b"/bin/dynamic-exec", &argv, &[], &[]) {
+    let argv: [&[u8]; 1] = [&b"/usr/bin/dynamic-exec"[..]];
+    match raven_rt::exec::exec_image(DYNAMIC, b"/usr/bin/dynamic-exec", &argv, &[], &[]) {
         Ok(()) => 0,
         Err(error) => {
             println!("dynamic-exec: exec failed {:?}", error);

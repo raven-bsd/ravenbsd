@@ -42,7 +42,7 @@ fn resolver_conf_mutation_3_fires() {
 fn every_file_kind_runs_on_a_crlf_file() {
     for kind in 0u8..10 {
         let mut input = vec![kind];
-        input.extend_from_slice(b"root:x:0:0:root:/root:/bin/sh\r\n");
+        input.extend_from_slice(b"root:x:0:0:root:/root:/usr/bin/sh\r\n");
         body(&input);
     }
 }

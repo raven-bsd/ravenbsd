@@ -4,7 +4,7 @@
 # blockd over the EMMC2 driver's `disk:0`; the GPT scan reads the 1 MiB prefix.
 name = "blockd"
 description = "Block-device server. Scans the GPT of the configured disk (RAM image or disk: scheme) and serves it as the block: scheme."
-exec = "/sbin/blockd"
+exec = "/usr/libexec/blockd"
 needs = ["scheme:disk", "devd"]
 provides = ["scheme:block"]
 readiness = "scheme"

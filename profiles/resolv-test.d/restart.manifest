@@ -5,7 +5,7 @@
 # instance applies the live DHCP lease.
 name = "b15-resolv-restart"
 description = "Restart test helper for the resolver service."
-exec = "/bin/svcctl"
+exec = "/usr/bin/svcctl"
 args = ["svcctl", "restart", "resolvd"]
 needs = ["b15-resolv-probe"]
 readiness = "exit"

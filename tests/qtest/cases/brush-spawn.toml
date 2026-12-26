@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # P9c: a std program (brush) starts two uutils binaries from their `file:` images through
-# posix_spawn. The release image already stages `/bin/true` and `/bin/ls`; rsh remains the root
+# posix_spawn. The release image already stages `/usr/bin/true` and `/usr/bin/ls`; rsh remains the root
 # login shell, so this case does not enable brush as the login shell.
 
 name = "brush-spawn"
@@ -64,7 +64,7 @@ wait = '^raven# $'
 timeout_secs = 300
 
 [[step]]
-send = "/bin/true; echo rsh-true:$?\n"
+send = "/usr/bin/true; echo rsh-true:$?\n"
 delay_ms = 100
 
 [[step]]
@@ -72,7 +72,7 @@ wait = '^rsh-true:0$'
 timeout_secs = 60
 
 [[step]]
-send = "/bin/brush -c '/bin/true; echo brush-spawn:true:$?; /bin/ls /bin; echo brush-spawn:ls:$?'\n"
+send = "/usr/bin/brush -c '/usr/bin/true; echo brush-spawn:true:$?; /usr/bin/ls /bin; echo brush-spawn:ls:$?'\n"
 delay_ms = 100
 
 [[step]]

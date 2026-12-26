@@ -50,7 +50,7 @@ mod program {
         let program = if options.command[0].contains('/') {
             String::from(options.command[0])
         } else {
-            format!("/bin/{}", options.command[0])
+            format!("/usr/bin/{}", options.command[0])
         };
         let argv: Vec<&str> = options.command.clone();
         let spawn_options = SpawnOptions {

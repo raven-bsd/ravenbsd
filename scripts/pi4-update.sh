@@ -62,7 +62,7 @@ usage:
 
 Examples:
   sh scripts/pi4-update.sh --check
-  sh scripts/pi4-update.sh --program einkd:/sbin/einkd --file etc/motd:/etc/motd
+  sh scripts/pi4-update.sh --program einkd:/usr/libexec/einkd --file etc/motd:/etc/motd
   sh scripts/pi4-update.sh --device /dev/sdX --kernel build/aarch64/kernel8.img --backup-dir build/pi4-backup
 EOF
 }
@@ -459,7 +459,7 @@ build_program() {
         fi
     fi
     if [ -z "$_dest" ]; then
-        _dest=/sbin/$(basename "$_artifact")
+        _dest=/usr/libexec/$(basename "$_artifact")
     fi
     inject_file "$_artifact" "$_dest"
 }

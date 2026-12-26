@@ -89,7 +89,13 @@ fn spec(name: &str, uid: u32, gid: u32, shell: &str, password: Option<&str>) -> 
 fn add(root: &TempRoot, name: &str, uid: u32, password: &str) -> super::ApplyOutcome {
     apply(
         root.path(),
-        &UserAction::Add(spec(name, uid, uid, "/usr/libexec/tui-demo", Some(password))),
+        &UserAction::Add(spec(
+            name,
+            uid,
+            uid,
+            "/usr/libexec/tui-demo",
+            Some(password),
+        )),
     )
     .unwrap()
 }
@@ -132,7 +138,13 @@ fn empty_inactive_and_expire_parse_as_minus_one() {
 #[test]
 fn add_user_writes_passwd_shadow_group_home_and_autologin() {
     let root = TempRoot::new();
-    let mut request = spec("musicbox", 1000, 1000, "/usr/libexec/tui-demo", Some("tui-pass"));
+    let mut request = spec(
+        "musicbox",
+        1000,
+        1000,
+        "/usr/libexec/tui-demo",
+        Some("tui-pass"),
+    );
     request.autologin = true;
     let outcome = apply(root.path(), &UserAction::Add(request)).unwrap();
 
@@ -203,7 +215,13 @@ fn password_change_does_not_touch_unrelated_records() {
         .unwrap()
         .to_string();
 
-    let mut edit = spec("musicbox", 1001, 1001, "/usr/libexec/tui-demo", Some("second-pass"));
+    let mut edit = spec(
+        "musicbox",
+        1001,
+        1001,
+        "/usr/libexec/tui-demo",
+        Some("second-pass"),
+    );
     edit.home = String::new();
     apply(
         root.path(),
@@ -262,12 +280,24 @@ fn duplicate_name_and_uid_are_rejected() {
     add(&root, "alice", 1000, "alice-pass");
     let duplicate_name = apply(
         root.path(),
-        &UserAction::Add(spec("alice", 1001, 1001, "/usr/libexec/tui-demo", Some("other"))),
+        &UserAction::Add(spec(
+            "alice",
+            1001,
+            1001,
+            "/usr/libexec/tui-demo",
+            Some("other"),
+        )),
     );
     assert!(duplicate_name.is_err());
     let duplicate_uid = apply(
         root.path(),
-        &UserAction::Add(spec("bob", 1000, 1001, "/usr/libexec/tui-demo", Some("other"))),
+        &UserAction::Add(spec(
+            "bob",
+            1000,
+            1001,
+            "/usr/libexec/tui-demo",
+            Some("other"),
+        )),
     );
     assert!(duplicate_uid.is_err());
 }
@@ -303,7 +333,13 @@ fn missing_or_non_executable_shell_is_rejected() {
     let root = TempRoot::new();
     let missing = apply(
         root.path(),
-        &UserAction::Add(spec("musicbox", 1000, 1000, "/usr/bin/missing", Some("pass"))),
+        &UserAction::Add(spec(
+            "musicbox",
+            1000,
+            1000,
+            "/usr/bin/missing",
+            Some("pass"),
+        )),
     );
     assert!(missing.is_err());
     root.write("usr/bin/plain", "not executable\n", 0o644);
@@ -318,7 +354,13 @@ fn missing_or_non_executable_shell_is_rejected() {
 #[test]
 fn delete_removes_the_user_group_shadow_and_autologin() {
     let root = TempRoot::new();
-    let mut request = spec("musicbox", 1000, 1000, "/usr/libexec/tui-demo", Some("pass"));
+    let mut request = spec(
+        "musicbox",
+        1000,
+        1000,
+        "/usr/libexec/tui-demo",
+        Some("pass"),
+    );
     request.autologin = true;
     apply(root.path(), &UserAction::Add(request)).unwrap();
     apply(
@@ -519,7 +561,13 @@ fn a_locked_database_is_reported_busy() {
     fs::write(root.path().join("etc/.pwd.lock"), "other\n").unwrap();
     let result = apply(
         root.path(),
-        &UserAction::Add(spec("musicbox", 1000, 1000, "/usr/libexec/tui-demo", Some("pass"))),
+        &UserAction::Add(spec(
+            "musicbox",
+            1000,
+            1000,
+            "/usr/libexec/tui-demo",
+            Some("pass"),
+        )),
     );
     assert!(matches!(result, Err(super::UserError::Busy)));
     assert!(!root.read("etc/passwd").contains("musicbox:"));

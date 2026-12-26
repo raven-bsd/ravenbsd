@@ -448,7 +448,7 @@ fn t9_dynamic_link_needs_only_libc() {
         .current_dir(temp.path())
         .args(["-o", "t", "main.o", "-L", "stubs", "-L", ".", "-e", "main"])
         .args(library_arguments(&table))
-        .args(["-dynamic-linker", "/libexec/ld-elf.so.1"]);
+        .args(["-dynamic-linker", "/usr/libexec/ld-elf.so.1"]);
     let status = command.status().expect("linker");
     if !status.success() {
         skip_or_fail("the fake libc fixture does not link with this linker");

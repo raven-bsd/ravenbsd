@@ -6,7 +6,7 @@
 
 name = "socket-inet"
 description = "Test service `socket-inet` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/socket-inet"
+exec = "/usr/bin/socket-inet"
 needs = ["scheme:net"]
 readiness = "none"
 restart = "never"

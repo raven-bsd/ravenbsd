@@ -52,7 +52,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -100,7 +100,7 @@ if [ "$arch" = x86_64 ]; then
     target_dir=${CARGO_TARGET_DIR:-$root/target}
     overlay=$target_dir/debug/raven-b70-overlay
     "$overlay" build/fixtures/ssh-echo/base.img build/fixtures/ssh-echo/initfs.img \
-        "/bin/ssh-echo=$out/ssh-echo:0755" \
+        "/usr/bin/ssh-echo=$out/ssh-echo:0755" \
         "/etc/services.d/ssh-echo.toml=$root/tests/fixtures/ssh-echo/ssh-echo.service.manifest"
     cargo xtask image --arch "$arch" --profile server \
         --initfs build/fixtures/ssh-echo/initfs.img \
@@ -132,8 +132,8 @@ else
     target_dir=${CARGO_TARGET_DIR:-$root/target}
     overlay=$target_dir/debug/raven-b70-overlay
     "$overlay" "$out/base.img" "$out/initfs.img" \
-        "/bin/ssh-echo=$out/ssh-echo:0755" \
-        "/bin/proc-probe=$out/proc-probe:0755" \
+        "/usr/bin/ssh-echo=$out/ssh-echo:0755" \
+        "/usr/bin/proc-probe=$out/proc-probe:0755" \
         "/etc/services.d/ssh-echo.toml=$root/tests/fixtures/ssh-echo/ssh-echo.service.manifest" \
         "/etc/services.d/proc-probe.toml=$root/tests/fixtures/ssh-echo/proc-probe.service.manifest"
     cargo xtask image --arch "$arch" --profile release \

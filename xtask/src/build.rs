@@ -135,7 +135,7 @@ pub(crate) fn rustflags_for(
                 "-pie",
                 "-Bdynamic",
                 "-dynamic-linker",
-                "/libexec/ld-elf.so.1",
+                "/usr/libexec/ld-elf.so.1",
                 "--image-base=0x400000",
                 "-z",
                 "max-page-size=4096",

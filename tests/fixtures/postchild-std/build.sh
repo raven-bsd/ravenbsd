@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K495 rev167 test-only static std fixture. Build the program that
-# profiles/release.d/89-postchild-std.toml stages at /bin/postchild-std. It runs one external child,
+# profiles/release-test.d/89-postchild-std.toml stages at /usr/libexec/postchild-std. It runs one external child,
 # then a HashSet/HashMap insert and an environ read, to separate brush-internal corruption from the
 # Raven std/exec/environ contract. No product source is changed.
 #

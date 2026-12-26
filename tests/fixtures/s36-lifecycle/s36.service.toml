@@ -4,7 +4,7 @@
 # S36 frame-ownership probe: one one-shot lifecycle service after vfsd's file scheme is live.
 name = "s36-lifecycle"
 description = "Test service `s36-lifecycle` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/s36-lifecycle"
+exec = "/usr/bin/s36-lifecycle"
 args = []
 needs = ["scheme:file"]
 readiness = "none"

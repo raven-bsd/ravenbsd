@@ -8,16 +8,16 @@ use super::*;
 
 #[test]
 fn exec_commit_applies_shebang_cloexec_and_signal_inheritance() {
-    let script = b"#!/bin/sh -e\necho hi\n";
+    let script = b"#!/usr/bin/sh -e\necho hi\n";
     let shebang = parse_shebang(script)
         .expect("valid script")
         .expect("shebang");
-    assert_eq!(shebang.interpreter, b"/bin/sh");
+    assert_eq!(shebang.interpreter, b"/usr/bin/sh");
     assert_eq!(shebang.argument.as_deref(), Some(b"-e".as_slice()));
 
     let original = alloc::vec![b"/s714-script".to_vec(), b"one".to_vec()];
     let argv = shebang_argv(&shebang, b"/s714-script", &original).unwrap();
-    assert_eq!(argv.first().map(Vec::as_slice), Some(b"/bin/sh".as_slice()));
+    assert_eq!(argv.first().map(Vec::as_slice), Some(b"/usr/bin/sh".as_slice()));
     assert_eq!(argv.get(1).map(Vec::as_slice), Some(b"-e".as_slice()));
     assert_eq!(
         argv.get(2).map(Vec::as_slice),

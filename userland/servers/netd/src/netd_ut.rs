@@ -1769,6 +1769,24 @@ fn test_lease(address: Ipv4Addr, prefix: u8, router: Option<Ipv4Addr>, dns: Ipv4
 }
 
 #[test]
+fn static_wlan_publishes_a_synthetic_lease_with_configured_dns() {
+    let mut netd = new_netd();
+    let wifi = NicConfig::static_config(MAC, 1500, [192, 168, 4, 10], 24, Some([192, 168, 4, 1]));
+    netd.attach_wlan(Loopback::new(MAC), wifi, 0, None);
+    netd.set_wlan_dns(alloc::vec![[1, 1, 1, 1], [9, 9, 9, 9]]);
+    let control = netd.open("net:").unwrap();
+    let name = IfName::new("wlan0").unwrap();
+    let response = call_iface(&mut netd, control, IfaceRequest::DhcpLease { name });
+    let IfaceResponse::DhcpLease(info) = IfaceResponse::decode(&response).unwrap() else {
+        panic!("expected WLAN lease");
+    };
+    assert_eq!(info.addr, [192, 168, 4, 10]);
+    assert_eq!(info.prefix, 24);
+    assert_eq!(info.router, Some([192, 168, 4, 1]));
+    assert_eq!(info.dns, alloc::vec![[1, 1, 1, 1], [9, 9, 9, 9]]);
+}
+
+#[test]
 fn a_platform_nic_is_not_published_before_a_lease() {
     let mut netd = new_netd();
     netd.attach_nic(

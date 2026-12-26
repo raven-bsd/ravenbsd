@@ -711,11 +711,11 @@ pub extern "C" fn proc_rlimit_user_body() -> i32 {
 fn exec_nofile() -> Result<(), Errno> {
     let archive = raven_rt::map_initfs()?;
     let initfs = raven_initfs::Initfs::parse(archive).map_err(|_| Errno::ENOEXEC)?;
-    let nofile = initfs.get("/bin/proc-rlimit-nofile").ok_or(Errno::ENOENT)?;
+    let nofile = initfs.get("/usr/bin/proc-rlimit-nofile").ok_or(Errno::ENOENT)?;
     // The libc fixture is larger than the convenience wrapper's 1 MiB self-limit; the kernel's
     // bound is 16 MiB, so issue the same request through the raw path.
-    let path = b"/bin/proc-rlimit-nofile";
-    let argv0 = b"/bin/proc-rlimit-nofile\0";
+    let path = b"/usr/bin/proc-rlimit-nofile";
+    let argv0 = b"/usr/bin/proc-rlimit-nofile\0";
     let mut argv = [argv0.as_ptr() as u64];
     let request = raven_rt::exec::ExecRequest {
         image: nofile.data.as_ptr() as u64,

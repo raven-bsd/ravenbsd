@@ -4,12 +4,12 @@
 //! P9c std spawn probe: the same `std::process::Command` path brush uses, without the shell.
 //!
 //! The libc-test service starts with an empty descriptor table, so the probe reports through the
-//! exit code only: 0 when `/bin/libc-child` exits 7, 42 on a spawn/wait error, 43 on a bad status.
+//! exit code only: 0 when `/usr/bin/libc-child` exits 7, 42 on a spawn/wait error, 43 on a bad status.
 
 use std::process::Command;
 
 fn main() {
-    let status = Command::new("/bin/libc-child")
+    let status = Command::new("/usr/libexec/libc-child")
         .env("RL", "1")
         .env("RL_QUIET", "1")
         .env("RL_EXIT", "7")

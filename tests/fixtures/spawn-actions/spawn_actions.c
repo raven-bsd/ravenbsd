@@ -38,7 +38,7 @@ static int run_case(const char *name, const char *mask_signal, const char *ignor
     (void)snprintf(ignore_env, sizeof(ignore_env), "SA_IGNORE_SIG=%s",
                    ignore_signal == NULL ? "0" : ignore_signal);
 
-    result = posix_spawn(&pid, "/bin/libc-child", actions, attr, child_argv, env);
+    result = posix_spawn(&pid, "/usr/libexec/libc-child", actions, attr, child_argv, env);
     if (result != 0) {
         return result;
     }
@@ -189,7 +189,7 @@ static int test_rollback(void)
         (void)posix_spawn_file_actions_destroy(&actions);
         return 0;
     }
-    result = posix_spawn(&pid, "/bin/libc-child", &actions, NULL, child_argv, env);
+    result = posix_spawn(&pid, "/usr/libexec/libc-child", &actions, NULL, child_argv, env);
     (void)posix_spawn_file_actions_destroy(&actions);
 
     again = open("/etc/libc-test.txt", O_RDONLY);
@@ -214,7 +214,7 @@ static int test_unsupported_attribute(void)
         (void)posix_spawnattr_destroy(&attr);
         return 0;
     }
-    result = posix_spawn(&pid, "/bin/libc-child", NULL, &attr, child_argv, env);
+    result = posix_spawn(&pid, "/usr/libexec/libc-child", NULL, &attr, child_argv, env);
     (void)posix_spawnattr_destroy(&attr);
     return result == EOPNOTSUPP && pid == -1;
 }

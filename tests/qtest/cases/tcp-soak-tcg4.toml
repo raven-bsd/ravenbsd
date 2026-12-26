@@ -43,7 +43,7 @@ timeout_secs = 240
 
 # Bounded smoke workload: 8 cycles, 5 s between cycles, listener port base 7000.
 [[step]]
-send = "/bin/brush /etc/tcp-soak-workload.sh 8 5 7000\n"
+send = "/usr/bin/brush /etc/tcp-soak-workload.sh 8 5 7000\n"
 delay_ms = 100
 
 [[step]]

@@ -73,7 +73,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/df -h /\n"
+send = "/usr/bin/df -h /\n"
 delay_ms = 100
 
 [[step]]
@@ -89,7 +89,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/stat -c 'fill=%s' /statfs-fill\n"
+send = "/usr/bin/stat -c 'fill=%s' /statfs-fill\n"
 delay_ms = 100
 
 [[step]]
@@ -97,7 +97,7 @@ wait = '^fill=[0-9]+$'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/df -h /\n"
+send = "/usr/bin/df -h /\n"
 delay_ms = 100
 
 [[step]]
@@ -105,7 +105,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/df -a\n"
+send = "/usr/bin/df -a\n"
 delay_ms = 100
 
 [[step]]
@@ -113,7 +113,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/mount\n"
+send = "/usr/libexec/mount\n"
 delay_ms = 100
 
 [[step]]
@@ -151,7 +151,7 @@ wait = '^raven# $'
 timeout_secs = 60
 
 [[step]]
-send = "/bin/stat -c 'fill=%s' /statfs-fill\n"
+send = "/usr/bin/stat -c 'fill=%s' /statfs-fill\n"
 delay_ms = 100
 
 [[step]]

@@ -225,7 +225,7 @@ fn success_returns_zero_and_the_child_pid() {
             &backend,
             &mut env,
             &context,
-            b"/bin/true",
+            b"/usr/bin/true",
             false,
             None,
             None,
@@ -240,7 +240,7 @@ fn success_returns_zero_and_the_child_pid() {
             &backend,
             &mut env,
             &context,
-            b"/bin/true",
+            b"/usr/bin/true",
             false,
             None,
             None,
@@ -263,7 +263,7 @@ fn a_backend_error_is_returned_as_the_value() {
             &backend,
             &mut env,
             &context,
-            b"/bin/true",
+            b"/usr/bin/true",
             false,
             None,
             None,
@@ -292,7 +292,7 @@ fn the_request_carries_the_inherited_fdmap() {
         &backend,
         &mut env,
         &context,
-        b"/bin/true",
+        b"/usr/bin/true",
         false,
         None,
         None,
@@ -319,7 +319,7 @@ fn temporary_handles_are_closed_after_success() {
         &backend,
         &mut env,
         &context,
-        b"/bin/true",
+        b"/usr/bin/true",
         false,
         None,
         Some(&actions),
@@ -353,7 +353,7 @@ fn temporary_handles_are_closed_after_failure() {
             &backend,
             &mut env,
             &context,
-            b"/bin/true",
+            b"/usr/bin/true",
             false,
             None,
             Some(&actions),
@@ -400,7 +400,7 @@ fn too_many_arguments_are_rejected_before_a_request() {
             &backend,
             &mut env,
             &context,
-            b"/bin/true",
+            b"/usr/bin/true",
             false,
             None,
             None,
@@ -424,7 +424,7 @@ fn too_many_argument_bytes_are_rejected_before_a_request() {
             &backend,
             &mut env,
             &context,
-            b"/bin/true",
+            b"/usr/bin/true",
             false,
             None,
             None,
@@ -489,7 +489,7 @@ fn enoexec_retries_with_the_shell() {
     let requests = backend.requests();
     assert_eq!(requests.len(), 2);
     let spawn = &requests[1];
-    assert_eq!(spawn.path, b"/bin/sh".to_vec());
+    assert_eq!(spawn.path, b"/usr/bin/sh".to_vec());
     assert_eq!(
         spawn.argv,
         vec![b"sh".to_vec(), b"/a/script".to_vec(), b"one".to_vec()]
@@ -505,7 +505,7 @@ fn a_slash_name_is_a_direct_spawn() {
         &backend,
         &mut env,
         &context,
-        b"/bin/tool",
+        b"/usr/bin/tool",
         true,
         Some(b"/a"),
         None,
@@ -514,7 +514,7 @@ fn a_slash_name_is_a_direct_spawn() {
         &[],
     );
     assert_eq!(backend.requests().len(), 1);
-    assert_eq!(spawn_request(&backend).path, b"/bin/tool".to_vec());
+    assert_eq!(spawn_request(&backend).path, b"/usr/bin/tool".to_vec());
 }
 
 #[test]
@@ -539,7 +539,7 @@ fn attributes_are_forwarded() {
         &backend,
         &mut env,
         &context,
-        b"/bin/true",
+        b"/usr/bin/true",
         false,
         None,
         None,
@@ -574,7 +574,7 @@ fn cloexec_default_sets_the_hint_and_hides_inherited_fds() {
         &backend,
         &mut env,
         &context,
-        b"/bin/true",
+        b"/usr/bin/true",
         false,
         None,
         None,
@@ -598,7 +598,7 @@ fn a_path_search_sets_the_path_hint() {
         &context,
         b"true",
         true,
-        Some(b"/bin"),
+        Some(b"/usr/bin"),
         None,
         None,
         &[b"true".to_vec()],
@@ -621,7 +621,7 @@ fn an_open_action_is_in_the_request_and_closed() {
         &backend,
         &mut env,
         &context,
-        b"/bin/true",
+        b"/usr/bin/true",
         false,
         None,
         Some(&actions),
@@ -651,7 +651,7 @@ fn spawn_with_mask_sets_both_signal_flags() {
         spawn_with_mask(
             &backend,
             &context,
-            b"/bin/sh",
+            b"/usr/bin/sh",
             &[b"sh".to_vec()],
             &[],
             [5; 128],
@@ -679,7 +679,7 @@ fn tcsetpgrp_is_forwarded() {
         &backend,
         &mut env,
         &context,
-        b"/bin/true",
+        b"/usr/bin/true",
         false,
         None,
         Some(&actions),

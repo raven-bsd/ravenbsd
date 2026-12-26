@@ -15,9 +15,9 @@ RUSTFLAGS="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=
     cargo build -p raven-s36-lifecycle --target x86_64-unknown-none --release
 
 base=build/x86_64/initfs.img
-if ! strings "$base" 2>/dev/null | grep -q '/sbin/vfsd'; then
+if ! strings "$base" 2>/dev/null | grep -q '/usr/libexec/vfsd'; then
     cached=build/fixtures/sshd-trace/initfs.img
-    if strings "$cached" 2>/dev/null | grep -q '/sbin/vfsd'; then
+    if strings "$cached" 2>/dev/null | grep -q '/usr/libexec/vfsd'; then
         base=$cached
     else
         cargo xtask initfs --arch x86_64 --profile release
@@ -27,6 +27,6 @@ fi
 cargo build -q -p raven-b70-overlay
 overlay=${CARGO_TARGET_DIR:-target}/debug/raven-b70-overlay
 "$overlay" "$base" "$out/timeout-initfs.img" \
-    "/bin/s36-lifecycle=$root/target/x86_64-unknown-none/release/raven-s36-lifecycle:0755" \
+    "/usr/bin/s36-lifecycle=$root/target/x86_64-unknown-none/release/raven-s36-lifecycle:0755" \
     "/etc/services.d/s36-lifecycle.toml=$root/tests/fixtures/s36-lifecycle/s36-timeout.service.toml:0644" \
     "/etc/svcd.conf=$root/tests/fixtures/s36-lifecycle/s36.svcd.conf:0644"

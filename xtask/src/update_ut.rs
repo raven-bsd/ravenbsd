@@ -122,7 +122,7 @@ fn fixture_root_staging_writes_the_health_record() {
     fs::create_dir_all(staging.join("etc/services.d")).unwrap();
     fs::write(
         staging.join("etc/services.d/probe.toml"),
-        "name = \"probe\"\nexec = \"/sbin/probe\"\n",
+        "name = \"probe\"\nexec = \"/usr/libexec/probe\"\n",
     )
     .unwrap();
     let kernel = directory.join("kernel.elf");

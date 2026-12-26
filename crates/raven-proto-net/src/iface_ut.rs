@@ -285,6 +285,22 @@ fn route_info_golden_bytes() {
 }
 
 #[test]
+fn route_list_decodes_count_and_route_info_records() {
+    let route = RouteInfo {
+        dest: [0, 0, 0, 0],
+        prefix: 0,
+        flags: ROUTE_UP | ROUTE_GATEWAY,
+        iface: IfName::new("eth0").unwrap(),
+        gateway: Some([192, 168, 2, 1]),
+    };
+    let mut bytes = encode_response(IfaceResponse::Count { count: 1 });
+    bytes.extend_from_slice(&encode_response(IfaceResponse::RouteInfo(route)));
+    let info = IfaceResponse::decode_route_list(&bytes).unwrap();
+    assert_eq!(info, vec![route]);
+    assert!(IfaceResponse::decode_route_list(&bytes[..bytes.len() - 1]).is_err());
+}
+
+#[test]
 fn dhcp_lease_golden_bytes() {
     let response = IfaceResponse::DhcpLease(DhcpLeaseInfo {
         addr: [10, 0, 2, 15],

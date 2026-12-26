@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # Build the K431 pipe non-blocking fixture and pack a test-only initfs. The base image is the
-# `server` profile (ravenlibc); the fixture overlays `/bin/socket-write-identity`,
+# `server` profile (ravenlibc); the fixture overlays `/usr/bin/socket-write-identity`,
 # its service manifest and a test-only `/etc/svcd.conf`.
 
 set -eu
@@ -30,7 +30,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -75,7 +75,7 @@ cp build/"$arch"/initfs.img "$out/base.img"
 cargo build -q -p raven-b70-overlay
 overlay=$root/target/debug/raven-b70-overlay
 "$overlay" "$out/base.img" "$out/initfs.img" \
-    "/bin/socket-write-identity=$out/socket-write-identity:0755" \
+    "/usr/bin/socket-write-identity=$out/socket-write-identity:0755" \
     "/etc/services.d/socket-write-identity.toml=$root/tests/fixtures/socket-write-identity/socket-write-identity.toml" \
     "/etc/svcd.conf=$root/tests/fixtures/socket-write-identity/svcd.conf"
 

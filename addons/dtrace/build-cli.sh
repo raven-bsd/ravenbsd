@@ -33,7 +33,7 @@ lib=$sysroot/usr/lib
 if [ "${DTRACE_DYNAMIC:-0}" = 1 ]; then
     mode=-pie
     crt=$lib/Scrt1.o
-    set -- -Wl,--dynamic-linker=/libexec/ld-elf.so.1 "${DTRACE_LIBC_SO:-$lib/libc.so.1}"
+    set -- -Wl,--dynamic-linker=/usr/libexec/ld-elf.so.1 "${DTRACE_LIBC_SO:-$lib/libc.so.1}"
 else
     mode=-static
     crt=$lib/crt1.o

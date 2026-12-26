@@ -3,11 +3,11 @@
 
 [[initfs.programs]]
 package = "raven-rsh"
-path = "/bin/rsh"
+path = "/usr/bin/rsh"
 
 [[initfs.files]]
 src = "build/brush"
-path = "/bin/brush"
+path = "/usr/bin/brush"
 mode = 0o755
 generated = true
 
@@ -28,7 +28,7 @@ mode = 0o644
 
 [[initfs.programs]]
 package = "ed"
-path = "/bin/ed"
+path = "/usr/bin/ed"
 
 [[initfs.files]]
 src = "etc/services.d/rsh.toml"

@@ -3,7 +3,7 @@
 
 [[initfs.programs]]
 package = "raven-vfsd"
-path = "/sbin/vfsd"
+path = "/usr/libexec/vfsd"
 
 [[initfs.files]]
 src = "etc/services.d/vfsd.toml"

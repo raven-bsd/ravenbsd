@@ -12,7 +12,7 @@ extends = "shell"
 # remaining tool set is exercised as a dynamic PIE on both architectures.
 [initfs]
 programs = [
-    { package = "raven-grep", path = "/bin/grep" },
+    { package = "raven-grep", path = "/usr/bin/grep" },
 ]
 
 [boot]

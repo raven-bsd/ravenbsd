@@ -22,5 +22,5 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     /client="$target_dir/$target/release/raven-b47a-client" \
     /server="$target_dir/$target/release/raven-b47a-server" \
     /svcd="$target_dir/$target/release/raven-init" \
-    /sbin/b47a-svc="$target_dir/$target/release/raven-testsvc" \
+    /usr/libexec/b47a-svc="$target_dir/$target/release/raven-testsvc" \
     /etc/services.d/b47a.toml="$root/tests/fixtures/b47a-ipc/etc/b47a.toml"

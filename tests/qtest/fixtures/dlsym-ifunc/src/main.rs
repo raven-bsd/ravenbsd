@@ -83,7 +83,7 @@ fn main(_args: raven_rt::Args) -> i32 {
     }
     // The main image has DT_RUNPATH /tmp/dlsym-ifunc, so its libc.so.1 lookup probes that
     // directory first; link the initfs library in instead of copying it into the RAM filesystem.
-    if raven_rt::fs::symlink("/tmp/dlsym-ifunc/libc.so.1", "/lib/libc.so.1").is_err() {
+    if raven_rt::fs::symlink("/tmp/dlsym-ifunc/libc.so.1", "/usr/lib/libc.so.1").is_err() {
         println!("dlsym-ifunc: fixture=fail stage=symlink-libc");
         return 1;
     }

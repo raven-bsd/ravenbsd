@@ -2,10 +2,10 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K229: the writable-UFS users gate. Boot the one-disk demo qcow2 with a private copy that
-# carries the stub `/bin/tui-demo` (tests/fixtures/users/build.sh injects it), then drive the
+# carries the stub `/usr/bin/tui-demo` (tests/fixtures/users/build.sh injects it), then drive the
 # `raven config` Users form: add musicbox with the stub as its passwd shell and console
 # autologin, verify the three account files, the $6$ hash, the home and autologin, read the JSON
-# list/show/check surface, authenticate with `/bin/login`, and run the passwd shell locally.
+# list/show/check surface, authenticate with `/usr/bin/login`, and run the passwd shell locally.
 # The `ssh musicbox@` end-to-end proof is K195 acceptance, not faked here.
 name = "raven-users"
 arch = "x86_64"
@@ -69,7 +69,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "if [ -x /bin/tui-demo ]; then echo shell-ready; fi\n"
+send = "if [ -x /usr/libexec/tui-demo ]; then echo shell-ready; fi\n"
 delay_ms = 100
 
 [[step]]
@@ -89,7 +89,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven config\n"
+send = "/usr/bin/raven config\n"
 delay_ms = 100
 
 [[step]]
@@ -121,7 +121,7 @@ send = "cat /etc/passwd\n"
 delay_ms = 100
 
 [[step]]
-wait = '^musicbox:x:1001:1001::/home/musicbox:/bin/tui-demo$'
+wait = '^musicbox:x:1001:1001::/home/musicbox:/usr/bin/tui-demo$'
 timeout_secs = 30
 
 [[step]]
@@ -181,11 +181,11 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven --json users list\n"
+send = "/usr/bin/raven --json users list\n"
 delay_ms = 100
 
 [[step]]
-wait = '^\{.*"kind":"user".*"name":"musicbox".*"shell":"/bin/tui-demo".*"autologin":true.*"password_set":true.*\}$'
+wait = '^\{.*"kind":"user".*"name":"musicbox".*"shell":"/usr/libexec/tui-demo".*"autologin":true.*"password_set":true.*\}$'
 timeout_secs = 30
 
 [[step]]
@@ -197,7 +197,7 @@ send = "raven --json users list\n"
 delay_ms = 100
 
 [[step]]
-wait = '^\{.*"kind":"user".*"name":"musicbox".*"shell":"/bin/tui-demo".*"autologin":true.*"password_set":true.*\}$'
+wait = '^\{.*"kind":"user".*"name":"musicbox".*"shell":"/usr/libexec/tui-demo".*"autologin":true.*"password_set":true.*\}$'
 timeout_secs = 30
 
 [[step]]
@@ -205,11 +205,11 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven --json users show musicbox\n"
+send = "/usr/bin/raven --json users show musicbox\n"
 delay_ms = 100
 
 [[step]]
-wait = '^\{.*"kind":"user".*"name":"musicbox".*"home":"/home/musicbox".*"shell":"/bin/tui-demo".*\}$'
+wait = '^\{.*"kind":"user".*"name":"musicbox".*"home":"/home/musicbox".*"shell":"/usr/libexec/tui-demo".*\}$'
 timeout_secs = 30
 
 [[step]]
@@ -217,7 +217,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven --json users check\n"
+send = "/usr/bin/raven --json users check\n"
 delay_ms = 100
 
 [[step]]
@@ -229,7 +229,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/login musicbox\n"
+send = "/usr/bin/login musicbox\n"
 delay_ms = 100
 
 [[step]]
@@ -249,7 +249,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/tui-demo\n"
+send = "/usr/bin/tui-demo\n"
 delay_ms = 100
 
 [[step]]
@@ -265,7 +265,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/shutdown -p now\n"
+send = "/usr/bin/shutdown -p now\n"
 delay_ms = 100
 
 [[step]]

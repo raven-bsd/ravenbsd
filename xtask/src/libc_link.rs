@@ -18,7 +18,7 @@ const LINKER_FLAVOR: &str = "-flavor";
 /// The supported dynamic loader image base.
 pub(crate) const LOADER_IMAGE_BASE: u64 = 0x1000;
 /// The installed loader path every dynamic PIE requests as its interpreter.
-pub(crate) const LOADER_INTERPRETER: &str = "/libexec/ld-elf.so.1";
+pub(crate) const LOADER_INTERPRETER: &str = "/usr/libexec/ld-elf.so.1";
 /// Manifest written beside the linked loader and checked before reuse.
 const LOADER_MANIFEST: &str = "loader-manifest.toml";
 

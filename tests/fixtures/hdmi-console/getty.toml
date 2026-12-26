@@ -5,7 +5,7 @@
 # fixture exercises the production getty/login path on both architectures.
 name = "getty"
 description = "Console login prompt manager. Spawns login on the console and handles configured autologin."
-exec = "/sbin/getty"
+exec = "/usr/libexec/getty"
 args = []
 needs = ["consd", "vfsd", "ramfsd", "initfsd", "hdmi-console"]
 grants = ["initfs"]

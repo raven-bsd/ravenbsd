@@ -3,7 +3,7 @@
 #
 # S952: a posix_spawn child with three tty descriptors on 0/1/2. The libc-test one-shot
 # service runs the parent with the console tty as its standard descriptors; the parent
-# passes them unchanged to /bin/libc-child. Red: the kernel double-faults before the child
+# passes them unchanged to /usr/libexec/libc-child. Red: the kernel double-faults before the child
 # prints. Green: the child starts, sees three ttys and exits 0.
 
 name = "spawn-tty-inherit"

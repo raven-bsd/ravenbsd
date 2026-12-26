@@ -464,7 +464,7 @@ fn transfer_console(input: Handle) -> Option<()> {
     let initfs = raven_rt::sys::map_initfs_metadata().ok()?;
     let child = spawn_verified_with(
         &initfs,
-        "/sbin/radio-probe",
+        "/usr/libexec/radio-probe",
         &SpawnOptions {
             args: &["radio-probe", "transferred"],
             env: &[],

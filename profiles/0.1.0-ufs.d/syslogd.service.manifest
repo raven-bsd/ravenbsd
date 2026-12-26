@@ -7,7 +7,7 @@
 
 name = "syslogd"
 description = "System log daemon. Records system and service logs and supports remote/system log clients."
-exec = "/sbin/syslogd"
+exec = "/usr/libexec/syslogd"
 needs = ["logd", "vfsd", "scheme:ufs"]
 readiness = "none"
 restart = "on-failure"

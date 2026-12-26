@@ -5,7 +5,7 @@
 # Build the K431 S5 identity fixture and pack a test-only initfs. The guest owns the listener, the
 # host peer connects over the K194 tap, and the fork+exec child writes sentinels through fd 7/1/2.
 # The base image is the lean `server` profile (netd + virtio-net) with the prebuilt first-party
-# /bin/rsh staged in, so the exec child can run the shell without a full release/uutils rebuild.
+# /usr/bin/rsh staged in, so the exec child can run the shell without a full release/uutils rebuild.
 
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
@@ -38,7 +38,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -100,10 +100,10 @@ consd=$root/build/"$arch"/user/raven-consd
 cargo build -q -p raven-b70-overlay
 overlay=$root/target/debug/raven-b70-overlay
 "$overlay" "$out/base-ssh.img" "$out/initfs-ssh.img" \
-    "/bin/rsh=$rsh:0755" \
-    "/sbin/consd=$consd:0755" \
-    "/bin/socket-write-identity=$out/socket-write-identity:0755" \
-    "/bin/socket-write-identity-ssh-child=$out/socket-write-identity-ssh-child:0755" \
+    "/usr/bin/rsh=$rsh:0755" \
+    "/usr/libexec/consd=$consd:0755" \
+    "/usr/bin/socket-write-identity=$out/socket-write-identity:0755" \
+    "/usr/bin/socket-write-identity-ssh-child=$out/socket-write-identity-ssh-child:0755" \
     "/etc/raven/conf.d/network.toml=$root/tests/fixtures/socket-write-identity/network-static.toml" \
     "/etc/services.d/consd.toml=$root/tests/fixtures/socket-write-identity/consd.service.manifest" \
     "/etc/services.d/socket-write-identity.toml=$root/tests/fixtures/socket-write-identity/socket-write-identity-ssh.toml" \

@@ -52,7 +52,7 @@ fn aux_columns_use_lifetime_cpu_and_resident_memory() {
             tty: "pts/0",
             state: "Ssl+",
             start: "12:04",
-            command: "/bin/worker --foreground",
+            command: "/usr/bin/worker --foreground",
         },
         &mut out,
     )
@@ -75,7 +75,7 @@ fn aux_columns_use_lifetime_cpu_and_resident_memory() {
             "root", "42", "62.7", "12.5", "96", "32", "pts/0", "Ssl+", "12:04", "2:05"
         ]
     );
-    assert_eq!(fields[1][10..], ["/bin/worker", "--foreground"]);
+    assert_eq!(fields[1][10..], ["/usr/bin/worker", "--foreground"]);
 }
 
 #[test]

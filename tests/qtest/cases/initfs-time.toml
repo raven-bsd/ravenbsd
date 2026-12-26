@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K162: initfs entries must report the reproducible image epoch instead of Jan 1 1970.
-# Boots the shell-test image, stats /init, /bin/ls and the synthetic /bin directory, and requires
+# Boots the shell-test image, stats /init, /usr/bin/ls and the synthetic /bin directory, and requires
 # the same non-zero epoch for all three.
 
 name = "initfs-time"
@@ -33,7 +33,7 @@ wait = '^raven# $'
 timeout_secs = 90
 
 [[step]]
-send = "/bin/brush -c 't1=$(/bin/stat -c %Y /init); t2=$(/bin/stat -c %Y /bin/ls); t4=$(/bin/stat -c %Y /bin); /bin/touch /tmp/k162; t3=$(/bin/stat -c %Y /tmp/k162); if [ $t1 -ge 1600000000 ] && [ $t1 -eq $t2 ] && [ $t1 -eq $t4 ] && [ $t3 -ge $t1 ]; then echo initfs-time PASS $t1 $t2 $t4 $t3; else echo initfs-time FAIL $t1 $t2 $t4 $t3; fi'\n"
+send = "/usr/bin/brush -c 't1=$(/usr/bin/stat -c %Y /init); t2=$(/usr/bin/stat -c %Y /usr/bin/ls); t4=$(/usr/bin/stat -c %Y /bin); /usr/bin/touch /tmp/k162; t3=$(/usr/bin/stat -c %Y /tmp/k162); if [ $t1 -ge 1600000000 ] && [ $t1 -eq $t2 ] && [ $t1 -eq $t4 ] && [ $t3 -ge $t1 ]; then echo initfs-time PASS $t1 $t2 $t4 $t3; else echo initfs-time FAIL $t1 $t2 $t4 $t3; fi'\n"
 delay_ms = 100
 
 [[step]]
@@ -45,7 +45,7 @@ wait = '^raven# $'
 timeout_secs = 15
 
 [[step]]
-send = "/bin/ls -l /init\n"
+send = "/usr/bin/ls -l /init\n"
 delay_ms = 100
 
 [[step]]

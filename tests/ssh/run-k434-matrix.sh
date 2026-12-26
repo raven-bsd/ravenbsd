@@ -12,7 +12,7 @@
 # serial-S1.log ... serial-S8.log deltas.
 #
 # It also runs the pty-path acceptance gate (tests/ssh/pty-path-gate.py) on a test-only image built
-# from the release initfs with /bin/pty-path and k449-metrics=2, recording pty-path.log,
+# from the release initfs with /usr/libexec/pty-path and k449-metrics=2, recording pty-path.log,
 # pty-path.exit and pty-path.img. RAVEN_K434_PTY_PATH_GATE=0 skips it.
 #
 # The inner matrix cap is matrix.sh's RAVEN_MATRIX_TIMEOUT (default 780 s). The expected full run is
@@ -47,7 +47,7 @@ fi
 tree=$(git rev-parse HEAD)
 marker=$image.tree
 mkdir -p "$out"
-# K570: the release profile stages /bin/pty-path from the test fixture, and the C fixture links
+# K570: the release profile stages /usr/libexec/pty-path from the test fixture, and the C fixture links
 # the static sysroot libc. A pre-existing fixture can be older than a just-refreshed libc (the
 # K570 ttyname/isatty probe would then still be the old code). Remove it so the image/initfs
 # build rebuilds it through ensure_prerequisites(), after libc-pack has refreshed the sysroot.
@@ -66,7 +66,7 @@ fi
 
 if [ ! -f "$image" ]; then
     echo "k434: building one image from tree $tree"
-    timeout 900 cargo xtask image --arch x86_64 --profile release \
+    timeout 900 cargo xtask image --arch x86_64 --profile release-test \
         --cmdline "console=ttyS0 test-exit=1" --output "$image"
     printf '%s\n' "$tree" > "$marker"
 elif [ -f "$marker" ]; then
@@ -131,7 +131,7 @@ if [ "${RAVEN_K434_PTY_PATH_GATE:-1}" = 1 ]; then
     # The S8 qtests above rebuild build/<arch>/initfs.img for their own images, so the release
     # initfs must be rebuilt here from the release profile before the pty-path overlay. Otherwise
     # the gate boots a libc-test image with no sshd and every session fails with exit 255.
-    if timeout 300 cargo xtask initfs --arch x86_64 --profile release \
+    if timeout 300 cargo xtask initfs --arch x86_64 --profile release-test \
         > "$out/pty-path-release-initfs.log" 2>&1; then
         echo 0 > "$out/pty-path-release-initfs.exit"
     else
@@ -142,9 +142,9 @@ if [ "${RAVEN_K434_PTY_PATH_GATE:-1}" = 1 ]; then
     initfs=build/x86_64/initfs.img
     if [ -x "$overlay" ] && [ -f "$initfs" ] && [ "$(cat "$out/pty-path-release-initfs.exit")" = 0 ]; then
         timeout 60 "$overlay" "$initfs" "$out/pty-path-initfs.img" \
-            "/bin/pty-path=$root/build/fixtures/pty-path/pty-path:0755" \
+            "/usr/libexec/pty-path=$root/build/fixtures/pty-path/pty-path:0755" \
             > "$out/pty-path-overlay.log" 2>&1 || true
-        timeout 600 cargo xtask image --arch x86_64 --profile release \
+        timeout 600 cargo xtask image --arch x86_64 --profile release-test \
             --initfs "$out/pty-path-initfs.img" \
             --cmdline "console=ttyS0 test-exit=1 k449-metrics=2" \
             --output "$out/pty-path.img" > "$out/pty-path-image.log" 2>&1 || true

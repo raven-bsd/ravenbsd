@@ -54,7 +54,7 @@ for tool in clang llvm-ar python3; do
 done
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
-    directory=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+    directory=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
     [ -x "$directory/ld.lld" ] || {
         echo "rump-host: ld.lld is required" >&2
         exit 2
@@ -98,7 +98,7 @@ if [ -n "${RAVEN_BUILTINS:-}" ]; then
 elif [ "$arch" = aarch64 ]; then
     builtins=$(clang --target=aarch64-linux-gnu --print-libgcc-file-name 2>/dev/null || true)
 else
-    builtins=$(clang --print-resource-dir)/lib/linux/libclang_rt.builtins-$arch.a
+    builtins=$(clang --print-resource-dir)/usr/lib/linux/libclang_rt.builtins-$arch.a
 fi
 if [ ! -f "$builtins" ]; then
     echo "rump-host: missing compiler builtins: $builtins (set RAVEN_BUILTINS)" >&2
@@ -176,7 +176,7 @@ ldflags="-static -T$linkscript -z max-page-size=4096 \
     $sysroot/usr/lib/crt1.o $sysroot/usr/lib/crti.o"
 libc_link=-lc
 if [ "$dynamic" = 1 ]; then
-    ldflags="-pie --dynamic-linker=/libexec/ld-elf.so.1 --image-base=0x400000 \
+    ldflags="-pie --dynamic-linker=/usr/libexec/ld-elf.so.1 --image-base=0x400000 \
         -z max-page-size=4096 -z common-page-size=4096 --gc-sections \
         $sysroot/usr/lib/Scrt1.o $sysroot/usr/lib/crti.o"
     if [ "$driver" = bwfm ] && [ "$arch" = aarch64 ]; then

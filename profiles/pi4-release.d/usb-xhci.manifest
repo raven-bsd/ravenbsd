@@ -7,7 +7,7 @@
 # the hardware service continues watching for hotplug after the login handoff.
 name = "usb-xhci"
 description = "USB xHCI host-controller driver service."
-exec = "/sbin/devd"
+exec = "/usr/libexec/devd"
 args = ["devd", "test", "quiet"]
 needs = ["logd", "scheme:pci", "scheme:kbd"]
 readiness = "none"

@@ -35,7 +35,7 @@ fn pi4_release_stages_the_provider_binary_and_service() {
         "package = \"raven-fbconsd\"",
         "20-userspace.toml",
     );
-    require(&userspace, "path = \"/sbin/fbconsd\"", "20-userspace.toml");
+    require(&userspace, "path = \"/usr/libexec/fbconsd\"", "20-userspace.toml");
     require(
         &userspace,
         "src = \"profiles/pi4-release.d/fbconsd.manifest\"",
@@ -56,7 +56,7 @@ fn the_provider_service_is_optional_and_publishes_the_scheme() {
     ] {
         let manifest = read(relative);
         require(&manifest, "name = \"fbconsd\"", relative);
-        require(&manifest, "exec = \"/sbin/fbconsd\"", relative);
+        require(&manifest, "exec = \"/usr/libexec/fbconsd\"", relative);
         require(&manifest, "provides = [\"scheme:fb\"]", relative);
         require(&manifest, "required = false", relative);
         require(&manifest, "enable = true", relative);

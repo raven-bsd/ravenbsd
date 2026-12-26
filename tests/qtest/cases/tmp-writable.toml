@@ -2,12 +2,12 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # K531: /tmp must be POSIX 1777 with the sticky bit. The release image is booted once; the root
-# console runs /bin/tmp-writable, which forks and drops to uid 1000 for the non-root rows. Today the
+# console runs /usr/libexec/tmp-writable, which forks and drops to uid 1000 for the non-root rows. Today the
 # image is 1777; the 0755 mutation image fails the create row. No `su` is required.
 
 name = "tmp-writable"
 arch = "x86_64"
-profile = "release"
+profile = "release-test"
 image = "build/qtest/tmp-writable.img"
 timeout_secs = 300
 boot_cmdline = "console=ttyS0 test-exit=1"
@@ -61,7 +61,7 @@ wait = '^\s*raven#\s*$'
 timeout_secs = 60
 
 [[step]]
-send = "/bin/tmp-writable\n"
+send = "/usr/libexec/tmp-writable\n"
 delay_ms = 100
 
 [[step]]

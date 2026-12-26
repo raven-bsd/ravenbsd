@@ -39,7 +39,7 @@ fn strips_crlf_and_ansi_escapes() {
 
 #[test]
 fn a_line_editor_redraw_does_not_merge_with_the_uname_output() {
-    // S862 kvm-chain: brush redraws `/bin/uname -a` one key at a time. Each frame is
+    // S862 kvm-chain: brush redraws `/usr/bin/uname -a` one key at a time. Each frame is
     // `\r\x1b[J` + the coloured prompt and buffer + `\r\x1b[20C`; the shell starts the row with
     // `start_on_own_row` (80 spaces + `\r`). The uname output then returns to column zero with
     // `\r` and overwrites the drawn row.
@@ -47,16 +47,16 @@ fn a_line_editor_redraw_does_not_merge_with_the_uname_output() {
         "/",
         "/b",
         "/bi",
-        "/bin",
+        "/usr/bin",
         "/bin/",
-        "/bin/u",
-        "/bin/un",
-        "/bin/una",
-        "/bin/unam",
-        "/bin/uname",
-        "/bin/uname ",
-        "/bin/uname -",
-        "/bin/uname -a",
+        "/usr/bin/u",
+        "/usr/bin/un",
+        "/usr/bin/una",
+        "/usr/bin/unam",
+        "/usr/bin/uname",
+        "/usr/bin/uname ",
+        "/usr/bin/uname -",
+        "/usr/bin/uname -a",
     ];
     let mut bytes = vec![b' '; 80];
     bytes.push(b'\r');

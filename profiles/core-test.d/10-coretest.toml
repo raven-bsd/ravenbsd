@@ -3,7 +3,7 @@
 
 [[initfs.files]]
 src = "build/fixtures/core-test/coretest"
-path = "/sbin/coretest"
+path = "/usr/libexec/coretest"
 mode = 0o755
 generated = true
 

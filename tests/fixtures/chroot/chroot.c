@@ -90,9 +90,9 @@ static int exec_child_check(void) {
     if (pid < 0)
         return -1;
     if (pid == 0) {
-        char *argv[] = {(char *)"/bin/libc-child", NULL};
+        char *argv[] = {(char *)"/usr/libexec/libc-child", NULL};
         char *envp[] = {NULL};
-        execve("/bin/libc-child", argv, envp);
+        execve("/usr/libexec/libc-child", argv, envp);
         _exit(errno == 0 ? 5 : errno);
     }
     return wait_ok(pid);
@@ -133,7 +133,7 @@ int main(void) {
         return fail("symlink abs", -1);
     if (symlink("/missing", "/tmp/chroot-root/dangling") != 0)
         return fail("symlink dangling", -1);
-    if (copy_file("/bin/libc-child", "/tmp/chroot-root/bin/libc-child") != 0)
+    if (copy_file("/usr/libexec/libc-child", "/tmp/chroot-root/bin/libc-child") != 0)
         return fail("copy child", -1);
 
     errno = 0;

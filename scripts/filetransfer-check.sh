@@ -125,10 +125,10 @@ check_program() {
     else
         bad "$label: no NEEDED libc.so.1"
     fi
-    if interpreter "$path" /libexec/ld-elf.so.1; then
-        ok "$label: INTERP /libexec/ld-elf.so.1"
+    if interpreter "$path" /usr/libexec/ld-elf.so.1; then
+        ok "$label: INTERP /usr/libexec/ld-elf.so.1"
     else
-        bad "$label: no INTERP /libexec/ld-elf.so.1"
+        bad "$label: no INTERP /usr/libexec/ld-elf.so.1"
     fi
 }
 
@@ -171,11 +171,11 @@ done
 openrsync=build/filetransfer/$arch/openrsync
 check_program openrsync "$openrsync"
 
-stage_profile profiles/0.1.0-ufs.d/15-ssh.toml "build/ssh/{arch}/bin/scp" /bin/scp "ufs scp"
-stage_profile profiles/0.1.0-ufs.d/15-ssh.toml "build/ssh/{arch}/bin/sftp" /bin/sftp "ufs sftp"
+stage_profile profiles/0.1.0-ufs.d/15-ssh.toml "build/ssh/{arch}/bin/scp" /usr/bin/scp "ufs scp"
+stage_profile profiles/0.1.0-ufs.d/15-ssh.toml "build/ssh/{arch}/bin/sftp" /usr/bin/sftp "ufs sftp"
 stage_profile profiles/0.1.0-ufs.d/15-ssh.toml "build/ssh/{arch}/libexec/sftp-server" /usr/libexec/sftp-server "ufs sftp-server"
-stage_profile profiles/release.d/85-ssh.toml "build/ssh/{arch}/bin/scp" /bin/scp "release scp"
-stage_profile profiles/release.d/85-ssh.toml "build/ssh/{arch}/bin/sftp" /bin/sftp "release sftp"
+stage_profile profiles/release.d/85-ssh.toml "build/ssh/{arch}/bin/scp" /usr/bin/scp "release scp"
+stage_profile profiles/release.d/85-ssh.toml "build/ssh/{arch}/bin/sftp" /usr/bin/sftp "release sftp"
 stage_profile profiles/release.d/85-ssh.toml "build/ssh/{arch}/libexec/sftp-server" /usr/libexec/sftp-server "release sftp-server"
 stage_profile profiles/0.1.0-ufs.d/16-filetransfer.toml "build/filetransfer/{arch}/openrsync" /usr/bin/openrsync "ufs openrsync"
 stage_profile profiles/release.d/86-filetransfer.toml "build/filetransfer/{arch}/openrsync" /usr/bin/openrsync "release openrsync"

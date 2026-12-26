@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # K600-139: LD_LIBRARY_PATH reaches the loader. The program re-executes itself with
-# LD_LIBRARY_PATH=/bin and then dlopens /lib/libplug.so; the middle object needs `libc-child`,
+# LD_LIBRARY_PATH=/bin and then dlopens /usr/lib/libplug.so; the middle object needs `libc-child`,
 # which lives in /bin and has no RPATH/RUNPATH, so only the environment search path can find
 # the second-level object. jq's seed staging depends on exactly this: its libraries are under
 # /opt/k600/jq/usr/lib and only LD_LIBRARY_PATH points there.

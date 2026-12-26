@@ -215,7 +215,7 @@ mod program {
         argv.extend_from_slice(args);
         let child = spawn_with(
             initfs,
-            "/bin/svcctl",
+            "/usr/bin/svcctl",
             &SpawnOptions {
                 args: &argv,
                 env: &[],

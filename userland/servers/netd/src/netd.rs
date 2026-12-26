@@ -542,6 +542,7 @@ pub struct Netd<D: Device> {
     nic_control: Option<NicControl>,
     nic_lease: Option<DhcpLease>,
     nic_dns: Vec<[u8; 4]>,
+    wlan_dns: Vec<[u8; 4]>,
     release_ping: Option<ReleasePing>,
     files: BTreeMap<u64, File>,
     /// Open-file reference count per file id. `open`/`accept` starts at one, `dup`/fork adds
@@ -586,6 +587,7 @@ impl<D: Device> Netd<D> {
             nic_control: None,
             nic_lease: None,
             nic_dns: Vec::new(),
+            wlan_dns: Vec::new(),
             release_ping: None,
             files: BTreeMap::new(),
             file_refs: BTreeMap::new(),
@@ -873,6 +875,11 @@ impl<D: Device> Netd<D> {
         self.nic_lease = self.static_lease();
     }
 
+    /// Keep the configured static WLAN DNS list for resolvd.
+    pub fn set_wlan_dns(&mut self, dns: Vec<[u8; 4]>) {
+        self.wlan_dns = dns;
+    }
+
     /// Apply the static parameters after a late configuration read.
     ///
     /// The boot path reads the drop-in before attaching the NIC. This method exists for a
@@ -934,6 +941,36 @@ impl<D: Device> Netd<D> {
             .as_ref()
             .and_then(|nic| nic.dhcp_lease())
             .or_else(|| self.nic_lease.clone())
+    }
+
+    fn lease_for(&self, interface: Interface) -> Option<DhcpLease> {
+        match interface {
+            Interface::Nic => self.dhcp_lease(),
+            Interface::Wlan => {
+                if let Some(lease) = self.core_ref(Interface::Wlan).dhcp_lease() {
+                    return Some(lease);
+                }
+                let wlan = self.wlan.as_ref()?;
+                if !matches!(wlan.config.addressing, NicAddressing::Static) {
+                    return None;
+                }
+                let control = wlan.control.as_ref()?;
+                Some(DhcpLease {
+                    address: Ipv4Addr::from_octets(control.addr),
+                    prefix_len: control.prefix,
+                    router: control.gateway.map(Ipv4Addr::from_octets),
+                    dns: self
+                        .wlan_dns
+                        .iter()
+                        .map(|server| Ipv4Addr::from_octets(*server))
+                        .collect(),
+                    renew_at_ms: None,
+                    rebind_at_ms: None,
+                    expires_at_ms: None,
+                })
+            }
+            Interface::Loopback => None,
+        }
     }
 
     fn static_lease(&self) -> Option<DhcpLease> {
@@ -2508,14 +2545,9 @@ impl<D: Device> Netd<D> {
                 } else {
                     return self.iface_error(response, Errno::ENODEV);
                 };
-                // The NIC lease may be a live DHCP lease or the synthetic static lease that
-                // carries the configured DNS list to resolvd.
-                let lease = if interface == Interface::Nic {
-                    self.dhcp_lease()
-                } else {
-                    self.core_ref(interface).dhcp_lease()
-                };
-                let Some(lease) = lease else {
+                // A lease may be live or the synthetic static lease that carries the configured
+                // DNS list to resolvd.
+                let Some(lease) = self.lease_for(interface) else {
                     return self.iface_error(response, Errno::ENOENT);
                 };
                 let mut offset = 0usize;

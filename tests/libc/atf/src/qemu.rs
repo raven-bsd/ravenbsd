@@ -177,7 +177,7 @@ pub struct AtfBatchResult {
 #[must_use]
 pub fn target_env() -> Vec<String> {
     [
-        "PATH=/bin:/sbin",
+        "PATH=/usr/bin",
         "HOME=/tmp",
         "TZ=UTC",
         "LANG=C.UTF-8",
@@ -506,10 +506,10 @@ pub fn run_tap(config: &QemuConfig, guest: &Guest, job: &TapJob<'_>) -> Result<T
         &wrap,
         format!(
             "mode=exec\nprogram=/tests/atf-wrapper\narg=/tests/atf-wrapper\n\
-arg=/tmp/pjdfstest\narg=/bin/sh\narg=-c\n\
+arg=/tmp/pjdfstest\narg=/usr/bin/sh\narg=-c\n\
 arg=cd /tmp/pjdfstest && . \"$0\"\n\
 arg=/tests/pjdfstest/tests/{program}.t\n\
-env=PATH=/bin:/usr/bin\nenv=HOME=/tmp\nenv=TMPDIR=/tmp\nenv=TZ=UTC\n\
+env=PATH=/usr/bin\nenv=HOME=/tmp\nenv=TMPDIR=/tmp\nenv=TZ=UTC\n\
 env=LANG=C.UTF-8\nenv=LC_ALL=C.UTF-8\n"
         ),
     )
@@ -536,7 +536,7 @@ env=LANG=C.UTF-8\nenv=LC_ALL=C.UTF-8\n"
     specs.push(format!("/etc/services.d/g1.toml={}", service.display()));
     specs.push(format!("/etc/svcd.conf={}", svcd.display()));
     specs.push(format!(
-        "/bin/sh={}",
+        "/usr/bin/sh={}",
         config
             .root
             .join(format!("build/{}/brush", config.arch))
@@ -712,7 +712,7 @@ pub fn run_atf_batch(
         fs::write(
             &run,
             format!(
-                "name = \"g1-run-{index}\"\nexec = \"/sbin/g1wrap\"\n\
+                "name = \"g1-run-{index}\"\nexec = \"/usr/libexec/g1wrap\"\n\
 args = [\"g1wrap\", \"run\", \"{index}\"]\nneeds = {needs}\nreadiness = \"none\"\n\
 restart = \"never\"\nmax_restarts = 0\nrequired = false\n"
             ),
@@ -721,7 +721,7 @@ restart = \"never\"\nmax_restarts = 0\nrequired = false\n"
         fs::write(
             &read,
             format!(
-                "name = \"g1-read-{index}\"\nexec = \"/sbin/g1wrap\"\n\
+                "name = \"g1-read-{index}\"\nexec = \"/usr/libexec/g1wrap\"\n\
 args = [\"g1wrap\", \"read\", \"{index}\"]\nneeds = {needs}\n\
 namespace = [\"svc\", \"file\"]\n\
 readiness = \"exit\"\nrestart = \"never\"\nmax_restarts = 0\nrequired = false\n"
@@ -785,7 +785,7 @@ readiness = \"exit\"\nrestart = \"never\"\nmax_restarts = 0\nrequired = false\n"
 fn service_specs(config: &QemuConfig, guest: &Guest, workdir: &Path) -> Result<Vec<String>> {
     let mut specs = vec![
         format!("/init={}", guest.path("init").display()),
-        format!("/sbin/g1wrap={}", guest.path("g1wrap").display()),
+        format!("/usr/libexec/g1wrap={}", guest.path("g1wrap").display()),
     ];
     for name in [
         "logd", "consd", "initfsd", "ramfsd", "nulld", "zerod", "randd",
@@ -799,7 +799,7 @@ fn service_specs(config: &QemuConfig, guest: &Guest, workdir: &Path) -> Result<V
                 .display()
         ));
     }
-    specs.push(format!("/sbin/vfsd={}", guest.path("vfsd").display()));
+    specs.push(format!("/usr/libexec/vfsd={}", guest.path("vfsd").display()));
     specs.extend(guest_root_services(workdir)?);
     Ok(specs)
 }
@@ -819,7 +819,7 @@ fn guest_root_services(workdir: &Path) -> Result<Vec<String>> {
     let rootfsd = directory.join("services-rootfsd.toml");
     fs::write(
         &rootfsd,
-        "name = \"rootfsd\"\nexec = \"/sbin/ramfsd\"\n\
+        "name = \"rootfsd\"\nexec = \"/usr/libexec/ramfsd\"\n\
 args = [\"ramfsd\", \"--scheme\", \"rootfs\", \"--root-mode\", \"700\"]\n\
 needs = [\"logd\"]\nprovides = [\"scheme:rootfs\"]\n\
 readiness = \"scheme\"\nready_timeout_ms = 60_000\nrestart = \"on-failure\"\n",
@@ -828,7 +828,7 @@ readiness = \"scheme\"\nready_timeout_ms = 60_000\nrestart = \"on-failure\"\n",
     let vfsd = directory.join("services-vfsd.toml");
     fs::write(
         &vfsd,
-        "name = \"vfsd\"\nexec = \"/sbin/vfsd\"\n\
+        "name = \"vfsd\"\nexec = \"/usr/libexec/vfsd\"\n\
 needs = [\"logd\", \"initfsd\", \"ramfsd\", \"rootfsd\", \"nulld\", \"zerod\", \"randd\", \"scheme:pty\"]\n\
 provides = [\"scheme:file\"]\nreadiness = \"scheme\"\n\
 ready_timeout_ms = 60_000\nrestart = \"on-failure\"\n",
@@ -998,14 +998,14 @@ fn parse_service_exit(serial: &str) -> Option<i32> {
 }
 
 fn guest_service(mode: GuestMode) -> (&'static str, Option<&'static str>, &'static str) {
-    const RUN: &str = "name = \"g1\"\nexec = \"/sbin/g1wrap\"\nargs = [\"g1wrap\", \"run\"]\n\
+    const RUN: &str = "name = \"g1\"\nexec = \"/usr/libexec/g1wrap\"\nargs = [\"g1wrap\", \"run\"]\n\
 needs = [\"scheme:file\", \"scheme:tty\"]\nreadiness = \"exit\"\nrestart = \"never\"\n\
 max_restarts = 0\nrequired = false\n";
     match mode {
         GuestMode::ExecRead => (
             RUN,
             Some(
-                "name = \"g1-read\"\nexec = \"/sbin/g1wrap\"\nargs = [\"g1wrap\", \"read\"]\n\
+                "name = \"g1-read\"\nexec = \"/usr/libexec/g1wrap\"\nargs = [\"g1wrap\", \"read\"]\n\
 needs = [\"g1\"]\nreadiness = \"exit\"\nrestart = \"never\"\nmax_restarts = 0\n\
 required = false\n",
             ),
@@ -1081,9 +1081,9 @@ fn guest_credentials(workdir: &Path) -> Result<Vec<String>> {
     let group = directory.join("group");
     fs::write(
         &passwd,
-        "root:x:0:0:root:/root:/bin/sh\n\
+        "root:x:0:0:root:/root:/usr/bin/sh\n\
          nobody:x:65534:65534:nobody:/nonexistent:/nonexistent\n\
-         raven:x:1000:1000:raven:/home/raven:/bin/sh\n",
+         raven:x:1000:1000:raven:/home/raven:/usr/bin/sh\n",
     )
     .with_context(|| format!("cannot write {}", passwd.display()))?;
     fs::write(

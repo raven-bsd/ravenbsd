@@ -169,7 +169,7 @@ fn run(argument: usize) {
             // Only the isolated restart fixture delays retirement. Leave
             // its first restart untouched for the quiet-switch control.
             #[cfg(feature = "restart-fixture")]
-            if manifest.exec == "/sbin/srrestart" && manifest.name == "rst" && generation > 1 {
+            if manifest.exec == "/usr/libexec/srrestart" && manifest.name == "rst" && generation > 1 {
                 while RST_READY.load(Ordering::Acquire) < request.generation {
                     let _ = raven_rt::nanosleep(10_000_000);
                 }
@@ -260,7 +260,7 @@ fn wait_for_scheme(
             };
             boot::emit(core, &notices);
             #[cfg(feature = "restart-fixture")]
-            if manifest.exec == "/sbin/srrestart" && manifest.name == "rst" {
+            if manifest.exec == "/usr/libexec/srrestart" && manifest.name == "rst" {
                 RST_READY.store(generation, Ordering::Release);
             }
             return Ok(if notices.is_empty() {

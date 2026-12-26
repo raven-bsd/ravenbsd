@@ -26,7 +26,7 @@ cargo build -q -p raven-b70-overlay
 cargo xtask initfs --arch "$arch" --profile libc-test > /dev/null
 cp build/"$arch"/initfs.img "$out/base.img"
 target/debug/raven-b70-overlay "$out/base.img" "$out/initfs.img" \
-    "/bin/conformance-probe=$root/build/conformance/descriptors/conformance-probe:0755" \
+    "/usr/bin/conformance-probe=$root/build/conformance/descriptors/conformance-probe:0755" \
     "/etc/services.d/descriptor-conformance.toml=$root/tests/conformance/descriptors/descriptor-conformance.service.toml:0644" \
     "/etc/svcd.conf=$root/tests/qtest/fixtures/fd-socket/descriptors/svcd.conf:0644"
 

@@ -5,7 +5,7 @@
 # C74l regression fixture: a minimal C PIE with one R_X86_64_RELATIVE relocation.
 #
 # The image is embedded in the existing static dynamic-exec launcher and staged as the
-# libc-test profile's /bin/libc-test program. The loader must apply the relative relocation
+# libc-test profile's /usr/libexec/libc-test program. The loader must apply the relative relocation
 # before the program reaches main.
 
 set -eu
@@ -38,7 +38,7 @@ fi
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -69,14 +69,14 @@ if [ -f "$sysroot/usr/lib/libclang_rt.builtins.a" ]; then
 fi
 if [ -n "$builtins" ]; then
     "$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" -fuse-ld=lld \
-        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
         -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/relative.o" \
         -L"$sysroot/lib" -L"$sysroot/usr/lib" -lc -lclang_rt.builtins \
         "$sysroot/usr/lib/crtn.o" -o "$out/relative"
 else
     "$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" -fuse-ld=lld \
-        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
         -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/relative.o" \
         -L"$sysroot/lib" -L"$sysroot/usr/lib" -lc \
@@ -88,7 +88,7 @@ if ! "$readelf" -h "$out/relative" | grep -q 'Type:.*DYN'; then
     exit 1
 fi
 if ! "$readelf" -l "$out/relative" |
-    grep -q 'Requesting program interpreter: /libexec/ld-elf.so.1'; then
+    grep -q 'Requesting program interpreter: /usr/libexec/ld-elf.so.1'; then
     printf 'rtld-relative: target has no PT_INTERP ld-elf.so.1\n' >&2
     exit 1
 fi

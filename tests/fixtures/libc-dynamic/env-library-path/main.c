@@ -2,7 +2,7 @@
  * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
  *
  * K600-139: LD_LIBRARY_PATH must reach the loader. The first run re-executes itself with
- * LD_LIBRARY_PATH=/bin; the second run dlopens /lib/libplug.so, whose own DT_NEEDED
+ * LD_LIBRARY_PATH=/bin; the second run dlopens /usr/lib/libplug.so, whose own DT_NEEDED
  * `libc-child` lives in /bin and has no RPATH, so only the environment path can find it.
  */
 
@@ -25,9 +25,9 @@ int main(int argc, char **argv)
         second[0] = argv[0];
         second[1] = "second";
         second[2] = NULL;
-        RL_CHECK("setenv", setenv("LD_LIBRARY_PATH", "/bin", 1) == 0);
+        RL_CHECK("setenv", setenv("LD_LIBRARY_PATH", "/usr/bin", 1) == 0);
         rl_out("libc-env-library-path: reexec");
-        execv("/bin/libc-test", second);
+        execv("/usr/libexec/libc-test", second);
         RL_CHECK("exec", 0);
         return rl_finish();
     }
@@ -35,7 +35,7 @@ int main(int argc, char **argv)
     rl_out("libc-env-library-path: second");
     rl_out(getenv("LD_LIBRARY_PATH") != NULL ? "libc-env-library-path: env set"
                                              : "libc-env-library-path: env missing");
-    handle = dlopen("/lib/libplug.so", RTLD_NOW);
+    handle = dlopen("/usr/lib/libplug.so", RTLD_NOW);
     RL_CHECK("dlopen", handle != NULL);
     if (handle == NULL) {
         const char *error = dlerror();

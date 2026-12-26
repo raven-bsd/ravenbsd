@@ -5,12 +5,12 @@
 
 [[initfs.programs]]
 package = "raven-shutdown"
-path = "/sbin/shutdown"
+path = "/usr/bin/shutdown"
 
 [[initfs.programs]]
 package = "raven-reboot"
-path = "/sbin/reboot"
+path = "/usr/bin/reboot"
 
 [[initfs.programs]]
 package = "raven-poweroff"
-path = "/sbin/poweroff"
+path = "/usr/bin/poweroff"

@@ -10,7 +10,7 @@ heap; a 3 MiB read is 47 calls. No protocol, cache or file-semantics change.
 ## 1. Before and after
 
 `copy_read` used `BUFFER = 4096` and a `[0u8; 4096]` stack scratch. A 64 KiB client read became
-16 nested `PREAD` calls to the backing server. The 3,019,776-byte `/lib/libc.so.1` therefore
+16 nested `PREAD` calls to the backing server. The 3,019,776-byte `/usr/lib/libc.so.1` therefore
 needed `ceil(3,019,776 / 4,096) = 738` proxy calls.
 
 The new `PROXY_CHUNK = 64 * 1024` uses a heap `vec![0u8; PROXY_CHUNK]`; the directory staging
@@ -39,8 +39,8 @@ empty copy:  zero calls
 Measured read through `file:` at the shell-test image:
 
 ```text
-$ wc -c /lib/libc.so.1
-3019776 /lib/libc.so.1
+$ wc -c /usr/lib/libc.so.1
+3019776 /usr/lib/libc.so.1
 before: 0.693 s (one run, 4 KiB proxy)
 after:  0.635 s (one run, 64 KiB proxy)
 ```

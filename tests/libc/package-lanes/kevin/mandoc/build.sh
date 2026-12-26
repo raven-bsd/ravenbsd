@@ -168,7 +168,7 @@ undef=$RESULTS/$ARCH/undef/mandoc.undef
 interpreter=$(readelf -l "$binary" | sed -n 's/.*interpreter: \(.*\)]/\1/p' | head -n 1)
 needed=$(readelf -d "$binary" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p' | tr '\n' ' ')
 host_symbols=$(grep -c '@GLIBC_' "$undef" || true)
-if [ "$interpreter" != "/libexec/ld-elf.so.1" ] ||
+if [ "$interpreter" != "/usr/libexec/ld-elf.so.1" ] ||
    ! printf '%s' "$needed" | grep -q 'libc\.so\.1' ||
    [ "$host_symbols" != "0" ]; then
     echo "K600-192: mandoc is not a Raven target build: interpreter '${interpreter}', NEEDED '${needed}', ${host_symbols} glibc-versioned symbol(s)" >&2

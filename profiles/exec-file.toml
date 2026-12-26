@@ -6,13 +6,13 @@ extends = "libc-test"
 
 [[initfs.files]]
 src = "build/libc-test/obj/exec-file-tail"
-path = "/bin/exec-tail-probe"
+path = "/usr/libexec/exec-tail-probe"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/libc-test/obj/exec-tail-control.so"
-path = "/lib/exec-tail-control.so"
+path = "/usr/lib/exec-tail-control.so"
 mode = 0o755
 generated = true
 

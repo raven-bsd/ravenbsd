@@ -127,10 +127,10 @@ check_program() {
     else
         bad "$name: no NEEDED libcrypto.so.3"
     fi
-    if interpreter "$path" /libexec/ld-elf.so.1; then
-        ok "$name: INTERP /libexec/ld-elf.so.1"
+    if interpreter "$path" /usr/libexec/ld-elf.so.1; then
+        ok "$name: INTERP /usr/libexec/ld-elf.so.1"
     else
-        bad "$name: no INTERP /libexec/ld-elf.so.1"
+        bad "$name: no INTERP /usr/libexec/ld-elf.so.1"
     fi
 }
 
@@ -189,17 +189,17 @@ check_library libcrypto.so.3 "$libs_dir/libcrypto.so.3" libcrypto.so.3
 check_library libssl.so.3 "$libs_dir/libssl.so.3" libssl.so.3
 
 if [ -n "$root_dir" ]; then
-    check_library "root libcrypto.so.3" "$root_dir/lib/libcrypto.so.3" libcrypto.so.3
-    check_library "root libssl.so.3" "$root_dir/lib/libssl.so.3" libssl.so.3
-    if [ -f "$root_dir/lib/libc.so.1" ]; then
-        ok "root: /lib/libc.so.1 staged"
+    check_library "root libcrypto.so.3" "$root_dir/usr/lib/libcrypto.so.3" libcrypto.so.3
+    check_library "root libssl.so.3" "$root_dir/usr/lib/libssl.so.3" libssl.so.3
+    if [ -f "$root_dir/usr/lib/libc.so.1" ]; then
+        ok "root: /usr/lib/libc.so.1 staged"
     else
-        bad "root: /lib/libc.so.1 is not staged"
+        bad "root: /usr/lib/libc.so.1 is not staged"
     fi
-    if [ -f "$root_dir/libexec/ld-elf.so.1" ]; then
-        ok "root: /libexec/ld-elf.so.1 staged"
+    if [ -f "$root_dir/usr/libexec/ld-elf.so.1" ]; then
+        ok "root: /usr/libexec/ld-elf.so.1 staged"
     else
-        bad "root: /libexec/ld-elf.so.1 is not staged"
+        bad "root: /usr/libexec/ld-elf.so.1 is not staged"
     fi
 fi
 
@@ -212,7 +212,7 @@ if [ -n "$image" ]; then
         PATH="$tmp/bin:$PATH"
         export PATH
     }
-    for pair in "/sbin/sshd:sshd" "/bin/ssh:ssh" "/bin/ssh-keygen:ssh-keygen" \
+    for pair in "/usr/libexec/sshd:sshd" "/usr/bin/ssh:ssh" "/usr/bin/ssh-keygen:ssh-keygen" \
         "/usr/libexec/sshd-session:sshd-session" "/usr/libexec/sshd-auth:sshd-auth"; do
         path=${pair%%:*}
         base=${pair##*:}
@@ -221,15 +221,15 @@ if [ -n "$image" ]; then
         fi
     done
     for library in libcrypto.so.3 libssl.so.3; do
-        if staged "/lib/$library" "$library"; then
+        if staged "/usr/lib/$library" "$library"; then
             check_library "$library (image)" "$staged_file" "$library"
         fi
     done
     if ufs-inject --offset "$offset" --size "$size" "$image" \
-        stat /libexec/ld-elf.so.1 >/dev/null 2>&1; then
-        ok "image: /libexec/ld-elf.so.1 staged"
+        stat /usr/libexec/ld-elf.so.1 >/dev/null 2>&1; then
+        ok "image: /usr/libexec/ld-elf.so.1 staged"
     else
-        bad "image: /libexec/ld-elf.so.1 is not staged"
+        bad "image: /usr/libexec/ld-elf.so.1 is not staged"
     fi
 fi
 

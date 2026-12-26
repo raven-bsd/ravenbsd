@@ -4,7 +4,7 @@
 #
 # Build the S204 vfs-umask probe for the architecture selected by the qtest
 # runner and install it where the `vfsd-test` profile expects its generated
-# one-shot probe. The profile stages `/sbin/vfsd-probe` from
+# one-shot probe. The profile stages `/usr/libexec/vfsd-probe` from
 # `build/fixtures/vfsd-probe/probe`, so this fixture writes that path.
 
 set -eu

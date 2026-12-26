@@ -147,16 +147,16 @@ fn spawn_resolves_a_relative_path_and_records_the_pid() {
     let pid = spawner
         .spawn(&request(
             b"ls",
-            b"/bin",
-            &[b"/bin/ls".as_slice(), b"-l".as_slice()],
+            b"/usr/bin",
+            &[b"/usr/bin/ls".as_slice(), b"-l".as_slice()],
         ))
         .expect("spawn");
     assert_eq!(pid, 42);
-    assert_eq!(*spawner.loader.load_path.borrow(), "/bin/ls");
-    assert_eq!(*spawner.loader.cwd.borrow(), b"/bin");
+    assert_eq!(*spawner.loader.load_path.borrow(), "/usr/bin/ls");
+    assert_eq!(*spawner.loader.cwd.borrow(), b"/usr/bin");
     assert_eq!(
         *spawner.loader.argv.borrow(),
-        vec!["/bin/ls".to_string(), "-l".to_string()]
+        vec!["/usr/bin/ls".to_string(), "-l".to_string()]
     );
 }
 
@@ -195,9 +195,9 @@ fn spawn_keeps_an_absolute_path_and_a_scheme_path() {
         },
     );
     spawner
-        .spawn(&request(b"/bin/ls", b"/tmp", &[]))
+        .spawn(&request(b"/usr/bin/ls", b"/tmp", &[]))
         .expect("absolute spawn");
-    assert_eq!(*spawner.loader.load_path.borrow(), "/bin/ls");
+    assert_eq!(*spawner.loader.load_path.borrow(), "/usr/bin/ls");
     spawner
         .spawn(&request(b"file:/root/bin/ls", b"/tmp", &[]))
         .expect("scheme spawn");
@@ -208,7 +208,7 @@ fn spawn_keeps_an_absolute_path_and_a_scheme_path() {
 fn spawn_closes_the_handle_when_pid_conversion_fails() {
     let loader = FakeLoader::new(7, 0);
     let spawner = NativeSpawner::new(loader, FakeInfo { pid: 0, fail: true });
-    assert_eq!(spawner.spawn(&request(b"/bin/ls", b"/", &[])), Err(EBADF));
+    assert_eq!(spawner.spawn(&request(b"/usr/bin/ls", b"/", &[])), Err(EBADF));
     assert_eq!(spawner.loader.close_calls.get(), 1);
     assert!(!spawner.loader.started.get());
 }
@@ -224,7 +224,7 @@ fn non_utf8_arguments_are_rejected_before_the_loader() {
         },
     );
     assert_eq!(
-        spawner.spawn(&request(b"/bin/ls", b"/", &[b"\xff".as_slice()])),
+        spawner.spawn(&request(b"/usr/bin/ls", b"/", &[b"\xff".as_slice()])),
         Err(EINVAL)
     );
     assert_eq!(*spawner.loader.load_path.borrow(), "");
@@ -241,7 +241,7 @@ fn wait_encodes_the_exit_status_and_closes_the_handle() {
         },
     );
     spawner
-        .spawn(&request(b"/bin/ls", b"/", &[]))
+        .spawn(&request(b"/usr/bin/ls", b"/", &[]))
         .expect("spawn");
     let result = spawner.wait(P_PID, 42, 0).expect("wait");
     assert_eq!(result.pid, 42);
@@ -271,7 +271,7 @@ fn waitid_reports_the_real_child_event() {
         },
     );
     spawner
-        .spawn(&request(b"/bin/ls", b"/", &[]))
+        .spawn(&request(b"/usr/bin/ls", b"/", &[]))
         .expect("spawn");
 
     let miss = spawner.wait(P_ALL, 0, WNOHANG).expect("wnohang");
@@ -308,7 +308,7 @@ fn wait_releases_the_table_slot() {
     );
     for _ in 0..MAX_CHILDREN * 2 {
         spawner
-            .spawn(&request(b"/bin/ls", b"/", &[]))
+            .spawn(&request(b"/usr/bin/ls", b"/", &[]))
             .expect("spawn");
         spawner.wait(P_PID, 42, 0).expect("wait");
     }
@@ -338,7 +338,7 @@ fn wnohang_does_not_reap_and_wait_any_uses_the_kernel_seam() {
         },
     );
     spawner
-        .spawn(&request(b"/bin/ls", b"/", &[]))
+        .spawn(&request(b"/usr/bin/ls", b"/", &[]))
         .expect("spawn");
     let miss = spawner.wait(P_PID, 42, WNOHANG).expect("wnohang");
     assert_eq!(miss.pid, 0);
@@ -359,7 +359,7 @@ fn wait_translates_public_continued_to_the_kernel_word() {
         },
     );
     spawner
-        .spawn(&request(b"/bin/ls", b"/", &[]))
+        .spawn(&request(b"/usr/bin/ls", b"/", &[]))
         .expect("spawn");
     spawner.wait(P_PID, 42, WCONTINUED).expect("wait");
     assert_eq!(spawner.loader.last_options.get(), KERNEL_WCONTINUED);
@@ -380,7 +380,7 @@ fn unsupported_spawn_attributes_are_rejected_explicitly() {
         POSIX_SPAWN_SETSCHEDULER,
         POSIX_SPAWN_SETSCHEDPARAM,
     ] {
-        let mut spawn = request(b"/bin/ls", b"/", &[]);
+        let mut spawn = request(b"/usr/bin/ls", b"/", &[]);
         spawn.spawn_flags = u32::from(flag as u16);
         assert_eq!(spawner.spawn(&spawn), Err(EOPNOTSUPP));
     }
@@ -397,7 +397,7 @@ fn spawn_setpgroup_and_resetids_take_effect() {
             fail: false,
         },
     );
-    let mut spawn = request(b"/bin/ls", b"/", &[]);
+    let mut spawn = request(b"/usr/bin/ls", b"/", &[]);
     spawn.spawn_flags = u32::from((POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_RESETIDS) as u16);
     spawn.pgroup = 0;
     assert_eq!(
@@ -406,15 +406,15 @@ fn spawn_setpgroup_and_resetids_take_effect() {
         "valid process-group and reset-id attributes must take effect"
     );
     assert_eq!(spawner.loader.pgroup.get(), Some(0));
-    assert_eq!(*spawner.loader.load_path.borrow(), "/bin/ls");
+    assert_eq!(*spawner.loader.load_path.borrow(), "/usr/bin/ls");
 
-    let mut invalid = request(b"/bin/ls", b"/", &[]);
+    let mut invalid = request(b"/usr/bin/ls", b"/", &[]);
     invalid.spawn_flags = u32::from(POSIX_SPAWN_SETPGROUP as u16);
     invalid.pgroup = -1;
     assert_eq!(spawner.spawn(&invalid), Err(EINVAL));
-    assert_eq!(*spawner.loader.load_path.borrow(), "/bin/ls");
+    assert_eq!(*spawner.loader.load_path.borrow(), "/usr/bin/ls");
 
-    let mut explicit = request(b"/bin/ls", b"/", &[]);
+    let mut explicit = request(b"/usr/bin/ls", b"/", &[]);
     explicit.spawn_flags = u32::from(POSIX_SPAWN_SETPGROUP as u16);
     explicit.pgroup = 77;
     assert_eq!(spawner.spawn(&explicit), Ok(42));
@@ -431,7 +431,7 @@ fn signal_attributes_are_forwarded_to_the_loader() {
             fail: false,
         },
     );
-    let mut spawn = request(b"/bin/ls", b"/", &[]);
+    let mut spawn = request(b"/usr/bin/ls", b"/", &[]);
     spawn.sigmask = [1; 128];
     spawn.sigdefault = [2; 128];
     spawn.ignored = [3; 128];

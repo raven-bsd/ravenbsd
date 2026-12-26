@@ -32,13 +32,13 @@ probe=$root/$target_dir/$target/release/std-spawn
 # probe service does not use the shell, so a base whose staged brush predates the spawn fix is
 # fine; this experiment tests std, not brush.
 base=build/x86_64/initfs.img
-if ! strings "$base" 2>/dev/null | grep -q '/sbin/vfsd'; then
+if ! strings "$base" 2>/dev/null | grep -q '/usr/libexec/vfsd'; then
     cargo xtask initfs --arch x86_64 --profile release
     base=build/x86_64/initfs.img
 fi
 cargo build -q -p raven-b70-overlay
 overlay=${CARGO_TARGET_DIR:-target}/debug/raven-b70-overlay
 "$overlay" "$base" "$out/initfs.img" \
-    "/bin/std-spawn=$probe:0755" \
+    "/usr/bin/std-spawn=$probe:0755" \
     "/etc/services.d/std-spawn.toml=$root/tests/fixtures/std-spawn/std-spawn.service.toml:0644" \
     "/etc/svcd.conf=$root/tests/fixtures/std-spawn/std-spawn.svcd.conf:0644"

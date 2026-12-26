@@ -42,7 +42,7 @@ initfs() {
     cargo run -q -p raven-initfs --features std --example mkinitfs -- \
         "$1" \
         /init="$target_dir/$target/release/raven-init" \
-        /sbin/frtsvc="$target_dir/$target/release/raven-fault" \
+        /usr/libexec/frtsvc="$target_dir/$target/release/raven-fault" \
         /etc/services.d/worker.toml="$root/tests/fixtures/fault/worker.toml" \
         /etc/services.d/client.toml="$2" \
         /etc/svcd.conf="$root/tests/fixtures/fault/svcd.conf"

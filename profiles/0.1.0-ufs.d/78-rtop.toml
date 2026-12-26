@@ -3,7 +3,7 @@
 
 [[initfs.files]]
 src = "build/{arch}/rtop"
-path = "/bin/rtop"
+path = "/usr/bin/rtop"
 mode = 493
 generated = true
 

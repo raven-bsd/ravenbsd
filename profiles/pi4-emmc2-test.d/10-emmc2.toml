@@ -6,7 +6,7 @@
 
 [[initfs.programs]]
 package = "emmc2"
-path = "/sbin/emmc2"
+path = "/usr/libexec/emmc2"
 
 [[initfs.files]]
 src = "profiles/pi4-emmc2-test.d/emmc2.manifest"

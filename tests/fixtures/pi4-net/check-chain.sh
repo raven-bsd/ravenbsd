@@ -54,7 +54,7 @@ else
     fail=1
 fi
 
-genet_exec=$(printf '%s\n' "$genet_block" | grep -F 'exec = "/sbin/genet"' || true)
+genet_exec=$(printf '%s\n' "$genet_block" | grep -F 'exec = "/usr/libexec/genet"' || true)
 devd_launch=0
 if [ "$devd_ok" -eq 1 ] && [ -n "$genet_exec" ]; then
     devd_launch=1
@@ -62,7 +62,7 @@ fi
 
 svcd_launch=0
 if grep -Fq 'src = "profiles/pi4-release.d/genet.manifest"' "$userspace" \
-    && grep -Fq 'exec = "/sbin/genet"' "$genet_manifest" \
+    && grep -Fq 'exec = "/usr/libexec/genet"' "$genet_manifest" \
     && ! grep -Eq '^enable = false$' "$genet_manifest"; then
     svcd_launch=1
 fi

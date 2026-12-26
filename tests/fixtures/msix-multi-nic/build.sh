@@ -4,9 +4,9 @@
 #
 # Build the S199 two-virtio-net initfs:
 #   /init                 raven-init (svcd)
-#   /sbin/pcid            the PCI enumerator with the pcid-only `root` grant
-#   /sbin/devd            devd staged from the real etc/services.d/devd.toml
-#   /sbin/virtio-net      the modern virtio-net function driver
+#   /usr/libexec/pcid            the PCI enumerator with the pcid-only `root` grant
+#   /usr/libexec/devd            devd staged from the real etc/services.d/devd.toml
+#   /usr/libexec/virtio-net      the modern virtio-net function driver
 # plus the two-function driver table and the one-shot svcd configuration.
 
 set -eu
@@ -46,10 +46,10 @@ user=build/x86_64/user
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$user/raven-init:0755" \
-    "/sbin/pcid=$user/raven-pcid:0755" \
-    "/sbin/devd=$user/raven-devd:0755" \
-    "/sbin/virtio-net=$user/virtio-net:0755" \
-    "/sbin/msix-probe=$out/msix-probe:0755" \
+    "/usr/libexec/pcid=$user/raven-pcid:0755" \
+    "/usr/libexec/devd=$user/raven-devd:0755" \
+    "/usr/libexec/virtio-net=$user/virtio-net:0755" \
+    "/usr/libexec/msix-probe=$out/msix-probe:0755" \
     "/etc/services.d/pcid.toml=$root/etc/services.d/pcid.toml:0644" \
     "/etc/services.d/devd.toml=$out/devd.toml:0644" \
     "/etc/services.d/msix-probe.toml=$root/tests/fixtures/msix-multi-nic/etc/msix-probe.toml:0644" \

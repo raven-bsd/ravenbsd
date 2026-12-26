@@ -39,7 +39,7 @@ pub fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
     path
 }
 
-/// Write an executable `/bin/sh` script.
+/// Write an executable `/usr/bin/sh` script.
 pub fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = write(dir, name, body);
     #[cfg(unix)]

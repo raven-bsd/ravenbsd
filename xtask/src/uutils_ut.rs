@@ -138,7 +138,7 @@ fn the_link_plan_is_dynamic_for_every_supported_arch() {
         assert!(plan.contains("link-arg=-pie"), "{name}: {plan}");
         assert!(plan.contains("link-arg=-Bdynamic"), "{name}: {plan}");
         assert!(
-            plan.contains("link-arg=/libexec/ld-elf.so.1"),
+            plan.contains("link-arg=/usr/libexec/ld-elf.so.1"),
             "{name}: {plan}"
         );
         assert!(plan.contains("rust-lld-dynamic.sh"), "{name}: {plan}");

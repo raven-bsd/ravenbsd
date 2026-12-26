@@ -8,7 +8,7 @@ mod process_name;
 
 #[test]
 fn registry_command_matches_exact_basename_not_a_suffix_or_prefix() {
-    for command in [b"brush".as_slice(), b"/bin/brush", b"/usr/bin/brush"] {
+    for command in [b"brush".as_slice(), b"/usr/bin/brush", b"/usr/bin/brush"] {
         assert!(
             process_name::matches(command, b"brush"),
             "path-qualified shell not found"
@@ -16,7 +16,7 @@ fn registry_command_matches_exact_basename_not_a_suffix_or_prefix() {
     }
     for command in [
         b"not-brush".as_slice(),
-        b"/bin/brushctl",
+        b"/usr/bin/brushctl",
         b"brush -i",
         b"/bin/",
     ] {
@@ -31,7 +31,7 @@ fn overlay_preserves_opaque_paths_bytes_mode_mtime_and_epoch() {
         .add_file_bytes_with_mtime(b"/opaque-\xff", b"sentinel", 0o640, 5678)
         .unwrap();
     builder
-        .add_file_with_mtime("/bin/existing", b"binary", 0o755, 1234)
+        .add_file_with_mtime("/usr/bin/existing", b"binary", 0o755, 1234)
         .unwrap();
     let source = builder.build();
     let image = Initfs::parse(&source).unwrap();

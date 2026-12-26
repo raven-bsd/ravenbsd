@@ -71,7 +71,7 @@ fn lockfile_changes_only_mark_the_workspace_consumer_for_workspace_dependency_ed
 fn initfs_update_preserves_every_untouched_entry_and_metadata() {
     let mut builder = raven_initfs::InitfsBuilder::new().with_image_epoch(12345);
     builder
-        .add_file_with_mtime("/bin/su", b"old", 0o4755, 12000)
+        .add_file_with_mtime("/usr/bin/su", b"old", 0o4755, 12000)
         .unwrap();
     builder
         .add_file_with_mtime("/etc/config", b"keep", 0o640, 11111)
@@ -79,14 +79,14 @@ fn initfs_update_preserves_every_untouched_entry_and_metadata() {
     let original = builder.build();
     let updated = patch_initfs(
         &original,
-        &BTreeMap::from([("/bin/su".into(), b"new binary".to_vec())]),
+        &BTreeMap::from([("/usr/bin/su".into(), b"new binary".to_vec())]),
         &BTreeMap::new(),
         &BTreeMap::new(),
     )
     .unwrap();
     let parsed = raven_initfs::Initfs::parse(&updated).unwrap();
     assert_eq!(parsed.image_epoch(), 12345);
-    let su = parsed.get("/bin/su").unwrap();
+    let su = parsed.get("/usr/bin/su").unwrap();
     assert_eq!(
         (su.data, su.mode, su.mtime),
         (b"new binary".as_slice(), 0o4755, 12000)
@@ -159,7 +159,7 @@ fn real_fat_update_keeps_loader_kernel_boot_config_and_gpt_unchanged() {
     let path = scratch.0.join("bootstrap.img");
     let mut initfs = raven_initfs::InitfsBuilder::new().with_image_epoch(12345);
     initfs.add_file("/init", b"keep init", 0o755).unwrap();
-    initfs.add_file("/bin/su", b"old su", 0o4755).unwrap();
+    initfs.add_file("/usr/bin/su", b"old su", 0o4755).unwrap();
     let esp = crate::image::build_esp(
         "EFI/BOOT/BOOTX64.EFI",
         b"keep loader",
@@ -174,7 +174,7 @@ fn real_fat_update_keeps_loader_kernel_boot_config_and_gpt_unchanged() {
     let before = file_digest(&path).unwrap();
     patch_bootstrap(
         &copy,
-        &BTreeMap::from([("/bin/su".into(), b"new su".to_vec())]),
+        &BTreeMap::from([("/usr/bin/su".into(), b"new su".to_vec())]),
         &BTreeMap::new(),
         &BTreeMap::new(),
         &BTreeMap::new(),
@@ -209,8 +209,8 @@ fn real_fat_update_keeps_loader_kernel_boot_config_and_gpt_unchanged() {
         .unwrap();
     let parsed = raven_initfs::Initfs::parse(&data).unwrap();
     assert_eq!(parsed.get("/init").unwrap().data, b"keep init");
-    assert_eq!(parsed.get("/bin/su").unwrap().data, b"new su");
-    assert_eq!(parsed.get("/bin/su").unwrap().mode, 0o4755);
+    assert_eq!(parsed.get("/usr/bin/su").unwrap().data, b"new su");
+    assert_eq!(parsed.get("/usr/bin/su").unwrap().mode, 0o4755);
 }
 
 #[test]
@@ -233,7 +233,7 @@ fn root_layout_guards_separate_metadata_files_from_structural_changes() {
         .initfs
         .programs
         .iter_mut()
-        .find(|program| program.path == "/bin/curl")
+        .find(|program| program.path == "/usr/bin/curl")
         .unwrap();
     program.features = vec!["other".into()];
     assert!(
@@ -245,7 +245,7 @@ fn root_layout_guards_separate_metadata_files_from_structural_changes() {
     assert!(changed_features.contains("curl"));
 
     let mut moved = profile.clone();
-    moved.initfs.programs[1].path = "/bin/moved".into();
+    moved.initfs.programs[1].path = "/usr/bin/moved".into();
     assert!(!profile_layout_matches(&profile, &moved));
 }
 

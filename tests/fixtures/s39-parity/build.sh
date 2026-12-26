@@ -22,5 +22,5 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     /client="$target_dir/$target/release/raven-s39-client" \
     /server="$target_dir/$target/release/raven-s39-server" \
     /svcd="$target_dir/$target/release/raven-init" \
-    /sbin/s39-svc="$target_dir/$target/release/raven-testsvc" \
+    /usr/libexec/s39-svc="$target_dir/$target/release/raven-testsvc" \
     /etc/services.d/s39.toml="$root/tests/fixtures/s39-parity/etc/s39.toml"

@@ -8,7 +8,7 @@
 #        substitution use std::io::pipe() (pipe2 under the hood), so they return
 #        "Function not implemented" instead of running.
 # PG-44/45/46: external commands use the kernel process model; no userspace process server.
-#        (for example /bin/cat) fails with "failed to execute command ... Function not
+#        (for example /usr/bin/cat) fails with "failed to execute command ... Function not
 #        implemented"; only brush builtins run today.
 
 name = "shell-brush-platform"
@@ -35,7 +35,7 @@ wait = '^raven# $'
 timeout_secs = 300
 
 [[step]]
-send = "/bin/brush --norc -c 'echo pipeline | /bin/cat'\n"
+send = "/usr/bin/brush --norc -c 'echo pipeline | /usr/bin/cat'\n"
 delay_ms = 100
 
 [[step]]
@@ -47,7 +47,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/brush --norc -c '/bin/echo external'\n"
+send = "/usr/bin/brush --norc -c '/usr/bin/echo external'\n"
 delay_ms = 100
 
 [[step]]

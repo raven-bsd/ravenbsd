@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Build the K600-139 thread-entry fixture as the libc-test profile's /bin/libc-test.
+# Build the K600-139 thread-entry fixture as the libc-test profile's /usr/libexec/libc-test.
 # The worker is a naked probe that records rsp & 15 at the user start function's first
 # instruction, so the test states the SysV x86-64 entry rule directly.
 
@@ -46,7 +46,7 @@ fi
 
 if [ -n "$builtins" ]; then
     "$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" -fuse-ld=lld \
-        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
         -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
         -Wl,--error-limit=0 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/thread-entry.o" \
@@ -54,7 +54,7 @@ if [ -n "$builtins" ]; then
         "$sysroot/usr/lib/crtn.o" -o "$out/libc-test"
 else
     "$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" -fuse-ld=lld \
-        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
         -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
         -Wl,--error-limit=0 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/thread-entry.o" \

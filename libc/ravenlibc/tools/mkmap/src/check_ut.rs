@@ -69,9 +69,9 @@ fn setup(
     let nm = testutil::script(
         &dir.path,
         "fake-nm",
-        &format!("#!/bin/sh\ncat <<'EOF'\n{nm_output}EOF\n"),
+        &format!("#!/usr/bin/sh\ncat <<'EOF'\n{nm_output}EOF\n"),
     );
-    let readelf = testutil::script(&dir.path, "fake-readelf", "#!/bin/sh\nexit 0\n");
+    let readelf = testutil::script(&dir.path, "fake-readelf", "#!/usr/bin/sh\nexit 0\n");
     let options = CheckOptions {
         root: dir.path.clone(),
         archive: dir.path.join("libc.a"),
@@ -309,7 +309,7 @@ fn readelf_script(dir: &std::path::Path, dyn_syms: &str, relocs: &str) -> String
     testutil::write(dir, "dyn.txt", dyn_syms);
     testutil::write(dir, "rel.txt", relocs);
     let script = format!(
-        "#!/bin/sh\ncase \"$1\" in\n  --dyn-syms) cat \"{}/dyn.txt\" ;;\n  *) cat \"{}/rel.txt\" ;;\nesac\n",
+        "#!/usr/bin/sh\ncase \"$1\" in\n  --dyn-syms) cat \"{}/dyn.txt\" ;;\n  *) cat \"{}/rel.txt\" ;;\nesac\n",
         dir.display(),
         dir.display()
     );

@@ -210,14 +210,14 @@ pub struct LivePackagesBackend {
 }
 
 impl LivePackagesBackend {
-    /// Production backend probing `/usr/bin/rpx`, `/bin/rpx` and `/run/rpx/helper.sock`.
+    /// Production backend probing `/usr/bin/rpx`, `/usr/bin/rpx` and `/run/rpx/helper.sock`.
     pub fn new() -> Self {
         let mut rpx_candidates = Vec::new();
         if let Some(binary) = std::env::var_os("RAVEN_RPX_BIN") {
             rpx_candidates.push(PathBuf::from(binary));
         }
         rpx_candidates.push(PathBuf::from("/usr/bin/rpx"));
-        rpx_candidates.push(PathBuf::from("/bin/rpx"));
+        rpx_candidates.push(PathBuf::from("/usr/bin/rpx"));
         let helper_socket = std::env::var_os("RAVEN_RPX_HELPER_SOCK")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/run/rpx/helper.sock"));

@@ -7,7 +7,7 @@
 
 name = "ramfsd"
 description = "RAM filesystem server. Serves ramfs: mounts such as /tmp."
-exec = "/sbin/ramfsd"
+exec = "/usr/libexec/ramfsd"
 needs = ["logd", "tmpfs"]
 provides = ["scheme:ramfs"]
 readiness = "scheme"

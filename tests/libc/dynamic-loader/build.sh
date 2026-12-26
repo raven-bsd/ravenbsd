@@ -4,7 +4,7 @@
 #
 # Build the K600-135 fixtures against the current sysroot:
 #   hello       a static C program that uses stdio (the static C start probe)
-#   hello-dyn   a shared application with PT_INTERP=/libexec/ld-elf.so.1 and
+#   hello-dyn   a shared application with PT_INTERP=/usr/libexec/ld-elf.so.1 and
 #               DT_NEEDED libc.so.1 (the /opt shared-app probe)
 set -eu
 
@@ -52,7 +52,7 @@ fi
     "$sysroot/usr/lib/crtn.o" -o "$out/hello"
 
 "$CC" --target=x86_64-unknown-ravenbsd --sysroot="$sysroot" -fuse-ld=lld \
-    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 \
     -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
     "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/hello-pie.o" \
     -L"$sysroot/lib" -L"$sysroot/usr/lib" -lc -lclang_rt.builtins \
@@ -91,7 +91,7 @@ done
 readelf -h "$out/hello" | grep -q 'Type:.*EXEC' || {
     echo "dynamic-loader: hello is not ET_EXEC" >&2; exit 2; }
 readelf -l "$out/hello-dyn" |
-    grep -q 'Requesting program interpreter: /libexec/ld-elf.so.1' || {
+    grep -q 'Requesting program interpreter: /usr/libexec/ld-elf.so.1' || {
     echo "dynamic-loader: hello-dyn has no PT_INTERP" >&2; exit 2; }
 readelf -d "$out/hello-dyn" | grep -q 'NEEDED.*libc.so.1' || {
     echo "dynamic-loader: hello-dyn does not need libc.so.1" >&2; exit 2; }

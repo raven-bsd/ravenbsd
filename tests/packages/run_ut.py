@@ -594,7 +594,7 @@ class GuestLibraryTest(unittest.TestCase):
         text = "D:/lib\nlibc.so.1\nD:/usr/lib\nlibssl.so.3\nD:/usr/local/lib\n"
         self.assertEqual(
             run.parse_guest_libraries(text),
-            {"libc.so.1": "/lib/libc.so.1", "libssl.so.3": "/usr/lib/libssl.so.3"},
+            {"libc.so.1": "/usr/lib/libc.so.1", "libssl.so.3": "/usr/lib/libssl.so.3"},
         )
 
     def test_blank_lines_and_the_first_directory_win(self):
@@ -619,7 +619,7 @@ def resolve(tree, staged=("usr/bin/app",), guest=None):
     package = run.PackageSpec("app", tuple(staged), (), ())
     return run.resolve_runtime(
         tree, package, list(staged),
-        {"libc.so.1": "/lib/libc.so.1"} if guest is None else guest,
+        {"libc.so.1": "/usr/lib/libc.so.1"} if guest is None else guest,
     )
 
 
@@ -637,7 +637,7 @@ class RuntimeClosureTest(unittest.TestCase):
             self.assertEqual(rows["libz.so.1"].sha256, run.sha256_file(
                 Path(tree) / "zlib/dest/usr/lib/libz.so.1.3.1"))
             self.assertEqual(rows["libc.so.1"].provider, "@guest")
-            self.assertEqual(rows["libc.so.1"].member, "/lib/libc.so.1")
+            self.assertEqual(rows["libc.so.1"].member, "/usr/lib/libc.so.1")
             self.assertIsNone(rows["libc.so.1"].staged)
             self.assertEqual(
                 dict(closure.files),
@@ -781,7 +781,7 @@ class RuntimeDocumentTest(unittest.TestCase):
             make_pool(tree)
             package = run.PackageSpec("app", ("usr/bin/app",), (), ())
             closure = run.resolve_runtime(
-                tree, package, ["usr/bin/app"], {"libc.so.1": "/lib/libc.so.1"}
+                tree, package, ["usr/bin/app"], {"libc.so.1": "/usr/lib/libc.so.1"}
             )
             document = run.runtime_document(closure, "/opt/k600/app")
         self.assertEqual(document["library_path"], run.library_path("/opt/k600/app"))

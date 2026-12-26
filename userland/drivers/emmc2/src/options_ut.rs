@@ -82,7 +82,7 @@ fn persist_keeps_the_test_disk_alive() {
 
 #[test]
 fn path_shaped_argv_zero_is_ignored() {
-    let options = Options::parse(&["/sbin/emmc2", "platform", "bar=0"]).expect("argv0");
+    let options = Options::parse(&["/usr/libexec/emmc2", "platform", "bar=0"]).expect("argv0");
     assert_eq!(options.mmio, Handle::new(3, 0));
 }
 

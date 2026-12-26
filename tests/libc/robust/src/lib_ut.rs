@@ -484,8 +484,8 @@ fn getenv_setenv_reject_empty_and_equal_names() {
         setenv(&mut env, b"=x", b"y", true),
         Err(abi(raven_libc_abi::errno::EINVAL))
     );
-    setenv(&mut env, b"PATH", b"/bin", true).expect("setenv");
-    assert_eq!(getenv(&env, b"PATH"), Some(&b"/bin"[..]));
+    setenv(&mut env, b"PATH", b"/usr/bin", true).expect("setenv");
+    assert_eq!(getenv(&env, b"PATH"), Some(&b"/usr/bin"[..]));
 }
 
 #[test]

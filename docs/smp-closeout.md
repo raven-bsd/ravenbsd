@@ -142,7 +142,7 @@ sh scripts/smp-boot-soak.sh --kvm1 0 --kvm2 0 --kvm4 0 --tcg4 10 --wait-for-idle
   run and no pass is claimed. Raw log: `build/smp-boot-soak/20261118T220332Z/tcg4/run-1.log`.
 
 Cause (product, outside S126): the release `getty` is dynamically linked (`PT_INTERP
-/libexec/ld-elf.so.1`), and `ld-elf.so.1`'s first `PT_LOAD` is at vaddr `0x0`.
+/usr/libexec/ld-elf.so.1`), and `ld-elf.so.1`'s first `PT_LOAD` is at vaddr `0x0`.
 `crates/raven-spawn/src/lib.rs:1483` (P9a) parses the **interpreter** with `USER_MIN..USER_END`,
 so it rejects the loader (`USER_MIN` is `0x1000`); the kernel's `exec.rs:106` uses `0..USER_END`
 for the interpreter. Trigger: SESSION1's dynamic getty; owner: P9a/carl (`raven-spawn`), with

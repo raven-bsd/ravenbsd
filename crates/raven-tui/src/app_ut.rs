@@ -1,3 +1,4 @@
+
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
@@ -47,15 +48,15 @@ fn seed_accounts(root: &Path) {
         fs::write(&path, text).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
     };
-    write("etc/passwd", "root:x:0:0:root:/root:/bin/rsh\n", 0o644);
+    write("etc/passwd", "root:x:0:0:root:/root:/usr/bin/rsh\n", 0o644);
     write(
         "etc/shadow",
         "root:$6$rounds=5000$G3aRZtaEHFI9mxqP$NWDGRfLCpNbICW5P.FtjRWkSeV2R0JxL7QOLj/As2KydiD3R3HfBVGeHPfXTfAgrbrIlubqza9MTtpRUfXjv8.:0:0:99999:7:0:0:0\n",
         0o600,
     );
     write("etc/group", "root:x:0:root\n", 0o644);
-    write("bin/rsh", "#!/bin/rsh\n", 0o755);
-    write("bin/tui-demo", "#!/bin/rsh\n", 0o755);
+    write("usr/bin/rsh", "#!/usr/bin/rsh\n", 0o755);
+    write("usr/libexec/tui-demo", "#!/usr/bin/rsh\n", 0o755);
     fs::create_dir_all(root.join("root")).unwrap();
 }
 
@@ -186,7 +187,7 @@ fn users_add_form_creates_the_musicbox_account() {
     for _ in 0..4 {
         tui.handle(Event::Tab);
     }
-    feed(&mut tui, &text_events("/bin/tui-demo"));
+    feed(&mut tui, &text_events("/usr/libexec/tui-demo"));
     tui.handle(Event::Tab);
     feed(&mut tui, &text_events("tui-pass"));
     tui.handle(Event::Tab);
@@ -196,7 +197,7 @@ fn users_add_form_creates_the_musicbox_account() {
     let action = tui.handle(Event::Enter);
     assert!(matches!(action, Action::Saved(_)), "{action:?}");
     let passwd = fs::read_to_string(root.path().join("etc/passwd")).unwrap();
-    assert!(passwd.contains("musicbox:x:1000:1000::/home/musicbox:/bin/tui-demo"));
+    assert!(passwd.contains("musicbox:x:1000:1000::/home/musicbox:/usr/libexec/tui-demo"));
     let shadow = fs::read_to_string(root.path().join("etc/shadow")).unwrap();
     assert!(shadow.contains("musicbox:$6$"));
     assert!(!shadow.contains("tui-pass"));
@@ -221,7 +222,7 @@ fn users_dry_run_names_the_passwd_target_and_hides_the_password() {
     for _ in 0..4 {
         tui.handle(Event::Tab);
     }
-    feed(&mut tui, &text_events("/bin/tui-demo"));
+    feed(&mut tui, &text_events("/usr/libexec/tui-demo"));
     tui.handle(Event::Tab);
     feed(&mut tui, &text_events("secret-pass"));
     tui.handle(Event::Tab);

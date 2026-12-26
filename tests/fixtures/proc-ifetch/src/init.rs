@@ -50,7 +50,7 @@ mod program {
         for round in 0..ROUNDS {
             let child = spawn(
                 &initfs,
-                "/bin/proc-ifetch-child",
+                "/usr/bin/proc-ifetch-child",
                 &SpawnOptions {
                     args: &["proc-ifetch-child"],
                     env: &[],

@@ -3,7 +3,7 @@
 
 [[initfs.programs]]
 package = "raven-initfsd"
-path = "/sbin/initfsd"
+path = "/usr/libexec/initfsd"
 
 [[initfs.files]]
 src = "etc/services.d/initfsd.toml"

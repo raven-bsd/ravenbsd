@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K434 kill(SIGTERM) console fixture. Builds the binary staged at /bin/kill-term
-# by profiles/release.d/93-kill-term.toml. No product source is changed.
+# K434 kill(SIGTERM) console fixture. Builds the binary staged at /usr/libexec/kill-term
+# by profiles/release-test.d/93-kill-term.toml. No product source is changed.
 #
 # Usage: sh tests/fixtures/kill-term/build.sh [x86_64|aarch64]
 # Output: build/fixtures/kill-term/<arch>/kill-term
@@ -55,7 +55,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH

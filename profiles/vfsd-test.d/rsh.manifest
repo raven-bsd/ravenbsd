@@ -5,7 +5,7 @@
 # Its inherited /dev/null OFD otherwise remains live throughout the mount-lifetime test.
 name = "rsh-after-probe"
 description = "One-shot probe run after the root shell service."
-exec = "/bin/rsh"
+exec = "/usr/bin/rsh"
 needs = ["consd", "vfsd", "ramfsd", "initfsd", "vfsd-probe"]
 restart = "never"
 grants = ["initfs"]

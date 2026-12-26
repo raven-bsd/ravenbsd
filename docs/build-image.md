@@ -9,6 +9,12 @@ longer depends on undocumented manual build steps. REL7b adds the profile-level 
 `make image PROFILE=release` also builds its user programs with the release profile without an
 environment variable.
 
+The guest root uses the usr-only filesystem layout described in
+[`filesystem-layout.md`](filesystem-layout.md): public tools under `/usr/bin`, daemons and internal
+helpers under `/usr/libexec`, libraries and firmware under `/usr/lib`, static PID 1 at `/init`, and
+no legacy `/bin`, `/sbin`, `/usr/sbin`, `/lib`, `/libexec`, `/lib64`, `/usr/lib64` or `/usr/local`
+paths.
+
 ## Prerequisite detection
 
 The image and initfs paths call `xtask::initfs::ensure_prerequisites` before packing:
@@ -55,14 +61,14 @@ It also writes `build/<arch>/loader-manifest.toml`:
 arch = "x86_64"
 revision = "d48b0eac"
 image_base = "0x1000"
-interpreter = "/libexec/ld-elf.so.1"
+interpreter = "/usr/libexec/ld-elf.so.1"
 size = 107128
 crc32 = "08c0f51a"
 sha256 = "7bc53ceceaf31bdc878d31461075ccd3f0a1029028003af1a82f30d3cba46e09"
 ```
 
 `initfs::build` parses the finished archive before writing the image and fails when
-`/libexec/ld-elf.so.1` is absent, differs byte-for-byte from the fresh loader, or when the
+`/usr/libexec/ld-elf.so.1` is absent, differs byte-for-byte from the fresh loader, or when the
 manifest's base, interpreter or CRC-32 does not match. The image can therefore not silently carry
 a stale loader. The regression test plants a 14-byte `STALE-NOT-ELF` loader and requires the
 release initfs build to replace it:

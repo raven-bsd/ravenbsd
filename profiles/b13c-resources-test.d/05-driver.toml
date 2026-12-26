@@ -3,6 +3,6 @@
 
 [[initfs.files]]
 src = "build/fixtures/b13c-resources/b13c-resources"
-path = "/sbin/b13c-resources"
+path = "/usr/libexec/b13c-resources"
 mode = 0o755
 generated = true

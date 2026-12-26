@@ -5,7 +5,7 @@
 # scheme first so netd can map the B39 ring before it registers `net:`.
 name = "netd"
 description = "Network stack server. Owns the socket table and NIC integration and serves the net: scheme."
-exec = "/sbin/netd"
+exec = "/usr/libexec/netd"
 args = ["netd", "nic"]
 needs = ["logd", "scheme:nic"]
 provides = ["scheme:net"]

@@ -493,8 +493,8 @@ fn map_counters_separate_shared_text_private_boundaries_and_bss() {
     let phdr = Phdr::parse(&bytes[64..120]).expect("phdr");
     let plan = plan_segments(&[phdr], 4096).expect("plan");
     for (name, source) in [
-        (b"/lib/test.so".as_slice(), "file"),
-        (b"/lib/libc.so.1".as_slice(), "initfs"),
+        (b"/usr/lib/test.so".as_slice(), "file"),
+        (b"/usr/lib/libc.so.1".as_slice(), "initfs"),
     ] {
         loader.report_map_line(&plan, 1, name, source, 0x7000);
         let line = core::str::from_utf8(&loader.platform.log).expect("line");

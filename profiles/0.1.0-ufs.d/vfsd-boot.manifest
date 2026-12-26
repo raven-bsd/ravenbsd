@@ -8,7 +8,7 @@
 
 name = "vfsd"
 description = "Virtual filesystem broker. Mounts the table from /etc/mounts and routes file: operations."
-exec = "/sbin/vfsd"
+exec = "/usr/libexec/vfsd"
 needs = ["logd", "initfsd", "ramfsd", "nulld", "zerod", "randd", "scheme:ufs", "scheme:proc", "scheme:tmpfs"]
 provides = ["scheme:file"]
 readiness = "scheme"

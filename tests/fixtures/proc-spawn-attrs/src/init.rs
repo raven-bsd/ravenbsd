@@ -71,7 +71,7 @@ mod program {
         };
         let child = spawn_with_attributes(
             &initfs,
-            "/bin/proc-attrs-child",
+            "/usr/bin/proc-attrs-child",
             &SpawnOptions {
                 args: &["proc-attrs-child", "attrs", "-1", "1"],
                 env: &[],
@@ -97,7 +97,7 @@ mod program {
         let join_pgid = format!("{parent_pgid}");
         let join = spawn(
             &initfs,
-            "/bin/proc-attrs-child",
+            "/usr/bin/proc-attrs-child",
             &SpawnOptions {
                 args: &["proc-attrs-child", "join", join_pgid.as_str()],
                 env: &[],
@@ -116,7 +116,7 @@ mod program {
 
         let session = spawn(
             &initfs,
-            "/bin/proc-attrs-child",
+            "/usr/bin/proc-attrs-child",
             &SpawnOptions {
                 args: &["proc-attrs-child", "session"],
                 env: &[],
@@ -131,7 +131,7 @@ mod program {
 
         let idle = spawn(
             &initfs,
-            "/bin/proc-attrs-child",
+            "/usr/bin/proc-attrs-child",
             &SpawnOptions {
                 args: &["proc-attrs-child", "idle"],
                 env: &[],
@@ -157,7 +157,7 @@ mod program {
 
         let exec_child = spawn(
             &initfs,
-            "/bin/proc-attrs-child",
+            "/usr/bin/proc-attrs-child",
             &SpawnOptions {
                 args: &["proc-attrs-child", "exec-name"],
                 env: &[],

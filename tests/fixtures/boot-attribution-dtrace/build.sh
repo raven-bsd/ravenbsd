@@ -63,7 +63,7 @@ build_overlay() {
     timeout 120 cargo run -q --manifest-path "$manifest" --features host \
         --target-dir "$target_dir" --bin raven-boot-attribution-dtrace-overlay -- \
         "$base" "$overlay" \
-        "/bin/dtrace-collector=$out/dtrace-collector:0755" \
+        "/usr/bin/dtrace-collector=$out/dtrace-collector:0755" \
         "/etc/services.d/dtrace-collector.toml=$here/collector.service.toml:0644" \
         "/etc/services.d/getty.toml=$here/getty.service.toml:0644"
     rm -f "$here/Cargo.lock"

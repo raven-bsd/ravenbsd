@@ -6,5 +6,5 @@
 # phase and it would compete for CPU during the CPU-time row. Keep the manifest disabled.
 name = "tooltest"
 description = "Userland toolchain test service."
-exec = "/bin/raven-tooltest"
+exec = "/usr/libexec/raven-tooltest"
 enable = false

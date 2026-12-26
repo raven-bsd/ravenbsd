@@ -3,19 +3,19 @@
 
 [[initfs.files]]
 src = "build/fixtures/vfsd-probe/probe"
-path = "/sbin/vfsd-probe"
+path = "/usr/libexec/vfsd-probe"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/vfsd-probe/slowfs"
-path = "/sbin/slowfs"
+path = "/usr/libexec/slowfs"
 mode = 0o755
 generated = true
 
 [[initfs.files]]
 src = "build/fixtures/vfsd-probe/slow-client"
-path = "/sbin/slow-client"
+path = "/usr/libexec/slow-client"
 mode = 0o755
 generated = true
 

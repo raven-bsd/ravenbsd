@@ -18,20 +18,20 @@ fn entry(name: &[u8], path: &[u8], bias: u64) -> TraceEntry {
         name: name.to_vec(),
         path: path.to_vec(),
         bias,
-        progname: b"/bin/true".to_vec(),
-        argv0: b"/bin/app".to_vec(),
+        progname: b"/usr/bin/true".to_vec(),
+        argv0: b"/usr/bin/app".to_vec(),
     }
 }
 
 #[test]
 fn the_default_library_line_uses_the_first_format() {
-    let line = format_trace(None, None, &entry(b"libc.so.1", b"/lib/libc.so.1", 0x1000));
-    assert_eq!(line, b"\tlibc.so.1 => /lib/libc.so.1 (0x1000)\n");
+    let line = format_trace(None, None, &entry(b"libc.so.1", b"/usr/lib/libc.so.1", 0x1000));
+    assert_eq!(line, b"\tlibc.so.1 => /usr/lib/libc.so.1 (0x1000)\n");
 }
 
 #[test]
 fn the_default_non_library_line_uses_the_second_format() {
-    let line = format_trace(None, None, &entry(b"app", b"/bin/app", 0x20));
+    let line = format_trace(None, None, &entry(b"app", b"/usr/bin/app", 0x20));
     assert_eq!(line, b"\tapp (0x20)\n");
 }
 
@@ -41,9 +41,9 @@ fn program_name_argv_and_percent_are_substituted() {
     let line = format_trace(
         Some(format),
         Some(format),
-        &entry(b"libz.so.1", b"/lib/libz.so.1", 0),
+        &entry(b"libz.so.1", b"/usr/lib/libz.so.1", 0),
     );
-    assert_eq!(line, b"/bin/true /bin/app libz.so.1 % /lib/libz.so.1 0x0");
+    assert_eq!(line, b"/usr/bin/true /usr/bin/app libz.so.1 % /usr/lib/libz.so.1 0x0");
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn a_trailing_percent_is_kept() {
 
 #[test]
 fn a_non_library_name_uses_the_second_format_even_when_the_first_is_set() {
-    let line = format_trace(Some(b"one"), Some(b"two"), &entry(b"app", b"/bin/app", 0));
+    let line = format_trace(Some(b"one"), Some(b"two"), &entry(b"app", b"/usr/bin/app", 0));
     assert_eq!(line, b"two");
 }
 

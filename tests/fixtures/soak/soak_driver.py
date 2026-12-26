@@ -321,7 +321,7 @@ class Driver:
             return self.finish()
         self.event("login")
 
-        command = f"/bin/brush /etc/soak-workload.sh {self.expected} {self.args.interval}\n"
+        command = f"/usr/bin/brush /etc/soak-workload.sh {self.expected} {self.args.interval}\n"
         self.serial.send(command)
         if not self.serial.wait_line("soak-ready", 60, self.proc):
             self.fail("workload", "guest did not print soak-ready")

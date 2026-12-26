@@ -4,7 +4,7 @@
 # P1 libc-posix: one on-target C client over the POSIX.1-2024 stdio, string/collation,
 # stdlib, time, locale, wide-character, ctype and process surface. The fixture builds
 # build/libc-test/libc-test from profiles/libc-posix.d/libc-posix.c; the existing
-# libc-test profile stages it as /bin/libc-test and runs it as the one-shot service.
+# libc-test profile stages it as /usr/libexec/libc-test and runs it as the one-shot service.
 
 name = "libc-posix"
 arch = "x86_64"

@@ -271,7 +271,7 @@ check_path() {
 }
 
 for path in \
-    /bin/rsh /bin/login /bin/getty /bin/ls /bin/ping /bin/brush \
+    /usr/bin/rsh /usr/bin/login /usr/libexec/getty /usr/bin/ls /usr/bin/ping /usr/bin/brush \
     /etc/passwd /etc/shadow
 do
     check_path "$path"
@@ -279,7 +279,7 @@ done
 
 if [ "$kind" = "pi4" ]; then
     for path in \
-        /sbin/genet /sbin/devd /sbin/platd /sbin/netd \
+        /usr/libexec/genet /usr/libexec/devd /usr/libexec/platd /usr/libexec/netd \
         /etc/services.d/genet.toml /etc/services.d/devd.toml \
         /etc/services.d/netd.toml /etc/pi4.dtb /etc/drivers.toml
     do
@@ -287,7 +287,7 @@ if [ "$kind" = "pi4" ]; then
     done
 else
     for path in \
-        /sbin/virtio-net /sbin/netd /sbin/resolvd \
+        /usr/libexec/virtio-net /usr/libexec/netd /usr/libexec/resolvd \
         /etc/services.d/netd.toml /etc/services.d/resolvd.toml /etc/drivers.toml
     do
         check_path "$path"
@@ -313,7 +313,7 @@ if [ "$kind" = "pi4" ]; then
     check_manifest /etc/services.d/devd.toml 'grants = ["platform-root"]' platform-root
     check_manifest /etc/services.d/netd.toml 'scheme:nic' scheme:nic
     check_manifest /etc/drivers.toml 'brcm,bcm2711-genet-v5' genet-compatible
-    check_manifest /etc/drivers.toml '/sbin/genet' genet-exec
+    check_manifest /etc/drivers.toml '/usr/libexec/genet' genet-exec
 else
     check_manifest /etc/services.d/netd.toml 'scheme:nic' scheme:nic
     check_manifest /etc/services.d/netd.toml 'scheme:net' scheme:net

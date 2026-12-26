@@ -438,7 +438,7 @@ mod program {
 
         // R05: a simple absolute initfs path is resolved by pinned ROOT/CHILD/OPEN_FINAL, and
         // vfsd keeps the provider OFD as the proxy target.
-        let init = open(&client, "file:/sbin/initfsd", READ)?;
+        let init = open(&client, "file:/usr/libexec/initfsd", READ)?;
         let mut magic = [0u8; 4];
         let length = client
             .read(init, 0, &mut magic)
@@ -473,12 +473,12 @@ mod program {
         }
         raven_rt::console_println!("vfsd: pinned-abs-link ok");
 
-        // R05 mount-root `..`: cross from the ramfs mount back to `/` and walk `/sbin/initfsd`.
+        // R05 mount-root `..`: cross from the ramfs mount back to `/` and walk `/usr/libexec/initfsd`.
         raven_rt::fs::mkdir("/tmp/pinned-mnt", 0o755)
             .map_err(|error| alloc::format!("mkdir pinned-mnt: {}", error.description()))?;
         raven_rt::fs::mount("/tmp/pinned-mnt", "ramfs:")
             .map_err(|error| alloc::format!("mount pinned-mnt: {}", error.description()))?;
-        let dotdot = open(&client, "file:/tmp/pinned-mnt/../../sbin/initfsd", READ)?;
+        let dotdot = open(&client, "file:/tmp/pinned-mnt/../../usr/libexec/initfsd", READ)?;
         let mut dot_magic = [0u8; 4];
         let dot_len = client
             .read(dotdot, 0, &mut dot_magic)
@@ -514,7 +514,7 @@ mod program {
         for index in 0..32 {
             let name = alloc::format!("/tmp/m{index}");
             let target = if index == 31 {
-                String::from("/sbin/initfsd")
+                String::from("/usr/libexec/initfsd")
             } else {
                 alloc::format!("m{}", index + 1)
             };
@@ -533,7 +533,7 @@ mod program {
         for index in 0..33 {
             let name = alloc::format!("/tmp/l{index}");
             let target = if index == 32 {
-                String::from("/sbin/initfsd")
+                String::from("/usr/libexec/initfsd")
             } else {
                 alloc::format!("l{}", index + 1)
             };
@@ -1300,9 +1300,9 @@ mod program {
         let go = open(client, "ramfs:/root-go", READ | WRITE | CREATE | TRUNC)?;
         let child = spawn(
             initfs,
-            "/sbin/slow-client",
+            "/usr/libexec/slow-client",
             &SpawnOptions {
-                args: &["/sbin/slow-client", "root-anchor"],
+                args: &["/usr/libexec/slow-client", "root-anchor"],
                 env: &[],
             },
         )
@@ -2080,10 +2080,10 @@ mod program {
     fn spawn_slow(initfs: &Initfs<'_>, mode: &str, shared: bool) -> Result<Handle, String> {
         let shared = if shared { "shared" } else { "private" };
         let options = SpawnOptions {
-            args: &["/sbin/slow-client", mode, shared],
+            args: &["/usr/libexec/slow-client", mode, shared],
             env: &[],
         };
-        spawn(initfs, "/sbin/slow-client", &options)
+        spawn(initfs, "/usr/libexec/slow-client", &options)
             .map_err(|error| alloc::format!("spawn slow-client {mode}: {error:?}"))
     }
 

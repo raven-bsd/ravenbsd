@@ -15,22 +15,22 @@ fn no_arguments_is_a_query() {
 
 #[test]
 fn parses_increment_and_command() {
-    let options = parse_args(["-n", "5", "/bin/true"]).unwrap();
+    let options = parse_args(["-n", "5", "/usr/bin/true"]).unwrap();
     assert_eq!(options.increment, Some(5));
-    assert_eq!(options.command, vec!["/bin/true"]);
+    assert_eq!(options.command, vec!["/usr/bin/true"]);
 }
 
 #[test]
 fn parses_shorthand_increment() {
-    let options = parse_args(["-5", "/bin/true"]).unwrap();
+    let options = parse_args(["-5", "/usr/bin/true"]).unwrap();
     assert_eq!(options.increment, Some(-5));
-    assert_eq!(options.command, vec!["/bin/true"]);
+    assert_eq!(options.command, vec!["/usr/bin/true"]);
 }
 
 #[test]
 fn command_arguments_are_not_reparsed_as_options() {
-    let options = parse_args(["-n", "5", "/bin/echo", "-n", "hi"]).unwrap();
-    assert_eq!(options.command, vec!["/bin/echo", "-n", "hi"]);
+    let options = parse_args(["-n", "5", "/usr/bin/echo", "-n", "hi"]).unwrap();
+    assert_eq!(options.command, vec!["/usr/bin/echo", "-n", "hi"]);
 }
 
 #[test]

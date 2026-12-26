@@ -898,7 +898,7 @@ fn atf_string_definitions(mode: Mode) -> Vec<String> {
     definitions.insert("ATF_MACHINE", "x86_64");
     definitions.insert("ATF_M4", "/usr/bin/m4");
     definitions.insert("ATF_PKGDATADIR", "/usr/share/atf");
-    definitions.insert("ATF_SHELL", "/bin/sh");
+    definitions.insert("ATF_SHELL", "/usr/bin/sh");
     definitions.insert("ATF_WORKDIR", "/tmp");
     definitions
         .into_iter()

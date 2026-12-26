@@ -59,7 +59,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/ed\n"
+send = "/usr/bin/ed\n"
 delay_ms = 300
 
 [[step]]
@@ -87,7 +87,7 @@ wait = '^raven# $'
 timeout_secs = 15
 
 [[step]]
-send = "/bin/ed /tmp/ed-console.txt\n"
+send = "/usr/bin/ed /tmp/ed-console.txt\n"
 delay_ms = 300
 
 [[step]]

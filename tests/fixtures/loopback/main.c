@@ -231,7 +231,7 @@ static int run_listener(const struct Round *round, int ready_fd, int report_fd) 
         char fdtext[16];
         char *args[4];
         (void)snprintf(fdtext, sizeof(fdtext), "%d", connection);
-        args[0] = "/bin/loopback";
+        args[0] = "/usr/bin/loopback";
         args[1] = "banner-child";
         args[2] = fdtext;
         args[3] = NULL;

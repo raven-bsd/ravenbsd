@@ -21,14 +21,14 @@ use zeroize::Zeroizing;
 
 const DIR: &str = "/root/bt-keys";
 const FILE: &str = "/root/bt-keys/keyboard";
-const PROGRAM: &str = "/sbin/fsd-ufs-rw-probe";
+const PROGRAM: &str = "/usr/libexec/fsd-ufs-rw-probe";
 const PEER: [u8; 6] = [2, 1, 2, 3, 4, 5];
 const REQUEST: &[u8] = &[4, 0x17, 6, 2, 1, 2, 3, 4, 5];
 const FD: i32 = 3;
 
 fn launch(initfs: &Initfs<'_>, role: &str, key: Option<&[u8]>) -> Result<(), String> {
     let program = if role.starts_with("profile-") {
-        "/sbin/wlan-worker"
+        "/usr/libexec/wlan-worker"
     } else {
         PROGRAM
     };

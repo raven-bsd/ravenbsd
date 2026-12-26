@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 name = "check"
 description = "Test service `check` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/probe"
+exec = "/usr/libexec/probe"
 args = ["check"]
 needs = ["syslogd"]
 readiness = "exit"

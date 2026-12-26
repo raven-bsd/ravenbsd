@@ -3,5 +3,5 @@
 
 name = "platd"
 description = "Platform hardware service. Provides board/platform information and control services used by Pi services."
-exec = "/sbin/platd"
+exec = "/usr/libexec/platd"
 restart = "never"

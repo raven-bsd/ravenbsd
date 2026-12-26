@@ -9,7 +9,7 @@
 #   name = "short-name"        # log lines and the dev: scheme
 #   vendor = 0x1234            # required PCI vendor id
 #   device = 0x11e8            # required PCI device id
-#   exec = "/sbin/name"        # program in the initfs
+#   exec = "/usr/libexec/name"        # program in the initfs
 #   args = ["bar=0"]           # optional selectors (see below)
 #   cycles = 1                 # 1 in service use; more only for lifecycle tests
 #
@@ -38,7 +38,7 @@
 name = "virtio-blk"
 vendor = 0x1af4
 device = 0x1042
-exec = "/sbin/virtio-blk"
+exec = "/usr/libexec/virtio-blk"
 args = ["bar=4", "resources=dma+irq"]
 cycles = 1
 
@@ -48,6 +48,6 @@ cycles = 1
 name = "virtio-net"
 vendor = 0x1af4
 device = 0x1041
-exec = "/sbin/virtio-net"
+exec = "/usr/libexec/virtio-net"
 args = ["bar=4", "resources=dma+irq", "serve"]
 cycles = 1

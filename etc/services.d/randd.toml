@@ -3,7 +3,7 @@
 
 name = "randd"
 description = "Random device service. Provides the rand: scheme for /dev/random and /dev/urandom."
-exec = "/sbin/randd"
+exec = "/usr/libexec/randd"
 needs = ["logd"]
 provides = ["scheme:rand"]
 readiness = "scheme"

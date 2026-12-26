@@ -8,7 +8,7 @@
 # build/ssh/x86_64/bin/sshd and therefore could not build in a clean clone; it
 # was skipped and the audit row stayed UNTESTED. This case uses the smallest
 # vehicle that still proves the row: the shell-test image already stages the
-# uutils `stat` at /bin/stat, and the serial console shell runs it against `/`.
+# uutils `stat` at /usr/bin/stat, and the serial console shell runs it against `/`.
 # Field assertions cover block size, total/free/available blocks, inode totals
 # and f_namemax; the report cross-checks the total byte count against the
 # initfs image size.
@@ -59,7 +59,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/stat -f /; echo fs1=$?\n"
+send = "/usr/bin/stat -f /; echo fs1=$?\n"
 delay_ms = 100
 
 [[step]]
@@ -67,7 +67,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/stat -f -c '%t' /; echo fs2=$?\n"
+send = "/usr/bin/stat -f -c '%t' /; echo fs2=$?\n"
 delay_ms = 100
 
 [[step]]
@@ -75,7 +75,7 @@ wait = '^0$'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/stat -f -c '%T' /; echo fs3=$?\n"
+send = "/usr/bin/stat -f -c '%T' /; echo fs3=$?\n"
 delay_ms = 100
 
 [[step]]

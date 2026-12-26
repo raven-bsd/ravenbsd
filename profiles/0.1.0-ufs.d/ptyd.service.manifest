@@ -7,7 +7,7 @@
 
 name = "ptyd"
 description = "Pseudo-terminal server. Provides the pty: scheme for terminal sessions."
-exec = "/sbin/ptyd"
+exec = "/usr/libexec/ptyd"
 needs = ["logd"]
 provides = ["scheme:pty"]
 readiness = "scheme"

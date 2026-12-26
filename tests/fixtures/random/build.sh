@@ -23,9 +23,9 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$target_dir/$target/release/raven-random-pool" \
     "/child=$target_dir/$target/release/raven-random-pool" \
-    "/sbin/initfsd=$target_dir/$target/release/raven-initfsd" \
-    "/sbin/ramfsd=$target_dir/$target/release/raven-ramfsd" \
-    "/sbin/vfsd=$target_dir/$target/release/raven-vfsd"
+    "/usr/libexec/initfsd=$target_dir/$target/release/raven-initfsd" \
+    "/usr/libexec/ramfsd=$target_dir/$target/release/raven-ramfsd" \
+    "/usr/libexec/vfsd=$target_dir/$target/release/raven-vfsd"
 
 printf 'random\n' > "$out/stamp"
 printf 'random fixture: staged %s\n' "$out/initfs.img"

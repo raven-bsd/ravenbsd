@@ -3,7 +3,7 @@
 
 [[initfs.files]]
 src = "build/{arch}/uutils/uptime"
-path = "/bin/uptime"
+path = "/usr/bin/uptime"
 mode = 0o755
 generated = true
 
@@ -17,7 +17,7 @@ path = "/usr/share/licenses/uutils/LICENSE"
 
 [[initfs.programs]]
 package = "raven-kstat-cli"
-path = "/bin/kstat"
+path = "/usr/bin/kstat"
 
 [[initfs.files]]
 src = "docs/man1/kstat.1"
@@ -25,19 +25,19 @@ path = "/usr/share/man/man1/kstat.1"
 
 [[initfs.programs]]
 package = "raven-observe"
-path = "/bin/free"
+path = "/usr/bin/free"
 
 [[initfs.programs]]
 package = "raven-observe"
-path = "/bin/vmstat"
+path = "/usr/bin/vmstat"
 
 [[initfs.programs]]
 package = "raven-observe"
-path = "/bin/iostat"
+path = "/usr/bin/iostat"
 
 [[initfs.programs]]
 package = "raven-observe"
-path = "/bin/procstat"
+path = "/usr/bin/procstat"
 
 [[initfs.files]]
 src = "docs/man1/observe.1"

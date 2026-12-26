@@ -35,7 +35,7 @@ pub const DEFAULT_MAX_TIME_SECS: u32 = 10;
 /// Bounded redirect budget when `-L` is present.
 pub const MAX_REDIRECTS: u8 = 5;
 /// Default CA bundle path for the TLS add-on build.
-pub const DEFAULT_CA_FILE: &str = "/addons/etc/ssl/certs/ca-bundle.pem";
+pub const DEFAULT_CA_FILE: &str = "/usr/share/ca-certificates/ca-bundle.pem";
 /// User agent sent by both tools.
 pub const USER_AGENT: &str = "curl/0.1 (RavenBSD)";
 

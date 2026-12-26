@@ -123,7 +123,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/brush -c 'alias l >/tmp/alias-l.err 2>&1 || echo noalias-l'\n"
+send = "/usr/bin/brush -c 'alias l >/tmp/alias-l.err 2>&1 || echo noalias-l'\n"
 delay_ms = 100
 
 [[step]]
@@ -135,7 +135,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/brush -c 'alias ll >/tmp/alias-ll.err 2>&1 || echo noalias-ll'\n"
+send = "/usr/bin/brush -c 'alias ll >/tmp/alias-ll.err 2>&1 || echo noalias-ll'\n"
 delay_ms = 100
 
 [[step]]

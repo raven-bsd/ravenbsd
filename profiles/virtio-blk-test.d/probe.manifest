@@ -5,7 +5,7 @@
 # driver's test-serving cycle).
 name = "k15-probe"
 description = "One-shot kernel probe used by K15 test profiles."
-exec = "/sbin/k15-probe"
+exec = "/usr/libexec/k15-probe"
 needs = ["scheme:block"]
 readiness = "exit"
 restart = "never"

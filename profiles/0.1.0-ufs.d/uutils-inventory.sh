@@ -1,9 +1,9 @@
-#!/bin/brush
+#!/usr/bin/brush
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K414: enumerate every uutils source directory (excluding the shared checksum_common
-# module) and prove that every staged binary is executable in /bin. A staged name that
+# module) and prove that every staged binary is executable in /usr/bin. A staged name that
 # is missing prints MISSING and fails the inventory; names that are not built yet are
 # reported as `gap` (the product ticket list, not a silent omission).
 
@@ -16,7 +16,7 @@ gaps=0
 missing=0
 for name in $all; do
     total=$((total + 1))
-    if [ -x "/bin/$name" ]; then
+    if [ -x "/usr/bin/$name" ]; then
         echo "uutils: $name ok"
         staged=$((staged + 1))
     else
@@ -26,7 +26,7 @@ for name in $all; do
 done
 
 for name in $must; do
-    if [ ! -x "/bin/$name" ]; then
+    if [ ! -x "/usr/bin/$name" ]; then
         echo "uutils: $name MISSING"
         missing=$((missing + 1))
     fi

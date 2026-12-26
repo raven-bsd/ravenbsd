@@ -5,4 +5,4 @@
 
 [[initfs.programs]]
 package = "raven-pfctl"
-path = "/sbin/pfctl"
+path = "/usr/bin/pfctl"

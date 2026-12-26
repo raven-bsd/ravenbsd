@@ -56,7 +56,7 @@ pub enum Sig {
 pub trait SystemBackend {
     /// Block the given signals (`sigprocmask(SIG_BLOCK, ...)`).
     fn block(&mut self, s: &[Sig]);
-    /// Spawn `/bin/sh -c cmd` and return its pid, with the current signal mask inherited.
+    /// Spawn `/usr/bin/sh -c cmd` and return its pid, with the current signal mask inherited.
     fn spawn_sh(&mut self, cmd: &[u8]) -> Result<i32, Errno>;
     /// Install `SIG_IGN` for the given signals.
     fn ignore(&mut self, s: &[Sig]);

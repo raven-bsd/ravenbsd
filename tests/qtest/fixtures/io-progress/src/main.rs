@@ -68,18 +68,18 @@ fn start_services() -> Result<(), String> {
     let image =
         raven_rt::map_initfs().map_err(|error| format!("initfs map: {}", error.description()))?;
     let initfs = Initfs::parse(image).map_err(|error| format!("initfs parse: {error:?}"))?;
-    for path in ["/sbin/initfsd", "/sbin/ramfsd"] {
+    for path in ["/usr/libexec/initfsd", "/usr/libexec/ramfsd"] {
         spawn_service(&initfs, path)?;
     }
     wait_scheme("initfs:")?;
     wait_scheme("ramfs:")?;
-    spawn_service(&initfs, "/sbin/blockd")?;
+    spawn_service(&initfs, "/usr/libexec/blockd")?;
     wait_scheme("block:")?;
-    spawn_service(&initfs, "/sbin/fsd-ufs")?;
+    spawn_service(&initfs, "/usr/libexec/fsd-ufs")?;
     wait_scheme("ufs:")?;
-    spawn_service(&initfs, "/sbin/iofail")?;
+    spawn_service(&initfs, "/usr/libexec/iofail")?;
     wait_scheme("iofail:")?;
-    spawn_service_env(&initfs, "/sbin/vfsd", &[])?;
+    spawn_service_env(&initfs, "/usr/libexec/vfsd", &[])?;
     wait_scheme("file:")?;
     Ok(())
 }

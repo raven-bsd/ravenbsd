@@ -102,8 +102,8 @@ fn pager_splits_commands_and_resolves_bare_names() {
     assert_eq!(pager(Some("  ")), None);
     let argv = vec!["cat".to_string()];
     assert_eq!(
-        resolve_pager(&argv, |path| path == "/bin/cat"),
-        Some("/bin/cat".to_string())
+        resolve_pager(&argv, |path| path == "/usr/bin/cat"),
+        Some("/usr/bin/cat".to_string())
     );
     assert_eq!(resolve_pager(&["less".to_string()], |_| false), None);
 }

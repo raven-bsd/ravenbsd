@@ -69,7 +69,7 @@ wait = '^raven# $'
 timeout_secs = 300
 
 [[step]]
-send = "/sbin/ifconfig\n"
+send = "/usr/libexec/ifconfig\n"
 delay_ms = 100
 
 [[step]]

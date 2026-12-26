@@ -3,7 +3,7 @@
 #
 # K209: the writable-UFS administration gate. Boot the one-disk demo qcow2 (ESP first, UFS2 root
 # second) built by `scripts/qemu-ufs.sh --build-only`, log in as root/raven, and prove the target
-# `raven` client: /usr/sbin/raven, net if/route/status, --json status, config check/get, the config TUI
+# `raven` client: /usr/bin/raven, net if/route/status, --json status, config check/get, the config TUI
 # dry-run with file=present, and a real atomic save of /etc/raven/conf.d/network.toml on UFS.
 # Run `raven-release` (or `tests/fixtures/modern-admin/build.sh`) once first: the UFS profile stages
 # that target-built artifact and this case's single pre step only builds the UFS image and makes
@@ -71,7 +71,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "[ -x /usr/sbin/raven ] && echo raven-present\n"
+send = "[ -x /usr/bin/raven ] && echo raven-present\n"
 delay_ms = 100
 
 [[step]]
@@ -83,7 +83,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "[ -e /bin/raven ] || echo bin-raven-absent\n"
+send = "[ -e /usr/bin/raven ] || echo bin-raven-absent\n"
 delay_ms = 100
 
 [[step]]
@@ -95,7 +95,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven --json net if\n"
+send = "/usr/bin/raven --json net if\n"
 delay_ms = 100
 
 [[step]]
@@ -107,7 +107,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven net route\n"
+send = "/usr/bin/raven net route\n"
 delay_ms = 100
 
 [[step]]
@@ -119,7 +119,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven net status && echo net-status-ok\n"
+send = "/usr/bin/raven net status && echo net-status-ok\n"
 delay_ms = 100
 
 [[step]]
@@ -131,7 +131,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven --json status\n"
+send = "/usr/bin/raven --json status\n"
 delay_ms = 100
 
 [[step]]
@@ -155,7 +155,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven config check && echo config-check-ok\n"
+send = "/usr/bin/raven config check && echo config-check-ok\n"
 delay_ms = 100
 
 [[step]]
@@ -171,7 +171,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven config get network.hostname\n"
+send = "/usr/bin/raven config get network.hostname\n"
 delay_ms = 100
 
 [[step]]
@@ -183,7 +183,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven config get network.mode\n"
+send = "/usr/bin/raven config get network.mode\n"
 delay_ms = 100
 
 [[step]]
@@ -203,7 +203,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven config --dry-run\n"
+send = "/usr/bin/raven config --dry-run\n"
 delay_ms = 100
 
 [[step]]
@@ -231,7 +231,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven config\n"
+send = "/usr/bin/raven config\n"
 delay_ms = 100
 
 [[step]]
@@ -275,7 +275,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven config check && echo config-recheck-ok\n"
+send = "/usr/bin/raven config check && echo config-recheck-ok\n"
 delay_ms = 100
 
 [[step]]
@@ -287,7 +287,7 @@ wait = '^\s*(raven#|root@raven:/#) $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/sbin/raven config get network.hostname\n"
+send = "/usr/bin/raven config get network.hostname\n"
 delay_ms = 100
 
 [[step]]

@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # One getty on the console. It needs the tty scheme from consd and the
-# initfs/ramfs/vfs services for the account files and /bin/login.
+# initfs/ramfs/vfs services for the account files and /usr/bin/login.
 #
 # K156: the logged-in shell opens `net:` (ping, ifconfig, resolvd), but the login
 # must not wait for a NIC. The `net` namespace prefix lets the shell see netd
@@ -13,7 +13,7 @@
 
 name = "getty"
 description = "Console login prompt manager. Spawns login on the console and handles configured autologin."
-exec = "/bin/getty"
+exec = "/usr/libexec/getty"
 needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty"]
 namespace = ["net", "resolv"]
 restart = "on-failure"

@@ -7,4 +7,4 @@
 
 [[initfs.programs]]
 package = "raven-grep"
-path = "/bin/grep"
+path = "/usr/bin/grep"

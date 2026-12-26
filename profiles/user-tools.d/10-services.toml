@@ -2,47 +2,47 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # The console, filesystem and shell services the user-tools session needs. This mirrors the
-# shell profile without the uutils slice, so the first-party `/bin/id` is not shadowed.
+# shell profile without the uutils slice, so the first-party `/usr/bin/id` is not shadowed.
 
 [[initfs.programs]]
 package = "raven-logd"
-path = "/sbin/logd"
+path = "/usr/libexec/logd"
 
 [[initfs.programs]]
 package = "raven-initfsd"
-path = "/sbin/initfsd"
+path = "/usr/libexec/initfsd"
 
 [[initfs.programs]]
 package = "raven-ramfsd"
-path = "/sbin/ramfsd"
+path = "/usr/libexec/ramfsd"
 
 [[initfs.programs]]
 package = "raven-nulld"
-path = "/sbin/nulld"
+path = "/usr/libexec/nulld"
 
 [[initfs.programs]]
 package = "raven-zerod"
-path = "/sbin/zerod"
+path = "/usr/libexec/zerod"
 
 [[initfs.programs]]
 package = "raven-randd"
-path = "/sbin/randd"
+path = "/usr/libexec/randd"
 
 [[initfs.programs]]
 package = "raven-vfsd"
-path = "/sbin/vfsd"
+path = "/usr/libexec/vfsd"
 
 [[initfs.programs]]
 package = "raven-consd"
-path = "/sbin/consd"
+path = "/usr/libexec/consd"
 
 [[initfs.programs]]
 package = "raven-rsh"
-path = "/bin/rsh"
+path = "/usr/bin/rsh"
 
 [[initfs.files]]
 src = "build/brush"
-path = "/bin/brush"
+path = "/usr/bin/brush"
 mode = 0o755
 generated = true
 

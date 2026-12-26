@@ -4,7 +4,7 @@
 """K495 rev175: the pty-path acceptance row (test-only gate).
 
 Row definition:
-  * three live `ssh -tt /bin/pty-path` sessions; each must print a `/dev/pts/<N>` path;
+  * three live `ssh -tt /usr/libexec/pty-path` sessions; each must print a `/dev/pts/<N>` path;
   * `ttyname(0)` must resolve: the fixture line `PTY-PATH session path=/dev/pts/<N>`;
   * the new pair must be released after close: `PTY-PATH ... release=ok`;
   * the fixture must finish `PTY-PATH ok`;
@@ -216,11 +216,11 @@ def main() -> int:
         failures.append("k449 baseline sample missing")
     for number in range(1, SESSIONS + 1):
         # `exec` keeps the probe in the SSH session's ctty context. A plain
-        # `/bin/pty-path` is spawned by the shell's std/Command, which on this
+        # `/usr/libexec/pty-path` is spawned by the shell's std/Command, which on this
         # toolchain starts a new session (getsid child=32, shell=1); POSIX
         # correctly gives a new session no controlling terminal, so that is a
         # spawn property (K514 area), not the K570 session-ctty row.
-        exit_code, output = run("exec /bin/pty-path", tty=True, timeout=15)
+        exit_code, output = run("exec /usr/libexec/pty-path", tty=True, timeout=15)
         text = "\n".join(line for line in output.splitlines() if "PTY-PATH" in line)
         path_seen = re.search(r"/dev/pts/[0-9]+", output) is not None
         ttyname_ok = re.search(r"PTY-PATH session path=/dev/pts/[0-9]+", output) is not None

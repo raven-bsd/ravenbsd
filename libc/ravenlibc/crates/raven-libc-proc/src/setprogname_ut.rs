@@ -12,7 +12,7 @@ fn a_plain_name_is_unchanged() {
 
 #[test]
 fn the_basename_is_returned() {
-    assert_eq!(setprogname(b"/bin/sh"), b"sh");
+    assert_eq!(setprogname(b"/usr/bin/sh"), b"sh");
     assert_eq!(setprogname(b"x/y/z"), b"z");
 }
 

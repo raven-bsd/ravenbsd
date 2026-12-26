@@ -36,22 +36,6 @@ mode = 0o1777
 path = "/var/log"
 mode = 0o755
 
-[[directories]]
-path = "/addons"
-mode = 0o755
-
-[[directories]]
-path = "/addons/etc"
-mode = 0o755
-
-[[directories]]
-path = "/addons/etc/ssl"
-mode = 0o755
-
-[[directories]]
-path = "/addons/etc/ssl/certs"
-mode = 0o755
-
 [[files]]
 src = "profiles/release.d/home-raven.keep"
 path = "/home/raven/.keep"
@@ -61,7 +45,7 @@ gid = 1000
 
 [[files]]
 src = "build/brush"
-path = "/bin/sh"
+path = "/usr/bin/sh"
 mode = 0o755
 generated = true
 

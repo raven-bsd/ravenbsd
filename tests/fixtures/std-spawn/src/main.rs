@@ -54,7 +54,7 @@ fn main() {
     println!("stdprobe: rehash ok len={} cap={}", map.len(), map.capacity());
 
     // Step 2: the libc spawn return path, before any std Child/ExitStatus construction.
-    let path = b"/bin/std-spawn\0";
+    let path = b"/usr/bin/std-spawn\0";
     let arg0 = b"std-spawn\0";
     let arg1 = b"child\0";
     let env = b"STDPROBE=1\0";
@@ -93,7 +93,7 @@ fn main() {
 
     // Step 3: the std path. The caller passes a valid result slot; this store is the null one.
     println!("stdprobe: std spawn next");
-    let mut command = Command::new("/bin/std-spawn");
+    let mut command = Command::new("/usr/bin/std-spawn");
     command.arg("child").env_clear().env("STDPROBE", "1");
     match command.spawn() {
         Ok(child) => println!("stdprobe: std spawn pid={}", child.id()),

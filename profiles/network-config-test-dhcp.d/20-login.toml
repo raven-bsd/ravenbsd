@@ -4,11 +4,11 @@
 # K198 DHCP test login: reuse the release getty/login wiring and account files.
 [[initfs.programs]]
 package = "raven-getty"
-path = "/bin/getty"
+path = "/usr/libexec/getty"
 
 [[initfs.programs]]
 package = "login"
-path = "/bin/login"
+path = "/usr/bin/login"
 
 [[initfs.files]]
 src = "profiles/release.d/login.service.manifest"

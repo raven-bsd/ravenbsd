@@ -34,7 +34,7 @@ mod program {
     };
 
     use crate::hostname::Hostname;
-    use netd::network::{LoadError, NetworkConfig, NetworkMode};
+    use netd::network::{DEFAULT_WIRED_INTERFACE, LoadError, NetworkConfig, NetworkMode};
     use netd::nic::{NicMode, WLAN_CARRIER_EVENT, WLAN_CONTROL_EVENT, WLAN_EVENT, WlanWorker};
     use netd::{FilterPolicy, LoadError as FilterLoadError, Loopback, NetEvent, Netd};
 
@@ -42,6 +42,7 @@ mod program {
 
     const MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
     const OPEN_WRITE: u32 = 2;
+    const WIRELESS_INTERFACE: &str = "wlan0";
     /// Doorbells kept per file (one per process that polls the shared descriptor).
     const MAX_DOORBELLS_PER_FILE: usize = 16;
     /// Upper bound for draining final reset packets after a shutdown quiesce request.
@@ -123,6 +124,10 @@ mod program {
             pf,
         };
         handler.load_network(now);
+        let wlan_static = handler
+            .network
+            .as_ref()
+            .and_then(|config| config.static_config_for(WIRELESS_INTERFACE));
         let queue = match EventQueue::create() {
             Ok(queue) => queue,
             Err(error) => {
@@ -131,7 +136,7 @@ mod program {
             }
         };
         let wlan = if wlan {
-            match WlanWorker::start(queue) {
+            match WlanWorker::start(queue, wlan_static) {
                 Ok(worker) => Some(worker),
                 Err(error) => {
                     raven_rt::console_eprintln!("netd: WLAN worker: {}", error.description());
@@ -294,7 +299,10 @@ mod program {
             if !self.load_network(now) {
                 return Ok(());
             }
-            let static_config = self.network.as_ref().and_then(NetworkConfig::static_config);
+            let static_config = self
+                .network
+                .as_ref()
+                .and_then(|config| config.static_config_for(DEFAULT_WIRED_INTERFACE));
             let _config = self.wired.attach(
                 &mut self.netd,
                 now,
@@ -314,16 +322,21 @@ mod program {
             }
             match netd::network::load() {
                 Ok(Some(config)) => {
-                    self.static_mode = config.mode == NetworkMode::Static;
-                    match config.mode {
-                        NetworkMode::Static => raven_rt::console_println!(
-                            "netd: network config mode=static hostname={}",
-                            config.hostname.as_deref().unwrap_or("(image default)")
-                        ),
-                        NetworkMode::Dhcp => raven_rt::console_println!(
-                            "netd: network config mode=dhcp hostname={}",
-                            config.hostname.as_deref().unwrap_or("(image default)")
-                        ),
+                    let wired_mode = config.mode_for(DEFAULT_WIRED_INTERFACE);
+                    self.static_mode = wired_mode == NetworkMode::Static;
+                    raven_rt::console_println!(
+                        "netd: network config mode={} hostname={}",
+                        mode_name(wired_mode),
+                        config.hostname.as_deref().unwrap_or("(image default)")
+                    );
+                    let wireless_mode = config.mode_for(WIRELESS_INTERFACE);
+                    if wireless_mode != NetworkMode::Dhcp
+                        || config.interface(WIRELESS_INTERFACE).is_some()
+                    {
+                        raven_rt::console_println!(
+                            "netd: network config {WIRELESS_INTERFACE}={}",
+                            mode_name(wireless_mode)
+                        );
                     }
                     self.netd.set_mptcp_default(config.mptcp);
                     self.network = Some(config);
@@ -730,6 +743,13 @@ mod program {
         time.tv_sec
             .saturating_mul(1_000)
             .saturating_add(time.tv_nsec / 1_000_000)
+    }
+
+    fn mode_name(mode: NetworkMode) -> &'static str {
+        match mode {
+            NetworkMode::Dhcp => "dhcp",
+            NetworkMode::Static => "static",
+        }
     }
 }
 

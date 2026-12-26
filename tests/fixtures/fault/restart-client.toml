@@ -3,7 +3,7 @@
 
 name = "client"
 description = "Test service `client` used by a RavenBSD integration or conformance test profile."
-exec = "/sbin/frtsvc"
+exec = "/usr/libexec/frtsvc"
 args = ["restart"]
 needs = ["scheme:frt"]
 readiness = "exit"

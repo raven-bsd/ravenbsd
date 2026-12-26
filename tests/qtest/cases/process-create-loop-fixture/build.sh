@@ -20,7 +20,7 @@ CC=${CC:-clang}
 command -v "$CC" >/dev/null 2>&1 || { echo "process-create-loop: $CC not found" >&2; exit 77; }
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
-    lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+    lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
     [ -x "$lld_dir/ld.lld" ] && PATH="$lld_dir:$PATH" && export PATH
 fi
 

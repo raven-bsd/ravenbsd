@@ -2,7 +2,12 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # K198 default network drop-in. A missing file keeps the image default; this file documents
-# the installed shape and is replaced atomically by `raven net apply` (K197).
+# the installed shape and is replaced atomically by Raven Setup (K197).
 [network]
 hostname = "raven"
+
+[network.interface.eth0]
+mode = "dhcp"
+
+[network.interface.wlan0]
 mode = "dhcp"

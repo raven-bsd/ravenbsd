@@ -9,8 +9,21 @@ mode = "network"
 protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "network-module"
 service_identity = "raven-setup-network"
-privileges = ["network.config.read", "network.config.write"]
-capabilities = ["network.config", "network.configure"]
+privileges = ["network.config.read", "network.config.write", "network.live.read", "network.wifi.control"]
+capabilities = [
+    "network.config",
+    "network.configure",
+    "network.wifi.status",
+    "network.wifi.scan",
+    "network.wifi.select",
+    "network.wifi.configure",
+    "network.wifi.connect",
+    "network.wifi.cancel",
+    "network.wifi.disconnect",
+    "network.wifi.reconnect",
+    "network.wifi.forget",
+    "network.wifi.refresh",
+]
 
 [packaging]
 package = "raven-module-network"
@@ -50,4 +63,54 @@ summary = "Show the persistent network configuration"
 [[capability_meta]]
 id = "network.configure"
 kind = "mutation"
-summary = "Update the shared network configuration draft"
+summary = "Update the shared per-interface network configuration draft"
+
+[[capability_meta]]
+id = "network.wifi.status"
+kind = "query"
+summary = "Show live Wi-Fi station state and scan results"
+
+[[capability_meta]]
+id = "network.wifi.scan"
+kind = "mutation"
+summary = "Start a passive Wi-Fi scan"
+
+[[capability_meta]]
+id = "network.wifi.select"
+kind = "mutation"
+summary = "Select a scanned Wi-Fi network and open its connection dialog"
+
+[[capability_meta]]
+id = "network.wifi.configure"
+kind = "mutation"
+summary = "Stage a one-use WPA2 passphrase for the selected network"
+
+[[capability_meta]]
+id = "network.wifi.connect"
+kind = "mutation"
+summary = "Connect the station to the selected network"
+
+[[capability_meta]]
+id = "network.wifi.cancel"
+kind = "mutation"
+summary = "Close the Wi-Fi connection dialog and discard the staged passphrase"
+
+[[capability_meta]]
+id = "network.wifi.disconnect"
+kind = "mutation"
+summary = "Disconnect the current Wi-Fi station"
+
+[[capability_meta]]
+id = "network.wifi.reconnect"
+kind = "mutation"
+summary = "Reconnect using the retained Wi-Fi profile"
+
+[[capability_meta]]
+id = "network.wifi.forget"
+kind = "mutation"
+summary = "Forget the current Wi-Fi profile"
+
+[[capability_meta]]
+id = "network.wifi.refresh"
+kind = "mutation"
+summary = "Refresh the Wi-Fi page status and scan results"

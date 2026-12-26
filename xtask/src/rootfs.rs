@@ -610,7 +610,7 @@ fn stage_dtrace_cli(
         "RAVEN_DTRACE_CLI_DIR requires RAVEN_BOOT_MODULE_POLICY"
     );
     for (source, destination, mode) in [
-        (directory.join("dtrace"), "/bin/dtrace-c", 0o755),
+        (directory.join("dtrace"), "/usr/bin/dtrace-c", 0o755),
         (
             directory.join("d/errno.d"),
             "/usr/lib/dtrace/errno.d",
@@ -1193,6 +1193,9 @@ fn relative_rootfs_path(spec_path: &Path, path: &str) -> Result<PathBuf> {
             spec_path.display()
         );
     }
+    validate_native_destination(path).map_err(|error| {
+        anyhow::anyhow!("{}: rootfs path `{path}`: {error}", spec_path.display())
+    })?;
     let relative = path.trim_start_matches('/');
     if relative.is_empty()
         || Path::new(relative)
@@ -1202,6 +1205,33 @@ fn relative_rootfs_path(spec_path: &Path, path: &str) -> Result<PathBuf> {
         bail!("{}: invalid rootfs path `{path}`", spec_path.display());
     }
     Ok(PathBuf::from(relative))
+}
+
+/// Native paths prohibited from the migrated rootfs layout.
+const PROHIBITED_NATIVE_PATHS: [&str; 10] = [
+    "/bin",
+    "/sbin",
+    "/usr/sbin",
+    "/lib",
+    "/libexec",
+    "/lib64",
+    "/usr/lib64",
+    "/usr/local",
+    "/addons",
+    "/etc/hostid",
+];
+
+/// Reject a prohibited native path or any descendant.
+pub(crate) fn validate_native_destination(path: &str) -> Result<()> {
+    for prohibited in PROHIBITED_NATIVE_PATHS {
+        let descendant = path
+            .strip_prefix(prohibited)
+            .is_some_and(|rest| rest.starts_with('/'));
+        if path == prohibited || descendant {
+            bail!("prohibited native path `{path}` (matches `{prohibited}`)");
+        }
+    }
+    Ok(())
 }
 
 fn staging_path(spec_path: &Path, path: &str, staging: &Path) -> Result<PathBuf> {

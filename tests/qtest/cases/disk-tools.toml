@@ -75,7 +75,7 @@ wait = '^raven# $'
 timeout_secs = 300
 
 [[step]]
-send = "/sbin/disk-tool-svcctl start blockd\n"
+send = "/usr/libexec/disk-tool-svcctl start blockd\n"
 delay_ms = 100
 
 [[step]]
@@ -83,7 +83,7 @@ wait = '^blockd running [0-9]+$'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/lsblk\n"
+send = "/usr/bin/lsblk\n"
 delay_ms = 100
 
 [[step]]
@@ -91,7 +91,7 @@ wait = '^block0p1 [0-9]+ 32768 part ufs-root$'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/gpart show\n"
+send = "/usr/bin/gpart show\n"
 delay_ms = 100
 
 [[step]]
@@ -103,7 +103,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/newfs -s 16m block:0\n"
+send = "/usr/bin/newfs -s 16m block:0\n"
 delay_ms = 100
 
 [[step]]
@@ -111,7 +111,7 @@ wait = '^newfs: block:0 UFS2 block=4096 frag=512 size=16777216 label=$'
 timeout_secs = 120
 
 [[step]]
-send = "/sbin/disk-tool-svcctl start fsd-ufs\n"
+send = "/usr/libexec/disk-tool-svcctl start fsd-ufs\n"
 delay_ms = 100
 
 [[step]]
@@ -119,7 +119,7 @@ wait = 'fsd-ufs: started'
 timeout_secs = 120
 
 [[step]]
-send = "/sbin/disk-tool-mount ufs: /mnt\n"
+send = "/usr/libexec/disk-tool-mount ufs: /mnt\n"
 delay_ms = 100
 
 [[step]]
@@ -135,7 +135,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/ls -l /mnt\n"
+send = "/usr/bin/ls -l /mnt\n"
 delay_ms = 100
 
 [[step]]
@@ -151,7 +151,7 @@ wait = 'read:s110-disk-ok$'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/disk-tool-umount /mnt\n"
+send = "/usr/libexec/disk-tool-umount /mnt\n"
 delay_ms = 100
 
 [[step]]

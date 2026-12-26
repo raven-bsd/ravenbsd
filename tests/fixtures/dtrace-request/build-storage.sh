@@ -91,7 +91,7 @@ if [ "${RAVEN_DTRACE_DISK:-0}" = 1 ]; then
     set -- "$@" \
         "/pcid=$target_dir/$target/release/raven-pcid:0755" \
         "/devd=$target_dir/$target/release/raven-devd:0755" \
-        "/sbin/virtio-blk=$target_dir/$target/release/virtio-blk:0755" \
+        "/usr/libexec/virtio-blk=$target_dir/$target/release/virtio-blk:0755" \
         "/etc/drivers.toml=etc/drivers.toml:0644"
 fi
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \

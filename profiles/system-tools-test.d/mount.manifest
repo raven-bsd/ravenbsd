@@ -3,7 +3,7 @@
 
 name = "mount"
 description = "One-shot mount tool self-test service."
-exec = "/sbin/mount"
+exec = "/usr/bin/mount"
 args = ["mount", "--selftest"]
 needs = ["scheme:file"]
 readiness = "exit"

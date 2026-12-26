@@ -4,7 +4,7 @@
 # The test instance runs the matched driver once and exits when done.
 name = "devd"
 description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
-exec = "/sbin/devd"
+exec = "/usr/libexec/devd"
 args = ["devd", "test"]
 needs = ["scheme:pci"]
 readiness = "exit"

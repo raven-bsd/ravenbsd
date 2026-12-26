@@ -4,9 +4,11 @@
 # K198 static network drop-in for the network-config qtest.
 [network]
 hostname = "raven-static"
+
+[network.interface.eth0]
 mode = "static"
 
-[network.static]
+[network.interface.eth0.static]
 address = "10.0.2.15"
 prefix = 24
 gateway = "10.0.2.2"

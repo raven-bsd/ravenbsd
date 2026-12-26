@@ -5,9 +5,11 @@
 //!
 //! The host-side `raven-config` crate is the authoring and validation path; this module is the
 //! `no_std` boot-time re-validation so a hand-edited or corrupt drop-in never reaches the stack.
-//! It parses the small published subset (one `[network]` table and one `[network.static]` table)
-//! and rejects unknown keys, duplicate keys and out-of-range values with a line number.
+//! It parses `[network]`, per-interface `[network.interface.<name>]` tables, their `.static`
+//! tables and the legacy top-level `mode`/`[network.static]` pair, and rejects unknown keys,
+//! duplicate keys and out-of-range values with a line number.
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -17,6 +19,9 @@ pub const HOSTNAME_MAX: usize = 64;
 
 /// The drop-in path, relative to the configuration root.
 pub const NETWORK_DROP_IN: &str = "/etc/raven/conf.d/network.toml";
+
+/// Interface name used by the legacy top-level `mode`/`[network.static]` keys.
+pub const DEFAULT_WIRED_INTERFACE: &str = "eth0";
 
 /// How the interface gets its IPv4 address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +45,15 @@ pub struct StaticConfig {
     pub dns: Vec<[u8; 4]>,
 }
 
+/// Addressing configuration for one named interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InterfaceConfig {
+    /// Addressing mode.
+    pub mode: NetworkMode,
+    /// Static parameters when the mode is static.
+    pub static_config: Option<StaticConfig>,
+}
+
 /// A validated network drop-in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkConfig {
@@ -47,17 +61,37 @@ pub struct NetworkConfig {
     pub mptcp: bool,
     /// Configured hostname.
     pub hostname: Option<String>,
-    /// Addressing mode.
-    pub mode: NetworkMode,
-    /// Static parameters when the mode is static.
-    pub static_config: Option<StaticConfig>,
+    /// Per-interface addressing by interface name.
+    pub interfaces: BTreeMap<String, InterfaceConfig>,
 }
 
 impl NetworkConfig {
-    /// The static parameters to hand to the NIC, if this is a static configuration.
+    /// Addressing for one interface, when explicitly configured.
+    #[must_use]
+    pub fn interface(&self, name: &str) -> Option<&InterfaceConfig> {
+        self.interfaces.get(name)
+    }
+
+    /// Effective mode for one interface; an unconfigured interface keeps DHCP-first.
+    #[must_use]
+    pub fn mode_for(&self, name: &str) -> NetworkMode {
+        self.interfaces
+            .get(name)
+            .map_or(NetworkMode::Dhcp, |interface| interface.mode)
+    }
+
+    /// Static parameters to hand to one interface, if configured for static addressing.
+    #[must_use]
+    pub fn static_config_for(&self, name: &str) -> Option<StaticConfig> {
+        self.interfaces
+            .get(name)
+            .and_then(|interface| interface.static_config.clone())
+    }
+
+    /// Static parameters for the legacy wired interface.
     #[must_use]
     pub fn static_config(&self) -> Option<StaticConfig> {
-        self.static_config.clone()
+        self.static_config_for(DEFAULT_WIRED_INTERFACE)
     }
 }
 
@@ -81,24 +115,93 @@ impl LoadError {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Section {
     None,
     Network,
-    Static,
+    LegacyStatic,
+    Interface(String),
+    InterfaceStatic(String),
+}
+
+#[derive(Default)]
+struct InterfaceBuilder {
+    mode: Option<NetworkMode>,
+    seen_static: bool,
+    address: Option<[u8; 4]>,
+    prefix: Option<u8>,
+    gateway: Option<[u8; 4]>,
+    dns: Option<Vec<[u8; 4]>>,
+}
+
+impl InterfaceBuilder {
+    fn finish(self, name: &str) -> Result<InterfaceConfig, String> {
+        let mode = self
+            .mode
+            .ok_or_else(|| format!("`network.interface.{name}.mode` is required"))?;
+        let has_static = self.seen_static
+            || self.address.is_some()
+            || self.prefix.is_some()
+            || self.gateway.is_some()
+            || self.dns.is_some();
+        let static_config = if has_static {
+            let address = self.address.ok_or_else(|| {
+                format!(
+                    "`network.interface.{name}.mode` is `static` but `network.interface.{name}.static.address` is missing"
+                )
+            })?;
+            let prefix = self.prefix.ok_or_else(|| {
+                format!(
+                    "`network.interface.{name}.mode` is `static` but `network.interface.{name}.static.prefix` is missing"
+                )
+            })?;
+            if address == [0; 4] {
+                return Err(format!(
+                    "`network.interface.{name}.static.address` must not be 0.0.0.0"
+                ));
+            }
+            Some(StaticConfig {
+                addr: address,
+                prefix,
+                gateway: self.gateway,
+                dns: self.dns.unwrap_or_default(),
+            })
+        } else {
+            None
+        };
+        match mode {
+            NetworkMode::Static => {
+                if static_config.is_none() {
+                    return Err(format!(
+                        "`network.interface.{name}.mode` is `static` but `network.interface.{name}.static.address` is missing"
+                    ));
+                }
+            }
+            // Static values in DHCP mode are validated but ignored, so the same file can switch
+            // modes without a rewrite.
+            NetworkMode::Dhcp => {
+                return Ok(InterfaceConfig {
+                    mode,
+                    static_config: None,
+                });
+            }
+        }
+        Ok(InterfaceConfig {
+            mode,
+            static_config,
+        })
+    }
 }
 
 /// Parse one drop-in text.
 pub fn parse(text: &str) -> Result<NetworkConfig, String> {
     let mut section = Section::None;
+    let mut seen_sections = BTreeSet::new();
     let mut hostname = None;
-    let mut mode = None;
     let mut mptcp = None;
-    let mut address = None;
-    let mut prefix = None;
-    let mut gateway = None;
-    let mut dns: Option<Vec<[u8; 4]>> = None;
-    let mut seen_static_section = false;
+    let mut legacy_mode = None;
+    let mut legacy_builder = InterfaceBuilder::default();
+    let mut interfaces: BTreeMap<String, InterfaceBuilder> = BTreeMap::new();
 
     for (index, raw_line) in text.lines().enumerate() {
         let line_no = index + 1;
@@ -110,19 +213,31 @@ pub fn parse(text: &str) -> Result<NetworkConfig, String> {
             let header = header
                 .strip_suffix(']')
                 .ok_or_else(|| format!("line {line_no}: unterminated section header"))?;
-            section = match header.trim() {
-                "network" => Section::Network,
-                "network.static" => {
-                    if seen_static_section {
-                        return Err(format!(
-                            "line {line_no}: duplicate section `[network.static]`"
-                        ));
-                    }
-                    seen_static_section = true;
-                    Section::Static
+            let header = header.trim();
+            let next = if header == "network" {
+                Section::Network
+            } else if header == "network.static" {
+                legacy_builder.seen_static = true;
+                Section::LegacyStatic
+            } else if let Some(rest) = header.strip_prefix("network.interface.") {
+                if let Some(name) = rest.strip_suffix(".static") {
+                    validate_interface_name(name)
+                        .map_err(|message| format!("line {line_no}: {message}"))?;
+                    interfaces.entry(name.to_string()).or_default().seen_static = true;
+                    Section::InterfaceStatic(name.to_string())
+                } else {
+                    validate_interface_name(rest)
+                        .map_err(|message| format!("line {line_no}: {message}"))?;
+                    interfaces.entry(rest.to_string()).or_default();
+                    Section::Interface(rest.to_string())
                 }
-                other => return Err(format!("line {line_no}: unknown section `[{other}]`")),
+            } else {
+                return Err(format!("line {line_no}: unknown section `[{header}]`"));
             };
+            if !seen_sections.insert(header.to_string()) {
+                return Err(format!("line {line_no}: duplicate section `[{header}]`"));
+            }
+            section = next;
             continue;
         }
         let (key, value) = text
@@ -133,16 +248,15 @@ pub fn parse(text: &str) -> Result<NetworkConfig, String> {
         if key.is_empty() || value.is_empty() {
             return Err(format!("line {line_no}: missing key or value"));
         }
-        match section {
+        match &section {
             Section::Network => match key {
                 "mptcp" => {
                     if mptcp.is_some() {
                         return Err(format!("line {line_no}: duplicate key `network.mptcp`"));
                     }
-                    mptcp =
-                        Some(value.parse::<bool>().map_err(|_| {
-                            format!("line {line_no}: `network.mptcp` must be boolean")
-                        })?);
+                    mptcp = Some(value.parse::<bool>().map_err(|_| {
+                        format!("line {line_no}: `network.mptcp` must be boolean")
+                    })?);
                 }
                 "hostname" => {
                     if hostname.is_some() {
@@ -154,100 +268,155 @@ pub fn parse(text: &str) -> Result<NetworkConfig, String> {
                     hostname = Some(name);
                 }
                 "mode" => {
-                    if mode.is_some() {
+                    if legacy_mode.is_some() {
                         return Err(format!("line {line_no}: duplicate key `network.mode`"));
                     }
-                    mode = Some(match parse_string(value, line_no)?.as_str() {
-                        "dhcp" => NetworkMode::Dhcp,
-                        "static" => NetworkMode::Static,
-                        _ => {
-                            return Err(format!(
-                                "line {line_no}: `network.mode` must be `dhcp` or `static`"
-                            ));
-                        }
-                    });
+                    legacy_mode = Some(parse_mode(value, "network.mode", line_no)?);
                 }
                 other => {
                     return Err(format!("line {line_no}: unknown key `network.{other}`"));
                 }
             },
-            Section::Static => match key {
-                "address" => {
-                    if address.is_some() {
+            Section::LegacyStatic => {
+                parse_static_key(key, value, line_no, "network.static", &mut legacy_builder)?;
+            }
+            Section::Interface(name) => {
+                let quoted = format!("network.interface.{name}");
+                match key {
+                    "mode" => {
+                        if interfaces
+                            .get(name)
+                            .is_some_and(|builder| builder.mode.is_some())
+                        {
+                            return Err(format!("line {line_no}: duplicate key `{quoted}.mode`"));
+                        }
+                        let mode = parse_mode(value, &quoted, line_no)?;
+                        interfaces.entry(name.clone()).or_default().mode = Some(mode);
+                    }
+                    other => {
                         return Err(format!(
-                            "line {line_no}: duplicate key `network.static.address`"
+                            "line {line_no}: unknown key `{quoted}.{other}`"
                         ));
                     }
-                    address = Some(parse_ipv4(&parse_string(value, line_no)?, line_no)?);
                 }
-                "prefix" => {
-                    if prefix.is_some() {
-                        return Err(format!(
-                            "line {line_no}: duplicate key `network.static.prefix`"
-                        ));
-                    }
-                    prefix = Some(parse_prefix(value, line_no)?);
-                }
-                "gateway" => {
-                    if gateway.is_some() {
-                        return Err(format!(
-                            "line {line_no}: duplicate key `network.static.gateway`"
-                        ));
-                    }
-                    let parsed = parse_ipv4(&parse_string(value, line_no)?, line_no)?;
-                    if parsed == [0; 4] {
-                        return Err(format!(
-                            "line {line_no}: `network.static.gateway` must not be 0.0.0.0"
-                        ));
-                    }
-                    gateway = Some(parsed);
-                }
-                "dns" => {
-                    if dns.is_some() {
-                        return Err(format!(
-                            "line {line_no}: duplicate key `network.static.dns`"
-                        ));
-                    }
-                    dns = Some(parse_dns(value, line_no)?);
-                }
-                other => {
-                    return Err(format!(
-                        "line {line_no}: unknown key `network.static.{other}`"
-                    ));
-                }
-            },
+            }
+            Section::InterfaceStatic(name) => {
+                let quoted = format!("network.interface.{name}.static");
+                let builder = interfaces.entry(name.clone()).or_default();
+                builder.seen_static = true;
+                parse_static_key(key, value, line_no, &quoted, builder)?;
+            }
             Section::None => {
                 return Err(format!("line {line_no}: key `{key}` is outside a section"));
             }
         }
     }
 
-    let mode = mode.ok_or_else(|| String::from("`network.mode` is required"))?;
-    let static_config = match mode {
-        NetworkMode::Static => {
-            let address = address.ok_or_else(|| {
-                String::from("`network.mode` is `static` but `network.static.address` is missing")
-            })?;
-            let prefix = prefix.ok_or_else(|| {
-                String::from("`network.mode` is `static` but `network.static.prefix` is missing")
-            })?;
-            Some(StaticConfig {
-                addr: address,
-                prefix,
-                gateway,
-                dns: dns.unwrap_or_default(),
-            })
+    if legacy_mode.is_some() || legacy_builder_has_fields(&legacy_builder) {
+        let mode = legacy_mode.ok_or_else(|| {
+            String::from("`network.mode` is required when `network.static` is present")
+        })?;
+        if interfaces.contains_key(DEFAULT_WIRED_INTERFACE) {
+            return Err(format!(
+                "legacy `network.mode`/`network.static` conflicts with `[network.interface.{DEFAULT_WIRED_INTERFACE}]`"
+            ));
         }
-        // A static table in DHCP mode is parsed and validated but ignored, so the same file
-        // can switch modes without a rewrite.
-        NetworkMode::Dhcp => None,
-    };
+        legacy_builder.mode = Some(mode);
+        interfaces.insert(DEFAULT_WIRED_INTERFACE.to_string(), legacy_builder);
+    }
+
+    let mut finished = BTreeMap::new();
+    for (name, builder) in interfaces {
+        finished.insert(name.clone(), builder.finish(&name)?);
+    }
     Ok(NetworkConfig {
         mptcp: mptcp.unwrap_or(true),
         hostname,
-        mode,
-        static_config,
+        interfaces: finished,
     })
+}
+
+fn legacy_builder_has_fields(builder: &InterfaceBuilder) -> bool {
+    builder.seen_static
+        || builder.address.is_some()
+        || builder.prefix.is_some()
+        || builder.gateway.is_some()
+        || builder.dns.is_some()
+}
+
+fn parse_mode(value: &str, prefix: &str, line_no: usize) -> Result<NetworkMode, String> {
+    match parse_string(value, line_no)?.as_str() {
+        "dhcp" => Ok(NetworkMode::Dhcp),
+        "static" => Ok(NetworkMode::Static),
+        _ => Err(format!(
+            "line {line_no}: `{prefix}.mode` must be `dhcp` or `static`"
+        )),
+    }
+}
+
+fn parse_static_key(
+    key: &str,
+    value: &str,
+    line_no: usize,
+    prefix: &str,
+    builder: &mut InterfaceBuilder,
+) -> Result<(), String> {
+    match key {
+        "address" => {
+            if builder.address.is_some() {
+                return Err(format!("line {line_no}: duplicate key `{prefix}.address`"));
+            }
+            builder.address = Some(parse_ipv4(&parse_string(value, line_no)?, line_no)?);
+        }
+        "prefix" => {
+            if builder.prefix.is_some() {
+                return Err(format!("line {line_no}: duplicate key `{prefix}.prefix`"));
+            }
+            builder.prefix = Some(parse_prefix(value, line_no)?);
+        }
+        "gateway" => {
+            if builder.gateway.is_some() {
+                return Err(format!("line {line_no}: duplicate key `{prefix}.gateway`"));
+            }
+            let parsed = parse_ipv4(&parse_string(value, line_no)?, line_no)?;
+            if parsed == [0; 4] {
+                return Err(format!(
+                    "line {line_no}: `{prefix}.gateway` must not be 0.0.0.0"
+                ));
+            }
+            builder.gateway = Some(parsed);
+        }
+        "dns" => {
+            if builder.dns.is_some() {
+                return Err(format!("line {line_no}: duplicate key `{prefix}.dns`"));
+            }
+            builder.dns = Some(parse_dns(value, line_no, prefix)?);
+        }
+        other => {
+            return Err(format!(
+                "line {line_no}: unknown key `{prefix}.{other}`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validate one interface-table name (same allowed bytes as `IfName`, at most 16 bytes).
+pub fn validate_interface_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > 16 {
+        return Err(String::from(
+            "`network.interface` names must be 1 to 16 bytes",
+        ));
+    }
+    if name
+        .bytes()
+        .any(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')))
+    {
+        return Err(format!(
+            "`network.interface` name `{name}` contains an invalid byte"
+        ));
+    }
+    Ok(())
 }
 
 /// Read the drop-in from the live file service or the initfs fallback.
@@ -390,11 +559,11 @@ fn parse_ipv4(value: &str, line_no: usize) -> Result<[u8; 4], String> {
     Ok(octets)
 }
 
-fn parse_dns(value: &str, line_no: usize) -> Result<Vec<[u8; 4]>, String> {
+fn parse_dns(value: &str, line_no: usize, prefix: &str) -> Result<Vec<[u8; 4]>, String> {
     let inner = value
         .strip_prefix('[')
         .and_then(|value| value.strip_suffix(']'))
-        .ok_or_else(|| format!("line {line_no}: `network.static.dns` must be an array"))?;
+        .ok_or_else(|| format!("line {line_no}: `{prefix}.dns` must be an array"))?;
     let mut servers = Vec::new();
     for entry in inner.split(',') {
         let entry = entry.trim();
@@ -402,11 +571,17 @@ fn parse_dns(value: &str, line_no: usize) -> Result<Vec<[u8; 4]>, String> {
             continue;
         }
         let text = parse_string(entry, line_no)?;
-        servers.push(parse_ipv4(&text, line_no)?);
+        let address = parse_ipv4(&text, line_no)?;
+        if address == [0; 4] {
+            return Err(format!(
+                "line {line_no}: `{prefix}.dns` entries must not be 0.0.0.0"
+            ));
+        }
+        servers.push(address);
     }
     if servers.is_empty() {
         return Err(format!(
-            "line {line_no}: `network.static.dns` must not be empty"
+            "line {line_no}: `{prefix}.dns` must not be empty"
         ));
     }
     Ok(servers)

@@ -3,6 +3,6 @@
 
 name = "a"
 description = "Service test fixture used by the svcd supervision tests."
-exec = "/sbin/testsvc"
+exec = "/usr/libexec/testsvc"
 args = ["a"]
 restart = "never"

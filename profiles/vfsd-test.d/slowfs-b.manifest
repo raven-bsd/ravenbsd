@@ -3,7 +3,7 @@
 
 name = "slowfsb"
 description = "Slow filesystem test provider used by timeout and scheduling tests."
-exec = "/sbin/slowfs"
+exec = "/usr/libexec/slowfs"
 args = ["slowfs-b"]
 needs = ["logd"]
 provides = ["scheme:slowfs-b"]

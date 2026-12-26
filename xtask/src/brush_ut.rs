@@ -76,7 +76,7 @@ fn brush_link_plan_is_dynamic_for_every_supported_arch() {
         assert!(plan.contains("link-arg=-pie"), "{arch:?}: {plan}");
         assert!(plan.contains("link-arg=-Bdynamic"), "{arch:?}: {plan}");
         assert!(
-            plan.contains("link-arg=/libexec/ld-elf.so.1"),
+            plan.contains("link-arg=/usr/libexec/ld-elf.so.1"),
             "{arch:?}: {plan}"
         );
         // The shared dynamic userland recipe selects the PIE startup and libc.so.1.

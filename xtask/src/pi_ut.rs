@@ -181,7 +181,7 @@ fn pi4_radio_inherits_ufs_with_independent_nic_startup() {
             .clone();
     }
     for expected in [
-        "/sbin/bwfm",
+        "/usr/libexec/bwfm",
         "/usr/share/licenses/rump-bwfm/NOTICE",
         "/usr/share/licenses/rump-bwfm/manifest.json",
         "/usr/share/licenses/rump-bwfm/licenses/BSD-2-Clause.txt",

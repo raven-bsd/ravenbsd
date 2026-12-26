@@ -5,7 +5,7 @@
 # after owner exit and after a shrinking truncate.
 name = "pager-lifetime"
 description = "Test service `pager-lifetime` used by a RavenBSD integration or conformance test profile."
-exec = "/bin/pager-lifetime"
+exec = "/usr/bin/pager-lifetime"
 args = []
 needs = ["scheme:file"]
 readiness = "none"

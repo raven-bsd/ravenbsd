@@ -154,8 +154,8 @@ fn scan_pjdfstest_marks_needs_fs() {
     let root = tree(
         "pjd",
         &[
-            ("chmod/01.t", "#!/bin/sh\n"),
-            ("open/02.t", "#!/bin/sh\n"),
+            ("chmod/01.t", "#!/usr/bin/sh\n"),
+            ("open/02.t", "#!/usr/bin/sh\n"),
             ("open/README", ""),
         ],
     );

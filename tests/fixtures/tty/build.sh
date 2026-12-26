@@ -50,10 +50,10 @@ RUSTFLAGS="$rustflags" CARGO_TARGET_DIR="$target_dir" \
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
 	"$out/initfs-$mode.img" \
 	"/init=$target_dir/$target/release/raven-tty-init" \
-	"/sbin/initfsd=$target_dir/$target/release/raven-initfsd:0755" \
-	"/sbin/ptyd=$target_dir/$target/release/ptyd:0755" \
-	"/sbin/ttyd=$target_dir/$target/release/ttyd:0755" \
-	"/bin/tty-child=$target_dir/$target/release/raven-tty-child:0755" \
-	"/bin/tty-ctl-child=$target_dir/$target/release/raven-tty-ctl-child:0755" \
-	"/bin/tty-hup-child=$target_dir/$target/release/raven-tty-hup-child:0755" \
+	"/usr/libexec/initfsd=$target_dir/$target/release/raven-initfsd:0755" \
+	"/usr/libexec/ptyd=$target_dir/$target/release/ptyd:0755" \
+	"/usr/libexec/ttyd=$target_dir/$target/release/ttyd:0755" \
+	"/usr/bin/tty-child=$target_dir/$target/release/raven-tty-child:0755" \
+	"/usr/bin/tty-ctl-child=$target_dir/$target/release/raven-tty-ctl-child:0755" \
+	"/usr/bin/tty-hup-child=$target_dir/$target/release/raven-tty-hup-child:0755" \
 	"/etc/tty-mode=$out/mode-$mode:0644"

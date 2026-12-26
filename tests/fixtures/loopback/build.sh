@@ -4,7 +4,7 @@
 #
 # Build the K600-140 guest loopback TCP fixture and pack a test-only initfs. The image is the
 # `network-config-test` profile (netd over loopback, ravenlibc, svcd); the fixture overlays
-# `/bin/loopback`, its service manifest and a test-only `/etc/svcd.conf`.
+# `/usr/bin/loopback`, its service manifest and a test-only `/etc/svcd.conf`.
 
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
@@ -30,7 +30,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -75,7 +75,7 @@ cp build/"$arch"/initfs.img "$out/base.img"
 cargo build -q -p raven-b70-overlay
 overlay=${CARGO_TARGET_DIR:-$root/target}/debug/raven-b70-overlay
 "$overlay" "$out/base.img" "$out/initfs.img" \
-    "/bin/loopback=$out/loopback:0755" \
+    "/usr/bin/loopback=$out/loopback:0755" \
     "/etc/services.d/loopback.toml=$root/tests/fixtures/loopback/loopback.toml" \
     "/etc/svcd.conf=$root/tests/fixtures/loopback/svcd.conf" \
     "/etc/pf.conf=$root/tests/fixtures/loopback/pf.conf"

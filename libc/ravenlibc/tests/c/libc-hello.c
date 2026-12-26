@@ -27,7 +27,7 @@ static void atexit_marker(void)
 
 static int check_argv(int argc, char **argv)
 {
-    return argc == 1 && argv[0] != NULL && strcmp(argv[0], "/bin/libc-test") == 0 &&
+    return argc == 1 && argv[0] != NULL && strcmp(argv[0], "/usr/libexec/libc-test") == 0 &&
            argv[1] == NULL;
 }
 

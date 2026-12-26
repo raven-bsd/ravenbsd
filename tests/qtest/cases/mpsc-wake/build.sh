@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # Build the K155 std mpsc/condvar fixture, build the shell-test initfs, and add the fixture at
-# /bin/mpsc-wake so it runs as a normal shell child with valid std fds.
+# /usr/bin/mpsc-wake so it runs as a normal shell child with valid std fds.
 
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../../../.." && pwd)
@@ -23,4 +23,4 @@ cargo xtask initfs --arch x86_64 --profile shell-test >/dev/null
 cargo run --quiet --manifest-path tests/qtest/cases/mpsc-wake/image/Cargo.toml \
     --target-dir build/cargo/mpsc-wake-image --bin mpsc-wake-image -- \
     build/x86_64/initfs.img "$out/shell-test-initfs.img" \
-    "/bin/mpsc-wake=$target/x86_64-unknown-ravenbsd/release/mpsc-wake"
+    "/usr/bin/mpsc-wake=$target/x86_64-unknown-ravenbsd/release/mpsc-wake"

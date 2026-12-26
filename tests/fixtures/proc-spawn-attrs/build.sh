@@ -38,4 +38,4 @@ RUSTFLAGS="$rustflags" CARGO_TARGET_DIR="$target_dir" \
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
 	"$out/initfs.img" \
 	"/init=$target_dir/$target/release/raven-proc-attrs-init" \
-	"/bin/proc-attrs-child=$target_dir/$target/release/raven-proc-attrs-child:0755"
+	"/usr/bin/proc-attrs-child=$target_dir/$target/release/raven-proc-attrs-child:0755"

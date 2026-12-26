@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K285: the release login wiring (getty on the console, /bin/login, root account files).
+# K285: the release login wiring (getty on the console, /usr/bin/login, root account files).
 # Mirrors profiles/release.d/login.toml, which the tcp-soak profile cannot consume through
 # `extends` because extends is limited to one level.
 
 [[initfs.programs]]
 package = "raven-getty"
-path = "/bin/getty"
+path = "/usr/libexec/getty"
 
 [[initfs.programs]]
 package = "login"
-path = "/bin/login"
+path = "/usr/bin/login"
 
 [[initfs.files]]
 src = "profiles/release.d/login.service.manifest"

@@ -113,7 +113,7 @@ mod tests {
     }
 
     fn base_image() -> Vec<u8> {
-        image(&[("/init", b"init"), ("/bin/uname", b"uname")])
+        image(&[("/init", b"init"), ("/usr/bin/uname", b"uname")])
     }
 
     #[test]

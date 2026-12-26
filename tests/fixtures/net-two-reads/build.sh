@@ -3,7 +3,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # Build the K232 net-two-reads fixture and pack a test-only initfs. The base is the
-# network-config-test profile; the fixture overlays /bin/net-two-reads, its service and a
+# network-config-test profile; the fixture overlays /usr/bin/net-two-reads, its service and a
 # test-only svcd.conf.
 
 set -eu
@@ -30,7 +30,7 @@ command -v "$CC" >/dev/null 2>&1 || {
 if ! command -v ld.lld >/dev/null 2>&1; then
     host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     if [ -n "$host" ]; then
-        lld_dir=$(rustc --print sysroot 2>/dev/null)/lib/rustlib/$host/bin/gcc-ld
+        lld_dir=$(rustc --print sysroot 2>/dev/null)/usr/lib/rustlib/$host/bin/gcc-ld
         if [ -x "$lld_dir/ld.lld" ]; then
             PATH="$lld_dir:$PATH"
             export PATH
@@ -75,14 +75,14 @@ cp build/"$arch"/initfs.img "$out/base.img"
 cargo build -q -p raven-b70-overlay
 overlay=$root/target/debug/raven-b70-overlay
 "$overlay" "$out/base.img" "$out/initfs.img" \
-    "/bin/net-two-reads=$out/net-two-reads:0755" \
+    "/usr/bin/net-two-reads=$out/net-two-reads:0755" \
     "/etc/services.d/net-two-reads.toml=$root/tests/fixtures/net-two-reads/net-two-reads.toml" \
     "/etc/svcd.conf=$root/tests/fixtures/net-two-reads/svcd.conf"
 
 "$overlay" "$out/base.img" "$out/initfs-exec.img" \
-    "/bin/net-two-reads=$out/net-two-reads:0755" \
-    "/bin/net-two-reads-exec=$out/net-two-reads:0755" \
-    "/bin/net-two-reads-reader=$out/net-two-reads:0755" \
+    "/usr/bin/net-two-reads=$out/net-two-reads:0755" \
+    "/usr/bin/net-two-reads-exec=$out/net-two-reads:0755" \
+    "/usr/bin/net-two-reads-reader=$out/net-two-reads:0755" \
     "/etc/services.d/net-two-reads-exec.toml=$root/tests/fixtures/net-two-reads/net-two-reads-exec.toml" \
     "/etc/svcd.conf=$root/tests/fixtures/net-two-reads/svcd.conf"
 

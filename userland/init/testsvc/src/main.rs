@@ -3,7 +3,7 @@
 
 //! One binary used as several test services.
 //!
-//! `/sbin/testsvc a`, `b` and `c` print `testsvc: <name> started` and sleep forever. `/sbin/testsvc
+//! `/usr/libexec/testsvc a`, `b` and `c` print `testsvc: <name> started` and sleep forever. `/usr/libexec/testsvc
 //! x` exits immediately with status 1 so that the crash-loop policy can be observed.
 //!
 //! The package is built by `build.sh` with `linker.ld`, which page-aligns every segment: the

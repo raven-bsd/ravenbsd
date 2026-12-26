@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-# K235: /sbin/reboot resets the guest through the kernel ACPI/FADT reset path and QEMU boots the
+# K235: /usr/bin/reboot resets the guest through the kernel ACPI/FADT reset path and QEMU boots the
 # same image again. The case logs in a second time and then powers off. `-action reboot=reset`
 # follows the harness's test-only -no-reboot and makes the reset observable.
 
@@ -69,7 +69,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/sbin/reboot\n"
+send = "/usr/libexec/reboot\n"
 delay_ms = 100
 
 [[step]]
@@ -97,7 +97,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/sbin/poweroff\n"
+send = "/usr/libexec/poweroff\n"
 delay_ms = 100
 
 [[step]]

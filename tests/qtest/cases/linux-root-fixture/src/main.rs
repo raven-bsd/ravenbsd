@@ -71,10 +71,10 @@ fn main(_args: raven_rt::Args) -> i32 {
     println!("linux-root: attempt path={BUSYBOX} argv1=ls");
 
     let options = SpawnOptions {
-        args: &["/sbin/linuxd", BUSYBOX, "ls"],
+        args: &["/usr/libexec/linuxd", BUSYBOX, "ls"],
         env: &[],
     };
-    let child = match spawn_with(&initfs, "/sbin/linuxd", &options, &mut RtSys) {
+    let child = match spawn_with(&initfs, "/usr/libexec/linuxd", &options, &mut RtSys) {
         Ok(child) => child,
         Err(error) => {
             println!("linux-root: FAIL spawn linuxd: {error:?}");

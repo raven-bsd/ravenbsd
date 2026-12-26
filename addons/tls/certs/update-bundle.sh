@@ -10,7 +10,7 @@
 #   sh addons/tls/certs/update-bundle.sh --stage [--source <bundle.pem>]
 #   sh addons/tls/certs/update-bundle.sh --install <image-root> [--source <bundle.pem>]
 #
-# The installed path is <image-root>/addons/etc/ssl/certs/ca-bundle.pem; the
+# The installed path is <image-root>/usr/share/ca-certificates/ca-bundle.pem; the
 # staged copy is build/tls/certs/ca-bundle.pem.
 
 set -eu
@@ -99,7 +99,7 @@ case "$mode" in
     stage) stage ;;
     install)
         [ -n "$install_root" ] || die "--install needs an image root"
-        destination=$install_root/addons/etc/ssl/certs/ca-bundle.pem
+        destination=$install_root/usr/share/ca-certificates/ca-bundle.pem
         mkdir -p "$(dirname "$destination")"
         cp "$source_bundle" "$destination"
         chmod 0644 "$destination"

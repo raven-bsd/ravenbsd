@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 /// The synopsis printed after `usage: adduser`.
 pub const USAGE: &str = "[name]";
 /// Default login shell for a new account.
-pub const DEFAULT_SHELL: &str = "/bin/brush";
+pub const DEFAULT_SHELL: &str = "/usr/bin/brush";
 
 /// Why an `adduser` command line is invalid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

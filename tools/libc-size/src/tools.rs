@@ -4,7 +4,7 @@
 //! Tool discovery (`C69` 4.1, section 2 item 5).
 //!
 //! Lookup order: the environment override, then
-//! `$(rustc --print sysroot)/lib/rustlib/<host>/bin`, then `PATH`. A missing tool is
+//! `$(rustc --print sysroot)/usr/lib/rustlib/<host>/bin`, then `PATH`. A missing tool is
 //! [`MissingTool`]; the CLI turns that into exit 77 with `skipped: <tool> not found`, as
 //! `C35` does. `RL_SIZE_REQUIRED=1` turns a skip into a failure at the CLI layer.
 

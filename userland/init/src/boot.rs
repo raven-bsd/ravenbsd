@@ -794,6 +794,10 @@ fn activate_mounted_root(core: &Arc<Mutex<Core>>, root: &str) -> Result<(), Stri
         raven_rt::console_println!("svcd: root services={} added={}", root_count, added);
         raven_rt::console_println!("svcd: service plan: {}", plan_text(&guard.supervisor, None));
     }
+    drop(guard);
+    if let Err(error) = crate::machine_id::ensure(root) {
+        raven_rt::console_eprintln!("svcd: machine-id: {error}");
+    }
     Ok(())
 }
 

@@ -2,9 +2,9 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K600-135: the 0.1.0-ufs probe. Boots the built profile images, logs in as root and runs:
-#   /bin/k135hello        the static C control (stdio, crt1 + libc.a)
+#   /usr/bin/k135hello        the static C control (stdio, crt1 + libc.a)
 #   /opt/.../k135hello    the shared application through the shell spawn path
-#   /bin/ssh-keygen      the static OpenSSH program that page-faults at rip=0
+#   /usr/bin/ssh-keygen      the static OpenSSH program that page-faults at rip=0
 
 name = "dynamic-loader-probe"
 arch = "x86_64"
@@ -58,7 +58,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/k135hello; echo HELLO=$?\n"
+send = "/usr/bin/k135hello; echo HELLO=$?\n"
 delay_ms = 100
 
 [[step]]
@@ -82,7 +82,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/k135ossl; echo OSSL=$?\n"
+send = "/usr/bin/k135ossl; echo OSSL=$?\n"
 delay_ms = 100
 
 [[step]]
@@ -94,7 +94,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/k135stream; echo STREAMRC=$?\n"
+send = "/usr/bin/k135stream; echo STREAMRC=$?\n"
 delay_ms = 100
 
 [[step]]
@@ -110,7 +110,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/ssh-keygen -q -t ed25519 -N '' -f /root/k135key && echo keygen-ok; echo KEYGEN=$?\n"
+send = "/usr/bin/ssh-keygen -q -t ed25519 -N '' -f /root/k135key && echo keygen-ok; echo KEYGEN=$?\n"
 delay_ms = 100
 [[step]]
 wait = '^KEYGEN=[0-9]+$'
@@ -121,7 +121,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/poweroff\n"
+send = "/usr/libexec/poweroff\n"
 delay_ms = 100
 
 [[step]]

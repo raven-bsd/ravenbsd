@@ -4,7 +4,7 @@
 #
 # Build the D2 Pi 4 xHCI fake-keyboard initfs:
 #   /init                 raven-init (svcd)
-#   /sbin/pi4-xhci        the Pi 4 xHCI driver in test mode
+#   /usr/libexec/pi4-xhci        the Pi 4 xHCI driver in test mode
 # plus the service manifest and svcd.conf. The driver uses the D1 model and the S61/S62
 # enumeration path; no PCI/MMIO hardware is touched by this qtest.
 
@@ -25,6 +25,6 @@ RUSTFLAGS="$rustflags" \
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$target_dir/$target/release/raven-init:0755" \
-    "/sbin/pi4-xhci=$target_dir/$target/release/pi4-xhci:0755" \
+    "/usr/libexec/pi4-xhci=$target_dir/$target/release/pi4-xhci:0755" \
     "/etc/services.d/pi4-xhci.toml=$root/tests/fixtures/pi4-usb/etc/pi4-xhci.toml:0644" \
     "/etc/svcd.conf=$root/tests/fixtures/pi4-usb/etc/svcd.conf:0644"

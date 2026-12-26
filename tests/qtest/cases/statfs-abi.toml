@@ -53,7 +53,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/bin/statfs-abi\n"
+send = "/usr/bin/statfs-abi\n"
 delay_ms = 100
 
 [[step]]

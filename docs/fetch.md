@@ -33,7 +33,7 @@ fallback.
 | `-L` | Follow up to five redirects. Without `-L` the redirect budget is zero. |
 | `--max-time SECS` | Total request deadline; a positive integer. The default is 10 s. |
 | `-H 'Name: value'` | Add one request header. Reserved hop-by-hop/host headers are rejected by the core. |
-| `--cacert FILE` | TLS add-on build only: trust exactly this PEM bundle instead of the default `/addons/etc/ssl/certs/ca-bundle.pem`. |
+| `--cacert FILE` | TLS add-on build only: trust exactly this PEM bundle instead of the default `/usr/share/ca-certificates/ca-bundle.pem`. |
 | `-V`, `--version` | Print `curl <version> (RavenBSD)` and exit 0. |
 
 ### wget
@@ -66,7 +66,7 @@ links the static `libssl.a`/`libcrypto.a` from `addons/tls/`. It rewrites
 `https://host[:port]/path` to the equivalent `http://host[:port]/path` request for the HTTP core
 and lets the transport perform the verified TLS handshake. The `Host` header keeps the explicit
 port. `--cacert` selects the PEM bundle; the default is the T3 trust-store path
-`/addons/etc/ssl/certs/ca-bundle.pem`. A missing bundle, an untrusted chain or a hostname/IP
+`/usr/share/ca-certificates/ca-bundle.pem`. A missing bundle, an untrusted chain or a hostname/IP
 mismatch is a verified failure; the tools never retry with a different CA or downgrade to HTTP.
 
 HTTPS redirects are not followed in this build: the transport is bound to the TLS peer selected

@@ -171,8 +171,8 @@ fn pack_program(builder: &mut InitfsBuilder, program: &Program, data: &[u8]) -> 
 /// exceptions; DSOs under /lib are not applications.
 pub(crate) fn require_dynamic_application(arch: Arch, path: &str, data: &[u8]) -> Result<()> {
     if path == "/init"
-        || path == "/libexec/ld-elf.so.1"
-        || path.starts_with("/lib/")
+        || path == "/usr/libexec/ld-elf.so.1"
+        || path.starts_with("/usr/lib/")
         || !data.starts_with(b"\x7fELF")
     {
         return Ok(());
@@ -184,7 +184,7 @@ pub(crate) fn require_dynamic_application(arch: Arch, path: &str, data: &[u8]) -
     };
     let elf = Elf::parse(data, machine, 0..0x0000_7FFF_FFFF_F000)
         .map_err(|error| anyhow!("{path}: invalid userspace ELF: {error:?}"))?;
-    if elf.interp() != Some("/libexec/ld-elf.so.1") {
+    if elf.interp() != Some("/usr/libexec/ld-elf.so.1") {
         bail!("{path}: static executable in dynamic image (missing required PT_INTERP)");
     }
     Ok(())
@@ -229,11 +229,11 @@ pub(crate) fn dynamic_stage_files(arch: Arch, dynamic: bool) -> Vec<(&'static st
     }
     vec![
         (
-            "/lib/libc.so.1",
+            "/usr/lib/libc.so.1",
             format!("build/{}/libc.so.1", arch.as_str()),
         ),
         (
-            "/libexec/ld-elf.so.1",
+            "/usr/libexec/ld-elf.so.1",
             format!("build/{}/ld-elf.so.1", arch.as_str()),
         ),
     ]
@@ -251,7 +251,7 @@ pub(crate) fn stages_dynamic_runtime(profile: &Profile) -> bool {
             .initfs
             .files
             .iter()
-            .any(|file| file.path == "/libexec/ld-elf.so.1")
+            .any(|file| file.path == "/usr/libexec/ld-elf.so.1")
 }
 
 fn libc_outputs(arch: Arch, dynamic: bool) -> Vec<String> {
@@ -415,7 +415,7 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
         .initfs
         .files
         .iter()
-        .any(|file| file.src == "build/{arch}/raven-setup")
+        .any(|file| file.src == "build/{arch}/raven")
     {
         crate::addons::build_setup_tui(root, arch, release)?;
     }
@@ -628,8 +628,8 @@ pub(crate) fn verify_dynamic_payload(
     let loader_bytes = fs::read(&loader)
         .with_context(|| format!("cannot read the dynamic loader {}", loader.display()))?;
     let entry = initfs
-        .get("/libexec/ld-elf.so.1")
-        .ok_or_else(|| anyhow!("initfs does not contain /libexec/ld-elf.so.1"))?;
+        .get("/usr/libexec/ld-elf.so.1")
+        .ok_or_else(|| anyhow!("initfs does not contain /usr/libexec/ld-elf.so.1"))?;
     if entry.data != loader_bytes.as_slice() {
         bail!(
             "the packed loader does not match the freshly built {}",

@@ -599,7 +599,7 @@ description = """
 
 Virtual filesystem broker.
 """
-exec = "/sbin/vfsd"
+exec = "/usr/libexec/vfsd"
 args = ["--foreground", "x"]
 needs = ["logd", "scheme:block"]
 provides = ["scheme:file"]
@@ -616,13 +616,13 @@ grants = ["initfs"]
 enable = false
 
 [env]
-PATH = "/bin"
+PATH = "/usr/bin"
 FOO = "bar"
 "#,
         );
         assert_eq!(manifest.name, "vfsd");
         assert!(manifest.description.contains("Virtual filesystem broker."));
-        assert_eq!(manifest.exec, "/sbin/vfsd");
+        assert_eq!(manifest.exec, "/usr/libexec/vfsd");
         assert_eq!(manifest.args, ["--foreground", "x"]);
         assert_eq!(manifest.needs, ["logd", "scheme:block"]);
         assert_eq!(manifest.provides, ["scheme:file"]);
@@ -640,7 +640,7 @@ FOO = "bar"
         assert_eq!(
             manifest.env,
             [
-                ("PATH".to_string(), "/bin".to_string()),
+                ("PATH".to_string(), "/usr/bin".to_string()),
                 ("FOO".to_string(), "bar".to_string())
             ]
         );
@@ -1025,7 +1025,7 @@ FOO = "bar"
     #[test]
     fn old_manifests_keep_their_meaning() {
         let manifest = parse(
-            "name = \"vfsd\"\nexec = \"/sbin/vfsd\"\nneeds = [\"logd\"]\nreadiness = \"scheme\"",
+            "name = \"vfsd\"\nexec = \"/usr/libexec/vfsd\"\nneeds = [\"logd\"]\nreadiness = \"scheme\"",
         );
         assert_eq!(manifest.needs, ["logd"]);
         assert_eq!(manifest.readiness, Readiness::Scheme);

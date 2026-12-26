@@ -7,7 +7,7 @@ use raven_elf::StepKind;
 
 use super::*;
 
-const INTERP: &str = "/lib/ld-musl-x86_64.so.1";
+const INTERP: &str = "/usr/lib/ld-musl-x86_64.so.1";
 const STACK_TOP: u64 = 0x0000_7FFF_FFFF_F000;
 const ET_EXEC: u16 = 2;
 

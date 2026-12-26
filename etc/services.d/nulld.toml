@@ -3,7 +3,7 @@
 
 name = "nulld"
 description = "Null device service. Provides the null: scheme for /dev/null."
-exec = "/sbin/nulld"
+exec = "/usr/libexec/nulld"
 needs = ["logd"]
 provides = ["scheme:null"]
 readiness = "scheme"

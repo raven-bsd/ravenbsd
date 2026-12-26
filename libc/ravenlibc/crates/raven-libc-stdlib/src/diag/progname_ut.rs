@@ -36,7 +36,7 @@ fn unset_is_empty_and_displays_question_mark() {
 #[test]
 fn display_uses_the_set_name() {
     let mut prog = ProgName::new();
-    prog.set(b"/bin/ls");
+    prog.set(b"/usr/bin/ls");
     assert_eq!(prog.display(), b"ls");
 }
 

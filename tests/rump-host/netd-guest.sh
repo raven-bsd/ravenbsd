@@ -104,5 +104,5 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "/etc/services.d/proof.toml=$root/$out/proof.toml:0644" \
     "/etc/pf.conf=$root/profiles/0.1.0-ufs.d/pf.conf:0644" \
     "/etc/svcd.conf=$root/tests/fixtures/pi4-platd/etc/svcd.conf:0644" \
-    "/lib/libc.so.1=$root/build/aarch64/libc.so.1:0755" \
-    "/libexec/ld-elf.so.1=$root/build/aarch64/ld-elf.so.1:0755"
+    "/usr/lib/libc.so.1=$root/build/aarch64/libc.so.1:0755" \
+    "/usr/libexec/ld-elf.so.1=$root/build/aarch64/ld-elf.so.1:0755"

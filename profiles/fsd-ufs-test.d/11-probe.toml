@@ -3,7 +3,7 @@
 
 [[initfs.files]]
 src = "build/fixtures/k54-ufs/probe"
-path = "/sbin/fsd-ufs-probe"
+path = "/usr/libexec/fsd-ufs-probe"
 mode = 0o755
 generated = true
 

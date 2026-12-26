@@ -3,7 +3,7 @@
 
 name = "fsd-ufs-probe"
 description = "One-shot UFS filesystem probe."
-exec = "/sbin/fsd-ufs-probe"
+exec = "/usr/libexec/fsd-ufs-probe"
 needs = ["scheme:ufs", "scheme:file"]
 readiness = "exit"
 restart = "on-failure"

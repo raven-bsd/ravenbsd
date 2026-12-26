@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # B12c: netd over the persistent virtio-net frame service. The guest uses the QEMU user-mode
-# network; a TCP `guestfwd` runs /bin/cat as the host echo and a two-shot host UDP echo server
+# network; a TCP `guestfwd` runs /usr/bin/cat as the host echo and a two-shot host UDP echo server
 # answers one datagram per netd lifecycle. netd is restarted between the two probe runs.
 
 name = "netd-virtio"
@@ -17,7 +17,7 @@ boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = [
     "-cpu", "max",
     "-nic", "none",
-    "-netdev", "user,id=n0,guestfwd=tcp:10.0.2.100:7000-cmd:/bin/cat",
+    "-netdev", "user,id=n0,guestfwd=tcp:10.0.2.100:7000-cmd:/usr/bin/cat",
     "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
 ]
 expect_exit = "success"

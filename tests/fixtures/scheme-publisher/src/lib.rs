@@ -17,17 +17,17 @@ use raven_rt::spawn::{SpawnError, SpawnOptions};
 use raven_scheme::Client;
 
 /// Read-only initfs server started by init.
-pub const INITFSD: &str = "/sbin/initfsd";
+pub const INITFSD: &str = "/usr/libexec/initfsd";
 /// Unprivileged hostile scheme server.
-pub const FAKE_SERVER: &str = "/sbin/fake";
+pub const FAKE_SERVER: &str = "/usr/libexec/fake";
 /// Setuid root publisher used for the protected-name reclaim row.
-pub const TRUSTED_PUBLISHER: &str = "/sbin/trusted";
+pub const TRUSTED_PUBLISHER: &str = "/usr/libexec/trusted";
 /// Short-lived unprivileged probe for the before-boot file/vfs row.
-pub const PROBE: &str = "/sbin/probe";
+pub const PROBE: &str = "/usr/libexec/probe";
 /// Plain child image served by the hostile scheme.
-pub const CHILD: &str = "/bin/child";
+pub const CHILD: &str = "/usr/bin/child";
 /// Setuid child image in the trusted initfs.
-pub const SETUID_CHILD: &str = "/bin/setuid-child";
+pub const SETUID_CHILD: &str = "/usr/bin/setuid-child";
 /// Unprivileged hostile scheme name.
 pub const FAKE_SCHEME: &str = "evil";
 /// Fixture caller uid.

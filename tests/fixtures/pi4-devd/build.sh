@@ -4,8 +4,8 @@
 #
 # Build the P8 devd platform-launch fixture:
 #   /init                 raven-init (svcd)
-#   /sbin/devd            devd with the root-device grant
-#   /sbin/fake-platform   the synthetic platform driver
+#   /usr/libexec/devd            devd with the root-device grant
+#   /usr/libexec/fake-platform   the synthetic platform driver
 # plus the fixture DTB, drivers.toml, service manifest and svcd.conf.
 
 set -eu
@@ -41,8 +41,8 @@ RUSTFLAGS="$rustflags" \
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$target_dir/$target/release/raven-init:0755" \
-    "/sbin/devd=$target_dir/$target/release/raven-devd:0755" \
-    "/sbin/fake-platform=$target_dir/$target/release/fake-platform:0755" \
+    "/usr/libexec/devd=$target_dir/$target/release/raven-devd:0755" \
+    "/usr/libexec/fake-platform=$target_dir/$target/release/fake-platform:0755" \
     "/etc/pi4.dtb=$out/pi4-devd.dtb:0644" \
     "/unused=$out/padding:0444" \
     "/etc/drivers.toml=$root/tests/fixtures/pi4-devd/etc/drivers.toml:0644" \
