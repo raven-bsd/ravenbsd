@@ -832,12 +832,7 @@ impl<'a> PageRenderer<'a> {
                     .page
                     .fields
                     .get(&node.id)
-                    .map(|field| {
-                        (
-                            field.error.clone(),
-                            if focused { field.help.clone() } else { None },
-                        )
-                    })
+                    .map(|field| (field.error.clone(), field.help.clone()))
                     .unwrap_or((None, None));
                 let mut extra = 0u16;
                 if let Some(error) = error {

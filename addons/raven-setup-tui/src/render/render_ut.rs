@@ -871,6 +871,95 @@ fn page_actions_are_pinned_bottom_left_while_body_scrolls() {
 }
 
 #[test]
+fn field_hints_are_always_visible_in_the_same_muted_color() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "one": {"type": "string"},
+            "two": {"type": "string"}
+        }
+    });
+    let capabilities = vec![
+        query_capability("fixture.status", json!({"type":"object","properties":{}})),
+        mutation_capability(
+            "fixture.set",
+            schema,
+            false,
+            raven_setup::transaction::TransactionSemantics::Compensating,
+        ),
+    ];
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        capabilities,
+        json!({"one": "alpha", "two": "beta"}),
+        |draft, _page| {
+            let field = |id: &str, label: &str, help: &str| ViewNode {
+                id: id.to_owned(),
+                kind: ViewNodeKind::Text,
+                label: Some(label.to_owned()),
+                title: None,
+                help: Some(help.to_owned()),
+                value: Some(draft.get(id).cloned().unwrap_or(json!(""))),
+                children: Vec::new(),
+                action: None,
+                fallback: None,
+                required: None,
+                accessibility: None,
+                extensions: BTreeMap::from([(
+                    crate::view::BINDING_EXTENSION.to_owned(),
+                    json!({"capability": "fixture.set", "argument": id}),
+                )]),
+            };
+            View {
+                title: Some("Main".to_owned()),
+                nodes: vec![
+                    field("one", "One", "First field hint"),
+                    field("two", "Two", "Second field hint"),
+                ],
+            }
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("render-field-hints");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("main");
+    let width = 100;
+    let height = 20;
+    let theme = *app.theme();
+    let assert_hints = |app: &mut App| {
+        let buf = render_buffer(app, width, height);
+        let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+        for hint in ["First field hint", "Second field hint"] {
+            let y = rows
+                .iter()
+                .position(|row| row.contains(hint))
+                .unwrap_or_else(|| panic!("missing hint `{hint}`:\n{}", rows.join("\n")));
+            let x = char_col(&rows[y], hint) as u16;
+            assert_eq!(
+                buf.cell((x, y as u16)).expect("hint cell").fg,
+                theme.muted,
+                "hint `{hint}` must use muted color"
+            );
+        }
+    };
+    // First field is focused; both hints are rendered identically.
+    assert_hints(&mut app);
+    app.handle_key(key(KeyCode::Tab));
+    // Second field is focused; both hints remain visible with the same color.
+    assert_hints(&mut app);
+}
+
+#[test]
 fn schema_submit_button_is_bottom_left_in_panel() {
     let (mut app, _root, _theme) = appearance_app();
     app.open_page("appearance", "themes").expect("themes");
