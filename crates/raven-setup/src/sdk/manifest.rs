@@ -78,6 +78,9 @@ pub struct ModuleManifest {
     pub title: String,
     /// Package version.
     pub version: String,
+    /// Installed and visible in navigation, but not activatable.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disabled: bool,
     /// Class id owned by a class module.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
@@ -246,6 +249,10 @@ fn require_text(field: &str, value: &str) -> Result<(), ProtocolError> {
     } else {
         Ok(())
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn require_name(field: &str, value: &str) -> Result<(), ProtocolError> {

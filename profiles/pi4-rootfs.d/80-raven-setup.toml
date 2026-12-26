@@ -118,6 +118,18 @@ mode = 0o644
 generated = true
 
 [[initfs.files]]
+src = "build/{arch}/modules/packages/packages-module"
+path = "/usr/libexec/raven/modules/packages/packages-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/packages/module.toml"
+path = "/usr/libexec/raven/modules/packages/module.toml"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
 src = "build/{arch}/modules/appearance/appearance-module"
 path = "/usr/libexec/raven/modules/appearance/appearance-module"
 mode = 0o755

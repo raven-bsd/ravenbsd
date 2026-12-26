@@ -379,6 +379,7 @@ impl Registry {
                             order: manifest.navigation_order,
                         },
                         version: manifest.version.clone(),
+                        disabled: manifest.disabled,
                         protocol: manifest.protocol,
                         state: entry.state,
                         compatible: entry.compatible,
@@ -744,7 +745,7 @@ impl Registry {
         module_id: &str,
         visiting: &mut BTreeSet<String>,
     ) -> Result<ModuleState, ProtocolError> {
-        let (state, kind, compatible, failure_code, reason, dependencies) = {
+        let (state, kind, compatible, disabled, failure_code, reason, dependencies) = {
             let entry = self.entries.get(module_id).ok_or_else(|| {
                 ProtocolError::new(
                     ErrorCode::Unavailable,
@@ -755,6 +756,7 @@ impl Registry {
                 entry.state,
                 entry.manifest.kind,
                 entry.compatible,
+                entry.manifest.disabled,
                 entry.failure_code.unwrap_or(ErrorCode::Unavailable),
                 entry.reason.clone(),
                 entry
@@ -765,6 +767,12 @@ impl Registry {
                     .collect::<Vec<_>>(),
             )
         };
+        if disabled {
+            return Err(ProtocolError::new(
+                ErrorCode::Unavailable,
+                format!("module `{module_id}` is disabled"),
+            ));
+        }
         if state == ModuleState::Active {
             return Ok(ModuleState::Active);
         }

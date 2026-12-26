@@ -71,6 +71,7 @@ fn catalog() -> Catalog {
                 order: 70,
             },
             version: "1.0.0".to_owned(),
+            disabled: false,
             protocol: ProtocolRange::CURRENT,
             state: ModuleState::Discovered,
             compatible: true,
@@ -128,6 +129,98 @@ fn search_finds_modules_pages_and_capabilities() {
     );
 }
 
+#[test]
+fn disabled_modules_stay_visible_but_are_unsearchable() {
+    let mut packages = multi_class_module(
+        "raven-module-packages",
+        "packages",
+        "Packages",
+        "software",
+        "Software",
+        10,
+    );
+    packages.disabled = true;
+    let catalog = Catalog {
+        modules: vec![
+            multi_class_module(
+                "raven-module-network",
+                "network",
+                "Network",
+                "network",
+                "Network",
+                10,
+            ),
+            packages,
+        ],
+        extensions: Vec::new(),
+    };
+    let descriptors = BTreeMap::from([
+        (
+            "network".to_owned(),
+            multi_class_descriptor(
+                "network",
+                "Network",
+                "network",
+                "Network",
+                10,
+                &[("interfaces", "Interfaces", 10)],
+            ),
+        ),
+        (
+            "packages".to_owned(),
+            multi_class_descriptor(
+                "packages",
+                "Packages",
+                "software",
+                "Software",
+                10,
+                &[
+                    ("packages", "Packages", 10),
+                    ("repositories", "Repositories", 20),
+                ],
+            ),
+        ),
+    ]);
+    let nav = Navigation::build(&catalog, &descriptors);
+    let rows = nav.rows();
+    let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Network",
+            "Interfaces",
+            "Software",
+            "Packages",
+            "Repositories"
+        ]
+    );
+    assert!(
+        rows.iter()
+            .find(|row| row.label == "Network")
+            .is_some_and(|row| !row.disabled)
+    );
+    assert!(
+        rows.iter()
+            .find(|row| row.label == "Software")
+            .is_some_and(|row| row.disabled)
+    );
+    assert!(
+        rows.iter()
+            .find(|row| row.label == "Packages")
+            .is_some_and(|row| row.disabled)
+    );
+    assert!(
+        rows.iter()
+            .find(|row| row.label == "Repositories")
+            .is_some_and(|row| row.disabled)
+    );
+    assert!(nav.class("packages").is_some_and(|class| class.disabled));
+    assert!(nav.search("Packages").is_empty());
+    assert!(nav.search("Repositories").is_empty());
+    assert!(nav.search("packages.action").is_empty());
+    assert!(!nav.search("Interfaces").is_empty());
+}
+
 fn multi_class_module(
     id: &str,
     class: &str,
@@ -147,6 +240,7 @@ fn multi_class_module(
             order,
         },
         version: "1.0.0".to_owned(),
+        disabled: false,
         protocol: ProtocolRange::CURRENT,
         state: ModuleState::Discovered,
         compatible: true,
@@ -397,6 +491,7 @@ fn manifest_pages_build_navigation_without_spawning_descriptors() {
         kind: ModuleKind::Class,
         title: "Static".to_owned(),
         version: "1.0.0".to_owned(),
+        disabled: false,
         class: Some("static".to_owned()),
         own_class: None,
         target_class: None,
@@ -438,6 +533,7 @@ fn manifest_pages_build_navigation_without_spawning_descriptors() {
                 order: 10,
             },
             version: manifest.version.clone(),
+            disabled: manifest.disabled,
             protocol: ProtocolRange::CURRENT,
             state: ModuleState::Discovered,
             compatible: true,

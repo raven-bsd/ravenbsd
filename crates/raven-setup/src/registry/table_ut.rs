@@ -307,6 +307,44 @@ fn incompatible_manifest_is_listed_without_launch_and_other_classes_work() {
 }
 
 #[test]
+fn disabled_manifest_is_listed_without_activation() {
+    let root = scratch("disabled");
+    write_manifest(
+        &root,
+        "packages",
+        &format!(
+            "{}disabled = true\n",
+            class_toml(
+                "raven-module-packages",
+                "packages",
+                "1.0.0",
+                "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }",
+                &[],
+            )
+        ),
+    );
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = Registry::new(ProtocolRange::CURRENT).expect("registry");
+    registry.register_factory("raven-module-packages", factory(log.clone()));
+    registry.discover_dir(&root).expect("discover");
+    let packages = registry
+        .catalog()
+        .modules
+        .into_iter()
+        .find(|module| module.id == "raven-module-packages")
+        .expect("listed");
+    assert!(packages.disabled);
+    assert!(packages.compatible);
+    let error = registry
+        .activate("raven-module-packages")
+        .expect_err("disabled module must not activate");
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert!(error.message.contains("disabled"));
+    assert!(log.lock().expect("log").is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn crash_and_removal_invalidate_module_and_dependents() {
     let root = scratch("lifecycle");
     write_manifest(

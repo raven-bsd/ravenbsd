@@ -33,6 +33,7 @@ pub struct ClassNode {
     pub category_title: String,
     pub order: i32,
     pub state: ModuleState,
+    pub disabled: bool,
     pub pages: Vec<PageNode>,
     pub capabilities: Vec<CapabilityDescriptor>,
     pub extensions: Vec<ExtensionNode>,
@@ -44,6 +45,7 @@ pub struct CategoryNode {
     pub id: String,
     pub title: String,
     pub order: i32,
+    pub disabled: bool,
     pub classes: Vec<ClassNode>,
     pub extensions: Vec<ExtensionNode>,
 }
@@ -74,6 +76,7 @@ pub struct NavRow {
     pub depth: u8,
     pub label: String,
     pub kind: NavRowKind,
+    pub disabled: bool,
 }
 
 /// Search result that can open a page or capability directly.
@@ -295,6 +298,7 @@ impl Navigation {
                 category_title: module.navigation.category_title.clone(),
                 order: module.navigation.order,
                 state: module.state,
+                disabled: module.disabled,
                 pages,
                 capabilities,
                 extensions: Vec::new(),
@@ -347,10 +351,14 @@ impl Navigation {
                 for class in &mut category.classes {
                     class.extensions.sort_by(|a, b| a.id.cmp(&b.id));
                 }
+                let disabled = !category.classes.is_empty()
+                    && category.classes.iter().all(|class| class.disabled)
+                    && category.extensions.is_empty();
                 CategoryNode {
                     id: category.id,
                     title: category.title,
                     order: category.order,
+                    disabled,
                     classes: category.classes,
                     extensions: category.extensions,
                 }
@@ -375,25 +383,41 @@ impl Navigation {
                 kind: NavRowKind::Category {
                     category: category_index,
                 },
+                disabled: category.disabled,
             });
             for leaf in category_leaves(category) {
                 let label = category_leaf_label(category, &leaf);
-                let kind = match leaf {
-                    CategoryLeaf::Page { class, page } => NavRowKind::Page {
-                        category: category_index,
-                        class,
-                        page,
-                    },
-                    CategoryLeaf::Class { class } => NavRowKind::Class {
-                        category: category_index,
-                        class,
-                    },
-                    CategoryLeaf::Extension { id } => NavRowKind::Extension { id },
+                let (kind, disabled) = match leaf {
+                    CategoryLeaf::Page { class, page } => (
+                        NavRowKind::Page {
+                            category: category_index,
+                            class,
+                            page,
+                        },
+                        category
+                            .classes
+                            .get(class)
+                            .is_none_or(|class| class.disabled),
+                    ),
+                    CategoryLeaf::Class { class } => (
+                        NavRowKind::Class {
+                            category: category_index,
+                            class,
+                        },
+                        category
+                            .classes
+                            .get(class)
+                            .is_none_or(|class| class.disabled),
+                    ),
+                    CategoryLeaf::Extension { id } => {
+                        (NavRowKind::Extension { id }, category.disabled)
+                    }
                 };
                 rows.push(NavRow {
                     depth: 1,
                     label,
                     kind,
+                    disabled,
                 });
             }
         }
@@ -427,6 +451,9 @@ impl Navigation {
         let mut hits = Vec::new();
         for category in &self.categories {
             for class in &category.classes {
+                if class.disabled {
+                    continue;
+                }
                 for page in &class.pages {
                     let haystack = format!(
                         "{} {} {} {}",
@@ -444,6 +471,9 @@ impl Navigation {
                 }
             }
             for class in &category.classes {
+                if class.disabled {
+                    continue;
+                }
                 let haystack = format!("{} {} {}", class.title, class.id, category.title);
                 if matches(&haystack) {
                     hits.push(SearchHit::Class {
@@ -458,6 +488,9 @@ impl Navigation {
                 }
             }
             for class in &category.classes {
+                if class.disabled {
+                    continue;
+                }
                 for capability in &class.capabilities {
                     let haystack = format!(
                         "{} {} {} {}",
@@ -479,6 +512,9 @@ impl Navigation {
                         });
                     }
                 }
+            }
+            if category.disabled {
+                continue;
             }
             for extension in &category.extensions {
                 if matches(&extension.id) {

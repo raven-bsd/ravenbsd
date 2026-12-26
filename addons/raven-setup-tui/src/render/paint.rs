@@ -281,8 +281,8 @@ fn draw_nav(
         tree.push(category_node);
     }
     let lines = tree.lines();
-    let dirty_rows: Vec<bool> = navigation
-        .rows()
+    let rows = navigation.rows();
+    let dirty_rows: Vec<bool> = rows
         .iter()
         .map(|row| match &row.kind {
             NavRowKind::Page {
@@ -303,6 +303,7 @@ fn draw_nav(
             _ => false,
         })
         .collect();
+    let disabled_rows: Vec<bool> = rows.iter().map(|row| row.disabled).collect();
     let visible = body.height as usize;
     let start = if visible == 0 {
         0
@@ -323,9 +324,19 @@ fn draw_nav(
     } else {
         for (row, line) in lines.iter().enumerate().skip(start).take(visible) {
             let y = body.y + (row - start) as u16;
-            let selected = row == cursor;
+            let disabled = disabled_rows.get(row).copied().unwrap_or(false);
+            let selected = row == cursor && !disabled;
             let dirty = dirty_rows.get(row).copied().unwrap_or(false);
-            if selected || dirty {
+            if disabled {
+                let styled: Vec<Span<'static>> = line
+                    .spans
+                    .iter()
+                    .map(|span| {
+                        Span::styled(span.content.to_string(), span.style.fg(theme.divider))
+                    })
+                    .collect();
+                buf.set_line(body.x, y, &Line::from(styled), body.width);
+            } else if selected || dirty {
                 let label_index = line
                     .spans
                     .iter()

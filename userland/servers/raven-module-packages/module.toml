@@ -2,6 +2,7 @@ id = "raven-module-packages"
 kind = "class"
 title = "Packages"
 version = "1.0.0"
+disabled = true
 class = "packages"
 category = "software"
 category_title = "Software"

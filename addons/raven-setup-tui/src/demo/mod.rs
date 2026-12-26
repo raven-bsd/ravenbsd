@@ -56,6 +56,7 @@ impl DemoModule {
             kind: ModuleKind::Class,
             title: category_title.to_owned(),
             version: "0.1.0".to_owned(),
+            disabled: false,
             class: Some(class.to_owned()),
             own_class: None,
             target_class: None,
@@ -107,7 +108,7 @@ impl DemoModule {
             capabilities,
             cli_commands: Vec::new(),
         };
-        Self {
+        let mut module = Self {
             manifest,
             descriptor,
             shared: Arc::new(Mutex::new(DemoState {
@@ -115,7 +116,33 @@ impl DemoModule {
                 revision: "demo-rev-1".to_owned(),
                 generation: 1,
             })),
-        }
+        };
+        module.manifest.pages = module
+            .descriptor
+            .pages
+            .iter()
+            .map(|page| raven_setup::sdk::ManifestPage {
+                id: page.id.clone(),
+                title: page.title.clone(),
+                order: page.order,
+            })
+            .collect();
+        module.manifest.capability_meta = module
+            .descriptor
+            .capabilities
+            .iter()
+            .map(|capability| raven_setup::sdk::ManifestCapability {
+                id: capability.id.clone(),
+                kind: capability.kind,
+                summary: capability.summary.clone(),
+            })
+            .collect();
+        module
+    }
+
+    fn disabled(mut self) -> Self {
+        self.manifest.disabled = true;
+        self
     }
 
     fn factory(&self) -> Box<dyn ModuleFactory> {
@@ -930,6 +957,20 @@ pub fn install_demo_modules(plane: &mut ControlPlane) {
             vec![query("storage.status", "Show storage summary")],
             json!({"root": "ufs"}),
         ),
+        DemoModule::new(
+            "packages",
+            "software",
+            "Software",
+            "Software",
+            60,
+            &[
+                ("packages", "Packages", 10),
+                ("repositories", "Repositories", 20),
+            ],
+            vec![query("packages.status", "Show package summary")],
+            json!({"installed": ["raven-setup", "rtop"]}),
+        )
+        .disabled(),
     ];
     for module in modules {
         plane

@@ -14,6 +14,7 @@ pub fn manifest() -> ModuleManifest {
         kind: ModuleKind::Class,
         title: "System".to_owned(),
         version: "1.0.0".to_owned(),
+        disabled: false,
         class: Some("system".to_owned()),
         own_class: None,
         target_class: None,

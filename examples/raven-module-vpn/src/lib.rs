@@ -28,6 +28,7 @@ pub fn manifest() -> ModuleManifest {
         kind: raven_setup::catalog::ModuleKind::Extension,
         title: "VPN".to_owned(),
         version: "1.0.0".to_owned(),
+        disabled: false,
         class: None,
         own_class: Some("vpn".to_owned()),
         target_class: Some("network".to_owned()),

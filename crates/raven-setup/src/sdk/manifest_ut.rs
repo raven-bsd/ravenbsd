@@ -57,6 +57,13 @@ fn class_manifest_parses_and_validates() {
     assert_eq!(manifest.mode.as_deref(), Some("net"));
     assert_eq!(manifest.navigation_order, 20);
     assert_eq!(manifest.service_args, vec!["--listen", "net"]);
+    assert!(!manifest.disabled);
+    let disabled = ModuleManifest::parse_toml(&CLASS_MANIFEST.replace(
+        "version = \"1.0.0\"",
+        "version = \"1.0.0\"\ndisabled = true",
+    ))
+    .expect("disabled manifest");
+    assert!(disabled.disabled);
     assert_eq!(manifest.dependencies.len(), 1);
     assert_eq!(manifest.dependencies[0].id, "raven-module-system");
     assert_eq!(

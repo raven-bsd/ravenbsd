@@ -136,6 +136,7 @@ pub(crate) const SETUP_MODULES: &[(&str, &str, &str)] = &[
     ("security", "raven-module-security", "security-module"),
     ("storage", "raven-module-storage", "storage-module"),
     ("hardware", "raven-module-hardware", "hardware-module"),
+    ("packages", "raven-module-packages", "packages-module"),
     ("appearance", "raven-module-appearance", "appearance-module"),
 ];
 

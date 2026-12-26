@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use super::choice::ChoicePickerState;
 use super::search::SearchState;
-use crate::nav::{NavRowKind, Navigation, SearchHit};
+use crate::nav::{NavRow, NavRowKind, Navigation, SearchHit};
 use crate::theme::DashboardTheme;
 use crate::view::{
     ABILITIES_EXTENSION, APPLY_ACTION_EXTENSION, Abilities, ClientCapabilities, DELETE_EXTENSION,
@@ -403,6 +403,7 @@ impl App {
             last_event_count,
             catalog_snapshot,
         };
+        app.clamp_nav_selection();
         if let Some(error) = errors.first() {
             app.show_error(error);
         }
@@ -693,11 +694,17 @@ impl App {
 
     /// Open a class page through a revision-bound session.
     pub fn open_page(&mut self, class: &str, page: &str) -> Result<(), ProtocolError> {
-        if self.navigation.page(class, page).is_none() {
+        let Some((class_node, _)) = self.navigation.page(class, page) else {
             let error = ProtocolError::new(
                 ErrorCode::Unavailable,
                 format!("page `{class}/{page}` is not available"),
             );
+            self.show_error(&error);
+            return Err(error);
+        };
+        if class_node.disabled {
+            let error =
+                ProtocolError::new(ErrorCode::Unavailable, format!("`{class}` is disabled"));
             self.show_error(&error);
             return Err(error);
         }
@@ -1642,7 +1649,8 @@ impl App {
     }
 
     fn clamp_nav_selection(&mut self) {
-        let row_count = self.navigation.rows().len();
+        let rows = self.navigation.rows();
+        let row_count = rows.len();
         if row_count == 0 {
             self.nav_cursor = 0;
             self.nav_scroll = 0;
@@ -1650,6 +1658,11 @@ impl App {
         }
         if self.nav_cursor >= row_count {
             self.nav_cursor = row_count - 1;
+        }
+        if rows.get(self.nav_cursor).is_some_and(|row| row.disabled)
+            && let Some(index) = seek_selectable(&rows, self.nav_cursor, 1)
+        {
+            self.nav_cursor = index;
         }
         self.ensure_nav_cursor_visible();
     }
@@ -1672,25 +1685,32 @@ impl App {
     }
 
     fn step_nav_cursor(&mut self, delta: isize) {
-        let row_count = self.navigation.rows().len();
+        let rows = self.navigation.rows();
+        let row_count = rows.len();
         if row_count == 0 {
             self.nav_cursor = 0;
             self.nav_scroll = 0;
             return;
         }
         let current = self.nav_cursor.min(row_count - 1);
-        self.nav_cursor = if delta < 0 {
-            if current == 0 { row_count - 1 } else { current - 1 }
+        let start = if delta < 0 {
+            if current == 0 {
+                row_count - 1
+            } else {
+                current - 1
+            }
         } else if current + 1 >= row_count {
             0
         } else {
             current + 1
         };
+        self.nav_cursor = seek_selectable(&rows, start, delta).unwrap_or(current);
         self.ensure_nav_cursor_visible();
     }
 
     fn page_nav_cursor(&mut self, direction: isize) {
-        let row_count = self.navigation.rows().len();
+        let rows = self.navigation.rows();
+        let row_count = rows.len();
         if row_count == 0 {
             self.nav_cursor = 0;
             self.nav_scroll = 0;
@@ -1699,13 +1719,21 @@ impl App {
         let page = self.nav_viewport_height.max(1);
         let max_scroll = row_count.saturating_sub(page);
         let current = self.nav_cursor.min(row_count - 1);
-        if direction < 0 {
-            self.nav_scroll = self.nav_scroll.saturating_sub(page);
-            self.nav_cursor = current.saturating_sub(page);
+        let (target, scroll) = if direction < 0 {
+            (
+                current.saturating_sub(page),
+                self.nav_scroll.saturating_sub(page),
+            )
         } else {
-            self.nav_scroll = self.nav_scroll.saturating_add(page).min(max_scroll);
-            self.nav_cursor = current.saturating_add(page).min(row_count - 1);
+            (
+                current.saturating_add(page).min(row_count - 1),
+                self.nav_scroll.saturating_add(page).min(max_scroll),
+            )
+        };
+        if let Some(index) = seek_selectable(&rows, target, direction) {
+            self.nav_cursor = index;
         }
+        self.nav_scroll = scroll;
         self.ensure_nav_cursor_visible();
     }
 
@@ -1713,6 +1741,9 @@ impl App {
         let Some(row) = self.navigation.rows().get(self.nav_cursor).cloned() else {
             return;
         };
+        if row.disabled {
+            return;
+        }
         match row.kind {
             NavRowKind::Page {
                 category,
@@ -3143,6 +3174,27 @@ fn format_plan_value(value: Option<&Value>, sensitive: bool) -> String {
     }
 }
 
+fn seek_selectable(rows: &[NavRow], start: usize, delta: isize) -> Option<usize> {
+    let count = rows.len();
+    if count == 0 {
+        return None;
+    }
+    let mut index = start.min(count - 1);
+    for _ in 0..count {
+        if !rows.get(index).is_some_and(|row| row.disabled) {
+            return Some(index);
+        }
+        index = if delta < 0 {
+            if index == 0 { count - 1 } else { index - 1 }
+        } else if index + 1 >= count {
+            0
+        } else {
+            index + 1
+        };
+    }
+    None
+}
+
 fn load_navigation(plane: &mut ControlPlane, caller: &Caller) -> (Navigation, Vec<ProtocolError>) {
     let catalog = plane.catalog();
     let mut descriptors = BTreeMap::new();
@@ -3151,7 +3203,7 @@ fn load_navigation(plane: &mut ControlPlane, caller: &Caller) -> (Navigation, Ve
         if module.kind != ModuleKind::Class || !module.compatible {
             continue;
         }
-        if !module.pages.is_empty() {
+        if !module.pages.is_empty() || module.disabled {
             continue;
         }
         match plane.describe(caller, &module.class) {

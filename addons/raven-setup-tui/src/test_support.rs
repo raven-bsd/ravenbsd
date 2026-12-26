@@ -67,6 +67,7 @@ impl FixtureModule {
             kind: ModuleKind::Class,
             title: category_title.to_owned(),
             version: "1.0.0".to_owned(),
+            disabled: false,
             class: Some(class.to_owned()),
             own_class: None,
             target_class: None,
@@ -162,6 +163,11 @@ impl FixtureModule {
 
     pub(crate) fn confirm_required(mut self, required: bool) -> Self {
         self.confirm_required = required;
+        self
+    }
+
+    pub(crate) fn disabled(mut self) -> Self {
+        self.manifest.disabled = true;
         self
     }
 

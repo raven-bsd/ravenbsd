@@ -18,6 +18,7 @@ fn class_manifest() -> ModuleManifest {
         kind: ModuleKind::Class,
         title: "Network".to_owned(),
         version: "1.0.0".to_owned(),
+        disabled: false,
         class: Some("network".to_owned()),
         own_class: None,
         target_class: None,

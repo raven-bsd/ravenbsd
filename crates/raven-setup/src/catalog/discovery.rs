@@ -66,6 +66,9 @@ pub struct ModuleSummary {
     pub navigation: Navigation,
     /// Module package version.
     pub version: String,
+    /// Installed and visible in navigation, but not activatable.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disabled: bool,
     /// Supported protocol range.
     pub protocol: ProtocolRange,
     /// Current lifecycle state.
@@ -100,6 +103,10 @@ pub struct ExtensionSummary {
     pub own_class: Option<String>,
     /// Current lifecycle state.
     pub state: ModuleState,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Manifest-only discovery result returned by `catalog`.

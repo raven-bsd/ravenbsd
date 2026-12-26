@@ -122,6 +122,7 @@ pub(crate) fn manifest(id: &str, class: &str, dependencies: &[&str]) -> ModuleMa
         kind: ModuleKind::Class,
         title: class.to_owned(),
         version: "1.0.0".to_owned(),
+        disabled: false,
         class: Some(class.to_owned()),
         own_class: None,
         target_class: None,
