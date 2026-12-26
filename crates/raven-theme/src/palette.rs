@@ -181,7 +181,29 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// The Raven Violet default (dark).
+    /// The default RavenBSD palette inferred one-to-one from rtop's UI palette.
+    #[must_use]
+    pub fn ravenbsd() -> Self {
+        Self {
+            name: "ravenbsd".to_string(),
+            background: Rgb::new(0x26, 0x26, 0x26), // xterm 235
+            roles: [
+                Rgb::new(0xff, 0x00, 0xd7), // accent  = xterm 200
+                Rgb::new(0x80, 0x80, 0x80), // muted   = xterm 244
+                Rgb::new(0x4e, 0x4e, 0x4e), // border  = xterm 239
+                Rgb::new(0x00, 0xff, 0xaf), // success = xterm 49
+                Rgb::new(0xd7, 0xaf, 0x00), // warning = xterm 178
+                Rgb::new(0xff, 0x00, 0x87), // error   = xterm 198
+                Rgb::new(0xd7, 0xff, 0xaf), // info    = xterm 193
+                Rgb::new(0xda, 0xda, 0xda), // path    = xterm 253
+                Rgb::new(0xd7, 0xaf, 0x00), // number  = warning
+                Rgb::new(0x00, 0xff, 0xaf), // string  = success
+                Rgb::new(0xaf, 0x5f, 0xaf), // keyword = xterm 133
+            ],
+        }
+    }
+
+    /// The Raven Violet palette from the original architectural theme table.
     ///
     /// The nine named colours are the `raven-violet` table in
     /// `architecture/19-modern-tools-and-theme.md` section 3.1. The extra semantic roles are
@@ -208,24 +230,157 @@ impl Palette {
         }
     }
 
-    /// The monochrome fallback.
+    /// The monochrome palette with a deliberate multi-level grey scale.
     #[must_use]
     pub fn mono() -> Self {
         Self {
             name: "mono".to_string(),
-            background: Rgb::new(0, 0, 0),
+            background: Rgb::new(0x0d, 0x0d, 0x0d),
             roles: [
-                Rgb::new(0xff, 0xff, 0xff),
-                Rgb::new(0xb0, 0xb0, 0xb0),
-                Rgb::new(0x80, 0x80, 0x80),
-                Rgb::new(0xff, 0xff, 0xff),
-                Rgb::new(0xd0, 0xd0, 0xd0),
-                Rgb::new(0xff, 0xff, 0xff),
-                Rgb::new(0xc0, 0xc0, 0xc0),
-                Rgb::new(0xff, 0xff, 0xff),
-                Rgb::new(0xd8, 0xd8, 0xd8),
-                Rgb::new(0xe8, 0xe8, 0xe8),
-                Rgb::new(0xff, 0xff, 0xff),
+                Rgb::new(0xe8, 0xe8, 0xe8), // accent
+                Rgb::new(0x8a, 0x8a, 0x8a), // muted
+                Rgb::new(0x33, 0x33, 0x33), // border
+                Rgb::new(0xc2, 0xc2, 0xc2), // success
+                Rgb::new(0xae, 0xae, 0xae), // warning
+                Rgb::new(0xf8, 0xf8, 0xf8), // error
+                Rgb::new(0x96, 0x96, 0x96), // info
+                Rgb::new(0xde, 0xde, 0xde), // path
+                Rgb::new(0xb8, 0xb8, 0xb8), // number
+                Rgb::new(0xd0, 0xd0, 0xd0), // string
+                Rgb::new(0xf0, 0xf0, 0xf0), // keyword
+            ],
+        }
+    }
+
+    /// Dracula: red highlight gradations over a full greyscale base.
+    #[must_use]
+    pub fn dracula() -> Self {
+        let grey = |level: u8| Rgb::new(level, level, level);
+        Self {
+            name: "dracula".to_string(),
+            background: grey(0x0f),
+            roles: [
+                Rgb::new(0xe6, 0x39, 0x46), // accent  = bright red
+                grey(0x8c),                 // muted
+                grey(0x3a),                 // border
+                Rgb::new(0xd0, 0xff, 0xd0), // success = bright white, greenish
+                grey(0x94),                 // warning
+                Rgb::new(0xff, 0x4d, 0x5a), // error   = bright red
+                grey(0xc8),                 // info
+                grey(0xe0),                 // path
+                grey(0xa8),                 // number
+                grey(0xc0),                 // string
+                Rgb::new(0xff, 0x6b, 0x6b), // keyword = light red
+            ],
+        }
+    }
+
+    /// Nord.
+    #[must_use]
+    pub fn nord() -> Self {
+        Self {
+            name: "nord".to_string(),
+            background: Rgb::new(0x2e, 0x34, 0x40),
+            roles: [
+                Rgb::new(0x88, 0xc0, 0xd0),
+                Rgb::new(0x87, 0x92, 0xa6),
+                Rgb::new(0x3b, 0x42, 0x52),
+                Rgb::new(0xa3, 0xbe, 0x8c),
+                Rgb::new(0xeb, 0xcb, 0x8b),
+                Rgb::new(0xbf, 0x61, 0x6a),
+                Rgb::new(0x81, 0xa1, 0xc1),
+                Rgb::new(0xec, 0xef, 0xf4),
+                Rgb::new(0xeb, 0xcb, 0x8b),
+                Rgb::new(0xa3, 0xbe, 0x8c),
+                Rgb::new(0xb4, 0x8e, 0xad),
+            ],
+        }
+    }
+
+    /// Gruvbox Dark.
+    #[must_use]
+    pub fn gruvbox_dark() -> Self {
+        Self {
+            name: "gruvbox-dark".to_string(),
+            background: Rgb::new(0x28, 0x28, 0x28),
+            roles: [
+                Rgb::new(0xfe, 0x80, 0x19),
+                Rgb::new(0xa8, 0x99, 0x84),
+                Rgb::new(0x3c, 0x38, 0x36),
+                Rgb::new(0xb8, 0xbb, 0x26),
+                Rgb::new(0xfa, 0xbd, 0x2f),
+                Rgb::new(0xfb, 0x49, 0x34),
+                Rgb::new(0x83, 0xa5, 0x98),
+                Rgb::new(0xeb, 0xdb, 0xb2),
+                Rgb::new(0xd7, 0x99, 0x21),
+                Rgb::new(0xb8, 0xbb, 0x26),
+                Rgb::new(0xd3, 0x86, 0x9b),
+            ],
+        }
+    }
+
+    /// Solarized Dark.
+    #[must_use]
+    pub fn solarized_dark() -> Self {
+        Self {
+            name: "solarized-dark".to_string(),
+            background: Rgb::new(0x00, 0x2b, 0x36),
+            roles: [
+                Rgb::new(0x26, 0x8b, 0xd2),
+                Rgb::new(0x93, 0xa1, 0xa1),
+                Rgb::new(0x07, 0x36, 0x42),
+                Rgb::new(0x85, 0x99, 0x00),
+                Rgb::new(0xb5, 0x89, 0x00),
+                Rgb::new(0xdc, 0x32, 0x2f),
+                Rgb::new(0x2a, 0xa1, 0x98),
+                Rgb::new(0xee, 0xe8, 0xd5),
+                Rgb::new(0xcb, 0x4b, 0x16),
+                Rgb::new(0x85, 0x99, 0x00),
+                Rgb::new(0xd3, 0x36, 0x82),
+            ],
+        }
+    }
+
+    /// One Dark.
+    #[must_use]
+    pub fn one_dark() -> Self {
+        Self {
+            name: "one-dark".to_string(),
+            background: Rgb::new(0x28, 0x2c, 0x34),
+            roles: [
+                Rgb::new(0x61, 0xaf, 0xef),
+                Rgb::new(0x8b, 0x92, 0xa0),
+                Rgb::new(0x3e, 0x44, 0x51),
+                Rgb::new(0x98, 0xc3, 0x79),
+                Rgb::new(0xe5, 0xc0, 0x7b),
+                Rgb::new(0xe0, 0x6c, 0x75),
+                Rgb::new(0x56, 0xb6, 0xc2),
+                Rgb::new(0xab, 0xb2, 0xbf),
+                Rgb::new(0xd1, 0x9a, 0x66),
+                Rgb::new(0x98, 0xc3, 0x79),
+                Rgb::new(0xc6, 0x78, 0xdd),
+            ],
+        }
+    }
+
+    /// Tokyo Night.
+    #[must_use]
+    pub fn tokyo_night() -> Self {
+        Self {
+            name: "tokyo-night".to_string(),
+            background: Rgb::new(0x1a, 0x1b, 0x26),
+            roles: [
+                Rgb::new(0x7a, 0xa2, 0xf7),
+                Rgb::new(0x7f, 0x8b, 0xb3),
+                Rgb::new(0x3b, 0x42, 0x61),
+                Rgb::new(0x9e, 0xce, 0x6a),
+                Rgb::new(0xe0, 0xaf, 0x68),
+                Rgb::new(0xf7, 0x76, 0x8e),
+                Rgb::new(0x7d, 0xcf, 0xff),
+                Rgb::new(0xc0, 0xca, 0xf5),
+                Rgb::new(0xff, 0x9e, 0x64),
+                Rgb::new(0x9e, 0xce, 0x6a),
+                Rgb::new(0xbb, 0x9a, 0xf7),
             ],
         }
     }
@@ -252,13 +407,37 @@ impl Palette {
         }
     }
 
+    /// Names of the built-in palettes in appearance-menu order.
+    #[must_use]
+    pub const fn builtin_names() -> &'static [&'static str] {
+        &[
+            "ravenbsd",
+            "mono",
+            "classic",
+            "raven-violet",
+            "dracula",
+            "nord",
+            "gruvbox-dark",
+            "solarized-dark",
+            "one-dark",
+            "tokyo-night",
+        ]
+    }
+
     /// A palette by built-in name.
     #[must_use]
     pub fn builtin(name: &str) -> Option<Self> {
         match name {
+            "ravenbsd" => Some(Self::ravenbsd()),
             "raven-violet" => Some(Self::raven_violet()),
             "mono" => Some(Self::mono()),
             "classic" => Some(Self::classic()),
+            "dracula" => Some(Self::dracula()),
+            "nord" => Some(Self::nord()),
+            "gruvbox-dark" => Some(Self::gruvbox_dark()),
+            "solarized-dark" => Some(Self::solarized_dark()),
+            "one-dark" => Some(Self::one_dark()),
+            "tokyo-night" => Some(Self::tokyo_night()),
             _ => None,
         }
     }
@@ -353,7 +532,7 @@ impl Palette {
 
 impl Default for Palette {
     fn default() -> Self {
-        Self::raven_violet()
+        Self::ravenbsd()
     }
 }
 

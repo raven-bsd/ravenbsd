@@ -3,8 +3,11 @@
 
 //! System logging configuration, observed status and log-rotation management.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -13,8 +16,8 @@ use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
 use raven_setup::sdk::view::{
     BINDING_EXTENSION, DIALOG_CANCEL_EXTENSION, DROPDOWN_EXTENSION, DROPDOWN_FEATURE,
-    EPHEMERAL_EXTENSION, IMMEDIATE_ACTION_EXTENSION, INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION,
-    TONE_EXTENSION, action_node, apply_node, view_node,
+    EPHEMERAL_EXTENSION, IMMEDIATE_ACTION_EXTENSION, OPTIONS_EXTENSION, TONE_EXTENSION,
+    action_node, apply_node, view_node,
 };
 use raven_setup::sdk::{DescriptorBuilder, ViewBuilder};
 use raven_setup::session::{
@@ -46,6 +49,8 @@ const COPIES_SUGGEST_HELP: &str =
 const COPIES_CUSTOM_HELP: &str = "Number of old copies to keep (1–10).";
 const SERVICE_ENABLE_FILE: &str = "/etc/raven/services.enable";
 const MAX_CUSTOM_COPIES: u32 = MAX_KEEP_COPIES;
+const STATUS_CACHE_TTL: Duration = Duration::from_secs(1);
+const MACHINE_CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// One logging service observed from the service manifest/enable set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,24 +154,40 @@ pub trait TelemetryBackend: Send {
     fn restore(&mut self, snapshot: &Value) -> Result<(), ProtocolError>;
 }
 
+#[derive(Clone, Debug)]
+struct CachedStatus {
+    status: TelemetryStatus,
+    fetched_at: Instant,
+}
+
+#[derive(Clone, Debug)]
+struct CachedMachine {
+    profile: MachineProfile,
+    fetched_at: Instant,
+}
+
 /// Live backend backed by `/etc/services.d`, `/etc/raven/services.enable`,
 /// `/etc/raven/conf.d/syslogd.toml` and (on RavenBSD) `svc:` and `file:`.
 #[derive(Clone, Debug)]
 pub struct LiveTelemetryBackend {
     root: PathBuf,
+    status_cache: RefCell<Option<CachedStatus>>,
+    machine_cache: RefCell<Option<CachedMachine>>,
 }
 
 impl LiveTelemetryBackend {
     /// Construct a live backend rooted at `/`.
     pub fn new() -> Self {
-        Self {
-            root: PathBuf::from("/"),
-        }
+        Self::at("/")
     }
 
     /// Construct a backend rooted at `root` (tests and image assembly).
     pub fn at(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            status_cache: RefCell::new(None),
+            machine_cache: RefCell::new(None),
+        }
     }
 
     /// Root used for service configuration.
@@ -182,6 +203,10 @@ impl LiveTelemetryBackend {
         self.path(RotationConfig::PATH)
     }
 
+    fn invalidate_status(&self) {
+        self.status_cache.borrow_mut().take();
+    }
+
     fn read_rotation_config(&self) -> Result<RotationConfig, ProtocolError> {
         let text = read_optional_text(&self.rotation_path())?;
         Ok(text
@@ -190,16 +215,43 @@ impl LiveTelemetryBackend {
             .unwrap_or_default())
     }
 
+    fn log_directory_entries(&self) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        let Ok(entries) = std::fs::read_dir(self.path("var/log")) else {
+            return names;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            if let Some(name) = file_name.to_str() {
+                names.insert(name.to_owned());
+            }
+        }
+        names
+    }
+
     fn log_files(&self) -> Vec<LogFileStatus> {
+        let present = self.log_directory_entries();
         [Destination::Messages, Destination::Auth]
             .into_iter()
             .map(|destination| {
-                let current = std::fs::metadata(self.path(destination.path()))
-                    .ok()
-                    .map(|metadata| metadata.len());
+                let file_name = Path::new(destination.path())
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default();
+                let current = present
+                    .contains(file_name)
+                    .then(|| {
+                        std::fs::metadata(self.path(destination.path()))
+                            .ok()
+                            .map(|metadata| metadata.len())
+                    })
+                    .flatten();
                 let mut backup_count = 0u32;
                 let mut backup_bytes = 0u64;
                 for index in 1..=MAX_KEEP_COPIES {
+                    if !present.contains(&format!("{file_name}.{index}")) {
+                        continue;
+                    }
                     if let Ok(metadata) =
                         std::fs::metadata(self.path(&destination.backup_index(index)))
                     {
@@ -217,7 +269,7 @@ impl LiveTelemetryBackend {
             .collect()
     }
 
-    fn machine_profile(&self) -> MachineProfile {
+    fn read_machine_profile(&self) -> MachineProfile {
         let memory_bytes = read_meminfo(&self.path("proc/meminfo"));
         let cpus = read_cpu_count(&self.path("proc/stat"));
         let (storage_total_bytes, storage_free_bytes) = if self.root == Path::new("/") {
@@ -231,6 +283,23 @@ impl LiveTelemetryBackend {
             storage_total_bytes,
             storage_free_bytes,
         }
+    }
+
+    fn machine_profile(&self) -> MachineProfile {
+        {
+            let cache = self.machine_cache.borrow();
+            if let Some(cached) = cache.as_ref()
+                && cached.fetched_at.elapsed() < MACHINE_CACHE_TTL
+            {
+                return cached.profile.clone();
+            }
+        }
+        let profile = self.read_machine_profile();
+        *self.machine_cache.borrow_mut() = Some(CachedMachine {
+            profile: profile.clone(),
+            fetched_at: Instant::now(),
+        });
+        profile
     }
 
     fn runtime_for(&self, name: &str) -> Option<String> {
@@ -265,14 +334,15 @@ impl Default for LiveTelemetryBackend {
     }
 }
 
-impl TelemetryBackend for LiveTelemetryBackend {
-    fn status(&self) -> Result<TelemetryStatus, ProtocolError> {
-        let services = raven_config::load_service_state(&self.root).map_err(|error| {
-            ProtocolError::new(
-                ErrorCode::Unavailable,
-                format!("cannot load services: {error}"),
-            )
-        })?;
+impl LiveTelemetryBackend {
+    fn read_status(&self) -> Result<TelemetryStatus, ProtocolError> {
+        let services = raven_config::load_service_state_for(&self.root, &["logd", "syslogd"])
+            .map_err(|error| {
+                ProtocolError::new(
+                    ErrorCode::Unavailable,
+                    format!("cannot load services: {error}"),
+                )
+            })?;
         let service = |name: &str| {
             services
                 .manifests
@@ -303,6 +373,25 @@ impl TelemetryBackend for LiveTelemetryBackend {
             opentelemetry: false,
         })
     }
+}
+
+impl TelemetryBackend for LiveTelemetryBackend {
+    fn status(&self) -> Result<TelemetryStatus, ProtocolError> {
+        {
+            let cache = self.status_cache.borrow();
+            if let Some(cached) = cache.as_ref()
+                && cached.fetched_at.elapsed() < STATUS_CACHE_TTL
+            {
+                return Ok(cached.status.clone());
+            }
+        }
+        let status = self.read_status()?;
+        *self.status_cache.borrow_mut() = Some(CachedStatus {
+            status: status.clone(),
+            fetched_at: Instant::now(),
+        });
+        Ok(status)
+    }
 
     fn apply_logging(
         &mut self,
@@ -310,6 +399,7 @@ impl TelemetryBackend for LiveTelemetryBackend {
         rotation: RotationConfig,
         current: &TelemetryStatus,
     ) -> Result<(), ProtocolError> {
+        self.invalidate_status();
         if !current.syslogd.configured {
             return Err(ProtocolError::new(
                 ErrorCode::Validation,
@@ -367,6 +457,7 @@ impl TelemetryBackend for LiveTelemetryBackend {
     }
 
     fn restore(&mut self, snapshot: &Value) -> Result<(), ProtocolError> {
+        self.invalidate_status();
         let optional_text = |key: &str| -> Result<Option<&str>, ProtocolError> {
             match snapshot.get(key) {
                 Some(Value::String(text)) => Ok(Some(text.as_str())),
@@ -586,7 +677,7 @@ fn read_only_node(
     Ok(node)
 }
 
-fn inline_action_node(
+fn button_node(
     id: &str,
     label: &str,
     capability: &str,
@@ -594,8 +685,6 @@ fn inline_action_node(
     immediate: bool,
 ) -> Result<ViewNode, ProtocolError> {
     let mut node = action_node(id, label, capability, Some(arguments))?;
-    node.extensions
-        .insert(INLINE_ACTION_EXTENSION.to_owned(), json!(true));
     if immediate {
         node.extensions
             .insert(IMMEDIATE_ACTION_EXTENSION.to_owned(), json!(true));
@@ -775,12 +864,7 @@ impl TelemetryModule {
         Ok(DesiredState { enabled, rotation })
     }
 
-    fn validate_draft(
-        &self,
-        draft: &Value,
-        status: &TelemetryStatus,
-        dialog_open: bool,
-    ) -> Result<(), ProtocolError> {
+    fn validate_draft(draft: &Value, dialog_open: bool) -> Result<(), ProtocolError> {
         let object = draft
             .as_object()
             .ok_or_else(|| validation_error("telemetry draft must be an object"))?;
@@ -809,7 +893,30 @@ impl TelemetryModule {
                 )));
             }
         }
-        self.desired_state(draft, status, dialog_open)?;
+        let size = draft_number(draft, "rotate_after_mb");
+        let copies = draft_number(draft, "keep_copies");
+        if dialog_open {
+            let size = size.ok_or_else(|| {
+                validation_error("Enter a rotation size in megabytes (1–100 MB).")
+            })?;
+            let copies = copies.ok_or_else(|| {
+                validation_error("Enter the number of old copies to keep (1–10).")
+            })?;
+            RotationConfig::new(size, copies).map_err(validation_error)?;
+        } else {
+            match (size, copies) {
+                (Some(size), Some(copies)) => {
+                    RotationConfig::new(size, copies).map_err(validation_error)?;
+                }
+                (Some(size), None) => {
+                    RotationConfig::new(size, 1).map_err(validation_error)?;
+                }
+                (None, Some(copies)) => {
+                    RotationConfig::new(1, copies).map_err(validation_error)?;
+                }
+                (None, None) => {}
+            }
+        }
         Ok(())
     }
 
@@ -1037,7 +1144,7 @@ impl TelemetryModule {
             .and_then(Value::as_bool)
             .unwrap_or(status.syslogd.enabled);
         if status.syslogd.configured {
-            nodes.push(inline_action_node(
+            nodes.push(button_node(
                 "telemetry_save_logs",
                 if enabled {
                     "Save logs: On"
@@ -1049,7 +1156,7 @@ impl TelemetryModule {
                 true,
             )?);
         }
-        nodes.push(inline_action_node(
+        nodes.push(button_node(
             "telemetry_rotation_edit",
             "Edit rotation",
             CAP_ROTATION_EDIT,
@@ -1324,9 +1431,8 @@ impl SetupModule for TelemetryModule {
     }
 
     fn validate(&self, draft: &Value) -> Result<ValidationResult, ProtocolError> {
-        let status = self.backend.status()?;
         let dialog_open = dialog_kind(draft).is_some();
-        match self.validate_draft(draft, &status, dialog_open) {
+        match Self::validate_draft(draft, dialog_open) {
             Ok(()) => Ok(ValidationResult {
                 valid: true,
                 errors: Vec::new(),

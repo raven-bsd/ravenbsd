@@ -3,6 +3,7 @@
 
 use super::{Cpu, Process, Snapshot, View, edit_filter, render};
 use crate::theme::DashboardTheme;
+use crate::ui::{DetailFocus, KillSignal, QuitChoice, SignalStatus};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
 use std::time::Duration;
@@ -169,7 +170,7 @@ fn theme_precedence_prefers_session_roles_then_user_and_system_files() {
     let no_theme = DashboardTheme::resolve(None, DashboardTheme::configured(&missing, &missing));
     assert_eq!(no_theme.primary, Color::Indexed(200));
     let system_theme = DashboardTheme::configured(&missing, system).unwrap();
-    assert_eq!(system_theme.name, "raven-violet");
+    assert_eq!(system_theme.name, "ravenbsd");
     fs::write(&user, "[theme]\nname = 'mono'\nbackground = '#101112'\n").unwrap();
     let configured = DashboardTheme::configured(&user, system).unwrap();
     fs::remove_dir_all(dir).unwrap();
@@ -179,6 +180,30 @@ fn theme_precedence_prefers_session_roles_then_user_and_system_files() {
     let theme = DashboardTheme::resolve(Some(env), Some(configured));
     assert_eq!(theme.primary, Color::Rgb(0x10, 0xab, 0xf0));
     assert_eq!(theme.surface, Color::Rgb(0x10, 0x11, 0x12));
+}
+
+#[test]
+fn ravenbsd_palette_resolves_to_exact_dashboard_tokens() {
+    use ratatui::style::Color;
+    use raven_theme::{Palette, Rgb};
+
+    let theme = DashboardTheme::resolve(None, Some(Palette::ravenbsd()));
+    let rgb = |c: Rgb| Color::Rgb(c.r, c.g, c.b);
+    assert_eq!(theme.surface, rgb(Rgb::new(0x26, 0x26, 0x26)));
+    assert_eq!(theme.overlay, rgb(Rgb::new(0x1c, 0x1c, 0x1c)));
+    assert_eq!(theme.modal_fg, rgb(Rgb::new(0xee, 0xee, 0xee)));
+    assert_eq!(theme.button_fg, rgb(Rgb::new(0xff, 0xff, 0xff)));
+    assert_eq!(theme.highlight, rgb(Rgb::new(0xaf, 0x5f, 0xaf)));
+    assert_eq!(theme.primary, rgb(Rgb::new(0xff, 0x00, 0xd7)));
+    assert_eq!(theme.processing[1], rgb(Rgb::new(0x5f, 0x00, 0xaf)));
+    assert_eq!(theme.success[2], rgb(Rgb::new(0x00, 0xff, 0xaf)));
+    assert_eq!(theme.warning[2], rgb(Rgb::new(0xd7, 0xaf, 0x00)));
+    assert_eq!(theme.error[2], rgb(Rgb::new(0xff, 0x00, 0x87)));
+    assert_eq!(theme.flame[0], rgb(Rgb::new(0xff, 0x00, 0x87)));
+    assert_eq!(theme.button_selected_bg, rgb(Rgb::new(0xff, 0x5f, 0xaf)));
+    assert_eq!(theme.button_unselected_bg, rgb(Rgb::new(0x94, 0x94, 0x94)));
+    assert_eq!(theme.quit_frame[2], rgb(Rgb::new(0x00, 0xff, 0xff)));
+    assert_eq!(theme.quit_message[4], rgb(Rgb::new(0xff, 0x5f, 0x87)));
 }
 
 #[test]
@@ -494,6 +519,431 @@ fn cpu_usage_handles_idle_samples_and_counter_resets() {
     assert_eq!(after.percent(&before), Some(20.0));
     assert_eq!(before.percent(&after), None);
     assert_eq!(before.percent(&before), None);
+}
+
+#[test]
+fn cpu_flame_renders_braille_subpixels() {
+    let mut view = View::new(false, DashboardTheme::default());
+    view.apply(
+        Snapshot {
+            cpus: vec![
+                Cpu::parse("cpu 10 0 0 10 0 0 0 0").unwrap(),
+                Cpu::parse("cpu0 10 0 0 10 0 0 0 0").unwrap(),
+            ],
+            ..Snapshot::default()
+        },
+        Duration::ZERO,
+    );
+    view.apply(
+        Snapshot {
+            cpus: vec![
+                Cpu::parse("cpu 100 0 0 20 0 0 0 0").unwrap(),
+                Cpu::parse("cpu0 100 0 0 25 0 0 0 0").unwrap(),
+                Cpu::parse("cpu1 90 0 0 40 0 0 0 0").unwrap(),
+            ],
+            ..Snapshot::default()
+        },
+        Duration::from_secs(1),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(108, 30)).unwrap();
+    terminal.draw(|frame| render(frame, &view)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let braille = buffer
+        .content()
+        .iter()
+        .filter(|cell| {
+            cell.symbol()
+                .chars()
+                .any(|ch| ('\u{2800}'..='\u{28ff}').contains(&ch))
+        })
+        .count();
+    assert!(braille > 0, "expected Braille flame glyphs");
+}
+
+#[test]
+fn network_flame_renders_braille_and_overlays_interfaces() {
+    use std::collections::BTreeMap;
+    let mut view = View::new(false, DashboardTheme::default());
+    let mut net = BTreeMap::new();
+    net.insert("eth0".to_owned(), (1024u64, 2048u64));
+    view.apply(
+        Snapshot {
+            net,
+            ..Snapshot::default()
+        },
+        Duration::ZERO,
+    );
+    let mut net = BTreeMap::new();
+    net.insert("eth0".to_owned(), (8192u64, 16384u64));
+    view.apply(
+        Snapshot {
+            net,
+            ..Snapshot::default()
+        },
+        Duration::from_secs(1),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(108, 30)).unwrap();
+    terminal.draw(|frame| render(frame, &view)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let symbols: Vec<_> = buffer.content().iter().map(|cell| cell.symbol()).collect();
+    let has_flame = symbols.iter().any(|symbol| {
+        symbol
+            .chars()
+            .any(|ch| ('\u{2800}'..='\u{28ff}').contains(&ch) && ch != '\u{28ff}')
+    });
+    assert!(has_flame, "expected Braille network flame glyphs");
+    let rendered: String = symbols.iter().copied().collect();
+    assert!(rendered.contains("eth0"));
+}
+
+#[test]
+fn quit_confirmation_defaults_to_no_and_accepts_keys() {
+    let mut view = View::new(false, DashboardTheme::default());
+    assert_eq!(super::apply_key(&mut view, KeyCode::Esc.into()), Some(true));
+    assert!(view.show_quit);
+    assert_eq!(view.quit_choice, QuitChoice::No);
+
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Enter.into()),
+        Some(true)
+    );
+    assert!(!view.show_quit);
+
+    assert_eq!(super::apply_key(&mut view, KeyCode::Esc.into()), Some(true));
+    assert_eq!(super::apply_key(&mut view, KeyCode::Esc.into()), Some(true));
+    assert!(!view.show_quit);
+
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Char('q').into()),
+        Some(true)
+    );
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Right.into()),
+        Some(true)
+    );
+    assert_eq!(view.quit_choice, QuitChoice::Yes);
+    assert_eq!(super::apply_key(&mut view, KeyCode::Enter.into()), None);
+    assert!(!view.show_quit);
+
+    assert_eq!(super::apply_key(&mut view, KeyCode::Esc.into()), Some(true));
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Char('n').into()),
+        Some(true)
+    );
+    assert!(!view.show_quit);
+
+    assert_eq!(super::apply_key(&mut view, KeyCode::Esc.into()), Some(true));
+    assert_eq!(super::apply_key(&mut view, KeyCode::Char('y').into()), None);
+    assert!(!view.show_quit);
+
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(super::apply_key(&mut view, ctrl_c), None);
+}
+
+#[test]
+fn quit_confirmation_renders_marmalade_prompt_and_rainbow_frame() {
+    use ratatui::layout::Rect;
+    use ratatui::style::{Color, Modifier};
+
+    let mut view = View::new(false, DashboardTheme::default());
+    assert_eq!(super::apply_key(&mut view, KeyCode::Esc.into()), Some(true));
+    let mut terminal = Terminal::new(TestBackend::new(108, 30)).unwrap();
+    terminal.draw(|frame| render(frame, &view)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("Are you sure you want to quit?"));
+    assert!(rendered.contains("Yes"));
+    assert!(rendered.contains("No"));
+    assert!(!rendered.contains('猫') && !rendered.contains('咪'));
+
+    let modal = Rect::new(28, 12, 52, 6);
+    assert_eq!(buffer[(modal.x, modal.y)].symbol(), "╭");
+    assert_eq!(buffer[(modal.x, modal.y)].bg, Color::Indexed(234));
+    let frame_colors: std::collections::BTreeSet<String> = (modal.x..modal.right())
+        .flat_map(|x| [modal.y, modal.bottom() - 1].map(|y| format!("{:?}", buffer[(x, y)].fg)))
+        .collect();
+    assert!(
+        frame_colors.len() > 2,
+        "expected a multi-colour rainbow frame, got {frame_colors:?}"
+    );
+    assert_eq!(buffer[(modal.x + 1, modal.y + 1)].bg, Color::Indexed(234));
+    assert!(
+        buffer
+            .content()
+            .iter()
+            .any(|cell| { cell.symbol() == "N" && cell.modifier.contains(Modifier::UNDERLINED) })
+    );
+}
+
+#[test]
+fn quit_confirmation_uses_ascii_frame_in_ascii_mode() {
+    let mut view = View::new(true, DashboardTheme::default());
+    assert_eq!(super::apply_key(&mut view, KeyCode::Esc.into()), Some(true));
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| render(frame, &view)).unwrap();
+    let buffer = terminal.backend().buffer();
+    assert!(buffer.content().iter().all(|cell| cell.symbol().is_ascii()));
+    let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("Are you sure you want to quit?"));
+    assert!(rendered.contains("Yes"));
+    assert!(rendered.contains("No"));
+}
+
+#[test]
+fn escape_returns_from_process_details_without_quit_confirmation() {
+    let mut view = View::new(false, DashboardTheme::default());
+    view.apply(
+        Snapshot {
+            processes: vec![
+                Process::parse("42 (worker) S 1 1 1 0 -1 0 17 0 3 0 24 6 0 0 20 0 2 0 124 36864 3")
+                    .unwrap(),
+            ],
+            ..Snapshot::default()
+        },
+        Duration::ZERO,
+    );
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Enter.into()),
+        Some(true)
+    );
+    assert!(view.detail);
+    assert!(!view.show_quit);
+    assert_eq!(view.kill_signal, KillSignal::Kill);
+    assert_eq!(view.detail_focus, DetailFocus::Signal);
+    assert_eq!(view.signal_status, None);
+
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Enter.into()),
+        Some(true)
+    );
+    assert!(view.signal_menu_open);
+    assert_eq!(super::apply_key(&mut view, KeyCode::Esc.into()), Some(true));
+    assert!(view.detail);
+    assert!(!view.signal_menu_open);
+    assert!(!view.show_quit);
+
+    assert_eq!(super::apply_key(&mut view, KeyCode::Esc.into()), Some(true));
+    assert!(!view.detail);
+    assert!(!view.show_quit);
+
+    assert_eq!(super::apply_key(&mut view, KeyCode::Esc.into()), Some(true));
+    assert!(view.show_quit);
+}
+
+#[test]
+fn detail_signal_dropdown_defaults_to_sigkill_and_cycles() {
+    let mut view = View::new(false, DashboardTheme::default());
+    view.apply(
+        Snapshot {
+            processes: vec![
+                Process::parse("42 (worker) S 1 1 1 0 -1 0 17 0 3 0 24 6 0 0 20 0 2 0 124 36864 3")
+                    .unwrap(),
+            ],
+            ..Snapshot::default()
+        },
+        Duration::ZERO,
+    );
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Enter.into()),
+        Some(true)
+    );
+    assert_eq!(view.kill_signal, KillSignal::Kill);
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Down.into()),
+        Some(true)
+    );
+    assert_eq!(view.kill_signal, KillSignal::Term);
+    assert_eq!(super::apply_key(&mut view, KeyCode::Up.into()), Some(true));
+    assert_eq!(view.kill_signal, KillSignal::Kill);
+    assert_eq!(super::apply_key(&mut view, KeyCode::Up.into()), Some(true));
+    assert_eq!(view.kill_signal, KillSignal::Usr2);
+
+    assert_eq!(super::apply_key(&mut view, KeyCode::Tab.into()), Some(true));
+    assert_eq!(view.detail_focus, DetailFocus::Send);
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Down.into()),
+        Some(false)
+    );
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Right.into()),
+        Some(true)
+    );
+    assert_eq!(view.detail_focus, DetailFocus::Signal);
+}
+
+#[test]
+fn process_details_are_aligned_colored_and_have_signal_controls() {
+    use ratatui::style::{Color, Modifier};
+
+    let theme = DashboardTheme::default();
+    let mut process =
+        Process::parse("4242 (worker) S 1 1 1 0 -1 0 17 0 3 0 24 6 0 0 20 0 2 0 124 36864 3")
+            .unwrap();
+    process.io = Some(super::model::Io {
+        logical: (4096, 8192),
+        network: Some((1024, 2048)),
+    });
+    let mut view = View::new(false, theme);
+    view.apply(
+        Snapshot {
+            processes: vec![process],
+            ..Snapshot::default()
+        },
+        Duration::ZERO,
+    );
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Enter.into()),
+        Some(true)
+    );
+
+    let draw = |view: &View| {
+        let mut terminal = Terminal::new(TestBackend::new(108, 30)).unwrap();
+        terminal.draw(|frame| render(frame, view)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let rows: Vec<String> = buffer
+            .content()
+            .chunks(108)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        (buffer, rows)
+    };
+    let find_row_col = |rows: &[String], needle: &str| {
+        let (row, text) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.contains(needle))
+            .unwrap_or_else(|| panic!("missing {needle}"));
+        let byte = text.find(needle).unwrap();
+        (row, text[..byte].chars().count())
+    };
+
+    let (buffer, rows) = draw(&view);
+    let value_column = |row: &str, label: &str| {
+        let byte = row.find(label).unwrap() + label.len();
+        let spaces = row[byte..].chars().take_while(|ch| *ch == ' ').count();
+        row[..byte].chars().count() + spaces
+    };
+    let (pid_row, pid_col) = find_row_col(&rows, "PID:");
+    let (ppid_row, _) = find_row_col(&rows, "PPID:");
+    assert_ne!(pid_row, ppid_row);
+    assert_eq!(
+        value_column(&rows[pid_row], "PID:"),
+        value_column(&rows[ppid_row], "PPID:"),
+        "values align under labels"
+    );
+    let pid_value_col = value_column(&rows[pid_row], "PID:");
+    assert!(
+        rows[pid_row][rows[pid_row].find("PID:").unwrap() + 4..]
+            .trim_start()
+            .starts_with("4242")
+    );
+    assert_eq!(
+        buffer[(pid_col as u16, pid_row as u16)].fg,
+        theme.success[1]
+    );
+    assert_eq!(buffer[(pid_value_col as u16, pid_row as u16)].fg, theme.fg);
+    let (signal_row, signal_col) = find_row_col(&rows, "Signal:");
+    assert_eq!(
+        buffer[(signal_col as u16, signal_row as u16)].fg,
+        theme.success[1]
+    );
+    assert!(rows[signal_row].contains("SIGKILL (9)"));
+
+    let (send_row, send_col) = find_row_col(&rows, "Send");
+    assert_eq!(
+        buffer[(send_col as u16, send_row as u16)].bg,
+        Color::Indexed(246)
+    );
+
+    assert_eq!(super::apply_key(&mut view, KeyCode::Tab.into()), Some(true));
+    let (buffer, rows) = draw(&view);
+    let (send_row, send_col) = find_row_col(&rows, "Send");
+    let send_cell = &buffer[(send_col as u16, send_row as u16)];
+    assert_eq!(send_cell.bg, Color::Indexed(205));
+    assert!(send_cell.modifier.contains(Modifier::UNDERLINED));
+
+    assert_eq!(super::apply_key(&mut view, KeyCode::Tab.into()), Some(true));
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Enter.into()),
+        Some(true)
+    );
+    let (_, rows) = draw(&view);
+    let rendered = rows.concat();
+    for label in ["SIGKILL (9)", "SIGTERM (15)", "SIGUSR1", "SIGUSR2"] {
+        assert!(rendered.contains(label), "missing dropdown item {label}");
+    }
+}
+
+#[test]
+fn detail_ascii_render_has_ascii_controls() {
+    let mut view = View::new(true, DashboardTheme::default());
+    view.apply(
+        Snapshot {
+            processes: vec![
+                Process::parse("42 (worker) S 1 1 1 0 -1 0 17 0 3 0 24 6 0 0 20 0 2 0 124 36864 3")
+                    .unwrap(),
+            ],
+            ..Snapshot::default()
+        },
+        Duration::ZERO,
+    );
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Enter.into()),
+        Some(true)
+    );
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Enter.into()),
+        Some(true)
+    );
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| render(frame, &view)).unwrap();
+    let buffer = terminal.backend().buffer();
+    assert!(buffer.content().iter().all(|cell| cell.symbol().is_ascii()));
+    let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("Signal:"));
+    assert!(rendered.contains("SIGKILL (9)"));
+    assert!(rendered.contains("Send"));
+}
+
+#[test]
+fn signal_send_reports_success_and_failure() {
+    let pid = std::process::id();
+    let process = Process::parse(&format!(
+        "{pid} (rtop-test) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 0 20 0 1 0 42 4096 1"
+    ))
+    .unwrap();
+    let mut view = View::new(false, DashboardTheme::default());
+    view.apply(
+        Snapshot {
+            processes: vec![process],
+            ..Snapshot::default()
+        },
+        Duration::ZERO,
+    );
+    view.open_detail();
+    view.kill_signal = KillSignal::Cont;
+    view.send_selected_signal();
+    assert_eq!(
+        view.signal_status,
+        Some(SignalStatus::Sent {
+            pid,
+            signal: KillSignal::Cont
+        })
+    );
+
+    let missing =
+        Process::parse("2147483647 (missing) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 0 20 0 1 0 42 4096 1")
+            .unwrap();
+    view.apply(
+        Snapshot {
+            processes: vec![missing],
+            ..Snapshot::default()
+        },
+        Duration::ZERO,
+    );
+    view.open_detail();
+    view.send_selected_signal();
+    assert!(matches!(view.signal_status, Some(SignalStatus::Failed(_))));
 }
 
 #[test]

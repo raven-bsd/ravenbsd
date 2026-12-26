@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
 use raven_setup::sdk::view::{
-    BINDING_EXTENSION, OPTIONS_EXTENSION, apply_node, section_node, text_node, view_node,
+    BINDING_EXTENSION, OPTIONS_EXTENSION, PICKER_EXTENSION, apply_node, section_node, text_node,
+    view_node,
 };
 use raven_setup::sdk::{DescriptorBuilder, ViewBuilder};
 use raven_setup::session::{
@@ -633,22 +634,35 @@ impl SetupModule for TimeModule {
             ],
         )?;
 
+        let picker = json!({
+            "kind": "datetime",
+            "date_field": "time_date",
+            "time_field": "time_time",
+            "context_field": "time_timezone",
+            "today": format_date(clock.unix_seconds, &state),
+        });
         let mut date_node = text_node("time_date", "Date", json!(date))?;
-        date_node.help = Some("Local calendar date, YYYY-MM-DD".to_owned());
+        date_node.help = Some("Local calendar date, YYYY-MM-DD — Enter opens calendar".to_owned());
         date_node.extensions.insert(
             BINDING_EXTENSION.to_owned(),
             json!({"capability": "time.configure", "argument": "date"}),
         );
+        date_node
+            .extensions
+            .insert(PICKER_EXTENSION.to_owned(), picker.clone());
         let mut time_node = text_node("time_time", "Time", json!(time))?;
-        time_node.help = Some("24-hour local time, HH:MM:SS".to_owned());
+        time_node.help = Some("24-hour local time, HH:MM:SS — Enter opens calendar".to_owned());
         time_node.extensions.insert(
             BINDING_EXTENSION.to_owned(),
             json!({"capability": "time.configure", "argument": "time"}),
         );
+        time_node
+            .extensions
+            .insert(PICKER_EXTENSION.to_owned(), picker);
         let mut zone_node = view_node("time_timezone", ViewNodeKind::Choice)?;
         zone_node.label = Some("Time zone".to_owned());
         zone_node.value = Some(json!(timezone));
-        zone_node.help = Some("IANA timezone; new processes pick it up immediately".to_owned());
+        zone_node.help = Some("IANA timezone — Enter opens searchable list".to_owned());
         zone_node.extensions.insert(
             BINDING_EXTENSION.to_owned(),
             json!({"capability": "time.configure", "argument": "timezone"}),

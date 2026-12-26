@@ -19,10 +19,12 @@ pub mod ansi;
 pub mod config;
 pub mod decision;
 pub mod palette;
+pub mod ui;
 
 pub use ansi::{Depth, paint};
 pub use decision::Decision;
 pub use palette::{Palette, Rgb, Role};
+pub use ui::UiPalette;
 
 #[cfg(feature = "config")]
 pub use config::ThemeFile;

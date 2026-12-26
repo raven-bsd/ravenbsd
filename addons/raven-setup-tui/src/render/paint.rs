@@ -12,7 +12,7 @@ use ratatui::widgets::{
 };
 use ratatui_glamour::{
     border::Border,
-    color::lerp_color,
+    color::{blend_1d, lerp_color, sample_gradient},
     list::List as GlamourList,
     rule, surface,
     tree::{Tree as GlamourTree, TreeNode, rounded_enumerator},
@@ -52,6 +52,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &mut App) {
     if area.is_empty() {
         return;
     }
+    app.sync_theme_preview();
     let theme = app.theme;
     let ascii = app.ascii;
     buf.set_style(area, Style::new().fg(theme.fg).bg(theme.surface));
@@ -94,7 +95,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &mut App) {
                 draw_browser_content(buf, content_area, navigation, nav_cursor, theme);
             }
             Screen::Page(page) => {
-                draw_page(buf, content_area, page, theme, ascii);
+                draw_page(buf, content_area, body, page, theme, ascii);
             }
         }
     }
@@ -183,20 +184,30 @@ fn nav_selection_surface(theme: DashboardTheme) -> Color {
     }
 }
 
-fn changed_field_surface(theme: DashboardTheme) -> Color {
-    if theme.surface == Color::Reset || theme.error[2] == Color::Reset {
+fn changed_field_surface_on(theme: DashboardTheme, surface: Color) -> Color {
+    if surface == Color::Reset || theme.error[2] == Color::Reset {
         Color::Reset
     } else {
-        lerp_color(theme.surface, theme.error[2], 0.18)
+        lerp_color(surface, theme.error[2], 0.18)
     }
 }
 
-fn focused_field_surface(theme: DashboardTheme) -> Color {
-    if theme.surface == Color::Reset || theme.primary == Color::Reset {
+#[cfg(test)]
+fn changed_field_surface(theme: DashboardTheme) -> Color {
+    changed_field_surface_on(theme, theme.surface)
+}
+
+fn focused_field_surface_on(theme: DashboardTheme, surface: Color) -> Color {
+    if surface == Color::Reset || theme.primary == Color::Reset {
         Color::Reset
     } else {
-        lerp_color(theme.surface, theme.primary, 0.16)
+        lerp_color(surface, theme.primary, 0.16)
     }
+}
+
+#[cfg(test)]
+fn focused_field_surface(theme: DashboardTheme) -> Color {
+    focused_field_surface_on(theme, theme.surface)
 }
 
 #[derive(Clone, Copy)]
@@ -453,7 +464,7 @@ fn draw_browser_content(
     }
     let mut y = body.y;
     let bottom = body.bottom();
-    let mut list_block = |items: &[String], y: &mut u16| {
+    let list_block = |buf: &mut Buffer, items: &[String], y: &mut u16| {
         let lines = list_lines(items, body.width.saturating_sub(2), theme);
         if lines.is_empty() || *y >= bottom {
             return;
@@ -484,7 +495,7 @@ fn draw_browser_content(
                 .iter()
                 .map(|page| page.title.clone())
                 .collect();
-            list_block(&pages, &mut y);
+            list_block(buf, &pages, &mut y);
             if y < bottom {
                 y += 1;
             }
@@ -493,29 +504,32 @@ fn draw_browser_content(
                 .iter()
                 .map(|capability| format!("{} - {}", capability.id, capability.summary))
                 .collect();
-            list_block(&caps, &mut y);
+            list_block(buf, &caps, &mut y);
         }
         NavRowKind::Category { category } => {
             let Some(category_node) = navigation.categories.get(category) else {
                 return;
             };
+            let lines = super::markdown::render(
+                &category_node.description,
+                body.width.saturating_sub(2) as usize,
+                theme,
+            );
+            for line in &lines {
+                if y >= bottom {
+                    break;
+                }
+                buf.set_line(body.x + 2, y, line, body.width.saturating_sub(2));
+                y += 1;
+            }
+            if y < bottom {
+                y += 1;
+            }
             let leaves: Vec<String> = category_leaves(category_node)
                 .iter()
                 .map(|leaf| category_leaf_label(category_node, leaf))
                 .collect();
-            list_block(&leaves, &mut y);
-            let caps: Vec<String> = category_node
-                .classes
-                .iter()
-                .flat_map(|class| class.capabilities.iter())
-                .map(|capability| format!("{} - {}", capability.id, capability.summary))
-                .collect();
-            if !caps.is_empty() {
-                if y < bottom {
-                    y += 1;
-                }
-                list_block(&caps, &mut y);
-            }
+            list_block(buf, &leaves, &mut y);
         }
         NavRowKind::Extension { id } => {
             put(
@@ -611,6 +625,9 @@ struct PageRenderer<'a> {
     y: u16,
     started: bool,
     previous_kind: Option<ViewNodeKind>,
+    previous_had_feedback: bool,
+    current_had_feedback: bool,
+    surface: Color,
     selection_row_y: Option<u16>,
     focus_row_y: Option<u16>,
     fill_to: u16,
@@ -623,6 +640,7 @@ impl<'a> PageRenderer<'a> {
         theme: DashboardTheme,
         ascii: bool,
         width: u16,
+        surface: Color,
     ) -> Self {
         let label_col = page_label_width(&page.view, width);
         let control_x = 2 + label_col + 2;
@@ -641,6 +659,9 @@ impl<'a> PageRenderer<'a> {
             y: 0,
             started: false,
             previous_kind: None,
+            previous_had_feedback: false,
+            current_had_feedback: false,
+            surface,
             selection_row_y: None,
             focus_row_y: None,
             fill_to: 0,
@@ -654,15 +675,30 @@ impl<'a> PageRenderer<'a> {
         self.started = true;
     }
 
+    fn is_tight_row_kind(kind: ViewNodeKind) -> bool {
+        matches!(
+            kind,
+            ViewNodeKind::Text
+                | ViewNodeKind::Secret
+                | ViewNodeKind::Numeric
+                | ViewNodeKind::Boolean
+                | ViewNodeKind::Choice
+                | ViewNodeKind::Multiline
+                | ViewNodeKind::ReadOnly
+        )
+    }
+
     fn begin_node(&mut self, node: &ViewNode) {
         let compact = node
             .extensions
             .get(SPACING_EXTENSION)
             .and_then(Value::as_str)
             .is_some_and(|spacing| spacing == "compact");
-        let consecutive_compact = matches!(node.kind, ViewNodeKind::ReadOnly)
-            && self.previous_kind == Some(ViewNodeKind::ReadOnly);
-        if compact || consecutive_compact {
+        let tight_group = Self::is_tight_row_kind(node.kind)
+            && self.previous_kind.is_some_and(Self::is_tight_row_kind);
+        if self.previous_had_feedback {
+            self.begin_block();
+        } else if compact || tight_group {
             self.started = true;
         } else {
             self.begin_block();
@@ -679,9 +715,11 @@ impl<'a> PageRenderer<'a> {
         self.y = self.y.saturating_add(1);
         self.started = true;
         self.previous_kind = None;
+        self.previous_had_feedback = false;
+        self.current_had_feedback = false;
         let y = self.y;
         rule::dashed_title(
-            Rect::new(0, y, self.width, 1),
+            Rect::new(1, y, self.width.saturating_sub(1), 1),
             self.buf,
             heading,
             self.theme.highlight,
@@ -705,6 +743,8 @@ impl<'a> PageRenderer<'a> {
                 let node = &nodes[index];
                 self.draw_node(node, scope);
                 self.previous_kind = Some(node.kind);
+                self.previous_had_feedback = self.current_had_feedback;
+                self.current_had_feedback = false;
                 index += 1;
             }
         }
@@ -822,8 +862,8 @@ impl<'a> PageRenderer<'a> {
                     self.begin_node(node);
                     let y = self.y;
                     let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                    let border_style = Style::new().fg(theme.primary).bg(theme.surface);
-                    let label_style = Style::new().fg(theme.fg).bg(theme.surface);
+                    let border_style = Style::new().fg(theme.primary).bg(self.surface);
+                    let label_style = Style::new().fg(theme.fg).bg(self.surface);
                     surface::render_classic_tabs_row(
                         self.buf,
                         Rect::new(2, y, self.width.saturating_sub(4).max(4), 3),
@@ -932,13 +972,15 @@ impl<'a> PageRenderer<'a> {
                         FieldControl::Multiline { .. } | FieldControl::Json { .. }
                     ) {
                         height = multiline_height;
+                    } else if let FieldControl::ChoiceList { options, .. } = &field.control {
+                        height = options.len().max(1) as u16;
                     } else if let FieldControl::Dropdown { options, open, .. } = &field.control {
                         height = 1 + if *open { options.len() as u16 } else { 0 };
                     }
                 }
                 let changed = self.page.field_changed(&node.id);
-                let changed_bg = changed.then(|| changed_field_surface(theme));
-                let focus_bg = focused.then(|| focused_field_surface(theme));
+                let changed_bg = changed.then(|| changed_field_surface_on(theme, self.surface));
+                let focus_bg = focused.then(|| focused_field_surface_on(theme, self.surface));
                 let row_bg = changed_bg.or(focus_bg);
                 if let Some(bg) = row_bg {
                     self.buf
@@ -961,11 +1003,15 @@ impl<'a> PageRenderer<'a> {
                 };
                 put(self.buf, 2, y, self.label_col, &label, label_style);
                 if let Some(field) = self.page.fields.get_mut(&node.id) {
-                    let field_bg = row_bg.unwrap_or(theme.surface);
+                    let field_bg = row_bg.unwrap_or(self.surface);
                     style_control(&mut field.control, theme, focused, field_bg);
                     let area = Rect::new(control_x, y, control_w, height);
                     if compact_selector && let FieldControl::Choice { radio } = &field.control {
                         draw_compact_choice(self.buf, area, radio, theme, ascii);
+                    } else if let FieldControl::ChoiceList { options, selected } = &field.control {
+                        draw_choice_list(
+                            self.buf, area, options, *selected, theme, focused, field_bg, ascii,
+                        );
                     } else if let FieldControl::Dropdown {
                         options,
                         selected,
@@ -1012,6 +1058,7 @@ impl<'a> PageRenderer<'a> {
                         extra += 1;
                     }
                 }
+                self.current_had_feedback = extra > 0;
                 self.y = y + height + extra;
             }
             ViewNodeKind::Action => {
@@ -1335,10 +1382,10 @@ impl<'a> PageRenderer<'a> {
             );
             y += 1;
         }
-        let marker_width = 2u16;
+        let selection = SelectionBinding::from_node(node);
+        let marker_width = if selection.is_some() { 2u16 } else { 0 };
         let total_width = width.saturating_sub(4);
         let columns_width = total_width.saturating_sub(marker_width);
-        let selection = SelectionBinding::from_node(node);
         let selected = selection
             .as_ref()
             .and_then(|binding| binding.selected.as_deref());
@@ -1406,7 +1453,7 @@ impl<'a> PageRenderer<'a> {
             for (index, header) in data.headers.iter().enumerate().take(columns) {
                 let mut header_style = Style::new()
                     .fg(theme.primary)
-                    .bg(theme.surface)
+                    .bg(self.surface)
                     .add_modifier(Modifier::BOLD);
                 if focused_column == Some(index) {
                     header_style = header_style.add_modifier(Modifier::UNDERLINED);
@@ -1443,7 +1490,7 @@ impl<'a> PageRenderer<'a> {
                 let row_bg = if is_selected {
                     theme.selected
                 } else {
-                    theme.surface
+                    self.surface
                 };
                 clear_rect(
                     self.buf,
@@ -1547,7 +1594,7 @@ impl<'a> PageRenderer<'a> {
             clear_rect(
                 self.buf,
                 Rect::new(2, y, total_width, self.fill_to - y),
-                Style::new().fg(theme.fg).bg(theme.surface),
+                Style::new().fg(theme.fg).bg(self.surface),
             );
             y = self.fill_to;
         }
@@ -1631,6 +1678,58 @@ fn draw_dropdown(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_choice_list(
+    buf: &mut Buffer,
+    area: Rect,
+    options: &[String],
+    selected: usize,
+    theme: DashboardTheme,
+    focused: bool,
+    field_bg: Color,
+    ascii: bool,
+) {
+    for (index, option) in options.iter().enumerate() {
+        let y = area.y.saturating_add(index as u16);
+        if y >= area.bottom() || area.width == 0 {
+            break;
+        }
+        let is_selected = index == selected;
+        let row_bg = if is_selected {
+            theme.selected
+        } else {
+            field_bg
+        };
+        let pointer = if is_selected {
+            glyph("▸", ">", ascii)
+        } else {
+            " "
+        };
+        let mut style = Style::new().fg(if is_selected || focused {
+            theme.fg
+        } else {
+            theme.muted
+        });
+        style = style.bg(row_bg);
+        if is_selected {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        clear_rect(
+            buf,
+            Rect::new(area.x, y, area.width, 1),
+            Style::new().bg(row_bg),
+        );
+        put(
+            buf,
+            area.x,
+            y,
+            area.width,
+            &format!("{pointer} {option}"),
+            style,
+        );
+    }
+}
+
 fn draw_compact_choice(
     buf: &mut Buffer,
     area: Rect,
@@ -1663,6 +1762,7 @@ fn draw_compact_choice(
 fn draw_page(
     buf: &mut Buffer,
     area: Rect,
+    overlay_area: Rect,
     page: &mut PageState,
     theme: DashboardTheme,
     ascii: bool,
@@ -1712,7 +1812,14 @@ fn draw_page(
         Rect::new(0, 0, area.width, offscreen_height),
         Style::new().fg(theme.fg).bg(theme.surface),
     );
-    let mut renderer = PageRenderer::new(page, &mut offscreen, theme, ascii, area.width);
+    let mut renderer = PageRenderer::new(
+        page,
+        &mut offscreen,
+        theme,
+        ascii,
+        area.width,
+        theme.surface,
+    );
     if full_table {
         renderer.fill_to = table_height;
     }
@@ -1821,7 +1928,7 @@ fn draw_page(
         );
     }
     if let Some(dialog) = dialog.as_ref() {
-        draw_page_dialog(buf, area, page, dialog, theme, ascii);
+        draw_page_dialog(buf, overlay_area, area.width, page, dialog, theme, ascii);
     }
 }
 
@@ -1875,26 +1982,32 @@ fn append_validation(
 fn draw_page_dialog(
     buf: &mut Buffer,
     area: Rect,
+    content_width_hint: u16,
     page: &mut PageState,
     dialog: &ViewNode,
     theme: DashboardTheme,
     ascii: bool,
 ) {
-    let width = area.width.saturating_sub(4).clamp(40, 90).min(area.width);
+    let width = content_width_hint
+        .saturating_sub(4)
+        .clamp(40, 90)
+        .min(area.width);
     let content_width = width.saturating_sub(4).max(16);
     let offscreen_height = 2048u16;
+    let surface = theme.overlay_surface();
     let mut offscreen = Buffer::empty(Rect::new(0, 0, content_width, offscreen_height));
     let validation = page.validation.clone();
     offscreen.set_style(
         Rect::new(0, 0, content_width, offscreen_height),
-        Style::new().fg(theme.fg).bg(theme.surface),
+        Style::new().fg(theme.fg).bg(surface),
     );
     let title = dialog
         .title
         .clone()
         .or_else(|| dialog.label.clone())
         .unwrap_or_else(|| "Edit".to_owned());
-    let mut renderer = PageRenderer::new(page, &mut offscreen, theme, ascii, content_width);
+    let mut renderer =
+        PageRenderer::new(page, &mut offscreen, theme, ascii, content_width, surface);
     renderer.draw_nodes(&dialog.children, &title);
     append_validation(&mut renderer, &validation, content_width, theme);
     let selection_row = renderer.selection_row_y;
@@ -1951,8 +2064,8 @@ fn draw_page_dialog(
             .track_symbol(Some(glyph("│", "|", ascii)))
             .begin_symbol(None)
             .end_symbol(None)
-            .thumb_style(Style::new().fg(theme.primary).bg(theme.surface))
-            .track_style(Style::new().fg(theme.divider).bg(theme.surface));
+            .thumb_style(Style::new().fg(theme.primary).bg(surface))
+            .track_style(Style::new().fg(theme.divider).bg(surface));
         StatefulWidget::render(scrollbar, track_area, buf, &mut state);
     }
     if !actions.is_empty() {
@@ -2424,11 +2537,7 @@ fn draw_overlay(buf: &mut Buffer, area: Rect, app: &mut App) {
             scroll,
         } => {
             let markdown = *format == ResultFormat::Markdown;
-            let surface = if markdown {
-                theme.overlay_surface()
-            } else {
-                theme.surface
-            };
+            let surface = theme.overlay_surface();
             let width = if markdown {
                 area.width.saturating_sub(8).clamp(40, 88).min(area.width)
             } else {
@@ -2789,13 +2898,16 @@ fn draw_schema_field(
         FieldControl::Json { .. } | FieldControl::Multiline { .. } => {
             field.control.height(width.saturating_sub(4)).clamp(2, 5)
         }
-        FieldControl::Choice { .. } => field.control.options().len().max(1) as u16,
+        FieldControl::Choice { .. } | FieldControl::ChoiceList { .. } => {
+            field.control.options().len().max(1) as u16
+        }
         _ => 1,
     };
+    let surface = theme.overlay_surface();
     let field_bg = if focused {
-        focused_field_surface(theme)
+        focused_field_surface_on(theme, surface)
     } else {
-        theme.surface
+        surface
     };
     style_control(&mut field.control, theme, focused, field_bg);
     let control_area = Rect::new(
@@ -2996,44 +3108,65 @@ fn draw_quit_dialog(
     theme: DashboardTheme,
     ascii: bool,
 ) {
-    let _ = ascii;
     let dirty = dirty_pages > 0;
-    let width = area.width.saturating_sub(4).clamp(36, 56);
-    let base_height = if dirty { 8 } else { 7 };
-    let height = base_height.min(area.height).max(5);
-    let rect = surface::centered_rect(area, width, height);
-    let fill = Style::new().fg(theme.fg).bg(sidebar_surface(theme));
-    let stops = if theme.surface == Color::Reset {
-        [Color::Reset; 5]
-    } else {
-        [
-            theme.error[2],
-            theme.primary,
-            theme.average,
-            theme.primary,
-            theme.error[2],
-        ]
-    };
-    let inner = surface::render_gradient_rounded_panel(buf, rect, fill, &stops);
-    if inner.width == 0 || inner.height == 0 {
+    let width = 52.min(area.width);
+    let height = (if dirty { 8 } else { 6 }).min(area.height);
+    let modal = surface::centered_rect(area, width, height);
+    if modal.width < 4 || modal.height < 4 {
         return;
     }
-    let message = "Are you sure you want to quit?";
-    if inner.height >= 2 {
-        let message_width = UnicodeWidthStr::width(message) as u16;
-        if message_width <= inner.width {
-            let x = inner.x + inner.width.saturating_sub(message_width) / 2;
-            put(
-                buf,
-                x,
-                inner.y + 1,
-                message_width,
-                message,
-                Style::new().fg(theme.fg).add_modifier(Modifier::BOLD),
-            );
-        }
+    let plain = theme.surface == Color::Reset;
+    let bg = if plain { Color::Reset } else { theme.overlay };
+    let fg = if plain { Color::Reset } else { theme.modal_fg };
+    let stops = if plain {
+        [Color::Reset; 5]
+    } else {
+        theme.quit_frame
+    };
+    let fill = Style::new().bg(bg).fg(fg);
+    let inner = if ascii {
+        render_ascii_gradient_panel(buf, modal, fill, &stops);
+        Rect::new(
+            modal.x + 1,
+            modal.y + 1,
+            modal.width.saturating_sub(2),
+            modal.height.saturating_sub(2),
+        )
+    } else {
+        surface::render_gradient_rounded_panel(buf, modal, fill, &stops)
+    };
+    if inner.width < 12 || inner.height < 2 {
+        return;
     }
-    if dirty && inner.height >= 3 {
+
+    let headline = "Are you sure you want to quit?";
+    let colors = if plain {
+        vec![Color::Reset; headline.chars().count()]
+    } else {
+        blend_1d(headline.chars().count(), &theme.quit_message)
+    };
+    let headline_y = inner.y + u16::from(inner.height >= 4);
+    let headline_x = inner.x + inner.width.saturating_sub(headline.width() as u16) / 2;
+    for (index, (character, color)) in headline.chars().zip(colors).enumerate() {
+        let x = headline_x.saturating_add(index as u16);
+        if x >= inner.right() {
+            break;
+        }
+        put(
+            buf,
+            x,
+            headline_y,
+            1,
+            character.encode_utf8(&mut [0; 4]),
+            Style::new().fg(color).bg(bg).add_modifier(if plain {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            }),
+        );
+    }
+
+    if dirty && inner.height >= 4 {
         let warning = "! Quitting will discard all unapplied changes.";
         let warning_width = UnicodeWidthStr::width(warning) as u16;
         if warning_width <= inner.width {
@@ -3044,10 +3177,14 @@ fn draw_quit_dialog(
                 inner.y + 2,
                 warning_width,
                 warning,
-                Style::new().fg(theme.error[2]).add_modifier(Modifier::BOLD),
+                Style::new()
+                    .fg(if plain { Color::Reset } else { theme.error[2] })
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
             );
         }
     }
+
     let buttons: &[(&str, QuitChoice)] = if dirty {
         &[
             ("Yes", QuitChoice::Yes),
@@ -3057,25 +3194,112 @@ fn draw_quit_dialog(
     } else {
         &[("Yes", QuitChoice::Yes), ("No", QuitChoice::No)]
     };
-    let gap = 3u16;
-    let widths: Vec<u16> = buttons
-        .iter()
-        .map(|(label, _)| button_width(label))
-        .collect();
-    let total_width = widths.iter().sum::<u16>() + gap * buttons.len().saturating_sub(1) as u16;
-    let button_y = inner.y + if dirty { 4 } else { 3 };
-    if button_y < inner.bottom() && total_width <= inner.width {
-        let mut x = inner.x + inner.width.saturating_sub(total_width) / 2;
-        for ((label, choice), width) in buttons.iter().zip(widths) {
-            draw_button(
+    let button_width = 9u16;
+    let gap = 2u16;
+    let total_width = button_width
+        .saturating_mul(buttons.len() as u16)
+        .saturating_add(gap.saturating_mul(buttons.len().saturating_sub(1) as u16));
+    let buttons_x = inner.x + inner.width.saturating_sub(total_width) / 2;
+    let buttons_y = inner.y + if dirty { 4 } else { 3 };
+    if buttons_y < inner.bottom() && total_width <= inner.width {
+        for (index, (label, choice)) in buttons.iter().enumerate() {
+            let x = buttons_x
+                .saturating_add((button_width.saturating_add(gap)).saturating_mul(index as u16));
+            draw_quit_button(
                 buf,
-                Rect::new(x, button_y, width, 1),
+                Rect::new(x, buttons_y, button_width, 1),
                 label,
                 selected == *choice,
+                plain,
                 theme,
             );
-            x = x.saturating_add(width).saturating_add(gap);
         }
+    }
+}
+
+fn draw_quit_button(
+    buf: &mut Buffer,
+    area: Rect,
+    label: &str,
+    selected: bool,
+    plain: bool,
+    theme: DashboardTheme,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let bg = if plain {
+        Color::Reset
+    } else if selected {
+        theme.button_selected_bg
+    } else {
+        theme.button_unselected_bg
+    };
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            put(buf, x, y, 1, " ", Style::new().bg(bg));
+        }
+    }
+    let label_width = UnicodeWidthStr::width(label) as u16;
+    let x = area.x + area.width.saturating_sub(label_width) / 2;
+    let mut style = Style::new()
+        .fg(if plain { Color::Reset } else { theme.button_fg })
+        .bg(bg);
+    if selected {
+        style = if plain {
+            style.add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        } else {
+            style.add_modifier(Modifier::UNDERLINED)
+        };
+    }
+    put(buf, x, area.y, area.width, label, style);
+}
+
+fn render_ascii_gradient_panel(buf: &mut Buffer, area: Rect, fill: Style, stops: &[Color]) {
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            put(buf, x, y, 1, " ", fill);
+        }
+    }
+    let width = usize::from(area.width);
+    let height = usize::from(area.height);
+    if width < 2 || height < 2 {
+        return;
+    }
+    let perimeter = 2 * (width + height) - 4;
+    let mut index = 0usize;
+    let mut draw = |x: u16, y: u16, symbol: char| {
+        let t = if perimeter > 1 {
+            index as f32 / (perimeter - 1) as f32
+        } else {
+            0.0
+        };
+        index += 1;
+        let color = sample_gradient(stops, t);
+        let mut encoded = [0u8; 4];
+        put(
+            buf,
+            x,
+            y,
+            1,
+            symbol.encode_utf8(&mut encoded),
+            Style::new().fg(color).bg(fill.bg.unwrap_or(Color::Reset)),
+        );
+    };
+    for x in 0..width {
+        let symbol = if x == 0 || x + 1 == width { '+' } else { '-' };
+        draw(area.x + x as u16, area.y, symbol);
+    }
+    for y in 1..height {
+        let symbol = if y + 1 == height { '+' } else { '|' };
+        draw(area.right() - 1, area.y + y as u16, symbol);
+    }
+    for x in (0..width - 1).rev() {
+        let symbol = if x == 0 { '+' } else { '-' };
+        draw(area.x + x as u16, area.bottom() - 1, symbol);
+    }
+    for y in (1..height - 1).rev() {
+        draw(area.x, area.y + y as u16, '|');
     }
 }
 
@@ -3160,7 +3384,16 @@ fn overlay_panel(
     theme: DashboardTheme,
     ascii: bool,
 ) -> Rect {
-    overlay_panel_surface(buf, area, width, height, title, theme, ascii, theme.surface)
+    overlay_panel_surface(
+        buf,
+        area,
+        width,
+        height,
+        title,
+        theme,
+        ascii,
+        theme.overlay_surface(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3185,7 +3418,7 @@ fn overlay_panel_surface(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_set(border.into_border_set())
-        .border_style(Style::new().fg(theme.primary))
+        .border_style(Style::new().fg(theme.popup_border))
         .style(Style::new().fg(theme.fg).bg(surface_color));
     let inner = block.inner(rect);
     block.render(rect, buf);
@@ -3224,7 +3457,9 @@ fn draw_dialog_title(
         area.y,
         area.width,
         &title,
-        Style::new().fg(theme.primary).add_modifier(Modifier::BOLD),
+        Style::new()
+            .fg(theme.popup_border)
+            .add_modifier(Modifier::BOLD),
     );
     let fill_start = area.x.saturating_add(title_width);
     let fill_end = area.right();
@@ -3232,7 +3467,7 @@ fn draw_dialog_title(
     if fill == 0 {
         return;
     }
-    let from = theme.primary;
+    let from = theme.popup_border;
     let to = theme.processing[0];
     let glyph_str = glyph("╱", "/", ascii);
     for index in 0..fill {
@@ -3474,7 +3709,7 @@ fn style_control(
             radio.checked_style = Style::new().fg(theme.primary).add_modifier(Modifier::BOLD);
             radio.unchecked_style = Style::new().fg(theme.muted);
         }
-        FieldControl::Dropdown { .. } => {}
+        FieldControl::ChoiceList { .. } | FieldControl::Dropdown { .. } => {}
     }
 }
 

@@ -62,7 +62,6 @@ impl DemoModule {
             target_class: None,
             target_category: None,
             category: category.to_owned(),
-            category_title: Some(category_title.to_owned()),
             navigation_order: order,
             mode: Some(class.to_owned()),
             protocol: ProtocolRange::CURRENT,

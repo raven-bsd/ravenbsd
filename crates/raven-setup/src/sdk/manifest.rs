@@ -93,12 +93,9 @@ pub struct ModuleManifest {
     /// Target category attached to by an extension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_category: Option<String>,
-    /// Navigation category id.
+    /// Navigation category id; unrecognized ids fall back to the Misc category.
     pub category: String,
-    /// Optional navigation category display title.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub category_title: Option<String>,
-    /// Optional navigation ordering hint.
+    /// Optional ordering hint within the category.
     #[serde(default)]
     pub navigation_order: i32,
     /// Optional CLI mode/verb exposing the module.
@@ -158,9 +155,6 @@ impl ModuleManifest {
         require_text("title", &self.title)?;
         require_text("version", &self.version)?;
         require_name("category", &self.category)?;
-        if let Some(title) = &self.category_title {
-            require_text("category_title", title)?;
-        }
         if let Some(mode) = &self.mode {
             require_name("mode", mode)?;
         }

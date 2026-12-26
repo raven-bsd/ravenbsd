@@ -20,9 +20,8 @@ pub fn manifest() -> ModuleManifest {
         target_class: None,
         target_category: None,
         category: "system".to_owned(),
-        category_title: Some("System".to_owned()),
         navigation_order: 30,
-        mode: Some("services".to_owned()),
+        mode: Some("service".to_owned()),
         protocol: ProtocolRange::new(
             raven_setup::wire::ProtocolVersion::new(1, 0),
             raven_setup::wire::ProtocolVersion::new(1, 1),

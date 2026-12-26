@@ -29,7 +29,7 @@ fn theme_validation_and_persistence_round_trip() {
     assert_eq!(descriptor.id, "appearance");
     assert_eq!(descriptor.pages[0].id, "themes");
     let probe = module.probe().expect("probe");
-    assert_eq!(probe.persistent["name"], json!("raven-violet"));
+    assert_eq!(probe.persistent["name"], json!("ravenbsd"));
 
     let mut draft = probe.persistent.clone();
     let result = module
@@ -103,13 +103,19 @@ fn mutation_shapes_are_typed_query_and_mutation_results() {
     let result = module
         .invoke(&mut draft, "themes.list", &json!({}))
         .expect("list");
-    assert!(matches!(
-        result,
+    let listed = match &result {
         InvokeResult {
-            result: Some(_),
+            result: Some(value),
             ..
-        }
-    ));
+        } => value["themes"]
+            .as_array()
+            .expect("themes array")
+            .iter()
+            .map(|value| value.as_str().expect("theme name").to_owned())
+            .collect::<Vec<_>>(),
+        other => panic!("unexpected result: {other:?}"),
+    };
+    assert_eq!(listed, raven_theme::Palette::builtin_names());
     let current = module
         .invoke(&mut draft, "themes.current", &json!({}))
         .expect("current");
@@ -147,5 +153,17 @@ fn view_exposes_generic_field_binding_metadata() {
             .expect("options"),
         &json!({"capability": "themes.list", "result_path": "themes"})
     );
+    assert_eq!(
+        choice
+            .extensions
+            .get(raven_setup::sdk::CHOICE_LIST_EXTENSION),
+        Some(&json!(true))
+    );
+    assert!(choice.required.as_ref().is_some_and(|features| {
+        features
+            .iter()
+            .any(|feature| feature == raven_setup::sdk::CHOICE_LIST_FEATURE)
+    }));
+    assert!(choice.fallback.is_some(), "radio fallback is declared");
     let _ = std::fs::remove_dir_all(&root);
 }

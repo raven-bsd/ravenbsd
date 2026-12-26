@@ -4,7 +4,6 @@ title = "Telemetry"
 version = "1.0.0"
 class = "telemetry"
 category = "system"
-category_title = "System"
 navigation_order = 40
 mode = "telemetry"
 protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }

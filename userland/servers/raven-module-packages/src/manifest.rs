@@ -20,7 +20,6 @@ pub fn manifest() -> ModuleManifest {
         target_class: None,
         target_category: None,
         category: "software".to_owned(),
-        category_title: Some("Software".to_owned()),
         navigation_order: 10,
         mode: Some("packages".to_owned()),
         protocol: ProtocolRange::new(

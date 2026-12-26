@@ -1,198 +1,50 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Observed hardware/driver inventory from `/etc/drivers.toml` and sysfs/procfs PCI data.
+//! Raven Setup Hardware class module: host CMDB inventory, asset metadata and snapshot history.
 
-use std::path::{Path, PathBuf};
-
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
-use raven_setup::sdk::view::{section_node, text_node};
-use raven_setup::sdk::{DescriptorBuilder, ViewBuilder};
+use raven_setup::sdk::DescriptorBuilder;
 use raven_setup::session::{
-    InvokeResult, PlanStep, ProbeResult, StateCategory, ValidationResult, View,
+    InvokeResult, PlanDiffEntry, PlanStep, ProbeResult, StateCategory, ValidationIssue,
+    ValidationResult, View,
 };
 use raven_setup::transaction::TransactionSemantics;
 use raven_setup::wire::{ErrorCode, ProtocolError};
 
+use super::asset::{ASSET_FIELDS, AssetMetadata};
+use super::collect::{LiveHardwareBackend, now_rfc3339};
 use super::manifest::manifest;
+use super::model::{CmdbDiff, CmdbHistory, CmdbInventory};
+use super::store::CmdbStore;
+use super::views::{self, CAP_ASSET, CAP_SNAPSHOT};
 
-/// One observed device.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceEntry {
-    /// Stable device id/address.
-    pub id: String,
-    /// PCI vendor id (hex string), when known.
-    pub vendor: Option<String>,
-    /// PCI device id (hex string), when known.
-    pub device: Option<String>,
-    /// PCI class (hex string), when known.
-    pub class: Option<String>,
-}
+const CAP_INVENTORY: &str = "hardware.inventory";
+const PAGE_OVERVIEW: &str = "overview";
+const PAGE_COMPONENTS: &str = "components";
+const PAGE_SOFTWARE: &str = "software";
+const PAGE_RELATIONSHIPS: &str = "relationships";
+const PAGE_CHANGES: &str = "changes";
+const PAGE_ASSET: &str = "asset";
 
-/// One configured driver entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DriverEntry {
-    /// Driver name.
-    pub name: String,
-    /// Required PCI vendor id.
-    pub vendor: u16,
-    /// Required PCI device id.
-    pub device: u16,
-    /// Optional device-tree compatible string.
-    pub compatible: Option<String>,
-    /// Executable path.
-    pub exec: String,
-    /// Driver arguments.
-    pub args: Vec<String>,
-    /// Cycle count.
-    pub cycles: u32,
-}
-
-/// Observed hardware inventory.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HardwareInventory {
-    /// Discovered devices.
-    pub devices: Vec<DeviceEntry>,
-    /// Configured drivers from `/etc/drivers.toml`.
-    pub drivers: Vec<DriverEntry>,
-    /// Source used for device discovery.
-    pub device_source: String,
-}
-
-/// Hardware inventory backend.
+/// Observed CMDB inventory backend contract.
 pub trait HardwareBackend: Send {
-    /// Read current inventory.
-    fn inventory(&self) -> Result<HardwareInventory, ProtocolError>;
+    /// Observe the current host CMDB inventory, optionally from a short-lived cache.
+    fn inventory(&self) -> Result<CmdbInventory, ProtocolError>;
+    /// Force a fresh observation and update the backend cache.
+    fn fresh_inventory(&self) -> Result<CmdbInventory, ProtocolError> {
+        self.inventory()
+    }
+    /// Drop any cached observation.
+    fn invalidate_inventory(&self) {}
+    /// Declared asset metadata and snapshot-history store.
+    fn store(&self) -> &CmdbStore;
 }
 
-/// Live backend reading `/etc/drivers.toml` and `/sys/bus/pci/devices`.
-#[derive(Clone, Debug)]
-pub struct LiveHardwareBackend {
-    drivers_path: PathBuf,
-    pci_root: PathBuf,
-}
-
-impl LiveHardwareBackend {
-    /// Production paths.
-    pub fn new() -> Self {
-        Self {
-            drivers_path: PathBuf::from("/etc/drivers.toml"),
-            pci_root: PathBuf::from("/sys/bus/pci/devices"),
-        }
-    }
-
-    /// Backend with explicit paths for tests/assembly.
-    pub fn at(drivers_path: impl Into<PathBuf>, pci_root: impl Into<PathBuf>) -> Self {
-        Self {
-            drivers_path: drivers_path.into(),
-            pci_root: pci_root.into(),
-        }
-    }
-
-    /// Driver table path.
-    pub fn drivers_path(&self) -> &Path {
-        &self.drivers_path
-    }
-
-    /// PCI device directory.
-    pub fn pci_root(&self) -> &Path {
-        &self.pci_root
-    }
-}
-
-impl Default for LiveHardwareBackend {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl HardwareBackend for LiveHardwareBackend {
-    fn inventory(&self) -> Result<HardwareInventory, ProtocolError> {
-        let drivers = match std::fs::read_to_string(&self.drivers_path) {
-            Ok(text) => raven_proto_dev::parse_drivers(&text)
-                .map_err(|error| {
-                    ProtocolError::new(
-                        ErrorCode::Validation,
-                        format!(
-                            "{}: invalid driver table: {error:?}",
-                            self.drivers_path.display()
-                        ),
-                    )
-                })?
-                .into_iter()
-                .map(|driver| DriverEntry {
-                    name: driver.name,
-                    vendor: driver.vendor,
-                    device: driver.device,
-                    compatible: driver.compatible,
-                    exec: driver.exec,
-                    args: driver.args,
-                    cycles: driver.cycles,
-                })
-                .collect(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => {
-                return Err(ProtocolError::new(
-                    ErrorCode::Unavailable,
-                    format!("{}: {error}", self.drivers_path.display()),
-                ));
-            }
-        };
-        let (devices, source) = read_pci_devices(&self.pci_root)?;
-        Ok(HardwareInventory {
-            devices,
-            drivers,
-            device_source: source,
-        })
-    }
-}
-
-fn read_pci_devices(root: &Path) -> Result<(Vec<DeviceEntry>, String), ProtocolError> {
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((Vec::new(), "unavailable".to_owned()));
-        }
-        Err(error) => {
-            return Err(ProtocolError::new(
-                ErrorCode::Unavailable,
-                format!("{}: {error}", root.display()),
-            ));
-        }
-    };
-    let mut devices = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|error| {
-            ProtocolError::new(
-                ErrorCode::Unavailable,
-                format!("{}: {error}", root.display()),
-            )
-        })?;
-        if !entry.path().is_dir() {
-            continue;
-        }
-        let id = entry.file_name().to_string_lossy().into_owned();
-        let read_field = |name: &str| {
-            std::fs::read_to_string(entry.path().join(name))
-                .ok()
-                .map(|text| text.trim().to_owned())
-        };
-        devices.push(DeviceEntry {
-            id,
-            vendor: read_field("vendor"),
-            device: read_field("device"),
-            class: read_field("class"),
-        });
-    }
-    devices.sort_by(|left, right| left.id.cmp(&right.id));
-    Ok((devices, "sysfs".to_owned()))
-}
-
-/// Hardware module implementation.
+/// Hardware CMDB module implementation.
 pub struct HardwareModule {
     backend: Box<dyn HardwareBackend>,
 }
@@ -206,6 +58,7 @@ impl HardwareModule {
     }
 
     /// Construct the live module.
+    #[must_use]
     pub fn live() -> Self {
         Self::new(LiveHardwareBackend::new())
     }
@@ -213,28 +66,67 @@ impl HardwareModule {
     fn descriptor_inner() -> Result<ClassDescriptor, ProtocolError> {
         let manifest = manifest();
         let inventory = CapabilityDescriptor {
-            id: "hardware.inventory".to_owned(),
+            id: CAP_INVENTORY.to_owned(),
             kind: CapabilityKind::Query,
-            summary: "Show devices and configured drivers".to_owned(),
-            schema: json!({
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            }),
+            summary: "Observe host configuration items, relationships and source status".to_owned(),
+            schema: empty_schema(),
             semantics: None,
             confirmed_commit: None,
         };
-        DescriptorBuilder::new(&manifest)?
+        let asset = CapabilityDescriptor {
+            id: CAP_ASSET.to_owned(),
+            kind: CapabilityKind::Mutation,
+            summary: "Stage declared CMDB asset metadata".to_owned(),
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "asset_tag": {"type": "string", "maxLength": 64},
+                    "owner": {"type": "string", "maxLength": 128},
+                    "location": {"type": "string", "maxLength": 128},
+                    "role": {"type": "string", "maxLength": 64},
+                    "environment": {"type": "string", "maxLength": 128},
+                    "support_until": {"type": "string", "maxLength": 10},
+                    "notes": {"type": "string", "maxLength": 1024}
+                },
+                "additionalProperties": false
+            }),
+            semantics: Some(TransactionSemantics::Compensating),
+            confirmed_commit: None,
+        };
+        let snapshot = CapabilityDescriptor {
+            id: CAP_SNAPSHOT.to_owned(),
+            kind: CapabilityKind::Mutation,
+            summary: "Record the current inventory snapshot as the baseline".to_owned(),
+            schema: empty_schema(),
+            semantics: Some(TransactionSemantics::Compensating),
+            confirmed_commit: None,
+        };
+        Ok(DescriptorBuilder::new(&manifest)?
             .state_model(vec![
                 StateCategory::Observed,
                 StateCategory::Running,
                 StateCategory::Persistent,
                 StateCategory::Candidate,
             ])?
-            .page("devices", "Devices", 10)?
-            .page("drivers", "Drivers", 20)?
-            .capability(inventory)
-            .map(|builder| builder.build())
+            .page(PAGE_OVERVIEW, "Overview", 10)?
+            .page(PAGE_COMPONENTS, "Components", 20)?
+            .page(PAGE_SOFTWARE, "Software", 30)?
+            .page(PAGE_RELATIONSHIPS, "Relationships", 40)?
+            .page(PAGE_CHANGES, "Changes", 50)?
+            .page(PAGE_ASSET, "Asset", 60)?
+            .capability(inventory)?
+            .capability(asset)?
+            .capability(snapshot)?
+            .build())
+    }
+
+    fn pending_for(
+        &self,
+        inventory: &CmdbInventory,
+    ) -> Result<(CmdbHistory, CmdbDiff), ProtocolError> {
+        let history = self.backend.store().read_history()?;
+        let pending = CmdbDiff::between(history.baseline.as_ref(), &inventory.snapshot());
+        Ok((history, pending))
     }
 }
 
@@ -245,105 +137,99 @@ impl SetupModule for HardwareModule {
 
     fn probe(&self) -> Result<ProbeResult, ProtocolError> {
         let inventory = self.backend.inventory()?;
-        let value = serde_json::to_value(&inventory).map_err(|error| {
-            ProtocolError::new(ErrorCode::Operation, format!("hardware inventory: {error}"))
-        })?;
+        let asset = self.backend.store().read_asset()?;
+        let history = self.backend.store().read_history()?;
+        let observed = inventory.to_value();
+        let running = observed.clone();
+        let persistent = asset.to_value();
+        let revision = revision_for(&json!({
+            "inventory": &inventory,
+            "asset": &asset,
+            "baseline": history
+                .baseline
+                .as_ref()
+                .map(|baseline| baseline.recorded_at.as_str()),
+            "entries": history.entries.len(),
+        }));
         Ok(ProbeResult {
             class: "hardware".to_owned(),
-            revision: revision_for(&value),
+            revision,
             state_model: vec![
                 StateCategory::Observed,
                 StateCategory::Running,
                 StateCategory::Persistent,
                 StateCategory::Candidate,
             ],
-            observed: value.clone(),
-            running: value.clone(),
-            persistent: value,
+            observed,
+            running,
+            persistent,
             differences: Vec::new(),
-            updated_at: timestamp(),
+            updated_at: inventory.generated_at,
         })
     }
 
-    fn view(&self, _draft: &Value, page: &str) -> Result<View, ProtocolError> {
-        let inventory = self.backend.inventory()?;
+    fn view(&self, draft: &Value, page: &str) -> Result<View, ProtocolError> {
         match page {
-            "devices" => {
-                let mut children = vec![text_node(
-                    "hardware_device_source",
-                    "Source",
-                    json!(inventory.device_source),
-                )?];
-                if inventory.devices.is_empty() {
-                    children.push(text_node(
-                        "hardware_devices_empty",
-                        "Devices",
-                        json!("no devices reported"),
-                    )?);
-                }
-                for (index, device) in inventory.devices.iter().enumerate() {
-                    children.push(text_node(
-                        format!("hardware_device_{index}"),
-                        device.id.clone(),
-                        json!(format!(
-                            "vendor={} device={} class={}",
-                            device.vendor.as_deref().unwrap_or("unknown"),
-                            device.device.as_deref().unwrap_or("unknown"),
-                            device.class.as_deref().unwrap_or("unknown")
-                        )),
-                    )?);
-                }
-                let section = section_node("hardware_devices_section", "Devices", children)?;
-                Ok(ViewBuilder::new("Hardware > Devices")
-                    .push(section)?
-                    .build())
+            PAGE_OVERVIEW => {
+                let inventory = self.backend.inventory()?;
+                let asset = self.backend.store().read_asset()?;
+                let (history, pending) = self.pending_for(&inventory)?;
+                views::overview(&inventory, &asset, &history, &pending)
             }
-            "drivers" => {
-                let mut children = Vec::new();
-                if inventory.drivers.is_empty() {
-                    children.push(text_node(
-                        "hardware_drivers_empty",
-                        "Drivers",
-                        json!("no drivers configured"),
-                    )?);
-                }
-                for (index, driver) in inventory.drivers.iter().enumerate() {
-                    children.push(text_node(
-                        format!("hardware_driver_{index}"),
-                        driver.name.clone(),
-                        json!(format!(
-                            "vendor={:#06x} device={:#06x} exec={} compatible={}",
-                            driver.vendor,
-                            driver.device,
-                            driver.exec,
-                            driver.compatible.as_deref().unwrap_or("-")
-                        )),
-                    )?);
-                }
-                let section = section_node("hardware_drivers_section", "Drivers", children)?;
-                Ok(ViewBuilder::new("Hardware > Drivers")
-                    .push(section)?
-                    .build())
+            PAGE_COMPONENTS => views::components(&self.backend.inventory()?),
+            PAGE_SOFTWARE => views::software(&self.backend.inventory()?),
+            PAGE_RELATIONSHIPS => views::relationships(&self.backend.inventory()?),
+            PAGE_CHANGES => {
+                let inventory = self.backend.inventory()?;
+                let (history, pending) = self.pending_for(&inventory)?;
+                views::changes(&history, &pending)
             }
-            other => Err(ProtocolError::new(
-                ErrorCode::Unavailable,
-                format!("unknown hardware page `{other}`"),
-            )),
+            PAGE_ASSET => {
+                let asset = self.backend.store().read_asset()?;
+                views::asset(draft, &asset)
+            }
+            other => Err(views::unknown_page(other)),
         }
     }
 
     fn invoke(
         &mut self,
-        _draft: &mut Value,
+        draft: &mut Value,
         capability: &str,
-        _arguments: &Value,
+        arguments: &Value,
     ) -> Result<InvokeResult, ProtocolError> {
         match capability {
-            "hardware.inventory" => Ok(InvokeResult::query(
-                serde_json::to_value(self.backend.inventory()?).map_err(|error| {
-                    ProtocolError::new(ErrorCode::Operation, format!("hardware inventory: {error}"))
-                })?,
+            CAP_INVENTORY => Ok(InvokeResult::query(
+                self.backend.fresh_inventory()?.to_value(),
             )),
+            CAP_ASSET => {
+                let object = arguments.as_object().ok_or_else(|| {
+                    ProtocolError::new(ErrorCode::Validation, "asset arguments must be an object")
+                })?;
+                for key in object.keys() {
+                    if !ASSET_FIELDS.contains(&key.as_str()) {
+                        return Err(ProtocolError::new(
+                            ErrorCode::Validation,
+                            format!("unknown asset field `{key}`"),
+                        ));
+                    }
+                }
+                let draft_object = draft_object_mut(draft);
+                for (key, value) in object {
+                    let text = value.as_str().ok_or_else(|| {
+                        ProtocolError::new(
+                            ErrorCode::Validation,
+                            format!("asset field `{key}` must be text"),
+                        )
+                    })?;
+                    draft_object.insert(key.clone(), json!(text));
+                }
+                Ok(InvokeResult::mutation("draft"))
+            }
+            CAP_SNAPSHOT => {
+                draft_object_mut(draft).insert("snapshot_requested".to_owned(), json!(true));
+                Ok(InvokeResult::mutation("draft"))
+            }
             "hardware.configure" | "hardware.driver.set" => Err(ProtocolError::new(
                 ErrorCode::Unsupported,
                 "no verified live driver administration API exists",
@@ -355,49 +241,222 @@ impl SetupModule for HardwareModule {
         }
     }
 
-    fn validate(&self, _draft: &Value) -> Result<ValidationResult, ProtocolError> {
-        Ok(ValidationResult {
-            valid: true,
-            errors: Vec::new(),
-            warnings: vec![raven_setup::session::ValidationIssue {
+    fn validate(&self, draft: &Value) -> Result<ValidationResult, ProtocolError> {
+        let mut errors = Vec::new();
+        match AssetMetadata::from_draft(draft) {
+            Ok(asset) => errors.extend(asset.validate_issues()),
+            Err(error) => errors.push(ValidationIssue {
                 path: None,
-                code: Some("read_only".to_owned()),
-                message: "hardware inventory is read-only".to_owned(),
-            }],
+                code: Some("invalid_asset".to_owned()),
+                message: error.message,
+            }),
+        }
+        if let Some(requested) = draft.get("snapshot_requested")
+            && !requested.is_boolean()
+        {
+            errors.push(ValidationIssue {
+                path: Some("snapshot_requested".to_owned()),
+                code: Some("invalid_type".to_owned()),
+                message: "snapshot request must be boolean".to_owned(),
+            });
+        }
+        Ok(ValidationResult {
+            valid: errors.is_empty(),
+            errors,
+            warnings: Vec::new(),
             draft_revision: "draft".to_owned(),
         })
     }
 
-    fn plan(&self, _base: &ProbeResult, _draft: &Value) -> Result<ModulePlan, ProtocolError> {
+    fn plan(&self, base: &ProbeResult, draft: &Value) -> Result<ModulePlan, ProtocolError> {
+        let requested_snapshot = draft
+            .get("snapshot_requested")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if requested_snapshot {
+            let inventory = self.backend.inventory()?;
+            let history = self.backend.store().read_history()?;
+            let before = history
+                .baseline
+                .as_ref()
+                .map(|baseline| json!(baseline.recorded_at))
+                .unwrap_or(Value::Null);
+            let after = json!(inventory.generated_at);
+            return Ok(ModulePlan {
+                diff: vec![PlanDiffEntry {
+                    target: "cmdb.snapshot".to_owned(),
+                    action: "record".to_owned(),
+                    field: None,
+                    before: Some(before.clone()),
+                    after: Some(after.clone()),
+                    sensitive: false,
+                }],
+                steps: vec![PlanStep {
+                    step_id: "hardware.snapshot".to_owned(),
+                    owner: "raven-module-hardware".to_owned(),
+                    target: "cmdb.snapshot".to_owned(),
+                    action: "record".to_owned(),
+                    field: None,
+                    before: Some(before),
+                    after: Some(after),
+                    sensitive: false,
+                    semantics: TransactionSemantics::Compensating,
+                    resources: vec!["file:/var/db/raven/cmdb-history.json".to_owned()],
+                    depends_on: Vec::new(),
+                }],
+                targets: vec!["cmdb.snapshot".to_owned()],
+                warnings: Vec::new(),
+                semantics: TransactionSemantics::Compensating,
+                confirmation: None,
+            });
+        }
+
+        let after = AssetMetadata::from_draft(draft)?;
+        let issues = after.validate_issues();
+        if let Some(issue) = issues.first() {
+            return Err(ProtocolError::new(
+                ErrorCode::Validation,
+                issue.message.clone(),
+            ));
+        }
+        let before = AssetMetadata::from_draft(&base.persistent).unwrap_or_default();
+        if before == after {
+            return Ok(ModulePlan {
+                diff: Vec::new(),
+                steps: Vec::new(),
+                targets: Vec::new(),
+                warnings: Vec::new(),
+                semantics: TransactionSemantics::Atomic,
+                confirmation: None,
+            });
+        }
+        let mut diff = Vec::new();
+        for ((field, old), (_, new)) in asset_field_pairs(&before)
+            .into_iter()
+            .zip(asset_field_pairs(&after))
+        {
+            if old != new {
+                diff.push(PlanDiffEntry {
+                    target: format!("cmdb.asset.{field}"),
+                    action: "set".to_owned(),
+                    field: Some(field.to_owned()),
+                    before: Some(json!(old)),
+                    after: Some(json!(new)),
+                    sensitive: false,
+                });
+            }
+        }
         Ok(ModulePlan {
-            diff: Vec::new(),
-            steps: Vec::new(),
-            targets: Vec::new(),
-            warnings: vec!["hardware inventory is read-only".to_owned()],
-            semantics: TransactionSemantics::Atomic,
+            diff,
+            steps: vec![PlanStep {
+                step_id: "hardware.asset".to_owned(),
+                owner: "raven-module-hardware".to_owned(),
+                target: "cmdb.asset".to_owned(),
+                action: "write".to_owned(),
+                field: None,
+                before: Some(before.to_value()),
+                after: Some(after.to_value()),
+                sensitive: false,
+                semantics: TransactionSemantics::Compensating,
+                resources: vec!["file:/etc/raven/cmdb.toml".to_owned()],
+                depends_on: Vec::new(),
+            }],
+            targets: vec!["cmdb.asset".to_owned()],
+            warnings: Vec::new(),
+            semantics: TransactionSemantics::Compensating,
             confirmation: None,
         })
     }
 
     fn prepare(&mut self, _draft: &Value, _steps: &[PlanStep]) -> Result<Value, ProtocolError> {
-        Ok(Value::Null)
+        self.backend.store().snapshot_files()
     }
 
     fn apply(
         &mut self,
-        _draft: &Value,
-        _steps: &[PlanStep],
+        draft: &Value,
+        steps: &[PlanStep],
         _prepared: &Value,
     ) -> Result<ModuleApplied, ProtocolError> {
+        let asset_step = steps.iter().any(|step| step.step_id == "hardware.asset");
+        let snapshot_step = steps.iter().any(|step| step.step_id == "hardware.snapshot");
+        let snapshot_requested = draft
+            .get("snapshot_requested")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        if asset_step {
+            let asset = AssetMetadata::from_draft(draft)?;
+            let issues = asset.validate_issues();
+            if let Some(issue) = issues.first() {
+                return Err(ProtocolError::new(
+                    ErrorCode::Validation,
+                    issue.message.clone(),
+                ));
+            }
+            self.backend.store().write_asset(&asset)?;
+            let saved = self.backend.store().read_asset()?;
+            if saved != asset {
+                return Err(ProtocolError::new(
+                    ErrorCode::Apply,
+                    "CMDB asset metadata verification failed after apply",
+                ));
+            }
+        }
+
+        if snapshot_step || snapshot_requested {
+            let inventory = self.backend.fresh_inventory()?;
+            let recorded_at = now_rfc3339();
+            let (_, history) = self
+                .backend
+                .store()
+                .record_snapshot(&inventory, &recorded_at)?;
+            if history.baseline.is_none() {
+                return Err(ProtocolError::new(
+                    ErrorCode::Apply,
+                    "CMDB snapshot verification failed after apply",
+                ));
+            }
+        }
+
         Ok(ModuleApplied {
             applied: true,
             message: None,
         })
     }
 
-    fn compensate(&mut self, _prepared: &Value) -> Result<(), ProtocolError> {
-        Ok(())
+    fn compensate(&mut self, prepared: &Value) -> Result<(), ProtocolError> {
+        self.backend.store().restore_files(prepared)
     }
+}
+
+fn empty_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    })
+}
+
+fn draft_object_mut(draft: &mut Value) -> &mut Map<String, Value> {
+    if !draft.is_object() {
+        *draft = json!({});
+    }
+    draft
+        .as_object_mut()
+        .expect("draft was normalized to an object")
+}
+
+fn asset_field_pairs(asset: &AssetMetadata) -> [(&'static str, &str); 7] {
+    [
+        ("asset_tag", &asset.asset_tag),
+        ("owner", &asset.owner),
+        ("location", &asset.location),
+        ("role", &asset.role),
+        ("environment", &asset.environment),
+        ("support_until", &asset.support_until),
+        ("notes", &asset.notes),
+    ]
 }
 
 fn revision_for(value: &Value) -> String {
@@ -408,14 +467,6 @@ fn revision_for(value: &Value) -> String {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     format!("rev-{hash:016x}")
-}
-
-fn timestamp() -> String {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    format!("@{seconds}")
 }
 
 #[cfg(test)]

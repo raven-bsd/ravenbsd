@@ -57,6 +57,45 @@ pub fn load_service_state(root: &Path) -> Result<ServiceSet, ConfigError> {
     })
 }
 
+/// Load only the named service manifests and apply `/etc/raven/services.enable` to them.
+///
+/// Read-only observation paths that need one or two services can avoid parsing every manifest
+/// in `/etc/services.d`. Missing manifests are omitted just as in [`load_service_state`].
+pub fn load_service_state_for(root: &Path, names: &[&str]) -> Result<ServiceSet, ConfigError> {
+    let directory = root.join("etc/services.d");
+    let enable_file = root.join("etc/raven/services.enable");
+    let enabled = read_enable_file(&enable_file)?;
+    let mut manifests = Vec::new();
+    for name in names {
+        let path = directory.join(format!("{name}.toml"));
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(ConfigError::file(
+                    &path,
+                    format!("cannot read service manifest: {error}"),
+                ));
+            }
+        };
+        let mut manifest = Manifest::parse(&text).map_err(|error| {
+            ConfigError::file(&path, format!("invalid service manifest: {:?}", error.kind))
+                .with_line(error.line)
+        })?;
+        if manifest.name != *name {
+            continue;
+        }
+        if let Some(enabled) = &enabled {
+            manifest.enable = enabled.contains(&manifest.name);
+        }
+        manifests.push(manifest);
+    }
+    Ok(ServiceSet {
+        manifests,
+        enable_file,
+    })
+}
+
 /// Enable or disable one service by atomically rewriting the sorted enable file.
 ///
 /// Returns `true` when the file changed. The manifest itself is never edited.

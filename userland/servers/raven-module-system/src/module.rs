@@ -10,11 +10,11 @@ use serde_json::{Value, json};
 
 use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
-use raven_setup::sdk::view::{BINDING_EXTENSION, apply_node, section_node, text_node};
+use raven_setup::sdk::view::{BINDING_EXTENSION, apply_node, section_node, text_node, view_node};
 use raven_setup::sdk::{DescriptorBuilder, ViewBuilder};
 use raven_setup::session::{
     InvokeResult, PlanDiffEntry, PlanStep, ProbeResult, StateCategory, ValidationIssue,
-    ValidationResult, View,
+    ValidationResult, View, ViewNode, ViewNodeKind,
 };
 use raven_setup::transaction::TransactionSemantics;
 use raven_setup::wire::{ErrorCode, ProtocolError};
@@ -36,6 +36,9 @@ pub struct SystemInfo {
     pub kernel: String,
     /// `sys:uptime` seconds.
     pub uptime: u64,
+    /// Persistent `/etc/machine-id`, when present.
+    #[serde(default)]
+    pub machine_id: Option<String>,
     /// Parsed `/etc/os-release` or `/usr/lib/os-release` fields.
     #[serde(default)]
     pub os_release: BTreeMap<String, String>,
@@ -79,6 +82,7 @@ impl SystemBackend for LiveSystemBackend {
             version,
             kernel,
             uptime,
+            machine_id: read_machine_id(),
             os_release: read_os_release(),
         })
     }
@@ -197,38 +201,85 @@ impl SetupModule for SystemModule {
             .unwrap_or(&info.hostname)
             .to_owned();
         let mut hostname_node = text_node("system_hostname", "Hostname", json!(hostname))?;
+        hostname_node.help = Some("Hostname shown on the local network".to_owned());
         hostname_node.extensions.insert(
             BINDING_EXTENSION.to_owned(),
             json!({"capability": "system.hostname", "argument": "hostname"}),
         );
-        let uname = text_node("system_uname", "Kernel", json!(info.uname.trim()))?;
-        let version = text_node("system_version", "Version", json!(info.version.trim()))?;
-        let kernel = text_node("system_kernel", "System", json!(info.kernel.trim()))?;
-        let uptime = text_node(
-            "system_uptime",
-            "Uptime",
-            json!(format!("{}s", info.uptime)),
-        )?;
-        let os_release = text_node(
-            "system_os_release",
-            "OS release",
-            json!(format_os_release(&info.os_release)),
-        )?;
-        let apply = apply_node("system_apply_hostname", "Apply hostname")?;
-        let section = section_node(
-            "system_section",
-            "System information",
+        let uname = parse_uname(&info.uname);
+        let machine_id = info
+            .machine_id
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or("not generated");
+        let kernel = format_kernel(&uname, &info.kernel);
+        let kernel_build = if !uname.version.is_empty() {
+            uname.version.clone()
+        } else {
+            info.version.trim().to_owned()
+        };
+        let host_section = section_node(
+            "system_host_section",
+            "Host",
             vec![
                 hostname_node,
-                uname,
-                version,
-                kernel,
-                uptime,
-                os_release,
-                apply,
+                read_only_node("system_machine_id", "Machine ID", json!(machine_id))?,
             ],
         )?;
-        Ok(ViewBuilder::new("System > General").push(section)?.build())
+        let mut os_children = vec![
+            read_only_node(
+                "system_os_release",
+                "OS",
+                json!(format_os_name(&info.os_release)),
+            )?,
+            read_only_node(
+                "system_os_version",
+                "Version",
+                json!(format_os_version(&info.os_release)),
+            )?,
+        ];
+        if let Some(build) = info
+            .os_release
+            .get("BUILD_ID")
+            .filter(|value| !value.is_empty())
+        {
+            os_children.push(read_only_node("system_os_build", "Build", json!(build))?);
+        }
+        let os_section = section_node("system_os_section", "Operating system", os_children)?;
+        let kernel_section = section_node(
+            "system_kernel_section",
+            "Kernel",
+            vec![
+                read_only_node("system_kernel", "Kernel", json!(kernel))?,
+                read_only_node("system_kernel_build", "Build", json!(kernel_build))?,
+                read_only_node(
+                    "system_architecture",
+                    "Architecture",
+                    json!(if uname.machine.is_empty() {
+                        "unavailable"
+                    } else {
+                        uname.machine.as_str()
+                    }),
+                )?,
+            ],
+        )?;
+        let runtime_section = section_node(
+            "system_runtime_section",
+            "Runtime",
+            vec![read_only_node(
+                "system_uptime",
+                "Uptime",
+                json!(format_uptime(info.uptime)),
+            )?],
+        )?;
+        let apply = apply_node("system_apply_hostname", "Apply hostname")?;
+        Ok(ViewBuilder::new("System > General")
+            .push(host_section)?
+            .push(os_section)?
+            .push(kernel_section)?
+            .push(runtime_section)?
+            .push(apply)?
+            .build())
     }
 
     fn invoke(
@@ -418,16 +469,98 @@ fn timestamp() -> String {
     format!("@{seconds}")
 }
 
-fn format_os_release(fields: &BTreeMap<String, String>) -> String {
-    if fields.is_empty() {
-        return "unavailable".to_owned();
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct UnameFields {
+    sysname: String,
+    release: String,
+    version: String,
+    machine: String,
+}
+
+fn parse_uname(text: &str) -> UnameFields {
+    let mut lines = text.lines();
+    let sysname = lines.next().unwrap_or("").trim().to_owned();
+    let _nodename = lines.next().unwrap_or("");
+    let release = lines.next().unwrap_or("").trim().to_owned();
+    let version = lines.next().unwrap_or("").trim().to_owned();
+    let machine = lines.next().unwrap_or("").trim().to_owned();
+    UnameFields {
+        sysname,
+        release,
+        version,
+        machine,
     }
+}
+
+fn format_kernel(uname: &UnameFields, fallback: &str) -> String {
+    match (uname.sysname.is_empty(), uname.release.is_empty()) {
+        (false, false) => format!("{} {}", uname.sysname, uname.release),
+        (false, true) => uname.sysname.clone(),
+        (true, false) => uname.release.clone(),
+        (true, true) => {
+            let fallback = fallback.trim();
+            if fallback.is_empty() {
+                "unavailable".to_owned()
+            } else {
+                fallback.to_owned()
+            }
+        }
+    }
+}
+
+fn format_uptime(seconds: u64) -> String {
+    let days = seconds / 86_400;
+    let hours = (seconds % 86_400) / 3_600;
+    let minutes = (seconds % 3_600) / 60;
+    if days > 0 {
+        format!("{days}d {hours}h {minutes}m")
+    } else if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else if minutes > 0 {
+        format!("{minutes}m")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+fn read_only_node(
+    id: impl Into<String>,
+    label: impl Into<String>,
+    value: Value,
+) -> Result<ViewNode, ProtocolError> {
+    let mut node = view_node(id, ViewNodeKind::ReadOnly)?;
+    node.label = Some(label.into());
+    node.value = Some(value);
+    Ok(node)
+}
+
+fn format_os_name(fields: &BTreeMap<String, String>) -> String {
     fields
         .get("PRETTY_NAME")
         .or_else(|| fields.get("NAME"))
         .or_else(|| fields.get("ID"))
+        .filter(|value| !value.trim().is_empty())
         .cloned()
-        .unwrap_or_else(|| "RavenBSD".to_owned())
+        .unwrap_or_else(|| "unavailable".to_owned())
+}
+
+fn format_os_version(fields: &BTreeMap<String, String>) -> String {
+    fields
+        .get("VERSION_ID")
+        .or_else(|| fields.get("VERSION"))
+        .filter(|value| !value.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| "unavailable".to_owned())
+}
+
+fn read_machine_id() -> Option<String> {
+    let text = std::fs::read_to_string("/etc/machine-id").ok()?;
+    let value = text.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_owned())
+    }
 }
 
 fn read_os_release() -> BTreeMap<String, String> {
@@ -439,6 +572,40 @@ fn read_os_release() -> BTreeMap<String, String> {
     BTreeMap::new()
 }
 
+fn unquote_os_release(raw: &str) -> String {
+    let raw = raw.trim();
+    let (quote, inner) = if let Some(rest) = raw.strip_prefix('"') {
+        ('"', rest.strip_suffix('"').unwrap_or(rest))
+    } else if let Some(rest) = raw.strip_prefix('\'') {
+        ('\'', rest.strip_suffix('\'').unwrap_or(rest))
+    } else {
+        return raw.to_owned();
+    };
+    if quote == '\'' {
+        return inner.to_owned();
+    }
+    let mut value = String::new();
+    let mut chars = inner.chars();
+    while let Some(character) = chars.next() {
+        if character == '\\' {
+            match chars.next() {
+                Some('"') => value.push('"'),
+                Some('\\') => value.push('\\'),
+                Some('$') => value.push('$'),
+                Some('`') => value.push('`'),
+                Some(other) => {
+                    value.push('\\');
+                    value.push(other);
+                }
+                None => value.push('\\'),
+            }
+        } else {
+            value.push(character);
+        }
+    }
+    value
+}
+
 fn parse_os_release(text: &str) -> BTreeMap<String, String> {
     let mut fields = BTreeMap::new();
     for line in text.lines() {
@@ -447,8 +614,10 @@ fn parse_os_release(text: &str) -> BTreeMap<String, String> {
             continue;
         }
         if let Some((key, value)) = line.split_once('=') {
-            let value = value.trim().trim_matches('"').trim_matches('\'').to_owned();
-            fields.insert(key.trim().to_owned(), value);
+            let key = key.trim();
+            if !key.is_empty() {
+                fields.insert(key.to_owned(), unquote_os_release(value));
+            }
         }
     }
     fields

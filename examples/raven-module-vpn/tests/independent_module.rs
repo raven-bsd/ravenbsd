@@ -40,7 +40,6 @@ title = "Network"
 version = "1.0.0"
 class = "network"
 category = "network"
-category_title = "Network"
 navigation_order = 20
 mode = "network"
 protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }

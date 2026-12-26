@@ -6,7 +6,7 @@ use std::path::Path;
 
 use ratatui::style::Color;
 use ratatui_glamour::color::{indexed_to_rgb, lerp_color};
-use raven_theme::{Palette, Role, ThemeFile};
+use raven_theme::{Palette, ThemeFile, UiPalette};
 
 /// Terminal colour preference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,17 +37,25 @@ impl ColorMode {
 pub struct DashboardTheme {
     pub surface: Color,
     pub selected: Color,
+    pub overlay: Color,
     pub fg: Color,
+    pub modal_fg: Color,
+    pub button_fg: Color,
     pub muted: Color,
     pub divider: Color,
     pub highlight: Color,
     pub primary: Color,
+    pub popup_border: Color,
     pub processing: [Color; 5],
     pub success: [Color; 3],
     pub warning: [Color; 3],
     pub error: [Color; 3],
     pub flame: [Color; 6],
     pub average: Color,
+    pub button_selected_bg: Color,
+    pub button_unselected_bg: Color,
+    pub quit_frame: [Color; 5],
+    pub quit_message: [Color; 5],
 }
 
 impl Default for DashboardTheme {
@@ -56,17 +64,25 @@ impl Default for DashboardTheme {
         Self {
             surface: ix(235),
             selected: ix(237),
+            overlay: ix(234),
             fg: ix(253),
+            modal_fg: ix(255),
+            button_fg: ix(231),
             muted: ix(244),
             divider: ix(239),
             highlight: ix(133),
             primary: ix(200),
+            popup_border: ix(205),
             processing: [57, 55, 92, 129, 165].map(ix),
             success: [23, 43, 49].map(ix),
             warning: [130, 166, 178].map(ix),
             error: [125, 161, 198].map(ix),
             flame: [198, 204, 210, 216, 222, 228].map(ix),
             average: ix(193),
+            button_selected_bg: ix(205),
+            button_unselected_bg: ix(246),
+            quit_frame: [205, 99, 51, 99, 205].map(ix),
+            quit_message: [229, 221, 216, 210, 204].map(ix),
         }
     }
 }
@@ -94,37 +110,35 @@ impl DashboardTheme {
             .find_map(|path| ThemeFile::from_path(path).ok())
     }
 
-    fn from_palette(palette: &Palette) -> Self {
+    /// Convert a semantic palette into the complete dashboard UI theme.
+    pub fn from_palette(palette: &Palette) -> Self {
+        Self::from_ui(UiPalette::from_palette(palette))
+    }
+
+    fn from_ui(ui: UiPalette) -> Self {
         let rgb = |raven_theme::Rgb { r, g, b }| Color::Rgb(r, g, b);
-        let role = |role| rgb(palette.get(role));
-        let surface = rgb(palette.background);
-        let fg = role(Role::Path);
-        let primary = role(Role::Accent);
-        let highlight = role(Role::Keyword);
-        let success = role(Role::Success);
-        let warning = role(Role::Warning);
-        let error = role(Role::Error);
-        let shade = |color, t| lerp_color(surface, color, t);
         Self {
-            surface,
-            selected: shade(fg, 0.12),
-            fg,
-            muted: role(Role::Muted),
-            divider: role(Role::Border),
-            highlight,
-            primary,
-            processing: [
-                shade(highlight, 0.35),
-                shade(highlight, 0.40),
-                shade(highlight, 0.55),
-                shade(highlight, 0.76),
-                highlight,
-            ],
-            success: [shade(success, 0.42), shade(success, 0.72), success],
-            warning: [shade(warning, 0.60), shade(warning, 0.83), warning],
-            error: [shade(error, 0.65), shade(error, 0.83), error],
-            flame: std::array::from_fn(|i| lerp_color(error, warning, i as f32 / 5.0)),
-            average: role(Role::Info),
+            surface: rgb(ui.surface),
+            selected: rgb(ui.selected),
+            overlay: rgb(ui.overlay),
+            fg: rgb(ui.fg),
+            modal_fg: rgb(ui.modal_fg),
+            button_fg: rgb(ui.button_fg),
+            muted: rgb(ui.muted),
+            divider: rgb(ui.divider),
+            highlight: rgb(ui.highlight),
+            primary: rgb(ui.primary),
+            popup_border: rgb(ui.popup_border),
+            processing: ui.processing.map(rgb),
+            success: ui.success.map(rgb),
+            warning: ui.warning.map(rgb),
+            error: ui.error.map(rgb),
+            flame: ui.flame.map(rgb),
+            average: rgb(ui.average),
+            button_selected_bg: rgb(ui.button_selected_bg),
+            button_unselected_bg: rgb(ui.button_unselected_bg),
+            quit_frame: ui.quit_frame.map(rgb),
+            quit_message: ui.quit_message.map(rgb),
         }
     }
 
@@ -133,17 +147,25 @@ impl DashboardTheme {
         Self {
             surface: Color::Reset,
             selected: Color::Reset,
+            overlay: Color::Reset,
             fg: Color::Reset,
+            modal_fg: Color::Reset,
+            button_fg: Color::Reset,
             muted: Color::Reset,
             divider: Color::Reset,
             highlight: Color::Reset,
             primary: Color::Reset,
+            popup_border: Color::Reset,
             processing: [Color::Reset; 5],
             success: [Color::Reset; 3],
             warning: [Color::Reset; 3],
             error: [Color::Reset; 3],
             flame: [Color::Reset; 6],
             average: Color::Reset,
+            button_selected_bg: Color::Reset,
+            button_unselected_bg: Color::Reset,
+            quit_frame: [Color::Reset; 5],
+            quit_message: [Color::Reset; 5],
         }
     }
 
@@ -172,32 +194,28 @@ impl DashboardTheme {
 
     /// Darker surface used by document-style overlay panels.
     pub fn overlay_surface(&self) -> Color {
-        if self.surface == Color::Reset || self.fg == Color::Reset {
-            return Color::Reset;
-        }
-        if let Color::Rgb(r, g, b) = self.surface {
-            return Color::Rgb(r / 3, g / 3, b / 3);
-        }
-        let target = match self.surface {
-            Color::Indexed(_) => Color::Indexed(16),
-            other => other,
-        };
-        lerp_color(self.surface, target, 0.72)
+        self.overlay
     }
 
     /// Load the palette for the current terminal.
     pub fn load(mode: ColorMode) -> Self {
         let term = std::env::var("TERM").unwrap_or_default();
-        if !Self::enabled(
+        let enabled = Self::enabled(
             mode,
             std::io::stdout().is_terminal(),
             std::env::var_os("NO_COLOR").is_some(),
             term == "dumb",
-        ) {
+        );
+        Self::load_with_system(enabled, &ThemeFile::system_path())
+    }
+
+    /// Load the configured palette using `system` as the system theme path.
+    pub fn load_with_system(colour_enabled: bool, system: &Path) -> Self {
+        if !colour_enabled {
             return Self::plain();
         }
         let env = Palette::from_env();
-        let configured = Self::configured(&ThemeFile::user_path(), &ThemeFile::system_path());
+        let configured = Self::configured(&ThemeFile::user_path(), system);
         Self::resolve(env, configured)
     }
 }

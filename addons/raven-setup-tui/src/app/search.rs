@@ -94,6 +94,10 @@ impl SearchState {
         Self { list }
     }
 
+    pub(crate) fn set_theme(&mut self, theme: DashboardTheme) {
+        self.list.set_delegate(SearchDelegate { theme });
+    }
+
     pub(crate) fn selected_hit(&self) -> Option<SearchHit> {
         self.list.selected_item().map(|item| item.hit.clone())
     }

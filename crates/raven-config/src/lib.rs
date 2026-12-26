@@ -33,7 +33,9 @@ pub use network::{
 };
 pub use node::Node;
 pub use schema::{check_secret_mode, parse_duration, parse_size, validate_path};
-pub use services::{ServiceSet, load_service_state, load_services, set_enabled};
+pub use services::{
+    ServiceSet, load_service_state, load_service_state_for, load_services, set_enabled,
+};
 
 /// The default enable file, relative to the configuration root's `/etc`.
 pub const DEFAULT_ENABLE_FILE: &str = "/etc/raven/services.enable";

@@ -11,7 +11,9 @@ use super::{
 };
 use crate::zones;
 use raven_setup::registry::SetupModule;
-use raven_setup::sdk::view::{APPLY_ACTION_EXTENSION, BINDING_EXTENSION, OPTIONS_EXTENSION};
+use raven_setup::sdk::view::{
+    APPLY_ACTION_EXTENSION, BINDING_EXTENSION, OPTIONS_EXTENSION, PICKER_EXTENSION,
+};
 use raven_setup::session::{ViewNode, ViewNodeKind};
 use raven_setup::wire::ErrorCode;
 
@@ -216,6 +218,21 @@ fn renders_human_time_timezone_choices_and_friendly_network_time() {
     let date = find_node(&view.nodes, "time_date").expect("date");
     assert_eq!(date.kind, ViewNodeKind::Text);
     assert!(date.extensions.contains_key(BINDING_EXTENSION));
+    let picker = date
+        .extensions
+        .get(PICKER_EXTENSION)
+        .expect("datetime picker metadata");
+    assert_eq!(picker["kind"], "datetime");
+    assert_eq!(picker["date_field"], "time_date");
+    assert_eq!(picker["time_field"], "time_time");
+    assert_eq!(picker["context_field"], "time_timezone");
+    assert_eq!(picker["today"], "2023-11-14");
+    assert!(
+        find_node(&view.nodes, "time_time")
+            .expect("time")
+            .extensions
+            .contains_key(PICKER_EXTENSION)
+    );
     let timezone = find_node(&view.nodes, "time_timezone").expect("timezone");
     assert_eq!(timezone.kind, ViewNodeKind::Choice);
     assert!(

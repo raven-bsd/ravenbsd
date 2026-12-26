@@ -31,7 +31,6 @@ fn manifest() -> ModuleManifest {
         target_class: None,
         target_category: None,
         category: "system".to_owned(),
-        category_title: Some("System".to_owned()),
         navigation_order: 10,
         mode: Some("test".to_owned()),
         protocol: ProtocolRange::CURRENT,

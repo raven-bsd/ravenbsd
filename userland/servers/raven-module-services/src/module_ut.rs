@@ -187,6 +187,37 @@ impl ServicesBackend for CacheRefreshingBackend {
 }
 
 #[test]
+fn descriptor_exposes_service_cli_commands() {
+    let module = ServicesModule::new(MemoryBackend::new());
+    let descriptor = module.descriptor().expect("descriptor");
+    let names: Vec<&str> = descriptor
+        .cli_commands
+        .iter()
+        .map(|command| command.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["list", "status", "describe", "start", "stop", "restart", "enable", "disable"]
+    );
+    let restart = descriptor
+        .cli_commands
+        .iter()
+        .find(|command| command.name == "restart")
+        .expect("restart command");
+    assert_eq!(restart.capability, "services.action");
+    assert_eq!(restart.positional, ["name"]);
+    assert_eq!(restart.defaults.get("action"), Some(&json!("restart")));
+    let list = descriptor
+        .cli_commands
+        .iter()
+        .find(|command| command.name == "list")
+        .expect("list command");
+    assert_eq!(list.capability, "services.list");
+    assert!(list.positional.is_empty());
+    assert!(list.defaults.is_empty());
+}
+
+#[test]
 fn revision_ignores_runtime_refresh_and_tracks_persistent_enable_state() {
     let backend = MemoryBackend::new();
     let state = backend.state.clone();

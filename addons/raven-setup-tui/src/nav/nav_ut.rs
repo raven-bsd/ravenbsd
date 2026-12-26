@@ -92,9 +92,7 @@ fn descriptor_added_page_appears_in_navigation_rows() {
     let nav = Navigation::build(&catalog(), &descriptors);
     let rows = nav.rows();
     let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
-    assert!(labels.contains(&"Appearance"));
-    assert!(labels.contains(&"Themes"));
-    assert!(labels.contains(&"Palette"));
+    assert_eq!(labels, vec!["Appearance", "Palette", "Themes"]);
     assert_eq!(
         rows.iter()
             .filter(|row| matches!(row.kind, NavRowKind::Page { .. }))
@@ -102,6 +100,54 @@ fn descriptor_added_page_appears_in_navigation_rows() {
         2
     );
     assert!(nav.page("appearance", "palette").is_some());
+}
+
+#[test]
+fn overview_page_sorts_first_then_remaining_pages_alphabetically() {
+    let catalog = Catalog {
+        modules: vec![multi_class_module(
+            "raven-module-hardware",
+            "hardware",
+            "CMDB",
+            "cmdb",
+            "CMDB",
+            10,
+        )],
+        extensions: Vec::new(),
+    };
+    let descriptors = BTreeMap::from([(
+        "hardware".to_owned(),
+        multi_class_descriptor(
+            "hardware",
+            "CMDB",
+            "cmdb",
+            "CMDB",
+            10,
+            &[
+                ("components", "Components", 20),
+                ("asset", "Asset", 60),
+                ("software", "Software", 30),
+                ("overview", "Overview", 10),
+                ("relationships", "Relationships", 40),
+                ("changes", "Changes", 50),
+            ],
+        ),
+    )]);
+    let nav = Navigation::build(&catalog, &descriptors);
+    let rows = nav.rows();
+    let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "CMDB",
+            "Overview",
+            "Asset",
+            "Changes",
+            "Components",
+            "Relationships",
+            "Software"
+        ]
+    );
 }
 
 #[test]
@@ -286,6 +332,77 @@ fn multi_class_descriptor(
 }
 
 #[test]
+fn unknown_categories_group_under_misc_with_registry_description() {
+    let catalog = Catalog {
+        modules: vec![
+            multi_class_module("raven-module-odd", "odd", "Odd", "yield", "Yield", 10),
+            multi_class_module("raven-module-weird", "weird", "Weird", "other", "Other", 20),
+        ],
+        extensions: Vec::new(),
+    };
+    let nav = Navigation::build(&catalog, &BTreeMap::new());
+    let categories: Vec<(&str, &str)> = nav
+        .categories
+        .iter()
+        .map(|category| (category.id.as_str(), category.title.as_str()))
+        .collect();
+    assert_eq!(categories, vec![("misc", "Misc")]);
+    assert!(
+        nav.categories[0]
+            .description
+            .contains("outside the accepted setup categories")
+    );
+    let rows = nav.rows();
+    let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(labels, vec!["Misc", "Odd", "Weird"]);
+    assert!(
+        nav.categories[0]
+            .classes
+            .iter()
+            .all(|class| class.category == "misc")
+    );
+    assert!(
+        nav.categories[0]
+            .classes
+            .iter()
+            .all(|class| class.category_title == "Misc")
+    );
+}
+
+#[test]
+fn misc_sorts_alphabetically_with_accepted_categories() {
+    let catalog = Catalog {
+        modules: vec![
+            multi_class_module(
+                "raven-module-system",
+                "system",
+                "System",
+                "system",
+                "System",
+                10,
+            ),
+            multi_class_module(
+                "raven-module-network",
+                "network",
+                "Network",
+                "network",
+                "Network",
+                10,
+            ),
+            multi_class_module("raven-module-odd", "odd", "Odd", "yield", "Yield", 10),
+        ],
+        extensions: Vec::new(),
+    };
+    let nav = Navigation::build(&catalog, &BTreeMap::new());
+    let categories: Vec<&str> = nav
+        .categories
+        .iter()
+        .map(|category| category.title.as_str())
+        .collect();
+    assert_eq!(categories, vec!["Misc", "Network", "System"]);
+}
+
+#[test]
 fn multi_class_categories_flatten_to_architecture_page_leaves() {
     let catalog = Catalog {
         modules: vec![
@@ -443,15 +560,15 @@ fn multi_class_categories_flatten_to_architecture_page_leaves() {
         labels,
         vec![
             (0, "Security"),
-            (1, "Users & Groups"),
-            (1, "Firewall"),
             (1, "Access Control"),
+            (1, "Firewall"),
+            (1, "Users & Groups"),
             (0, "Software"),
             (1, "Packages"),
             (1, "Repositories"),
             (0, "System"),
-            (1, "General"),
             (1, "Date & Time"),
+            (1, "General"),
             (1, "Services"),
             (1, "Telemetry"),
         ]
@@ -497,7 +614,6 @@ fn manifest_pages_build_navigation_without_spawning_descriptors() {
         target_class: None,
         target_category: None,
         category: "system".to_owned(),
-        category_title: Some("System".to_owned()),
         navigation_order: 10,
         mode: Some("static".to_owned()),
         protocol: ProtocolRange::CURRENT,

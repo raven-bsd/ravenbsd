@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use crate::catalog::{
     CapabilityDescriptor, CapabilityKind, ClassDescriptor, CliCommandDescriptor,
-    ConfigurationDescriptor, ModuleKind, Navigation, PageDescriptor,
+    ConfigurationDescriptor, ModuleKind, Navigation, PageDescriptor, category_descriptor,
 };
 use crate::session::StateCategory;
 use crate::wire::{ErrorCode, ProtocolError};
@@ -194,17 +194,15 @@ impl DescriptorBuilder {
                 }
             },
         };
+        let category = category_descriptor(&manifest.category);
         let navigation = Navigation {
-            category_title: manifest
-                .category_title
-                .clone()
-                .unwrap_or_else(|| manifest.category.clone()),
+            category_title: category.title.to_owned(),
             order: manifest.navigation_order,
         };
         Ok(Self {
             descriptor: ClassDescriptor {
                 id: class,
-                category: manifest.category.clone(),
+                category: category.id.to_owned(),
                 navigation,
                 title: manifest.title.clone(),
                 module: manifest.id.clone(),

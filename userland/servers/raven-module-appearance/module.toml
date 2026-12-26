@@ -4,7 +4,6 @@ title = "Appearance"
 version = "1.0.0"
 class = "appearance"
 category = "appearance"
-category_title = "Appearance"
 navigation_order = 70
 mode = "appearance"
 protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }

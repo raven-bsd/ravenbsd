@@ -57,7 +57,7 @@ options:
   -h, --help              show this help
 
 keys:
-  navigation: ↑↓ navigate (j/k) · Enter open · / search · a / Ctrl+A review & apply all ·
+  navigation: ↑↓ navigate (j/k) · Enter open page · / search · a / Ctrl+A review & apply all ·
               t transactions · o operations · ? help · r refresh · q quit
   page:       Tab move focus · Enter commit/activate · type to edit ·
               Ctrl+P / p preview plan · Ctrl+A / a review & apply all ·

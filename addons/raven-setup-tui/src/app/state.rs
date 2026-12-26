@@ -2,6 +2,8 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Modifier, Style};
@@ -18,6 +20,8 @@ use raven_setup::session::{
 };
 use raven_setup::transaction::{TransactionState, TransactionSummary};
 use raven_setup::wire::{ErrorCode, ProtocolError};
+use raven_theme::ThemeFile;
+use raven_theme::config::ThemeSection;
 use serde_json::{Value, json};
 
 use super::choice::ChoicePickerState;
@@ -356,12 +360,27 @@ pub enum Overlay {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThemeFileStamp {
+    entries: Vec<(PathBuf, Option<SystemTime>, Option<u64>)>,
+}
+
+fn file_stamp(path: &Path) -> Option<(Option<SystemTime>, Option<u64>)> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|metadata| (metadata.modified().ok(), Some(metadata.len())))
+}
+
 /// Top-level TUI state.
 pub struct App {
     pub(crate) plane: ControlPlane,
     pub(crate) caller: Caller,
     pub(crate) capabilities: ClientCapabilities,
     pub(crate) theme: DashboardTheme,
+    pub(crate) saved_theme: DashboardTheme,
+    pub(crate) theme_path: Option<PathBuf>,
+    pub(crate) theme_colour_enabled: bool,
+    pub(crate) theme_file_stamp: Option<ThemeFileStamp>,
     pub(crate) ascii: bool,
     pub(crate) navigation: Navigation,
     pub(crate) nav_cursor: usize,
@@ -391,6 +410,10 @@ impl App {
             caller,
             capabilities,
             theme,
+            saved_theme: theme,
+            theme_path: None,
+            theme_colour_enabled: theme != DashboardTheme::plain(),
+            theme_file_stamp: None,
             ascii: false,
             navigation,
             nav_cursor: 0,
@@ -414,6 +437,140 @@ impl App {
     pub fn with_ascii(mut self, ascii: bool) -> Self {
         self.ascii = ascii;
         self
+    }
+
+    /// Enable live theme-file reloading and appearance previews.
+    pub fn with_theme_reload(mut self, path: impl Into<PathBuf>, colour_enabled: bool) -> Self {
+        self.theme_path = Some(path.into());
+        self.theme_colour_enabled = colour_enabled;
+        self.theme_file_stamp = self.current_theme_stamp();
+        self
+    }
+
+    fn current_theme_stamp(&self) -> Option<ThemeFileStamp> {
+        let system = self.theme_path.as_ref()?;
+        let mut paths = vec![system.clone()];
+        let user = ThemeFile::user_path();
+        if user != *system {
+            paths.push(user);
+        }
+        Some(ThemeFileStamp {
+            entries: paths
+                .into_iter()
+                .map(|path| {
+                    let stamp = file_stamp(&path);
+                    (
+                        path,
+                        stamp.as_ref().and_then(|value| value.0),
+                        stamp.as_ref().and_then(|value| value.1),
+                    )
+                })
+                .collect(),
+        })
+    }
+
+    fn reload_saved_theme_from_disk(&mut self) {
+        if let Some(path) = self.theme_path.clone() {
+            self.saved_theme = DashboardTheme::load_with_system(self.theme_colour_enabled, &path);
+            self.theme_file_stamp = self.current_theme_stamp();
+        }
+    }
+
+    /// Poll the configured theme file for external changes.
+    pub fn poll_theme_file(&mut self) -> bool {
+        let Some(path) = self.theme_path.clone() else {
+            return false;
+        };
+        let stamp = self.current_theme_stamp();
+        if self.theme_file_stamp.as_ref() == stamp.as_ref() {
+            return false;
+        }
+        self.theme_file_stamp = stamp;
+        self.saved_theme = DashboardTheme::load_with_system(self.theme_colour_enabled, &path);
+        if let Screen::Page(page) = &self.screen
+            && page.class == "appearance"
+            && page.page == "themes"
+            && !page.is_dirty()
+        {
+            let _ = self.reload_page(true);
+        }
+        self.sync_theme_preview();
+        true
+    }
+
+    fn preview_theme(&self) -> Option<DashboardTheme> {
+        self.theme_path.as_ref()?;
+        if !self.theme_colour_enabled {
+            return Some(DashboardTheme::plain());
+        }
+        let Screen::Page(page) = &self.screen else {
+            return None;
+        };
+        if page.class != "appearance" || page.page != "themes" {
+            return None;
+        }
+        let name_changed = page.field_changed("theme_name");
+        let choice_changed = page.field_changed("theme_choice");
+        if !name_changed && !choice_changed {
+            return None;
+        }
+        let name = if name_changed {
+            page.fields.get("theme_name")?.control.text()
+        } else {
+            page.fields.get("theme_choice")?.control.choice_value()
+        };
+        let state = page.view_result.state.as_object()?;
+        let variant = state
+            .get("variant")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let background = state
+            .get("background")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut colors = BTreeMap::new();
+        if let Some(colors_value) = state.get("colors").and_then(Value::as_object) {
+            for (key, value) in colors_value {
+                if let Some(text) = value.as_str() {
+                    colors.insert(key.clone(), text.to_owned());
+                }
+            }
+        }
+        let file = ThemeFile {
+            theme: ThemeSection {
+                name: Some(name),
+                variant,
+                background,
+            },
+            colors,
+        };
+        let palette = file.palette().ok()?;
+        Some(DashboardTheme::from_palette(&palette))
+    }
+
+    /// Synchronize the active UI theme with live appearance previews or the saved theme.
+    pub(crate) fn sync_theme_preview(&mut self) {
+        let target = self.preview_theme().unwrap_or(self.saved_theme);
+        if target != self.theme {
+            self.theme = target;
+            self.refresh_overlay_theme();
+        }
+    }
+
+    fn refresh_overlay_theme(&mut self) {
+        match &mut self.overlay {
+            Some(Overlay::Search(state)) => state.set_theme(self.theme),
+            Some(Overlay::Choice(state)) => state.set_theme(self.theme),
+            Some(Overlay::Calendar(state)) => {
+                state.model.styles = calendar_styles(self.theme);
+            }
+            _ => {}
+        }
+    }
+
+    fn refresh_after_apply(&mut self) {
+        self.reload_saved_theme_from_disk();
+        self.sync_theme_preview();
     }
 
     pub fn navigation(&self) -> &Navigation {
@@ -685,6 +842,7 @@ impl App {
                     }
                     self.reset_active_baseline();
                 }
+                self.refresh_after_apply();
                 if quit_after_apply && state == TransactionState::Committed {
                     return false;
                 }
@@ -1059,6 +1217,9 @@ impl App {
             } else {
                 self.cancel_page();
             }
+            return true;
+        }
+        if self.handle_focused_list_key(&key) {
             return true;
         }
         let focused_text = self.focused_text_control();
@@ -1778,21 +1939,7 @@ impl App {
                     let _ = self.open_page(&class_id, &page_id);
                 }
             }
-            NavRowKind::Category { category } => {
-                let target = {
-                    let category = &self.navigation.categories[category];
-                    category.classes.first().and_then(|class| {
-                        class
-                            .pages
-                            .first()
-                            .map(|page| (class.id.clone(), page.id.clone()))
-                    })
-                };
-                if let Some((class_id, page_id)) = target {
-                    let _ = self.open_page(&class_id, &page_id);
-                }
-            }
-            NavRowKind::Extension { .. } => {}
+            NavRowKind::Category { .. } | NavRowKind::Extension { .. } => {}
         }
     }
 
@@ -1857,6 +2004,50 @@ impl App {
             && let Some(field) = page.fields.get_mut(&id)
         {
             field.control.focus();
+        }
+    }
+
+    fn handle_focused_list_key(&mut self, key: &KeyEvent) -> bool {
+        let Some(FocusItem::Field(id)) = self.current_focus() else {
+            return false;
+        };
+        let Screen::Page(page) = &self.screen else {
+            return false;
+        };
+        let Some(field) = page.fields.get(&id) else {
+            return false;
+        };
+        let FieldControl::ChoiceList { options, selected } = &field.control else {
+            return false;
+        };
+        if options.is_empty() {
+            return false;
+        }
+        let delta = match key.code {
+            KeyCode::Up | KeyCode::Left | KeyCode::Char('k') => Some(-1isize),
+            KeyCode::Down | KeyCode::Right | KeyCode::Char('j') => Some(1),
+            KeyCode::Home => Some(-(*selected as isize)),
+            KeyCode::End => Some(options.len().saturating_sub(1) as isize - *selected as isize),
+            _ => None,
+        };
+        if let Some(delta) = delta {
+            if let Screen::Page(page) = &mut self.screen
+                && let Some(field) = page.fields.get_mut(&id)
+                && let FieldControl::ChoiceList { options, selected } = &mut field.control
+                && !options.is_empty()
+            {
+                *selected =
+                    (*selected as isize + delta).rem_euclid(options.len() as isize) as usize;
+                field.error = None;
+            }
+            return true;
+        }
+        match key.code {
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                self.commit_field(&id);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2619,6 +2810,7 @@ impl App {
             } else {
                 self.reset_active_baseline();
             }
+            self.refresh_after_apply();
             return;
         }
         match self.plane.apply(
@@ -2639,6 +2831,7 @@ impl App {
                     return;
                 }
                 self.reset_active_baseline();
+                self.refresh_after_apply();
                 if let Some(summary) = summary
                     && summary.state != TransactionState::Committed
                 {
@@ -2648,6 +2841,7 @@ impl App {
             Err(error) => {
                 let _ = self.reload_page(true);
                 self.reset_active_baseline();
+                self.refresh_after_apply();
                 self.show_error(&error);
             }
         }
@@ -2819,6 +3013,7 @@ impl App {
                 let summary = self.plane.transaction_get(&caller, &transaction_id).ok();
                 let _ = self.reload_page(true);
                 self.reset_active_baseline();
+                self.refresh_after_apply();
                 if let Some(summary) = summary {
                     self.overlay = Some(Overlay::TransactionDetail(summary));
                 }
@@ -2886,6 +3081,7 @@ impl App {
             Ok(summary) => {
                 self.overlay = Some(Overlay::TransactionDetail(summary));
                 let _ = self.reload_page(true);
+                self.refresh_after_apply();
             }
             Err(error) => {
                 self.show_error(&error);
@@ -2917,6 +3113,7 @@ impl App {
                     self.overlay = Some(Overlay::TransactionDetail(updated));
                 }
                 let _ = self.reload_page(true);
+                self.refresh_after_apply();
             }
             Err(error) => {
                 self.show_error(&error);

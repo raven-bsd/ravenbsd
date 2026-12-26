@@ -163,6 +163,40 @@ fn descriptor_added_page_is_reachable_without_renderer_changes() {
 }
 
 #[test]
+fn category_enter_is_noop_and_keeps_browser_preview() {
+    let (plane, caller, _root, _theme) = control_plane("app-category-noop");
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    assert!(matches!(app.screen(), Screen::Browser));
+    assert_eq!(app.nav_cursor, 0, "Appearance category is selected first");
+    assert!(matches!(
+        &app.navigation().rows()[app.nav_cursor].kind,
+        NavRowKind::Category { .. }
+    ));
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.screen(), Screen::Browser));
+    assert_eq!(app.nav_cursor, 0);
+    assert!(app.overlay().is_none());
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.screen(), Screen::Browser));
+    assert_eq!(app.nav_cursor, 0);
+
+    // Moving down to a page leaf keeps browser preview; Enter opens it only explicitly.
+    press(&mut app, KeyCode::Down);
+    assert!(matches!(app.screen(), Screen::Browser));
+    assert!(matches!(
+        &app.navigation().rows()[app.nav_cursor].kind,
+        NavRowKind::Page { .. }
+    ));
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.screen(), Screen::Page(_)));
+}
+
+#[test]
 fn quit_requires_explicit_yes_confirmation() {
     let (plane, caller, _root, _theme) = control_plane("app-quit");
     let mut app = App::new(
@@ -282,8 +316,14 @@ fn appearance_edit_plan_cancel_and_apply_flow() {
             ]
         );
         let choice = &page.fields["theme_choice"].control;
-        assert_eq!(choice.options(), vec!["raven-violet", "mono", "classic"]);
-        assert_eq!(choice.choice_value(), "raven-violet");
+        assert_eq!(
+            choice.options(),
+            raven_theme::Palette::builtin_names()
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(choice.choice_value(), "ravenbsd");
     }
 
     // Focus choice, select `mono`, commit through its binding.
@@ -301,7 +341,7 @@ fn appearance_edit_plan_cancel_and_apply_flow() {
     );
     assert_eq!(
         page(&app).view_result.state["name"],
-        json!("raven-violet"),
+        json!("ravenbsd"),
         "editing stays local until a form submit"
     );
 
@@ -363,6 +403,91 @@ fn appearance_edit_plan_cancel_and_apply_flow() {
 }
 
 #[test]
+fn appearance_theme_list_previews_instantly_and_reverts_or_persists() {
+    use raven_theme::Palette;
+
+    let (plane, caller, _root, theme_path) = control_plane("app-theme-preview");
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    )
+    .with_theme_reload(theme_path.clone(), true);
+    app.open_page("appearance", "themes").expect("themes");
+    {
+        let page = page(&app);
+        match &page.fields["theme_choice"].control {
+            crate::view::FieldControl::ChoiceList { options, selected } => {
+                assert_eq!(
+                    options,
+                    &Palette::builtin_names()
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(*selected, 0);
+            }
+            _ => panic!("expected list control"),
+        }
+    }
+    let mono = DashboardTheme::from_palette(&Palette::mono());
+    let saved = DashboardTheme::default();
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Right);
+    assert_eq!(
+        page(&app).fields["theme_choice"].control.choice_value(),
+        "mono"
+    );
+    assert_eq!(page(&app).focus, 1, "list stays focused while moving");
+    let _ = crate::render::render_buffer(&mut app, 100, 30);
+    assert_eq!(*app.theme(), mono, "selection previews immediately");
+    assert!(
+        !theme_path.exists(),
+        "preview does not write the theme file"
+    );
+
+    // Leaving the dirty page discards the preview until the page is reopened.
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.screen(), Screen::Browser));
+    let _ = crate::render::render_buffer(&mut app, 100, 30);
+    assert_eq!(*app.theme(), saved, "leaving restores the saved theme");
+    app.open_page("appearance", "themes")
+        .expect("reopen themes");
+    let _ = crate::render::render_buffer(&mut app, 100, 30);
+    assert_eq!(*app.theme(), mono, "parked draft restores preview");
+
+    // Apply persists the theme and keeps the live theme in sync.
+    press(&mut app, KeyCode::Char('a'));
+    press(&mut app, KeyCode::Enter);
+    assert!(theme_path.exists(), "apply writes the theme file");
+    assert!(
+        std::fs::read_to_string(&theme_path)
+            .expect("theme file")
+            .contains("mono")
+    );
+    let _ = crate::render::render_buffer(&mut app, 100, 30);
+    assert_eq!(*app.theme(), mono);
+}
+
+#[test]
+fn external_theme_file_changes_reload_the_running_ui() {
+    use raven_theme::Palette;
+
+    let (plane, caller, _root, theme_path) = control_plane("app-theme-reload");
+    std::fs::create_dir_all(theme_path.parent().expect("parent")).expect("theme dir");
+    std::fs::write(&theme_path, "[theme]\nname = \"ravenbsd\"\n").expect("initial theme");
+    let initial = DashboardTheme::load_with_system(true, &theme_path);
+    let mut app = App::new(plane, caller, ClientCapabilities::tui(), initial)
+        .with_theme_reload(theme_path.clone(), true);
+    std::fs::write(&theme_path, "[theme]\nname = \"nord\"\n").expect("changed theme");
+    assert!(app.poll_theme_file(), "file change is detected");
+    assert_eq!(*app.theme(), DashboardTheme::from_palette(&Palette::nord()));
+    assert!(!app.poll_theme_file(), "unchanged file is not reloaded");
+}
+
+#[test]
 fn dirty_state_tracks_real_edits_and_clears_after_apply() {
     let (plane, caller, _root, _theme) = control_plane("app-dirty-state");
     let mut app = App::new(
@@ -399,7 +524,7 @@ fn dirty_state_tracks_real_edits_and_clears_after_apply() {
         page(&app).fields["theme_choice"].control.choice_value(),
         "mono"
     );
-    assert_eq!(page(&app).view_result.state["name"], json!("raven-violet"));
+    assert_eq!(page(&app).view_result.state["name"], json!("ravenbsd"));
 
     // Plan preview flushes edits; cancel preserves dirty state, apply clears it.
     press(&mut app, KeyCode::Char('p'));
@@ -854,7 +979,7 @@ fn discard_button_resets_active_panel_and_other_dirty_pages_survive() {
         page(&app).fields["theme_choice"].control.choice_value(),
         "mono"
     );
-    assert_eq!(page(&app).view_result.state["name"], json!("raven-violet"));
+    assert_eq!(page(&app).view_result.state["name"], json!("ravenbsd"));
     // Focus order: fields -> view action -> Discard.
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
@@ -866,12 +991,12 @@ fn discard_button_resets_active_panel_and_other_dirty_pages_survive() {
     assert!(!page(&app).is_dirty(), "Discard resets active page");
     assert_eq!(
         page(&app).view_result.state["name"],
-        json!("raven-violet"),
+        json!("ravenbsd"),
         "session draft is restored to baseline"
     );
     assert_eq!(
         page(&app).fields["theme_choice"].control.choice_value(),
-        "raven-violet"
+        "ravenbsd"
     );
     assert!(
         app.dirty_pages
@@ -927,7 +1052,7 @@ fn discard_on_clean_panel_is_a_noop() {
     press(&mut app, KeyCode::Enter);
     assert!(!page(&app).is_dirty());
     assert!(app.overlay().is_none());
-    assert_eq!(page(&app).view_result.state["name"], json!("raven-violet"));
+    assert_eq!(page(&app).view_result.state["name"], json!("ravenbsd"));
 }
 
 fn overlay_name(overlay: Option<&Overlay>) -> &'static str {

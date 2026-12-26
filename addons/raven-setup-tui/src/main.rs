@@ -96,7 +96,7 @@ fn run_setup(args: Vec<String>) -> Result<(), String> {
         no_color,
         term == "dumb",
     );
-    let theme = DashboardTheme::load(options.color);
+    let theme = DashboardTheme::load_with_system(color_enabled, &options.theme_path);
     let ascii = options.ascii || term == "dumb";
 
     let mut config = ControlConfig::new(&options.journal_dir);
@@ -123,7 +123,9 @@ fn run_setup(args: Vec<String>) -> Result<(), String> {
         .policy_mut()
         .grant(principal.clone(), Grant::class("*", Permission::ALL));
     let caller = Caller::new(principal);
-    let mut app = App::new(plane, caller, ClientCapabilities::tui(), theme).with_ascii(ascii);
+    let mut app = App::new(plane, caller, ClientCapabilities::tui(), theme)
+        .with_ascii(ascii)
+        .with_theme_reload(options.theme_path.clone(), color_enabled);
     if let Some((class, page)) = &options.page {
         app.open_page(class, page).map_err(|error| {
             format!(

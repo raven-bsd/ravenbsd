@@ -32,7 +32,7 @@ fn write_manifest(root: &std::path::Path, dir: &str, text: &str) {
 
 fn class_toml(id: &str, class: &str, version: &str, protocol: &str, deps: &[&str]) -> String {
     let mut text = format!(
-        "id = \"{id}\"\nkind = \"class\"\ntitle = \"{class}\"\nversion = \"{version}\"\nclass = \"{class}\"\ncategory = \"network\"\ncategory_title = \"Network\"\nprotocol = {protocol}\nexecutable = \"module\"\nservice_identity = \"svc-{class}\"\n"
+        "id = \"{id}\"\nkind = \"class\"\ntitle = \"{class}\"\nversion = \"{version}\"\nclass = \"{class}\"\ncategory = \"network\"\nprotocol = {protocol}\nexecutable = \"module\"\nservice_identity = \"svc-{class}\"\n"
     );
     for dependency in deps {
         text.push_str(&format!("[[dependencies]]\nid = \"{dependency}\"\n"));
@@ -183,6 +183,30 @@ fn catalog_starts_no_backends_and_activation_respects_dependencies() {
         .filter_map(|event| event.sequence)
         .collect();
     assert!(sequences.windows(2).all(|pair| pair[0] < pair[1]));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn catalog_normalizes_unknown_categories_to_misc() {
+    let root = scratch("unknown-category");
+    let manifest = class_toml(
+        "raven-module-yield",
+        "yield",
+        "1.0.0",
+        "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }",
+        &[],
+    )
+    .replace("category = \"network\"", "category = \"yield\"");
+    write_manifest(&root, "yield", &manifest);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = Registry::new(ProtocolRange::CURRENT).expect("registry");
+    registry.register_factory("raven-module-yield", factory(log));
+    registry.discover_dir(&root).expect("discover");
+    let catalog = registry.catalog();
+    let module = &catalog.modules[0];
+    assert_eq!(module.category, "misc");
+    assert_eq!(module.navigation.category_title, "Misc");
+    assert!(module.compatible);
     let _ = std::fs::remove_dir_all(&root);
 }
 

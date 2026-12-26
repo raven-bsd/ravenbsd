@@ -18,6 +18,7 @@ pub fn run(mut app: App) -> io::Result<()> {
     let result = (|| -> io::Result<()> {
         let mut dirty = true;
         let mut last_registry_poll = Instant::now();
+        let mut last_theme_poll = Instant::now();
         loop {
             if dirty {
                 crossterm::queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
@@ -51,6 +52,12 @@ pub fn run(mut app: App) -> io::Result<()> {
             }
             if app.tick() {
                 dirty = true;
+            }
+            if last_theme_poll.elapsed() >= Duration::from_secs(1) {
+                last_theme_poll = Instant::now();
+                if app.poll_theme_file() {
+                    dirty = true;
+                }
             }
             if last_registry_poll.elapsed() >= Duration::from_secs(10) {
                 last_registry_poll = Instant::now();

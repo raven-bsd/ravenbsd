@@ -37,12 +37,18 @@ fn plain_theme_has_reset_colors_and_ascii_glyph_fallback() {
     for color in [
         theme.surface,
         theme.selected,
+        theme.overlay,
         theme.fg,
+        theme.modal_fg,
+        theme.button_fg,
         theme.muted,
         theme.divider,
         theme.highlight,
         theme.primary,
+        theme.popup_border,
         theme.average,
+        theme.button_selected_bg,
+        theme.button_unselected_bg,
     ] {
         assert_eq!(color, Color::Reset);
     }
@@ -51,6 +57,13 @@ fn plain_theme_has_reset_colors_and_ascii_glyph_fallback() {
     assert!(theme.warning.iter().all(|&color| color == Color::Reset));
     assert!(theme.error.iter().all(|&color| color == Color::Reset));
     assert!(theme.flame.iter().all(|&color| color == Color::Reset));
+    assert!(theme.quit_frame.iter().all(|&color| color == Color::Reset));
+    assert!(
+        theme
+            .quit_message
+            .iter()
+            .all(|&color| color == Color::Reset)
+    );
     assert_eq!(glyph("\u{e0b2}", "<", false), "\u{e0b2}");
     assert_eq!(glyph("\u{e0b2}", "<", true), "<");
 }
@@ -74,6 +87,55 @@ fn resolve_prefers_env_roles_and_keeps_configured_background() {
             Palette::classic().get(raven_theme::Role::Accent).b,
         )
     );
+}
+
+#[test]
+fn ravenbsd_resolves_exact_rtop_and_setup_tokens() {
+    let theme = DashboardTheme::resolve(None, Some(Palette::ravenbsd()));
+    assert_eq!(theme.surface, Color::Rgb(0x26, 0x26, 0x26));
+    assert_eq!(theme.selected, Color::Rgb(0x3a, 0x3a, 0x3a));
+    assert_eq!(theme.overlay, Color::Rgb(0x1c, 0x1c, 0x1c));
+    assert_eq!(theme.fg, Color::Rgb(0xda, 0xda, 0xda));
+    assert_eq!(theme.modal_fg, Color::Rgb(0xee, 0xee, 0xee));
+    assert_eq!(theme.button_fg, Color::Rgb(0xff, 0xff, 0xff));
+    assert_eq!(theme.muted, Color::Rgb(0x80, 0x80, 0x80));
+    assert_eq!(theme.divider, Color::Rgb(0x4e, 0x4e, 0x4e));
+    assert_eq!(theme.highlight, Color::Rgb(0xaf, 0x5f, 0xaf));
+    assert_eq!(theme.primary, Color::Rgb(0xff, 0x00, 0xd7));
+    assert_eq!(theme.popup_border, Color::Rgb(0xff, 0x5f, 0xaf));
+    assert_eq!(theme.processing[0], Color::Rgb(0x5f, 0x00, 0xff));
+    assert_eq!(theme.processing[4], Color::Rgb(0xd7, 0x00, 0xff));
+    assert_eq!(theme.success[0], Color::Rgb(0x00, 0x5f, 0x5f));
+    assert_eq!(theme.warning[2], Color::Rgb(0xd7, 0xaf, 0x00));
+    assert_eq!(theme.error[2], Color::Rgb(0xff, 0x00, 0x87));
+    assert_eq!(theme.flame[5], Color::Rgb(0xff, 0xff, 0x87));
+    assert_eq!(theme.average, Color::Rgb(0xd7, 0xff, 0xaf));
+    assert_eq!(theme.button_selected_bg, Color::Rgb(0xff, 0x5f, 0xaf));
+    assert_eq!(theme.button_unselected_bg, Color::Rgb(0x94, 0x94, 0x94));
+    assert_eq!(theme.quit_frame[1], Color::Rgb(0x87, 0x5f, 0xff));
+    assert_eq!(theme.quit_frame[2], Color::Rgb(0x00, 0xff, 0xff));
+    assert_eq!(theme.quit_message[0], Color::Rgb(0xff, 0xff, 0xaf));
+    assert_eq!(theme.overlay_surface(), Color::Rgb(0x1c, 0x1c, 0x1c));
+}
+
+#[test]
+fn dracula_keeps_success_greenish_white_and_error_red() {
+    let theme = DashboardTheme::from_palette(&Palette::dracula());
+    assert_eq!(
+        theme.semantic_color("success"),
+        Color::Rgb(0xd0, 0xff, 0xd0)
+    );
+    assert_eq!(theme.semantic_color("error"), Color::Rgb(0xff, 0x4d, 0x5a));
+}
+
+#[test]
+fn missing_configuration_uses_ravenbsd_indexed_defaults() {
+    let theme = DashboardTheme::resolve(None, None);
+    assert_eq!(theme.surface, Color::Indexed(235));
+    assert_eq!(theme.overlay, Color::Indexed(234));
+    assert_eq!(theme.popup_border, Color::Indexed(205));
+    assert_eq!(theme.highlight, Color::Indexed(133));
+    assert_eq!(theme.quit_frame[2], Color::Indexed(51));
 }
 
 #[test]

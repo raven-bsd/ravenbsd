@@ -4,7 +4,7 @@
 [package]
 name = "raven-module-system"
 version = "0.1.0"
-description = "Raven Setup System class module backed by sysd and /etc/os-release."
+description = "Raven Setup System class module backed by sysd, /etc/os-release, and /etc/machine-id."
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

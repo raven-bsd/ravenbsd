@@ -94,6 +94,10 @@ impl ChoicePickerState {
         }
     }
 
+    pub(crate) fn set_theme(&mut self, theme: DashboardTheme) {
+        self.list.set_delegate(ChoiceDelegate { theme });
+    }
+
     pub(crate) fn handle_key(&mut self, key: &KeyEvent) {
         self.list.handle_key(key);
     }

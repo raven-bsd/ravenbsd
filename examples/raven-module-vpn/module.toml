@@ -5,7 +5,6 @@ version = "1.0.0"
 own_class = "vpn"
 target_class = "network"
 category = "network"
-category_title = "Network"
 navigation_order = 60
 mode = "vpn"
 protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }

@@ -7,11 +7,11 @@
 //!
 //! ```toml
 //! [theme]
-//! name = "raven-violet"
+//! name = "ravenbsd"
 //! variant = "dark"
 //!
 //! [colors]
-//! accent = "#b388ff"
+//! accent = "#ff00d7"
 //! ```
 //!
 //! Unknown keys are errors. The user file wins over the system file. Colours are validated (hex
@@ -113,7 +113,7 @@ impl ThemeFile {
             .name
             .as_deref()
             .and_then(Palette::builtin)
-            .unwrap_or_else(Palette::raven_violet);
+            .unwrap_or_default();
         if let Some(background) = &self.theme.background {
             palette.background =
                 Rgb::parse_hex(background).ok_or_else(|| format!("invalid hex `{background}`"))?;
@@ -157,7 +157,7 @@ impl ThemeFile {
                 return Self::from_path(path);
             }
         }
-        Ok(Palette::raven_violet())
+        Ok(Palette::default())
     }
 
     /// Load one file.

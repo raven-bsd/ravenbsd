@@ -4,7 +4,6 @@ title = "Date & Time"
 version = "1.0.0"
 class = "time"
 category = "system"
-category_title = "System"
 navigation_order = 20
 mode = "time"
 protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }

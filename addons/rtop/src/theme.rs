@@ -3,16 +3,22 @@
 
 use ratatui::style::Color;
 use ratatui_glamour::color::lerp_color;
-use raven_theme::{Decision, Palette, Role, ThemeFile};
-use std::{io::IsTerminal, path::Path};
+use raven_theme::{Decision, Palette, ThemeFile, UiPalette};
+use std::{
+    io::IsTerminal,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
-/// Colour roles used by SysInspect's System top. The fallback keys retain the
-/// donor's xterm palette indices, including its cold neutrals and pink ramps.
+/// Colour roles used by the rtop dashboard and shared with Raven Setup.
 #[derive(Clone, Copy)]
 pub(crate) struct DashboardTheme {
     pub(crate) surface: Color,
     pub(crate) selected: Color,
+    pub(crate) overlay: Color,
     pub(crate) fg: Color,
+    pub(crate) modal_fg: Color,
+    pub(crate) button_fg: Color,
     pub(crate) muted: Color,
     pub(crate) divider: Color,
     pub(crate) highlight: Color,
@@ -23,6 +29,10 @@ pub(crate) struct DashboardTheme {
     pub(crate) error: [Color; 3],
     pub(crate) flame: [Color; 6],
     pub(crate) average: Color,
+    pub(crate) button_selected_bg: Color,
+    pub(crate) button_unselected_bg: Color,
+    pub(crate) quit_frame: [Color; 5],
+    pub(crate) quit_message: [Color; 5],
 }
 
 impl Default for DashboardTheme {
@@ -31,7 +41,10 @@ impl Default for DashboardTheme {
         Self {
             surface: ix(235),
             selected: ix(237),
+            overlay: ix(234),
             fg: ix(253),
+            modal_fg: ix(255),
+            button_fg: ix(231),
             muted: ix(244),
             divider: ix(239),
             highlight: ix(133),
@@ -42,6 +55,10 @@ impl Default for DashboardTheme {
             error: [125, 161, 198].map(ix),
             flame: [198, 204, 210, 216, 222, 228].map(ix),
             average: ix(193),
+            button_selected_bg: ix(205),
+            button_unselected_bg: ix(246),
+            quit_frame: [205, 99, 51, 99, 205].map(ix),
+            quit_message: [229, 221, 216, 210, 204].map(ix),
         }
     }
 }
@@ -63,7 +80,7 @@ impl DashboardTheme {
     }
 
     pub(crate) fn configured(user: &Path, system: &Path) -> Option<Palette> {
-        // ThemeFile::load() supplies Raven Violet even with no configured file.
+        // ThemeFile::load() supplies RavenBSD even with no configured file.
         [user, system]
             .into_iter()
             .find_map(|path| ThemeFile::from_path(path).ok())
@@ -84,36 +101,32 @@ impl DashboardTheme {
     }
 
     fn from_palette(palette: &Palette) -> Self {
+        Self::from_ui(UiPalette::from_palette(palette))
+    }
+
+    fn from_ui(ui: UiPalette) -> Self {
         let rgb = |raven_theme::Rgb { r, g, b }| Color::Rgb(r, g, b);
-        let role = |role| rgb(palette.get(role));
-        let surface = rgb(palette.background);
-        let fg = role(Role::Path);
-        let primary = role(Role::Accent);
-        let highlight = role(Role::Keyword);
-        let success = role(Role::Success);
-        let warning = role(Role::Warning);
-        let error = role(Role::Error);
-        let shade = |color, t| lerp_color(surface, color, t);
         Self {
-            surface,
-            selected: shade(fg, 0.12),
-            fg,
-            muted: role(Role::Muted),
-            divider: role(Role::Border),
-            highlight,
-            primary,
-            processing: [
-                shade(highlight, 0.35),
-                shade(highlight, 0.40),
-                shade(highlight, 0.55),
-                shade(highlight, 0.76),
-                highlight,
-            ],
-            success: [shade(success, 0.42), shade(success, 0.72), success],
-            warning: [shade(warning, 0.60), shade(warning, 0.83), warning],
-            error: [shade(error, 0.65), shade(error, 0.83), error],
-            flame: std::array::from_fn(|i| lerp_color(error, warning, i as f32 / 5.0)),
-            average: role(Role::Info),
+            surface: rgb(ui.surface),
+            selected: rgb(ui.selected),
+            overlay: rgb(ui.overlay),
+            fg: rgb(ui.fg),
+            modal_fg: rgb(ui.modal_fg),
+            button_fg: rgb(ui.button_fg),
+            muted: rgb(ui.muted),
+            divider: rgb(ui.divider),
+            highlight: rgb(ui.highlight),
+            primary: rgb(ui.primary),
+            processing: ui.processing.map(rgb),
+            success: ui.success.map(rgb),
+            warning: ui.warning.map(rgb),
+            error: ui.error.map(rgb),
+            flame: ui.flame.map(rgb),
+            average: rgb(ui.average),
+            button_selected_bg: rgb(ui.button_selected_bg),
+            button_unselected_bg: rgb(ui.button_unselected_bg),
+            quit_frame: ui.quit_frame.map(rgb),
+            quit_message: ui.quit_message.map(rgb),
         }
     }
 
@@ -121,7 +134,10 @@ impl DashboardTheme {
         Self {
             surface: Color::Reset,
             selected: Color::Reset,
+            overlay: Color::Reset,
             fg: Color::Reset,
+            modal_fg: Color::Reset,
+            button_fg: Color::Reset,
             muted: Color::Reset,
             divider: Color::Reset,
             highlight: Color::Reset,
@@ -132,8 +148,24 @@ impl DashboardTheme {
             error: [Color::Reset; 3],
             flame: [Color::Reset; 6],
             average: Color::Reset,
+            button_selected_bg: Color::Reset,
+            button_unselected_bg: Color::Reset,
+            quit_frame: [Color::Reset; 5],
+            quit_message: [Color::Reset; 5],
         }
     }
+}
+
+pub(crate) fn source_stamp() -> Vec<(PathBuf, Option<SystemTime>, Option<u64>)> {
+    [ThemeFile::user_path(), ThemeFile::system_path()]
+        .into_iter()
+        .map(|path| {
+            let metadata = std::fs::metadata(&path).ok();
+            let modified = metadata.as_ref().and_then(|value| value.modified().ok());
+            let length = metadata.as_ref().map(|value| value.len());
+            (path, modified, length)
+        })
+        .collect()
 }
 
 pub(crate) fn gradient(from: Color, to: Color, amount: f32) -> Color {

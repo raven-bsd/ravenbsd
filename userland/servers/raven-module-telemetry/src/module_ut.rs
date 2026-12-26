@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use raven_setup::registry::SetupModule;
 use raven_setup::sdk::view::{
-    DROPDOWN_EXTENSION, DROPDOWN_FEATURE, EPHEMERAL_EXTENSION, INLINE_ACTION_EXTENSION,
-    TONE_EXTENSION,
+    DROPDOWN_EXTENSION, DROPDOWN_FEATURE, EPHEMERAL_EXTENSION, IMMEDIATE_ACTION_EXTENSION,
+    INLINE_ACTION_EXTENSION, TONE_EXTENSION,
 };
 use raven_setup::session::ViewNode;
 use raven_setup::wire::{ErrorCode, ProtocolError};
@@ -28,6 +28,7 @@ struct MemoryBackend {
 struct MemoryState {
     status: TelemetryStatus,
     calls: Vec<String>,
+    status_calls: usize,
     fail_apply: bool,
 }
 
@@ -37,6 +38,7 @@ impl MemoryBackend {
             state: Arc::new(Mutex::new(MemoryState {
                 status: sample_status(),
                 calls: Vec::new(),
+                status_calls: 0,
                 fail_apply: false,
             })),
         }
@@ -46,6 +48,10 @@ impl MemoryBackend {
         self.state.lock().expect("state").calls.clone()
     }
 
+    fn status_calls(&self) -> usize {
+        self.state.lock().expect("state").status_calls
+    }
+
     fn set_failure(&self, fail: bool) {
         self.state.lock().expect("state").fail_apply = fail;
     }
@@ -53,7 +59,9 @@ impl MemoryBackend {
 
 impl TelemetryBackend for MemoryBackend {
     fn status(&self) -> Result<TelemetryStatus, ProtocolError> {
-        Ok(self.state.lock().expect("state").status.clone())
+        let mut state = self.state.lock().expect("state");
+        state.status_calls += 1;
+        Ok(state.status.clone())
     }
 
     fn apply_logging(
@@ -239,12 +247,21 @@ fn page_shows_friendly_status_files_and_disabled_opentelemetry() {
 
     let save = find_node(&view.nodes, "telemetry_save_logs").expect("save action");
     assert_eq!(save.label.as_deref(), Some("Save logs: On"));
+    assert!(!save.extensions.contains_key(INLINE_ACTION_EXTENSION));
     assert_eq!(
-        save.extensions.get(INLINE_ACTION_EXTENSION),
+        save.extensions.get(IMMEDIATE_ACTION_EXTENSION),
         Some(&json!(true))
     );
     let rotation = find_node(&view.nodes, "telemetry_rotation_edit").expect("rotation action");
     assert_eq!(rotation.label.as_deref(), Some("Edit rotation"));
+    assert!(!rotation.extensions.contains_key(INLINE_ACTION_EXTENSION));
+    let action_order: Vec<&str> = view
+        .nodes
+        .iter()
+        .filter(|node| node.kind == raven_setup::session::ViewNodeKind::Action)
+        .filter_map(|node| node.label.as_deref())
+        .collect();
+    assert_eq!(action_order, vec!["Save logs: On", "Edit rotation"]);
 
     let logd = find_node(&view.nodes, "telemetry_logd").expect("logd row");
     assert_eq!(logd.label.as_deref(), Some("Live log buffer (logd)"));
@@ -459,6 +476,40 @@ fn rotation_dialog_uses_dropdowns_suggest_prefill_and_empty_custom_fields() {
 }
 
 #[test]
+fn validation_does_not_fetch_backend_status() {
+    let backend = MemoryBackend::new();
+    let mut module = TelemetryModule::new(backend.clone());
+    let probe = module.probe().expect("probe");
+    let mut draft = probe.persistent.clone();
+    module
+        .invoke(&mut draft, "telemetry.rotation.edit", &json!({}))
+        .expect("open rotation editor");
+    let calls_after_invoke = backend.status_calls();
+    assert_eq!(calls_after_invoke, 2, "probe and edit each observe status");
+    let validation = module.validate(&draft).expect("validation");
+    assert!(validation.valid);
+    assert_eq!(
+        backend.status_calls(),
+        calls_after_invoke,
+        "draft validation must stay local"
+    );
+    module
+        .invoke(
+            &mut draft,
+            "telemetry.rotation.configure",
+            &json!({"rotate_after_mb": 101}),
+        )
+        .expect("stage invalid size");
+    let validation = module.validate(&draft).expect("invalid validation");
+    assert!(!validation.valid);
+    assert_eq!(
+        backend.status_calls(),
+        calls_after_invoke,
+        "invalid draft validation must stay local"
+    );
+}
+
+#[test]
 fn rotation_choices_validate_bounds_and_total_space() {
     let mut module = TelemetryModule::new(MemoryBackend::new());
     let probe = module.probe().expect("probe");
@@ -659,6 +710,9 @@ fn live_backend_reads_and_updates_files_under_root() {
         "name = \"syslogd\"\ndescription = \"system log daemon\"\nexec = \"/usr/libexec/syslogd\"\nrequired = false\n",
     )
     .expect("syslogd");
+    // Unrelated manifests must not be parsed by the telemetry observation path.
+    let unrelated = services.join("unrelated.toml");
+    std::fs::write(&unrelated, "not valid toml [[[").expect("unrelated");
     let log_dir = root.join("var/log");
     std::fs::create_dir_all(&log_dir).expect("log dir");
     std::fs::write(log_dir.join("messages"), vec![b'x'; 100]).expect("messages");
@@ -697,6 +751,7 @@ fn live_backend_reads_and_updates_files_under_root() {
     assert_eq!(status.files[1].current_bytes, Some(0));
     assert_eq!(status.machine.memory_bytes, Some(512 * 1024 * 1024));
     assert_eq!(status.machine.cpus, Some(2));
+    std::fs::remove_file(&unrelated).expect("remove unrelated manifest");
 
     let snapshot = backend.snapshot().expect("snapshot");
     backend

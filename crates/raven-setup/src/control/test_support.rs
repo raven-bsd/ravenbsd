@@ -128,7 +128,6 @@ pub(crate) fn manifest(id: &str, class: &str, dependencies: &[&str]) -> ModuleMa
         target_class: None,
         target_category: None,
         category: class.to_owned(),
-        category_title: Some(class.to_owned()),
         navigation_order: 10,
         mode: Some(class.to_owned()),
         protocol: ProtocolRange::CURRENT,

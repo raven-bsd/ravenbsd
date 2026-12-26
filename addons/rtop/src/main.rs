@@ -15,7 +15,7 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
-use ui::{Sort, View, render};
+use ui::{DetailFocus, QuitChoice, Sort, View, render};
 
 #[cfg(test)]
 use model::{Cpu, Process, Snapshot};
@@ -74,6 +74,8 @@ fn main() -> io::Result<()> {
             Duration::ZERO,
         );
         let mut refreshed = Instant::now();
+        let mut last_theme_poll = Instant::now();
+        let mut theme_stamp = theme::source_stamp();
         let mut dirty = true;
         loop {
             if dirty {
@@ -107,6 +109,15 @@ fn main() -> io::Result<()> {
                 Err(error) if terminal_hangup(&error) => return Ok(()),
                 Err(error) => return Err(error),
             }
+            if last_theme_poll.elapsed() >= Duration::from_secs(1) {
+                last_theme_poll = Instant::now();
+                let stamp = theme::source_stamp();
+                if stamp != theme_stamp {
+                    theme_stamp = stamp;
+                    view.set_theme(theme::DashboardTheme::load());
+                    dirty = true;
+                }
+            }
             dirty |= view.trace.update();
             // Do not suspend the measured workload while a capture is active.
             // The recording worker already holds the original PID/start pair.
@@ -134,12 +145,18 @@ fn apply_key(view: &mut View, key: KeyEvent) -> Option<bool> {
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         return None;
     }
+    if view.show_quit {
+        return apply_quit_key(view, key);
+    }
     if view.filtering {
         return Some(edit_filter(view, key));
     }
     if view.show_trace {
         return match key.code {
-            KeyCode::Char('q') => None,
+            KeyCode::Char('q') => {
+                view.open_quit();
+                Some(true)
+            }
             KeyCode::Char('t') | KeyCode::Esc => {
                 view.show_trace = false;
                 Some(true)
@@ -147,8 +164,13 @@ fn apply_key(view: &mut View, key: KeyEvent) -> Option<bool> {
             _ => Some(apply_trace_key(view, key.code)),
         };
     }
+    if view.detail {
+        return apply_detail_key(view, key);
+    }
     match key.code {
-        KeyCode::Char('q') | KeyCode::Esc => return None,
+        KeyCode::Char('q') | KeyCode::Esc => {
+            view.open_quit();
+        }
         KeyCode::Char('/') => view.filtering = true,
         KeyCode::Char('c') => view.sort_by(Sort::Cpu),
         KeyCode::Char('m') => view.sort_by(Sort::Memory),
@@ -158,12 +180,84 @@ fn apply_key(view: &mut View, key: KeyEvent) -> Option<bool> {
         KeyCode::Char('i') => view.sort_by(Sort::Io),
         KeyCode::Char('g') => view.line_chart = !view.line_chart,
         KeyCode::Char('t') => view.show_trace = true,
-        KeyCode::Enter => view.detail = !view.detail,
+        KeyCode::Enter => view.open_detail(),
         KeyCode::Down => return Some(view.select_delta(1)),
         KeyCode::Up => return Some(view.select_delta(-1)),
         _ => return Some(false),
     }
     Some(true)
+}
+
+fn apply_detail_key(view: &mut View, key: KeyEvent) -> Option<bool> {
+    match key.code {
+        KeyCode::Char('q') => {
+            view.open_quit();
+            Some(true)
+        }
+        KeyCode::Esc => {
+            if view.signal_menu_open {
+                view.signal_menu_open = false;
+            } else {
+                view.close_detail();
+            }
+            Some(true)
+        }
+        KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => {
+            view.signal_menu_open = false;
+            view.detail_focus = match view.detail_focus {
+                DetailFocus::Signal => DetailFocus::Send,
+                DetailFocus::Send => DetailFocus::Signal,
+            };
+            Some(true)
+        }
+        KeyCode::Up | KeyCode::Down => {
+            if view.detail_focus == DetailFocus::Signal {
+                view.cycle_signal(if key.code == KeyCode::Up { -1 } else { 1 });
+                Some(true)
+            } else {
+                Some(false)
+            }
+        }
+        KeyCode::Enter | KeyCode::Char(' ') => {
+            match view.detail_focus {
+                DetailFocus::Signal => view.signal_menu_open = !view.signal_menu_open,
+                DetailFocus::Send => {
+                    view.signal_menu_open = false;
+                    view.send_selected_signal();
+                }
+            }
+            Some(true)
+        }
+        _ => Some(false),
+    }
+}
+
+fn apply_quit_key(view: &mut View, key: KeyEvent) -> Option<bool> {
+    match key.code {
+        KeyCode::Char('y') | KeyCode::Char('Y') => {
+            view.show_quit = false;
+            None
+        }
+        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') | KeyCode::Esc => {
+            view.show_quit = false;
+            Some(true)
+        }
+        KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
+            view.quit_choice = match view.quit_choice {
+                QuitChoice::Yes => QuitChoice::No,
+                QuitChoice::No => QuitChoice::Yes,
+            };
+            Some(true)
+        }
+        KeyCode::Enter => {
+            view.show_quit = false;
+            match view.quit_choice {
+                QuitChoice::Yes => None,
+                QuitChoice::No => Some(true),
+            }
+        }
+        _ => Some(false),
+    }
 }
 
 fn apply_trace_key(view: &mut View, code: KeyCode) -> bool {

@@ -20,7 +20,6 @@ pub fn manifest() -> ModuleManifest {
         target_class: None,
         target_category: None,
         category: "storage".to_owned(),
-        category_title: Some("Storage".to_owned()),
         navigation_order: 40,
         mode: Some("storage".to_owned()),
         protocol: ProtocolRange::new(

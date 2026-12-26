@@ -3,7 +3,10 @@
 
 use std::collections::BTreeMap;
 
-use raven_setup::sdk::view::{DROPDOWN_EXTENSION, DROPDOWN_FEATURE, OPTIONS_EXTENSION};
+use raven_setup::sdk::view::{
+    CHOICE_LIST_EXTENSION, CHOICE_LIST_FEATURE, DROPDOWN_EXTENSION, DROPDOWN_FEATURE,
+    OPTIONS_EXTENSION,
+};
 use raven_setup::session::{View, ViewNode, ViewNodeKind};
 use raven_setup::wire::ErrorCode;
 use serde_json::json;
@@ -126,6 +129,39 @@ fn dropdown_requires_the_advertised_feature_and_can_fall_back_to_radio() {
         .expect_err("missing dropdown feature fails closed");
     assert_eq!(error.code, ErrorCode::UnsupportedView);
     assert!(error.message.contains(DROPDOWN_FEATURE));
+}
+
+#[test]
+fn choice_list_requires_its_feature_and_falls_back_to_radio() {
+    let mut list = node("theme", ViewNodeKind::Choice);
+    list.value = Some(json!("ravenbsd"));
+    list.required = Some(vec![CHOICE_LIST_FEATURE.to_owned()]);
+    list.extensions
+        .insert(CHOICE_LIST_EXTENSION.to_owned(), json!(true));
+    list.extensions
+        .insert(OPTIONS_EXTENSION.to_owned(), json!(["ravenbsd", "mono"]));
+    let mut fallback = node("theme_fallback", ViewNodeKind::Choice);
+    fallback.value = Some(json!("ravenbsd"));
+    fallback
+        .extensions
+        .insert(OPTIONS_EXTENSION.to_owned(), json!(["ravenbsd", "mono"]));
+    list.fallback = Some(Box::new(fallback));
+    let view = View {
+        title: None,
+        nodes: vec![list],
+    };
+    let negotiated = ClientCapabilities::tui()
+        .negotiate(&view)
+        .expect("list supported");
+    assert_eq!(negotiated, view);
+    let without = ClientCapabilities::tui().without(CHOICE_LIST_FEATURE);
+    let negotiated = without.negotiate(&view).expect("radio fallback");
+    assert_eq!(negotiated.nodes[0].id, "theme_fallback");
+    assert!(
+        !negotiated.nodes[0]
+            .extensions
+            .contains_key(CHOICE_LIST_EXTENSION)
+    );
 }
 
 #[test]

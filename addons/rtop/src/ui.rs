@@ -16,7 +16,11 @@ use ratatui::{
     style::{Color, Modifier, Style},
     widgets::{Block, Borders, Scrollbar, ScrollbarState, StatefulWidget, Widget},
 };
-use ratatui_glamour::{border::Border, color::indexed_to_rgb};
+use ratatui_glamour::{
+    border::Border,
+    color::{blend_1d, indexed_to_rgb, sample_gradient},
+    surface::{centered_rect, render_gradient_rounded_panel},
+};
 use std::{
     cell::Cell,
     cmp::Ordering,
@@ -26,6 +30,94 @@ use std::{
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const HISTORY_LEN: usize = 96;
+const FLAME_HISTORY_LEN: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuitChoice {
+    Yes,
+    No,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DetailFocus {
+    Signal,
+    Send,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KillSignal {
+    Kill,
+    Term,
+    Int,
+    Hup,
+    Quit,
+    Stop,
+    Cont,
+    Usr1,
+    Usr2,
+}
+
+impl KillSignal {
+    pub(crate) const ALL: [Self; 9] = [
+        Self::Kill,
+        Self::Term,
+        Self::Int,
+        Self::Hup,
+        Self::Quit,
+        Self::Stop,
+        Self::Cont,
+        Self::Usr1,
+        Self::Usr2,
+    ];
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Kill => "SIGKILL",
+            Self::Term => "SIGTERM",
+            Self::Int => "SIGINT",
+            Self::Hup => "SIGHUP",
+            Self::Quit => "SIGQUIT",
+            Self::Stop => "SIGSTOP",
+            Self::Cont => "SIGCONT",
+            Self::Usr1 => "SIGUSR1",
+            Self::Usr2 => "SIGUSR2",
+        }
+    }
+
+    pub(crate) fn number(self) -> libc::c_int {
+        match self {
+            Self::Kill => libc::SIGKILL,
+            Self::Term => libc::SIGTERM,
+            Self::Int => libc::SIGINT,
+            Self::Hup => libc::SIGHUP,
+            Self::Quit => libc::SIGQUIT,
+            Self::Stop => libc::SIGSTOP,
+            Self::Cont => libc::SIGCONT,
+            Self::Usr1 => libc::SIGUSR1,
+            Self::Usr2 => libc::SIGUSR2,
+        }
+    }
+
+    fn label(self) -> String {
+        format!("{} ({})", self.name(), self.number())
+    }
+
+    fn offset(self, delta: isize) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|signal| *signal == self)
+            .unwrap_or(0);
+        let len = Self::ALL.len() as isize;
+        let next = (index as isize + delta).rem_euclid(len) as usize;
+        Self::ALL[next]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SignalStatus {
+    Sent { pid: u32, signal: KillSignal },
+    Failed(String),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sort {
@@ -43,6 +135,7 @@ type Rates = (f64, f64);
 #[derive(Default)]
 struct NetworkHistory {
     samples: VecDeque<Rates>,
+    flame_samples: VecDeque<Rates>,
     totals: (u64, u64),
     peak: f64,
 }
@@ -59,9 +152,16 @@ pub(crate) struct View {
     pub(crate) trace: crate::trace::TracePane,
     pub(crate) show_trace: bool,
     pub(crate) line_chart: bool,
+    pub(crate) show_quit: bool,
+    pub(crate) quit_choice: QuitChoice,
+    pub(crate) detail_focus: DetailFocus,
+    pub(crate) kill_signal: KillSignal,
+    pub(crate) signal_menu_open: bool,
+    pub(crate) signal_status: Option<SignalStatus>,
     host: String,
     snapshot: Snapshot,
     cpu_history: BTreeMap<String, VecDeque<f32>>,
+    flame_history: BTreeMap<String, VecDeque<f32>>,
     process_cpu: BTreeMap<ProcessKey, f32>,
     process_net: BTreeMap<ProcessKey, Rates>,
     process_io: BTreeMap<ProcessKey, Rates>,
@@ -83,6 +183,12 @@ impl View {
             trace: crate::trace::TracePane::default(),
             show_trace: false,
             line_chart: false,
+            show_quit: false,
+            quit_choice: QuitChoice::No,
+            detail_focus: DetailFocus::Signal,
+            kill_signal: KillSignal::Kill,
+            signal_menu_open: false,
+            signal_status: None,
             host: std::fs::read_to_string("/etc/hostname")
                 .ok()
                 .map(|name| name.trim().to_owned())
@@ -90,6 +196,7 @@ impl View {
                 .unwrap_or_else(|| "RavenBSD".to_owned()),
             snapshot: Snapshot::default(),
             cpu_history: BTreeMap::new(),
+            flame_history: BTreeMap::new(),
             process_cpu: BTreeMap::new(),
             process_net: BTreeMap::new(),
             process_io: BTreeMap::new(),
@@ -98,8 +205,51 @@ impl View {
         }
     }
 
+    pub(crate) fn set_theme(&mut self, theme: DashboardTheme) {
+        self.theme = theme;
+    }
+
+    pub(crate) fn open_quit(&mut self) {
+        self.show_quit = true;
+        self.quit_choice = QuitChoice::No;
+    }
+
+    pub(crate) fn open_detail(&mut self) {
+        self.detail = true;
+        self.detail_focus = DetailFocus::Signal;
+        self.kill_signal = KillSignal::Kill;
+        self.signal_menu_open = false;
+        self.signal_status = None;
+    }
+
+    pub(crate) fn close_detail(&mut self) {
+        self.detail = false;
+        self.signal_menu_open = false;
+    }
+
+    pub(crate) fn cycle_signal(&mut self, delta: isize) {
+        self.kill_signal = self.kill_signal.offset(delta);
+    }
+
+    pub(crate) fn send_selected_signal(&mut self) {
+        let Some(pid) = self.selected_process().map(|process| process.pid) else {
+            self.signal_status = Some(SignalStatus::Failed("no selected process".to_owned()));
+            return;
+        };
+        let signal = self.kill_signal;
+        // SAFETY: kill(2) takes scalar arguments and does not access memory.
+        let result = unsafe { libc::kill(pid as libc::pid_t, signal.number()) };
+        self.signal_status = Some(if result == 0 {
+            SignalStatus::Sent { pid, signal }
+        } else {
+            SignalStatus::Failed(std::io::Error::last_os_error().to_string())
+        });
+    }
+
     pub(crate) fn apply(&mut self, snapshot: Snapshot, elapsed: Duration) {
         self.cpu_history
+            .retain(|label, _| snapshot.cpus.iter().any(|cpu| cpu.label == *label));
+        self.flame_history
             .retain(|label, _| snapshot.cpus.iter().any(|cpu| cpu.label == *label));
         for cpu in &snapshot.cpus {
             if let Some(percent) = self
@@ -112,6 +262,11 @@ impl View {
                 push_sample(
                     self.cpu_history.entry(cpu.label.clone()).or_default(),
                     percent,
+                );
+                push_sample_limited(
+                    self.flame_history.entry(cpu.label.clone()).or_default(),
+                    percent,
+                    FLAME_HISTORY_LEN,
                 );
             }
         }
@@ -126,6 +281,7 @@ impl View {
             {
                 history.peak = history.peak.max(sample.0).max(sample.1);
                 push_sample(&mut history.samples, sample);
+                push_sample_limited(&mut history.flame_samples, sample, FLAME_HISTORY_LEN);
             }
             history.totals = totals;
         }
@@ -239,7 +395,11 @@ impl View {
 }
 
 fn push_sample<T>(history: &mut VecDeque<T>, value: T) {
-    if history.len() == HISTORY_LEN {
+    push_sample_limited(history, value, HISTORY_LEN);
+}
+
+fn push_sample_limited<T>(history: &mut VecDeque<T>, value: T, limit: usize) {
+    if history.len() == limit {
         history.pop_front();
     }
     history.push_back(value);
@@ -251,6 +411,14 @@ fn compare_rates(rates: &BTreeMap<ProcessKey, Rates>, a: &Process, b: &Process) 
 }
 
 pub(crate) fn render(frame: &mut Frame<'_>, view: &View) {
+    let canvas = frame.area();
+    render_dashboard(frame, view);
+    if view.show_quit {
+        render_quit_modal(frame.buffer_mut(), canvas, view);
+    }
+}
+
+fn render_dashboard(frame: &mut Frame<'_>, view: &View) {
     let canvas = frame.area();
     if canvas.is_empty() {
         return;
@@ -280,6 +448,8 @@ pub(crate) fn render(frame: &mut Frame<'_>, view: &View) {
             " /{}  Enter apply · Esc clear ",
             clean(&view.filter, view.ascii)
         )
+    } else if view.detail {
+        " q quit  Esc process list  Tab focus  ↑↓ signal  Enter open/send ".to_owned()
     } else {
         " q quit  / filter  c CPU  m RAM  x net  i I/O  g graph  t trace  Enter details ".to_owned()
     };
@@ -334,6 +504,132 @@ pub(crate) fn render(frame: &mut Frame<'_>, view: &View) {
     render_disk(buf, disks, view);
     render_network(buf, net, view);
     render_tasks(buf, right, view);
+}
+
+fn render_quit_modal(buf: &mut Buffer, canvas: Rect, view: &View) {
+    let theme = view.theme;
+    let modal = centered_rect(canvas, 52, 6);
+    if modal.width < 4 || modal.height < 4 {
+        return;
+    }
+    let fill = Style::new().bg(theme.overlay).fg(theme.modal_fg);
+    let inner = if view.ascii {
+        render_ascii_gradient_panel(buf, modal, fill, &theme.quit_frame);
+        Rect::new(modal.x + 1, modal.y + 1, modal.width - 2, modal.height - 2)
+    } else {
+        render_gradient_rounded_panel(buf, modal, fill, &theme.quit_frame)
+    };
+    if inner.width < 12 || inner.height < 2 {
+        return;
+    }
+    let headline = "Are you sure you want to quit?";
+    let colors = blend_1d(headline.chars().count(), &theme.quit_message);
+    let headline_y = inner.y + u16::from(inner.height >= 4);
+    let headline_x = inner.x + inner.width.saturating_sub(headline.width() as u16) / 2;
+    for (idx, (ch, color)) in headline.chars().zip(colors).enumerate() {
+        let x = headline_x + idx as u16;
+        if x >= inner.right() {
+            break;
+        }
+        put(
+            buf,
+            x,
+            headline_y,
+            1,
+            ch.encode_utf8(&mut [0; 4]),
+            Style::new().fg(color).bg(theme.overlay),
+        );
+    }
+    let yes_w = 9u16;
+    let no_w = 9u16;
+    let gap = 2u16;
+    let buttons_w = yes_w + gap + no_w;
+    let buttons_x = inner.x + inner.width.saturating_sub(buttons_w) / 2;
+    let buttons_y = inner.y + if inner.height >= 4 { 3 } else { 1 };
+    draw_modal_button(
+        buf,
+        Rect::new(buttons_x, buttons_y, yes_w, 1),
+        "Yes",
+        view.quit_choice == QuitChoice::Yes,
+        theme,
+    );
+    draw_modal_button(
+        buf,
+        Rect::new(buttons_x + yes_w + gap, buttons_y, no_w, 1),
+        "No",
+        view.quit_choice == QuitChoice::No,
+        theme,
+    );
+}
+
+fn render_ascii_gradient_panel(buf: &mut Buffer, area: Rect, fill: Style, stops: &[Color]) {
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            put(buf, x, y, 1, " ", fill);
+        }
+    }
+    let width = usize::from(area.width);
+    let height = usize::from(area.height);
+    let perimeter = 2 * (width + height) - 4;
+    let mut index = 0usize;
+    let mut draw = |x: u16, y: u16, symbol: char| {
+        let t = if perimeter > 1 {
+            index as f32 / (perimeter - 1) as f32
+        } else {
+            0.0
+        };
+        index += 1;
+        let color = sample_gradient(stops, t);
+        let mut encoded = [0u8; 4];
+        put(
+            buf,
+            x,
+            y,
+            1,
+            symbol.encode_utf8(&mut encoded),
+            Style::new().fg(color).bg(fill.bg.unwrap_or(Color::Reset)),
+        );
+    };
+    for x in 0..width {
+        let symbol = if x == 0 || x + 1 == width { '+' } else { '-' };
+        draw(area.x + x as u16, area.y, symbol);
+    }
+    for y in 1..height {
+        let symbol = if y + 1 == height { '+' } else { '|' };
+        draw(area.right() - 1, area.y + y as u16, symbol);
+    }
+    for x in (0..width - 1).rev() {
+        let symbol = if x == 0 { '+' } else { '-' };
+        draw(area.x + x as u16, area.bottom() - 1, symbol);
+    }
+    for y in (1..height - 1).rev() {
+        draw(area.x, area.y + y as u16, '|');
+    }
+}
+
+fn draw_modal_button(
+    buf: &mut Buffer,
+    area: Rect,
+    label: &str,
+    selected: bool,
+    theme: DashboardTheme,
+) {
+    let bg = if selected {
+        theme.button_selected_bg
+    } else {
+        theme.button_unselected_bg
+    };
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            put(buf, x, y, 1, " ", Style::new().bg(bg));
+        }
+    }
+    let x = area.x + area.width.saturating_sub(label.width() as u16) / 2;
+    let mut style = Style::new().fg(theme.button_fg).bg(bg);
+    if selected {
+        style = style.add_modifier(Modifier::UNDERLINED);
+    }
+    put(buf, x, area.y, area.width, label, style);
 }
 
 fn split_top(area: Rect, height: u16) -> (Rect, Rect) {
@@ -641,18 +937,35 @@ fn recent<T: Copy>(history: &VecDeque<T>, width: usize) -> Vec<T> {
         .collect()
 }
 
-fn render_flame(buf: &mut Buffer, plot: Rect, average: &[f32], view: &View) {
+fn render_flame(buf: &mut Buffer, plot: Rect, _average: &[f32], view: &View) {
+    if plot.is_empty() {
+        return;
+    }
     let width = usize::from(plot.width);
-    let samples: Vec<_> = view
-        .cpu_history
+    let height = usize::from(plot.height);
+    let dots_w = width * 2;
+    let dots_h = height * 4;
+    let Some(mean_rows) = view.flame_history.get("cpu") else {
+        return;
+    };
+    let mean_samples = recent(mean_rows, dots_w);
+    if mean_samples.is_empty() {
+        return;
+    }
+    let core_series: Vec<Vec<f32>> = view
+        .flame_history
         .iter()
         .filter(|(label, _)| *label != "cpu")
-        .map(|(_, rows)| recent(rows, width))
+        .map(|(_, rows)| recent(rows, dots_w))
         .collect();
-    let x_offset = width.saturating_sub(average.len());
-    for (index, &mean) in average.iter().enumerate() {
-        let distance = average.len() - index;
-        let mut values: Vec<_> = samples
+    let cells = width * height;
+    let mut masks = vec![0u8; cells];
+    let mut heat_sum = vec![0.0f32; cells];
+    let mut heat_count = vec![0u16; cells];
+    let x_offset = dots_w.saturating_sub(mean_samples.len());
+    for (index, &mean) in mean_samples.iter().enumerate() {
+        let distance = mean_samples.len() - index;
+        let mut values: Vec<f32> = core_series
             .iter()
             .filter_map(|rows| {
                 rows.get(rows.len().checked_sub(distance)?)
@@ -663,51 +976,86 @@ fn render_flame(buf: &mut Buffer, plot: Rect, average: &[f32], view: &View) {
         if values.is_empty() && mean > 0.0 {
             values.push(mean);
         }
+        if values.is_empty() {
+            continue;
+        }
         values.sort_by(f32::total_cmp);
-        let filled = (mean.clamp(0.0, 100.0) * f32::from(plot.height) / 100.0).round() as u16;
-        let mut used = 0;
-        for (&value, rows) in values.iter().zip(proportional_rows(&values, filled)) {
-            let end = used + rows;
+        let filled =
+            ((mean.clamp(0.0, 100.0) * dots_h as f32 / 100.0).round() as usize).min(dots_h);
+        let filled = if mean > 0.0 { filled.max(1) } else { filled };
+        if filled == 0 {
+            continue;
+        }
+        let x = x_offset + index;
+        let mut used = 0usize;
+        for (&value, dots) in values.iter().zip(proportional_dots(&values, filled)) {
+            let end = used + dots;
+            let base_heat = (value / 100.0) * 0.75 + (mean / 100.0) * 0.15;
             for offset in used..end {
-                let vertical = if plot.height > 1 {
-                    f32::from(offset) / f32::from(plot.height - 1)
+                let vertical = if dots_h > 1 {
+                    offset as f32 / (dots_h - 1) as f32
                 } else {
                     1.0
                 };
-                let heat = ((value / 100.0) * 0.75 + (mean / 100.0) * 0.15 + vertical * 0.05)
-                    .clamp(0.0, 1.0);
-                let color = view.theme.flame[(heat * 5.0).round() as usize];
-                put(
-                    buf,
-                    plot.x + (x_offset + index) as u16,
-                    plot.bottom() - 1 - offset,
-                    1,
-                    view.glyph("█", "#"),
-                    Style::new().fg(color),
-                );
+                let heat = (base_heat + vertical * 0.05).clamp(0.0, 1.0);
+                let cell_y_from_bottom = offset / 4;
+                if cell_y_from_bottom >= height {
+                    continue;
+                }
+                let cell_x = x / 2;
+                if cell_x >= width {
+                    continue;
+                }
+                let cell_y = height - 1 - cell_y_from_bottom;
+                let cell = cell_y * width + cell_x;
+                let row_from_top = 3 - (offset % 4);
+                let bit = [[0u8, 1, 2, 6], [3, 4, 5, 7]][x % 2][row_from_top];
+                masks[cell] |= 1 << bit;
+                heat_sum[cell] += heat;
+                heat_count[cell] += 1;
             }
             used = end;
         }
     }
+    for y in 0..height {
+        for x in 0..width {
+            let index = y * width + x;
+            if masks[index] == 0 {
+                continue;
+            }
+            let heat = heat_sum[index] / f32::from(heat_count[index].max(1));
+            let color = view.theme.flame[((heat * 5.0).round() as usize).min(5)];
+            let glyph = if view.ascii {
+                '#'
+            } else {
+                char::from_u32(0x2800 + u32::from(masks[index])).unwrap_or(' ')
+            };
+            put(
+                buf,
+                plot.x + x as u16,
+                plot.y + y as u16,
+                1,
+                glyph.encode_utf8(&mut [0; 4]),
+                Style::new().fg(color),
+            );
+        }
+    }
 }
 
-fn proportional_rows(values: &[f32], height: u16) -> Vec<u16> {
+fn proportional_dots(values: &[f32], height: usize) -> Vec<usize> {
     let sum = values.iter().sum::<f32>();
     let mut rows = Vec::with_capacity(values.len());
     let mut fractions = Vec::with_capacity(values.len());
-    let mut assigned = 0;
+    let mut assigned = 0usize;
     for (index, value) in values.iter().enumerate() {
-        let exact = value / sum * f32::from(height);
-        let whole = exact.floor() as u16;
+        let exact = value / sum * height as f32;
+        let whole = exact.floor() as usize;
         rows.push(whole);
         assigned += whole;
-        fractions.push((index, exact - f32::from(whole)));
+        fractions.push((index, exact - whole as f32));
     }
     fractions.sort_by(|a, b| b.1.total_cmp(&a.1));
-    for (index, _) in fractions
-        .into_iter()
-        .take(usize::from(height.saturating_sub(assigned)))
-    {
+    for (index, _) in fractions.into_iter().take(height.saturating_sub(assigned)) {
         rows[index] += 1;
     }
     rows
@@ -971,15 +1319,7 @@ fn render_network(buf: &mut Buffer, area: Rect, view: &View) {
         );
         return;
     };
-    let info_w = if body.height >= 5 {
-        (body.width / 3).clamp(14, 18)
-    } else {
-        body.width
-    };
-    let chart = Rect {
-        width: body.width - info_w,
-        ..body
-    };
+    let chart = body;
     let latest = history.samples.back().copied();
     let theme = view.theme;
     let fmt_rate = |value| format!("{}/s", byte_value(value));
@@ -1000,52 +1340,6 @@ fn render_network(buf: &mut Buffer, area: Rect, view: &View) {
         (format!("Rx {}", byte_count(history.totals.0)), theme.fg),
         (format!("Tx {}", byte_count(history.totals.1)), theme.fg),
     ];
-    for (row, (text, color)) in lines.into_iter().enumerate().take(usize::from(body.height)) {
-        put(
-            buf,
-            chart.right(),
-            body.y + row as u16,
-            info_w,
-            &text,
-            Style::new().fg(color),
-        );
-    }
-    if body.height > 5 {
-        put(
-            buf,
-            chart.right(),
-            body.y + 5,
-            info_w,
-            "Ifaces",
-            Style::new().fg(theme.highlight),
-        );
-        for (row, (iface, history)) in view
-            .net
-            .iter()
-            .enumerate()
-            .take(usize::from(body.height - 6))
-        {
-            let marker = if *iface == name {
-                view.glyph("▶", ">")
-            } else {
-                " "
-            };
-            let total = history.samples.back().map(|&(rx, tx)| fmt_rate(rx + tx));
-            let text = format!(
-                "{marker} {} {}",
-                clean(iface, view.ascii),
-                total.as_deref().unwrap_or("--")
-            );
-            put(
-                buf,
-                chart.right(),
-                body.y + 6 + row as u16,
-                info_w,
-                &text,
-                Style::new().fg(theme.muted),
-            );
-        }
-    }
     if chart.width < 5 || chart.height < 4 {
         return;
     }
@@ -1065,23 +1359,56 @@ fn render_network(buf: &mut Buffer, area: Rect, view: &View) {
         "Up",
         Style::new().fg(theme.primary),
     );
-    let (rx, tx) = split_top(
-        Rect {
-            x: chart.x + 3,
-            width: chart.width - 4,
-            ..chart
-        },
-        chart.height / 2,
-    );
-    let sample_width = usize::from(rx.width) * if view.line_chart { 2 } else { 1 };
-    let latest = recent(&history.samples, sample_width);
+    let plot_x = chart.x + 3;
+    let plot_width = chart.width - 4;
+    let mid_y = chart.y + chart.height / 2;
+    let top_height = mid_y.saturating_sub(chart.y);
+    let bottom_y = mid_y.saturating_add(1);
+    let bottom_height = chart.bottom().saturating_sub(bottom_y);
+    let rx = Rect::new(plot_x, chart.y, plot_width, top_height);
+    let tx = Rect::new(plot_x, bottom_y, plot_width, bottom_height);
+    let sample_width = usize::from(rx.width) * 2;
+    let source = if view.line_chart {
+        &history.samples
+    } else {
+        &history.flame_samples
+    };
+    let latest = recent(source, sample_width);
     let scale = latest
         .iter()
         .fold(1.0f64, |peak, &(r, t)| peak.max(r).max(t));
+    let count = latest.len().min(sample_width);
+    let x_offset = sample_width - count;
+    let mut active = vec![false; usize::from(rx.width)];
+    for (index, &(down, up)) in latest[latest.len() - count..].iter().enumerate() {
+        if down > 0.0 || up > 0.0 {
+            let cell = (x_offset + index) / 2;
+            if let Some(flag) = active.get_mut(cell) {
+                *flag = true;
+            }
+        }
+    }
+    let line = if view.ascii { "-" } else { "─" };
+    for column in 0..chart.width {
+        let column = usize::from(column);
+        let lit = column >= 3 && column - 3 < active.len() && active[column - 3];
+        let color = if lit { theme.button_fg } else { theme.divider };
+        put(
+            buf,
+            chart.x + column as u16,
+            mid_y,
+            1,
+            line,
+            Style::new().fg(color),
+        );
+    }
     for (plot, flipped, from, to) in [
         (rx, false, theme.success[0], theme.success[1]),
         (tx, true, theme.processing[1], theme.processing[4]),
     ] {
+        if plot.is_empty() {
+            continue;
+        }
         let samples: Vec<_> = latest
             .iter()
             .map(|&(rx, tx)| (if flipped { tx } else { rx } / scale * 100.0) as f32)
@@ -1089,74 +1416,329 @@ fn render_network(buf: &mut Buffer, area: Rect, view: &View) {
         if view.line_chart {
             plot_line(buf, plot, &samples, to, flipped, view);
         } else {
-            let start = plot.right().saturating_sub(samples.len() as u16);
-            for (offset, value) in samples.into_iter().enumerate() {
-                let height = (value * f32::from(plot.height) / 100.0).round() as u16;
-                let height = height.max(u16::from(value > 0.0));
-                for idx in 0..height {
-                    let y = if flipped {
-                        plot.y + idx
-                    } else {
-                        plot.bottom() - 1 - idx
-                    };
-                    let t = if plot.height > 1 {
-                        f32::from(idx) / f32::from(plot.height - 1)
-                    } else {
-                        1.0
-                    };
-                    let color = gradient(to, from, t);
-                    put(
-                        buf,
-                        start + offset as u16,
-                        y,
-                        1,
-                        view.glyph("█", "#"),
-                        Style::new().fg(color),
-                    );
-                }
-            }
+            render_network_flame(buf, plot, &samples, flipped, from, to, view);
         }
     }
+    let mut overlay: Vec<(String, Color)> = lines.into_iter().collect();
+    if body.height > 5 {
+        overlay.push(("Ifaces".to_owned(), theme.highlight));
+        for (iface, history) in view.net.iter().take(usize::from(body.height - 6)) {
+            let marker = if *iface == name {
+                view.glyph("▶", ">")
+            } else {
+                " "
+            };
+            let total = history.samples.back().map(|&(rx, tx)| fmt_rate(rx + tx));
+            overlay.push((
+                format!(
+                    "{marker} {} {}",
+                    clean(iface, view.ascii),
+                    total.as_deref().unwrap_or("--")
+                ),
+                theme.muted,
+            ));
+        }
+    }
+    let overlay_w = (body.width / 3).clamp(14, 22).min(body.width);
+    let overlay_x = body.right() - overlay_w;
+    let rows_above_line = usize::from(mid_y.saturating_sub(body.y)).max(1);
+    for (row, (text, color)) in overlay.into_iter().take(rows_above_line).enumerate() {
+        overlay_line(
+            buf,
+            overlay_x,
+            body.y + row as u16,
+            overlay_w,
+            &clean(&text, view.ascii),
+            Style::new().fg(color),
+            theme.surface,
+        );
+    }
+}
+
+fn network_flame_color(edge: Color, inner: Color, peak: Color, t: f32) -> Color {
+    if matches!(edge, Color::Reset) || matches!(inner, Color::Reset) {
+        return inner;
+    }
+    let center = gradient(inner, peak, 0.86);
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.32 {
+        gradient(center, inner, t / 0.32)
+    } else {
+        gradient(inner, edge, (t - 0.32) / 0.68)
+    }
+}
+
+fn render_network_flame(
+    buf: &mut Buffer,
+    plot: Rect,
+    samples: &[f32],
+    flipped: bool,
+    from: Color,
+    to: Color,
+    view: &View,
+) {
+    if plot.is_empty() || samples.is_empty() {
+        return;
+    }
+    let width = usize::from(plot.width);
+    let height = usize::from(plot.height);
+    let dots_w = width * 2;
+    let dots_h = height * 4;
+    let cells = width * height;
+    let mut masks = vec![0u8; cells];
+    let mut heat_sum = vec![0.0f32; cells];
+    let mut heat_count = vec![0u16; cells];
+    let count = samples.len().min(dots_w);
+    let x_offset = dots_w - count;
+    for (index, &value) in samples[samples.len() - count..].iter().enumerate() {
+        if value <= 0.0 {
+            continue;
+        }
+        let filled =
+            ((value.clamp(0.0, 100.0) * dots_h as f32 / 100.0).round() as usize).clamp(1, dots_h);
+        let x = x_offset + index;
+        for offset in 0..filled {
+            let cell_row = if flipped {
+                offset / 4
+            } else {
+                height - 1 - offset / 4
+            };
+            if cell_row >= height {
+                continue;
+            }
+            let cell_x = x / 2;
+            if cell_x >= width {
+                continue;
+            }
+            let cell = cell_row * width + cell_x;
+            let row_from_top = if flipped {
+                offset % 4
+            } else {
+                3 - (offset % 4)
+            };
+            let bit = [[0u8, 1, 2, 6], [3, 4, 5, 7]][x % 2][row_from_top];
+            masks[cell] |= 1 << bit;
+            let t = if dots_h > 1 {
+                offset as f32 / (dots_h - 1) as f32
+            } else {
+                1.0
+            };
+            heat_sum[cell] += t;
+            heat_count[cell] += 1;
+        }
+    }
+    for y in 0..height {
+        for x in 0..width {
+            let index = y * width + x;
+            if masks[index] == 0 {
+                continue;
+            }
+            let t = heat_sum[index] / f32::from(heat_count[index].max(1));
+            let color = network_flame_color(from, to, view.theme.button_fg, t);
+            let glyph = if view.ascii {
+                '#'
+            } else {
+                char::from_u32(0x2800 + u32::from(masks[index])).unwrap_or(' ')
+            };
+            put(
+                buf,
+                plot.x + x as u16,
+                plot.y + y as u16,
+                1,
+                glyph.encode_utf8(&mut [0; 4]),
+                Style::new().fg(color),
+            );
+        }
+    }
+}
+
+fn overlay_line(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    width: u16,
+    text: &str,
+    style: Style,
+    background: Color,
+) {
+    if y >= buf.area.bottom() || x >= buf.area.right() {
+        return;
+    }
+    let width = width.min(buf.area.right() - x);
+    let blank = " ".repeat(usize::from(width));
+    put(buf, x, y, width, &blank, Style::new().bg(background));
+    put(buf, x, y, width, text, style.bg(background));
 }
 
 fn render_tasks(buf: &mut Buffer, area: Rect, view: &View) {
     if view.detail
         && let Some(process) = view.selected_process()
     {
-        let body = inset(rule(buf, area, view, "Process details", ""));
-        let mut lines = vec![
-            clean(&process.command, view.ascii),
-            format!(
-                "PID {}  PPID {}  {}  threads {}",
-                process.pid, process.parent, process.state, process.threads
-            ),
-            format!(
-                "RSS {}  VSZ {}",
-                byte_count(process.resident_pages.saturating_mul(4096)),
-                byte_count(process.virtual_bytes)
-            ),
-            format!(
-                "Faults: {} minor / {} major",
-                process.minor_faults, process.major_faults
-            ),
-        ];
-        if let Some(io) = &process.io {
-            lines.push(format!(
-                "Logical I/O: read {} / written {}",
-                byte_count(io.logical.0),
-                byte_count(io.logical.1)
-            ));
-            if let Some((rx, tx)) = io.network {
-                lines.push(format!(
-                    "Socket payload: received {} / sent {}",
-                    byte_count(rx),
-                    byte_count(tx)
-                ));
-            }
-        }
-        text_rows(buf, body, view, lines.into_iter());
+        render_process_detail(buf, area, view, process);
     } else {
         render_processes(buf, area, view, &view.rows());
+    }
+}
+
+fn detail_rows(process: &Process, ascii: bool) -> Vec<(&'static str, String)> {
+    let mut rows = vec![
+        ("Command", clean(&process.command, ascii)),
+        ("PID", process.pid.to_string()),
+        ("PPID", process.parent.to_string()),
+        ("State", process.state.to_string()),
+        ("Threads", process.threads.to_string()),
+        (
+            "RSS",
+            byte_count(process.resident_pages.saturating_mul(4096)),
+        ),
+        ("VSZ", byte_count(process.virtual_bytes)),
+        ("Minor faults", process.minor_faults.to_string()),
+        ("Major faults", process.major_faults.to_string()),
+    ];
+    if let Some(io) = &process.io {
+        rows.push(("Logical read", byte_count(io.logical.0)));
+        rows.push(("Logical write", byte_count(io.logical.1)));
+        if let Some((rx, tx)) = io.network {
+            rows.push(("Socket read", byte_count(rx)));
+            rows.push(("Socket write", byte_count(tx)));
+        }
+    }
+    rows
+}
+
+fn render_process_detail(buf: &mut Buffer, area: Rect, view: &View, process: &Process) {
+    let body = inset(rule(buf, area, view, "Process details", ""));
+    if body.is_empty() {
+        return;
+    }
+    let theme = view.theme;
+    let rows = detail_rows(process, view.ascii);
+    let label_column = rows
+        .iter()
+        .map(|(label, _)| label.width() + 1)
+        .max()
+        .unwrap_or(0);
+    let value_column = label_column + 2;
+    let controls_h = if body.height >= 8 { 2 } else { 1 };
+    let details_height = body.height.saturating_sub(controls_h);
+    for (offset, (label, value)) in rows.iter().take(usize::from(details_height)).enumerate() {
+        let y = body.y + offset as u16;
+        let pad = value_column.saturating_sub(label.width() + 1);
+        let prefix = format!("{label}:{:<pad$}", "");
+        let used = put(
+            buf,
+            body.x,
+            y,
+            body.width,
+            &prefix,
+            Style::new().fg(theme.success[1]),
+        );
+        let remaining = body.width.saturating_sub(used);
+        if remaining > 0 {
+            let value = ellipsis(value, usize::from(remaining), view.ascii);
+            put(
+                buf,
+                body.x + used,
+                y,
+                remaining,
+                &value,
+                Style::new().fg(theme.fg),
+            );
+        }
+    }
+    if controls_h == 2
+        && let Some(status) = &view.signal_status
+    {
+        let (text, color) = match status {
+            SignalStatus::Sent { pid, signal } => (
+                format!("Sent {} to PID {pid}", signal.name()),
+                theme.success[2],
+            ),
+            SignalStatus::Failed(error) => (format!("Signal failed: {error}"), theme.error[2]),
+        };
+        put(
+            buf,
+            body.x,
+            body.bottom() - 2,
+            body.width,
+            &clean(&text, view.ascii),
+            Style::new().fg(color),
+        );
+    }
+    render_signal_controls(buf, body, view, body.bottom() - 1);
+}
+
+fn render_signal_controls(buf: &mut Buffer, body: Rect, view: &View, y: u16) {
+    let theme = view.theme;
+    let signal_focused = view.detail_focus == DetailFocus::Signal;
+    let mut x = body.x;
+    x += put(
+        buf,
+        x,
+        y,
+        body.right().saturating_sub(x),
+        "Signal: ",
+        Style::new().fg(theme.success[1]),
+    );
+    let field_w = 19u16.min(body.right().saturating_sub(x));
+    let field_text = format!("[ {} {} ]", view.kill_signal.label(), view.glyph("▼", "v"));
+    let field_style = if signal_focused || view.signal_menu_open {
+        Style::new()
+            .fg(theme.button_fg)
+            .bg(theme.button_selected_bg)
+    } else {
+        Style::new().fg(theme.fg).bg(theme.selected)
+    };
+    for offset in 0..field_w {
+        put(buf, x + offset, y, 1, " ", field_style);
+    }
+    put(buf, x, y, field_w, &field_text, field_style);
+    let field_x = x;
+    let send_x = x + field_w + 2;
+    if send_x.saturating_add(9) <= body.right() {
+        draw_modal_button(
+            buf,
+            Rect::new(send_x, y, 9, 1),
+            "Send",
+            view.detail_focus == DetailFocus::Send,
+            theme,
+        );
+    }
+    if view.signal_menu_open {
+        let max_rows = usize::from(y.saturating_sub(body.y));
+        let list_rows = KillSignal::ALL.len().min(max_rows);
+        if list_rows > 0 {
+            let selected = KillSignal::ALL
+                .iter()
+                .position(|signal| *signal == view.kill_signal)
+                .unwrap_or(0);
+            let start = selected.saturating_sub(list_rows - 1);
+            let list_y = y.saturating_sub(list_rows as u16);
+            for (row, signal) in KillSignal::ALL
+                .iter()
+                .skip(start)
+                .take(list_rows)
+                .enumerate()
+            {
+                let active = *signal == view.kill_signal;
+                let style = if active {
+                    Style::new()
+                        .fg(theme.button_fg)
+                        .bg(theme.button_selected_bg)
+                } else {
+                    Style::new().fg(theme.fg).bg(theme.overlay)
+                };
+                let line = format!(
+                    " {:<width$}",
+                    signal.label(),
+                    width = usize::from(field_w).saturating_sub(1)
+                );
+                for offset in 0..field_w {
+                    put(buf, field_x + offset, list_y + row as u16, 1, " ", style);
+                }
+                put(buf, field_x, list_y + row as u16, field_w, &line, style);
+            }
+        }
     }
 }
 

@@ -1,17 +1,16 @@
 id = "raven-module-hardware"
 kind = "class"
-title = "Hardware"
+title = "CMDB"
 version = "1.0.0"
 class = "hardware"
-category = "hardware"
-category_title = "Hardware"
+category = "cmdb"
 navigation_order = 50
 mode = "hardware"
 protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "hardware-module"
 service_identity = "raven-setup-hardware"
-privileges = ["hardware.inventory"]
-capabilities = ["hardware.inventory"]
+privileges = ["hardware.inventory", "hardware.asset", "hardware.snapshot"]
+capabilities = ["hardware.inventory", "hardware.asset", "hardware.snapshot"]
 
 [packaging]
 package = "raven-module-hardware"
@@ -19,16 +18,46 @@ license = "BSD-3-Clause"
 provenance = "userland/servers/raven-module-hardware"
 
 [[pages]]
-id = "devices"
-title = "Devices"
+id = "overview"
+title = "Overview"
 order = 10
 
 [[pages]]
-id = "drivers"
-title = "Drivers"
+id = "components"
+title = "Components"
 order = 20
+
+[[pages]]
+id = "software"
+title = "Software"
+order = 30
+
+[[pages]]
+id = "relationships"
+title = "Relationships"
+order = 40
+
+[[pages]]
+id = "changes"
+title = "Changes"
+order = 50
+
+[[pages]]
+id = "asset"
+title = "Asset"
+order = 60
 
 [[capability_meta]]
 id = "hardware.inventory"
 kind = "query"
-summary = "Show devices and configured drivers"
+summary = "Observe host configuration items, relationships and source status"
+
+[[capability_meta]]
+id = "hardware.asset"
+kind = "mutation"
+summary = "Stage declared CMDB asset metadata"
+
+[[capability_meta]]
+id = "hardware.snapshot"
+kind = "mutation"
+summary = "Record the current inventory snapshot as the baseline"

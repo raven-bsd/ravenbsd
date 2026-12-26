@@ -22,7 +22,9 @@ fn a_builtin_name_selects_its_palette() {
     let file = ThemeFile::parse("[theme]\nname = \"mono\"\n").expect("file");
     let palette = file.palette().expect("palette");
     assert_eq!(palette.name, "mono");
-    assert_eq!(palette.get(Role::Accent), Rgb::new(0xff, 0xff, 0xff));
+    assert_eq!(palette.get(Role::Accent), Rgb::new(0xe8, 0xe8, 0xe8));
+    let ravenbsd = ThemeFile::parse("[theme]\nname = \"ravenbsd\"\n").expect("ravenbsd file");
+    assert_eq!(ravenbsd.palette().expect("palette"), Palette::ravenbsd());
 }
 
 #[test]
@@ -60,9 +62,9 @@ fn the_shipped_default_theme_parses() {
         .expect("shipped theme")
         .palette()
         .expect("palette");
-    assert_eq!(palette.name, "raven-violet");
-    assert_eq!(palette.get(Role::Accent), Rgb::new(0xb3, 0x88, 0xff));
-    assert_eq!(palette.get(Role::Keyword), Rgb::new(0xff, 0x79, 0xc6));
+    assert_eq!(palette.name, "ravenbsd");
+    assert_eq!(palette.get(Role::Accent), Rgb::new(0xff, 0x00, 0xd7));
+    assert_eq!(palette.get(Role::Keyword), Rgb::new(0xaf, 0x5f, 0xaf));
 }
 
 #[test]
@@ -137,10 +139,11 @@ fn the_system_file_is_used_without_a_user_file() {
 }
 
 #[test]
-fn a_missing_file_falls_back_to_raven_violet() {
+fn a_missing_file_falls_back_to_ravenbsd() {
     let dir = scratch("missing");
     let palette =
         ThemeFile::load_from(&dir.join("user.toml"), &dir.join("system.toml")).expect("palette");
-    assert_eq!(palette.name, "raven-violet");
+    assert_eq!(palette.name, "ravenbsd");
+    assert_eq!(palette, Palette::ravenbsd());
     let _ = std::fs::remove_dir_all(&dir);
 }

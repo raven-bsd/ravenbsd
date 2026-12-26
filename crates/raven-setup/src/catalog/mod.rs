@@ -3,11 +3,15 @@
 
 //! Discovery, class descriptors, capability schemas and module lifecycle messages.
 
+mod categories;
 mod descriptor;
 mod discovery;
 mod lifecycle;
 mod schema;
 
+pub use categories::{
+    CATEGORIES, CategoryDescriptor, MISC_CATEGORY, MISC_CATEGORY_ID, category_descriptor,
+};
 pub use descriptor::{
     CapabilityDescriptor, CapabilityKind, ClassDescriptor, CliCommandDescriptor,
     ConfigurationDescriptor, ConfirmedCommitDescriptor, DescribeParams, PageDescriptor,

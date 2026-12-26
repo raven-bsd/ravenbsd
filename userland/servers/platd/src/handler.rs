@@ -10,7 +10,7 @@ use raven_plat::gpio::{Function, PinConfig, Pull};
 use raven_plat::protocol::{
     GPIO_LEVEL, GPIO_SET_FUNCTION, GPIO_SET_LEVEL, GPIO_SET_PULL, Resource, parse_resource,
 };
-use raven_plat::{GpioArbiter, MAX_RNG_BYTES, Platform};
+use raven_plat::{BoardInfo, GpioArbiter, MAX_RNG_BYTES, Platform};
 use raven_proto_fs::{S_IFCHR, Stat};
 use raven_rt::console_println;
 use raven_scheme::{Ctx, Handler, HandlerResult, Opened};
@@ -22,6 +22,7 @@ struct OpenFile {
 /// One `platd` handler over a backend.
 pub struct PlatHandler<P: Platform> {
     backend: P,
+    board: Option<BoardInfo>,
     arbiter: GpioArbiter,
     files: BTreeMap<u64, OpenFile>,
     next_file: u64,
@@ -32,10 +33,20 @@ impl<P: Platform> PlatHandler<P> {
     pub fn new(backend: P) -> Self {
         Self {
             backend,
+            board: None,
             arbiter: GpioArbiter::new(),
             files: BTreeMap::new(),
             next_file: 1,
         }
+    }
+
+    fn board_info(&mut self) -> Result<BoardInfo, Errno> {
+        if let Some(board) = self.board {
+            return Ok(board);
+        }
+        let board = self.backend.board_info()?;
+        self.board = Some(board);
+        Ok(board)
     }
 
     fn configure(
@@ -83,10 +94,10 @@ impl<P: Platform> Handler for PlatHandler<P> {
             .map(|open| open.resource)
             .ok_or(Errno::EBADF)?;
         match resource {
-            Resource::Model => copy_u32(self.backend.board_info()?.model, buffer),
-            Resource::Revision => copy_u32(self.backend.board_info()?.revision, buffer),
-            Resource::Serial => copy_u64(self.backend.board_info()?.serial, buffer),
-            Resource::Mac => copy_bytes(&self.backend.board_info()?.mac, buffer),
+            Resource::Model => copy_u32(self.board_info()?.model, buffer),
+            Resource::Revision => copy_u32(self.board_info()?.revision, buffer),
+            Resource::Serial => copy_u64(self.board_info()?.serial, buffer),
+            Resource::Mac => copy_bytes(&self.board_info()?.mac, buffer),
             Resource::RadioClock { sdio } => copy_u32(self.backend.radio_clock(sdio)?, buffer),
             Resource::Clock(id) => {
                 let rate = self.backend.clock_rate(id)?;

@@ -17,11 +17,11 @@ use raven_setup::wire::{ErrorCode, ProtocolError};
 use serde_json::{Map, Number, Value, json};
 
 pub use raven_setup::sdk::{
-    ABILITIES_EXTENSION, APPLY_ACTION_EXTENSION, BINDING_EXTENSION, DELETE_EXTENSION,
-    DIALOG_CANCEL_EXTENSION, DROPDOWN_EXTENSION, DROPDOWN_FEATURE, EPHEMERAL_EXTENSION,
-    IMMEDIATE_ACTION_EXTENSION, INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION, PICKER_EXTENSION,
-    RESULT_FORMAT_EXTENSION, SELECTION_EXTENSION, SPACING_EXTENSION, TABLE_FILL_EXTENSION,
-    TABS_EXTENSION, TONE_EXTENSION,
+    ABILITIES_EXTENSION, APPLY_ACTION_EXTENSION, BINDING_EXTENSION, CHOICE_LIST_EXTENSION,
+    DELETE_EXTENSION, DIALOG_CANCEL_EXTENSION, DROPDOWN_EXTENSION, DROPDOWN_FEATURE,
+    EPHEMERAL_EXTENSION, IMMEDIATE_ACTION_EXTENSION, INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION,
+    PICKER_EXTENSION, RESULT_FORMAT_EXTENSION, SELECTION_EXTENSION, SPACING_EXTENSION,
+    TABLE_FILL_EXTENSION, TABS_EXTENSION, TONE_EXTENSION,
 };
 
 /// Field-to-capability binding (`x-setup-binding`).
@@ -263,6 +263,10 @@ pub enum FieldControl {
     Choice {
         radio: RadioModel,
     },
+    ChoiceList {
+        options: Vec<String>,
+        selected: usize,
+    },
     Dropdown {
         options: Vec<String>,
         selected: usize,
@@ -343,6 +347,20 @@ impl FieldControl {
                     })
                 } else if node
                     .extensions
+                    .get(CHOICE_LIST_EXTENSION)
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    let selected = options
+                        .iter()
+                        .position(|option| option == &text)
+                        .unwrap_or(0);
+                    Some(Self::ChoiceList {
+                        options: options.to_vec(),
+                        selected,
+                    })
+                } else if node
+                    .extensions
                     .get(DROPDOWN_EXTENSION)
                     .and_then(Value::as_bool)
                     .unwrap_or(false)
@@ -398,6 +416,9 @@ impl FieldControl {
                 .get(radio.selected)
                 .cloned()
                 .unwrap_or_default(),
+            Self::ChoiceList { options, selected } => {
+                options.get(*selected).cloned().unwrap_or_default()
+            }
             Self::Dropdown {
                 options, selected, ..
             } => options.get(*selected).cloned().unwrap_or_default(),
@@ -416,6 +437,11 @@ impl FieldControl {
             Self::Choice { radio } => {
                 if let Some(index) = radio.options.iter().position(|option| option == value) {
                     radio.select(index);
+                }
+            }
+            Self::ChoiceList { options, selected } => {
+                if let Some(index) = options.iter().position(|option| option == value) {
+                    *selected = index;
                 }
             }
             Self::Dropdown {
@@ -455,7 +481,7 @@ impl FieldControl {
                 .get(radio.selected)
                 .cloned()
                 .unwrap_or_default(),
-            Self::Dropdown { .. } => self.text(),
+            Self::ChoiceList { .. } | Self::Dropdown { .. } => self.text(),
             _ => self.text(),
         }
     }
@@ -464,6 +490,7 @@ impl FieldControl {
     pub fn options(&self) -> Vec<String> {
         match self {
             Self::Choice { radio } => radio.options.clone(),
+            Self::ChoiceList { options, .. } => options.clone(),
             Self::Dropdown { options, .. } => options.clone(),
             _ => Vec::new(),
         }
@@ -473,6 +500,9 @@ impl FieldControl {
     pub fn select(&mut self, index: usize) {
         match self {
             Self::Choice { radio } => radio.select(index),
+            Self::ChoiceList { options, selected } if index < options.len() => {
+                *selected = index;
+            }
             Self::Dropdown {
                 options,
                 selected,
@@ -490,6 +520,7 @@ impl FieldControl {
     pub fn selected(&self) -> usize {
         match self {
             Self::Choice { radio } => radio.selected,
+            Self::ChoiceList { selected, .. } => *selected,
             Self::Dropdown { selected, .. } => *selected,
             _ => 0,
         }
@@ -569,7 +600,10 @@ impl FieldControl {
             Self::Text { input } | Self::Numeric { input } => input.focus(),
             Self::Secret { input } => input.focus(),
             Self::Multiline { input } | Self::Json { input } => input.focus(),
-            Self::Boolean { .. } | Self::Choice { .. } | Self::Dropdown { .. } => {}
+            Self::Boolean { .. }
+            | Self::Choice { .. }
+            | Self::ChoiceList { .. }
+            | Self::Dropdown { .. } => {}
         }
     }
 
@@ -579,7 +613,10 @@ impl FieldControl {
             Self::Text { input } | Self::Numeric { input } => input.blur(),
             Self::Secret { input } => input.blur(),
             Self::Multiline { input } | Self::Json { input } => input.blur(),
-            Self::Boolean { .. } | Self::Choice { .. } | Self::Dropdown { .. } => {}
+            Self::Boolean { .. }
+            | Self::Choice { .. }
+            | Self::ChoiceList { .. }
+            | Self::Dropdown { .. } => {}
         }
     }
 
@@ -591,6 +628,7 @@ impl FieldControl {
             Self::Multiline { input } | Self::Json { input } => input.handle_key(key),
             Self::Boolean { checkbox } => return checkbox.handle_key(key),
             Self::Choice { radio } => return radio.handle_key(key),
+            Self::ChoiceList { .. } => return true,
             Self::Dropdown { .. } => return true,
         }
         true
@@ -600,6 +638,7 @@ impl FieldControl {
     pub fn height(&self, width: u16) -> u16 {
         match self {
             Self::Choice { radio } => radio.options.len().max(1) as u16,
+            Self::ChoiceList { options, .. } => options.len().max(1) as u16,
             Self::Dropdown { options, open, .. } => {
                 1 + if *open { options.len() as u16 } else { 0 }
             }
@@ -632,6 +671,10 @@ impl FieldControl {
             }
             Self::Boolean { checkbox } => checkbox.render(area, buf),
             Self::Choice { radio } => radio.render(area, buf),
+            Self::ChoiceList { .. } => {
+                let _ = area;
+                let _ = buf;
+            }
             Self::Dropdown { .. } => {
                 // Page rendering draws the themed dropdown with the surrounding theme and
                 // ASCII mode; this fallback keeps the control usable in generic forms.

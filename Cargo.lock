@@ -3080,10 +3080,18 @@ dependencies = [
 name = "raven-module-hardware"
 version = "0.1.0"
 dependencies = [
+ "raven-config",
+ "raven-fdt-lite",
+ "raven-proto-block",
  "raven-proto-dev",
+ "raven-proto-fs",
+ "raven-proto-net",
+ "raven-scheme",
  "raven-setup",
+ "raven-vfs-core",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

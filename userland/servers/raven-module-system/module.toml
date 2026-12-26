@@ -4,7 +4,6 @@ title = "System"
 version = "1.0.0"
 class = "system"
 category = "system"
-category_title = "System"
 navigation_order = 10
 mode = "system"
 protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }

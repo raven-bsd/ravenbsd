@@ -457,16 +457,41 @@ impl help::KeyMap for FooterKeyMap {
     }
 }
 
-fn footer_map(app: &App) -> FooterKeyMap {
-    let navigation = vec![
+fn browser_selection_opens_page(app: &App) -> bool {
+    if !matches!(app.screen, Screen::Browser) {
+        return false;
+    }
+    app.navigation
+        .rows()
+        .get(app.nav_cursor)
+        .is_some_and(|row| {
+            !row.disabled
+                && matches!(
+                    &row.kind,
+                    NavRowKind::Page { .. } | NavRowKind::Class { .. }
+                )
+        })
+}
+
+fn navigation_bindings(opens_page: bool) -> Vec<Binding> {
+    let mut bindings = vec![
         bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
         bind(&["pageup", "pagedown"], "PgUp/PgDn", "page scroll"),
-        bind(&["enter"], "Enter", "open"),
+    ];
+    if opens_page {
+        bindings.push(bind(&["enter"], "Enter", "open"));
+    }
+    bindings.extend([
         bind(&["/"], "/", "search"),
         bind(&["?"], "?", "help"),
         bind(&["ctrl+a", "a"], "Ctrl+A", "apply all"),
         bind(&["q"], "q", "quit"),
-    ];
+    ]);
+    bindings
+}
+
+fn footer_map(app: &App) -> FooterKeyMap {
+    let navigation = navigation_bindings(true);
     let page = vec![
         bind(&["tab"], "Tab", "next field"),
         bind(&["shift+tab"], "Shift-Tab", "previous field"),
@@ -718,11 +743,10 @@ fn footer_map(app: &App) -> FooterKeyMap {
         Some(Overlay::Error { .. }) => (error_dialog.clone(), vec![error_dialog.clone()]),
         None => match &app.screen {
             Screen::Page(page_state) => {
-                let dialog_open = page_state
-                    .view
-                    .nodes
-                    .iter()
-                    .any(|node| node.kind == ViewNodeKind::Dialogs && !node.children.is_empty());
+                let dialog_open =
+                    page_state.view.nodes.iter().any(|node| {
+                        node.kind == ViewNodeKind::Dialogs && !node.children.is_empty()
+                    });
                 if dialog_open {
                     (
                         vec![
@@ -759,41 +783,51 @@ fn footer_map(app: &App) -> FooterKeyMap {
                         vec![
                             vec![
                                 bind(&["[", "]"], "[ ]", "switch tab"),
-                                bind(&["tab", "shift+tab"], "Tab/Shift-Tab", "focus table / fields"),
+                                bind(
+                                    &["tab", "shift+tab"],
+                                    "Tab/Shift-Tab",
+                                    "focus table / fields",
+                                ),
                                 bind(&["up", "down", "k", "j"], "↑↓", "select row"),
                                 bind(&["enter"], "Enter", "open selected row"),
                                 bind(&["delete"], "Del", "delete selected row"),
                                 bind(&["pageup", "pagedown"], "PgUp/PgDn", "scroll table"),
                                 bind(&["esc"], "Esc", "back"),
                             ],
-                            vec![
-                                bind(&["?"], "?", "help"),
-                                bind(&["q"], "q", "quit"),
-                            ],
+                            vec![bind(&["?"], "?", "help"), bind(&["q"], "q", "quit")],
                         ],
                     )
                 } else {
-                let focused_text = matches!(
-                    page_state.focusables.get(page_state.focus),
-                    Some(FocusItem::Field(id)) if page_state.fields.get(id).is_some_and(|field| {
-                        matches!(
-                            field.control,
-                            crate::view::FieldControl::Text { .. }
-                                | crate::view::FieldControl::Secret { .. }
-                                | crate::view::FieldControl::Numeric { .. }
-                                | crate::view::FieldControl::Multiline { .. }
-                                | crate::view::FieldControl::Json { .. }
-                        )
-                    })
-                );
-                if focused_text {
-                    (text_page, full)
-                } else {
-                    (page, full)
-                }
+                    let focused_text = matches!(
+                        page_state.focusables.get(page_state.focus),
+                        Some(FocusItem::Field(id)) if page_state.fields.get(id).is_some_and(|field| {
+                            matches!(
+                                field.control,
+                                crate::view::FieldControl::Text { .. }
+                                    | crate::view::FieldControl::Secret { .. }
+                                    | crate::view::FieldControl::Numeric { .. }
+                                    | crate::view::FieldControl::Multiline { .. }
+                                    | crate::view::FieldControl::Json { .. }
+                            )
+                        })
+                    );
+                    if focused_text {
+                        (text_page, full)
+                    } else {
+                        (page, full)
+                    }
                 }
             }
-            Screen::Browser => (navigation, full),
+            Screen::Browser => {
+                let opens_page = browser_selection_opens_page(app);
+                let short = navigation_bindings(opens_page);
+                let full = vec![
+                    navigation_bindings(opens_page),
+                    page.clone(),
+                    dialog.clone(),
+                ];
+                (short, full)
+            }
         },
     };
     FooterKeyMap { short, full }
@@ -1052,28 +1086,30 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
                     ]
                 }
             }
-            Screen::Browser => vec![
-                (
-                    "Navigation",
-                    vec![
-                        bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
-                        bind(&["enter"], "Enter", "open page"),
-                        bind(&["/"], "/", "search modules and capabilities"),
-                        bind(&["r"], "r", "refresh catalog"),
-                        bind(&["?"], "?", "help"),
-                        bind(&["q"], "q", "quit"),
-                    ],
-                ),
-                (
-                    "Application",
-                    vec![
-                        bind(&["a", "ctrl+a"], "a / Ctrl+A", "review & apply all"),
-                        bind(&["t"], "t", "transactions"),
-                        bind(&["o"], "o", "operations"),
-                        bind(&["ctrl+c"], "Ctrl+C", "quit immediately"),
-                    ],
-                ),
-            ],
+            Screen::Browser => {
+                let mut navigation = vec![bind(&["up", "down", "k", "j"], "↑↓", "navigate")];
+                if browser_selection_opens_page(app) {
+                    navigation.push(bind(&["enter"], "Enter", "open page"));
+                }
+                navigation.extend([
+                    bind(&["/"], "/", "search modules and capabilities"),
+                    bind(&["r"], "r", "refresh catalog"),
+                    bind(&["?"], "?", "help"),
+                    bind(&["q"], "q", "quit"),
+                ]);
+                vec![
+                    ("Navigation", navigation),
+                    (
+                        "Application",
+                        vec![
+                            bind(&["a", "ctrl+a"], "a / Ctrl+A", "review & apply all"),
+                            bind(&["t"], "t", "transactions"),
+                            bind(&["o"], "o", "operations"),
+                            bind(&["ctrl+c"], "Ctrl+C", "quit immediately"),
+                        ],
+                    ),
+                ]
+            }
         },
     };
     if matches!(app.overlay, Some(Overlay::Help)) {

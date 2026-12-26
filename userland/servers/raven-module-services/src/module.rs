@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
+use raven_setup::catalog::{
+    CapabilityDescriptor, CapabilityKind, ClassDescriptor, CliCommandDescriptor,
+};
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
 use raven_setup::sdk::view::{
     ABILITIES_EXTENSION, BINDING_EXTENSION, EPHEMERAL_EXTENSION, OPTIONS_EXTENSION,
@@ -883,7 +885,27 @@ impl ServicesModule {
             semantics: Some(TransactionSemantics::Compensating),
             confirmed_commit: None,
         };
-        DescriptorBuilder::new(&manifest)?
+        let cli_commands = vec![
+            CliCommandDescriptor::new("list", "services.list"),
+            CliCommandDescriptor::new("status", "services.status").positional(["name"]),
+            CliCommandDescriptor::new("describe", "services.describe").positional(["name"]),
+            CliCommandDescriptor::new("start", "services.action")
+                .positional(["name"])
+                .default_value("action", json!("start")),
+            CliCommandDescriptor::new("stop", "services.action")
+                .positional(["name"])
+                .default_value("action", json!("stop")),
+            CliCommandDescriptor::new("restart", "services.action")
+                .positional(["name"])
+                .default_value("action", json!("restart")),
+            CliCommandDescriptor::new("enable", "services.action")
+                .positional(["name"])
+                .default_value("action", json!("enable")),
+            CliCommandDescriptor::new("disable", "services.action")
+                .positional(["name"])
+                .default_value("action", json!("disable")),
+        ];
+        let builder = DescriptorBuilder::new(&manifest)?
             .state_model(vec![
                 StateCategory::Observed,
                 StateCategory::Running,
@@ -897,8 +919,8 @@ impl ServicesModule {
             .capability(select)?
             .capability(filter)?
             .capability(toggle)?
-            .capability(action)
-            .map(|builder| builder.build())
+            .capability(action)?;
+        Ok(builder.cli_commands(cli_commands)?.build())
     }
 
     fn persistent_state(selected: Option<&str>, filter: &str) -> Value {

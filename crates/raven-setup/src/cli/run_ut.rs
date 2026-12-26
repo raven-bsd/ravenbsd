@@ -279,7 +279,7 @@ fn appearance_cli_invocation_dry_run_apply_and_rollback() {
     );
     assert_eq!(current.exit, 0, "stderr: {}", current.stderr);
     let value = envelope(&current);
-    assert_eq!(value["result"]["result"]["name"], json!("raven-violet"));
+    assert_eq!(value["result"]["result"]["name"], json!("ravenbsd"));
 
     let dry = run(
         &mut plane,
@@ -419,7 +419,6 @@ title = "Live"
 version = "1.0.0"
 class = "live"
 category = "system"
-category_title = "System"
 navigation_order = 10
 mode = "live"
 protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }

@@ -18,6 +18,7 @@ use crate::test_support::{
 };
 use crate::theme::DashboardTheme;
 use crate::view::ClientCapabilities;
+use ratatui_glamour::color::sample_gradient;
 
 fn appearance_app() -> (App, std::path::PathBuf, std::path::PathBuf) {
     let (plane, caller, root, theme_path) = control_plane("render-appearance");
@@ -405,6 +406,59 @@ fn changed_text_and_checkbox_fields_highlight_and_revert_cleanly() {
 }
 
 #[test]
+fn appearance_theme_picker_is_a_list_not_radios() {
+    let (mut app, _root, _theme) = appearance_app();
+    app.open_page("appearance", "themes").expect("themes");
+    let width = 100;
+    let height = 32;
+    let buf = render_buffer(&mut app, width, height);
+    let text = buffer_rows(&buf, Rect::new(0, 0, width, height)).join("\n");
+    for needle in [
+        "Preset",
+        "▸ ravenbsd",
+        "mono",
+        "classic",
+        "raven-violet",
+        "dracula",
+        "nord",
+    ] {
+        assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
+    }
+    assert!(
+        !text.contains('▣') && !text.contains('☐'),
+        "theme picker must not render radio glyphs:\n{text}"
+    );
+    // Up/Down changes the selected list entry without moving focus.
+    app.handle_key(key(KeyCode::Down));
+    {
+        let crate::app::Screen::Page(page) = app.screen() else {
+            panic!("expected page");
+        };
+        assert_eq!(
+            page.focusables.get(page.focus),
+            Some(&crate::app::FocusItem::Field("theme_choice".to_owned()))
+        );
+    }
+    app.handle_key(key(KeyCode::Down));
+    {
+        let crate::app::Screen::Page(page) = app.screen() else {
+            panic!("expected page");
+        };
+        assert_eq!(page.fields["theme_choice"].control.choice_value(), "mono");
+    }
+    app.handle_key(key(KeyCode::Up));
+    {
+        let crate::app::Screen::Page(page) = app.screen() else {
+            panic!("expected page");
+        };
+        assert_eq!(
+            page.fields["theme_choice"].control.choice_value(),
+            "ravenbsd"
+        );
+    }
+}
+
+#[test]
 fn radios_and_checkboxes_use_square_glyphs() {
     let (mut app, _root, _theme) = demo_app();
     app.open_page("system", "general").expect("open general");
@@ -595,12 +649,12 @@ fn sidebar_uses_inset_surface_always_visible_scrollbar_and_label_only_selection(
     assert_eq!(root.symbol(), "R");
     assert_eq!(root.fg, branch.fg, "root uses the branch colour");
     assert!(!root.modifier.contains(Modifier::BOLD), "root is not bold");
-    // First tree row is the selected `System` category: `├─ System`.
+    // First tree row is the selected `Appearance` category: `├─ Appearance`.
     let label = buf.cell((4, 3)).expect("label cell");
     let tree_selection = ratatui_glamour::color::lerp_color(sidebar_bg, theme.fg, 0.12);
     assert_eq!(branch.symbol(), "├");
     assert_eq!(branch.bg, sidebar_bg, "branch keeps sidebar background");
-    assert_eq!(label.symbol(), "S");
+    assert_eq!(label.symbol(), "A");
     assert_eq!(
         label.bg, tree_selection,
         "only the label is selected with the lighter tree highlight"
@@ -619,6 +673,12 @@ fn luminance(color: Color) -> f32 {
 #[test]
 fn lists_use_spaced_diamond_bullets() {
     let (mut app, _root, _theme) = demo_app();
+    app.nav_cursor = app
+        .navigation()
+        .rows()
+        .iter()
+        .position(|row| row.label == "System")
+        .expect("System category");
     let width = 100;
     let height = 26;
     let buf = render_buffer(&mut app, width, height);
@@ -758,9 +818,10 @@ fn panel_actions_and_discard_are_bottom_left_aligned_with_title() {
         .position(|row| row.contains("Themes //"))
         .expect("form title");
     let title: String = rows[title_y].chars().skip(content_x as usize).collect();
-    assert!(
-        title.starts_with(" Themes"),
-        "title block starts at the same column: {title:?}"
+    assert_eq!(
+        title.find("Themes"),
+        Some(2),
+        "title text starts at the same column as content and button labels: {title:?}"
     );
 }
 
@@ -1396,10 +1457,17 @@ fn network_page_is_spaced_aligned_and_has_unique_headings() {
         content_rows[details_y - 1].trim().is_empty(),
         "blank line before Details form title"
     );
-    for (upper, lower) in [(addressing_y, mtu_y), (mtu_y, details_y)] {
-        assert_eq!(lower, upper + 2, "exactly one blank row between blocks");
-        assert!(content_rows[upper + 1].trim().is_empty());
-    }
+    assert_eq!(
+        mtu_y,
+        addressing_y + 1,
+        "one-line form controls sit together without an empty row"
+    );
+    assert_eq!(
+        details_y,
+        mtu_y + 2,
+        "exactly one blank row before the next section block"
+    );
+    assert!(content_rows[mtu_y + 1].trim().is_empty());
     assert_eq!(
         apply_y,
         content_rows.len() - 2,
@@ -1447,6 +1515,190 @@ fn network_page_is_spaced_aligned_and_has_unique_headings() {
 }
 
 #[test]
+fn page_dialog_is_centered_on_the_screen_with_overlay_surface_and_pink_border() {
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        vec![query_capability(
+            "fixture.status",
+            json!({"type": "object", "properties": {}}),
+        )],
+        json!({}),
+        |_draft, _page| {
+            let content = ViewNode {
+                id: "dialog_content".to_owned(),
+                kind: ViewNodeKind::ReadOnly,
+                label: Some("Content".to_owned()),
+                title: None,
+                help: None,
+                value: Some(json!("inside popup")),
+                children: Vec::new(),
+                action: None,
+                fallback: None,
+                required: None,
+                accessibility: None,
+                extensions: BTreeMap::new(),
+            };
+            let mut dialog = ViewNode {
+                id: "edit_dialog".to_owned(),
+                kind: ViewNodeKind::Dialogs,
+                label: None,
+                title: Some("Edit".to_owned()),
+                help: None,
+                value: None,
+                children: vec![content],
+                action: None,
+                fallback: None,
+                required: None,
+                accessibility: None,
+                extensions: BTreeMap::new(),
+            };
+            dialog.title = Some("Edit".to_owned());
+            View {
+                title: Some("Main".to_owned()),
+                nodes: vec![dialog],
+            }
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("render-dialog-center");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("main");
+    let width = 100;
+    let height = 30;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let top = rows
+        .iter()
+        .position(|row| row.contains('╭') && row.contains('╮'))
+        .expect("dialog top border");
+    let chars: Vec<char> = rows[top].chars().collect();
+    let left = chars.iter().position(|c| *c == '╭').expect("left corner");
+    let right = chars.iter().rposition(|c| *c == '╮').expect("right corner");
+    assert_eq!(
+        left + right,
+        usize::from(width) - 1,
+        "dialog must be centered across the whole screen, not the content pane"
+    );
+    let content_x = usize::from((width / 4).clamp(26, 34) + 2);
+    assert!(left < content_x, "popup extends over the sidebar");
+    let theme = *app.theme();
+    assert_eq!(
+        buf.cell((left as u16, top as u16)).expect("border").fg,
+        theme.popup_border
+    );
+    let interior = buf
+        .cell(((left + 2) as u16, (top + 1) as u16))
+        .expect("dialog interior");
+    assert_eq!(interior.bg, theme.overlay_surface());
+    assert_ne!(interior.bg, theme.surface);
+}
+
+#[test]
+fn plain_fields_pack_together_and_hints_get_one_trailing_blank_row() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "one": {"type": "string"},
+            "two": {"type": "string"},
+            "three": {"type": "string"},
+            "four": {"type": "string"}
+        }
+    });
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        vec![mutation_capability(
+            "fixture.set",
+            schema,
+            false,
+            raven_setup::transaction::TransactionSemantics::Compensating,
+        )],
+        json!({"one": "a", "two": "b", "three": "c", "four": "d"}),
+        |draft, _page| {
+            let field = |id: &str, label: &str, help: Option<&str>| ViewNode {
+                id: id.to_owned(),
+                kind: ViewNodeKind::Text,
+                label: Some(label.to_owned()),
+                title: None,
+                help: help.map(str::to_owned),
+                value: Some(draft.get(id).cloned().unwrap_or(json!(""))),
+                children: Vec::new(),
+                action: None,
+                fallback: None,
+                required: None,
+                accessibility: None,
+                extensions: BTreeMap::from([(
+                    crate::view::BINDING_EXTENSION.to_owned(),
+                    json!({"capability": "fixture.set", "argument": id}),
+                )]),
+            };
+            View {
+                title: Some("Main".to_owned()),
+                nodes: vec![
+                    field("one", "One", None),
+                    field("two", "Two", None),
+                    field("three", "Three", Some("Third field hint")),
+                    field("four", "Four", None),
+                ],
+            }
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("render-compact-fields");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("main");
+    let width = 100;
+    let height = 24;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let content_x = (width / 4).clamp(26, 34) + 2;
+    let content_rows: Vec<String> = rows
+        .iter()
+        .map(|row| row.chars().skip(content_x as usize).collect())
+        .collect();
+    let y = |label: &str| {
+        content_rows
+            .iter()
+            .position(|row| row.contains(label))
+            .unwrap_or_else(|| panic!("missing {label} in:\n{}", content_rows.join("\n")))
+    };
+    let one = y("One");
+    let two = y("Two");
+    let three = y("Three");
+    let four = y("Four");
+    assert_eq!(two, one + 1, "plain fields are adjacent");
+    assert_eq!(three, two + 1, "plain fields are adjacent");
+    assert!(
+        content_rows[three + 1].contains("Third field hint"),
+        "hint sits directly below its field"
+    );
+    assert!(
+        content_rows[three + 2].trim().is_empty(),
+        "one blank row follows a hint"
+    );
+    assert_eq!(four, three + 3, "next field follows hint and blank row");
+}
+
+#[test]
 fn help_popup_uses_crush_dialog_frame_and_grouped_help() {
     let (mut app, _root, _theme) = appearance_app();
     app.handle_key(key(KeyCode::Char('?')));
@@ -1483,7 +1735,13 @@ fn help_popup_uses_crush_dialog_frame_and_grouped_help() {
     let right = chars.iter().rposition(|c| *c == '╮').expect("right corner");
     assert_eq!(
         buf.cell((left as u16, top as u16)).expect("border").fg,
-        app.theme().primary
+        app.theme().popup_border,
+        "popup border uses the pink keyword colour"
+    );
+    assert_eq!(
+        left + right,
+        usize::from(width) - 1,
+        "help popup is centered across the whole screen"
     );
     let gap_row: String = rows[top + 2]
         .chars()
@@ -1493,6 +1751,13 @@ fn help_popup_uses_crush_dialog_frame_and_grouped_help() {
     assert!(
         gap_row.trim().is_empty(),
         "dialog interior must be opaque, no background bleed: {gap_row:?}"
+    );
+    assert_eq!(
+        buf.cell(((left + 2) as u16, (top + 2) as u16))
+            .expect("help interior")
+            .bg,
+        app.theme().overlay_surface(),
+        "help popup uses the distinct overlay surface"
     );
 }
 
@@ -1544,10 +1809,15 @@ fn action_and_quit_buttons_share_the_same_button_style() {
     let no_x = char_col(&rows[button_row], "No") as u16;
     let no = buf.cell((no_x, button_row as u16)).expect("quit no");
     assert_eq!(
-        no.bg, cell.bg,
-        "selected quit button matches focused action"
+        no.bg,
+        Color::Indexed(205),
+        "selected quit button uses rtop's pink button fill"
     );
-    assert!(no.modifier.contains(Modifier::BOLD));
+    assert!(no.modifier.contains(Modifier::UNDERLINED));
+    assert!(
+        !no.modifier.contains(Modifier::BOLD),
+        "rtop quit selection underlines rather than bolding"
+    );
 }
 
 #[test]
@@ -1605,10 +1875,20 @@ fn quit_dialog_uses_colorful_marmalade_border_buttons_and_blank_rows() {
     );
     assert!(rows[top + 4].contains("Yes") && rows[top + 4].contains("No"));
     assert!(
-        interior(&rows[top + 5]).trim().is_empty(),
-        "empty bottom line"
+        rows[top + 5].contains('╰') && rows[top + 5].contains('╯'),
+        "rtop quit modal has no extra blank row before the bottom border"
     );
-    assert!(rows[top + 6].contains('╰') && rows[top + 6].contains('╯'));
+
+    let theme = *app.theme();
+    let interior_cell = buf
+        .cell(((left + 2) as u16, (top + 1) as u16))
+        .expect("quit interior");
+    assert_eq!(
+        interior_cell.bg,
+        Color::Indexed(234),
+        "rtop quit modal background"
+    );
+    assert_ne!(interior_cell.bg, theme.surface);
 
     let border_colors: Vec<Color> = (0..width)
         .filter_map(|x| buf.cell((x, top as u16)))
@@ -1619,13 +1899,36 @@ fn quit_dialog_uses_colorful_marmalade_border_buttons_and_blank_rows() {
         border_colors.windows(2).any(|pair| pair[0] != pair[1]),
         "border must have a colorful gradient: {border_colors:?}"
     );
-    let theme = *app.theme();
+    let modal_width = right - left + 1;
+    let modal_height = 6;
+    let perimeter = 2 * (modal_width + modal_height) - 4;
+    assert_eq!(
+        border_colors.first().copied(),
+        Some(sample_gradient(
+            &theme.quit_frame,
+            1.0 / (perimeter - 1) as f32
+        )),
+        "rtop quit frame uses its perimeter gradient starting from pink"
+    );
+    let message_colors: Vec<Color> = ((left + 1)..right)
+        .filter_map(|x| buf.cell((x as u16, (top + 2) as u16)))
+        .filter(|cell| !cell.symbol().trim().is_empty())
+        .map(|cell| cell.fg)
+        .collect();
+    assert!(
+        message_colors.windows(2).any(|pair| pair[0] != pair[1]),
+        "quit message uses rtop's colour gradient: {message_colors:?}"
+    );
+
     let yes_x = char_col(&rows[top + 4], "Yes") as u16;
     let no_x = char_col(&rows[top + 4], "No") as u16;
     let yes = buf.cell((yes_x, (top + 4) as u16)).expect("yes");
     let no = buf.cell((no_x, (top + 4) as u16)).expect("no");
-    assert_ne!(yes.bg, no.bg, "selected and unselected buttons differ");
-    assert_eq!(no.bg, theme.primary, "default No button is highlighted");
+    assert_eq!(yes.bg, Color::Indexed(246));
+    assert_eq!(no.bg, Color::Indexed(205));
+    assert_eq!(yes.fg, Color::Indexed(231));
+    assert_eq!(no.fg, Color::Indexed(231));
+    assert!(no.modifier.contains(Modifier::UNDERLINED));
 }
 
 #[test]
@@ -1675,10 +1978,11 @@ fn dirty_quit_dialog_shows_warning_three_buttons_and_default_no() {
     let yes = buf.cell((yes_x, (top + 5) as u16)).expect("yes");
     let no = buf.cell((no_x, (top + 5) as u16)).expect("no");
     let apply = buf.cell((apply_x, (top + 5) as u16)).expect("apply");
-    let theme = *app.theme();
-    assert_eq!(no.bg, theme.primary, "No is selected by default");
-    assert_ne!(yes.bg, theme.primary);
-    assert_ne!(apply.bg, theme.primary);
+    assert_eq!(no.bg, Color::Indexed(205), "No is selected by default");
+    assert_ne!(yes.bg, Color::Indexed(205));
+    assert_ne!(apply.bg, Color::Indexed(205));
+    assert_eq!(yes.bg, Color::Indexed(246));
+    assert_eq!(apply.bg, Color::Indexed(246));
 
     // Right from No selects Apply.
     app.handle_key(key(KeyCode::Right));
@@ -1692,17 +1996,20 @@ fn dirty_quit_dialog_shows_warning_three_buttons_and_default_no() {
     let apply = buf
         .cell((apply_x, (top + 5) as u16))
         .expect("selected apply");
-    assert_eq!(apply.bg, theme.primary);
-    assert!(apply.modifier.contains(Modifier::BOLD));
+    assert_eq!(apply.bg, Color::Indexed(205));
+    assert!(apply.modifier.contains(Modifier::UNDERLINED));
 }
 
 #[test]
 fn preview_panel_title_is_muted_dashed_and_matches_hint_colour() {
     let (mut app, _root, _theme) = demo_app();
-    // System, General, Advanced, Network, Interfaces.
-    for _ in 0..4 {
-        app.handle_key(key(KeyCode::Down));
-    }
+    let cursor = app
+        .navigation()
+        .rows()
+        .iter()
+        .position(|row| row.label == "Interfaces")
+        .expect("interfaces row");
+    app.nav_cursor = cursor;
     let width = 100;
     let height = 28;
     let buf = render_buffer(&mut app, width, height);
@@ -1767,11 +2074,10 @@ fn bottom_bar_is_single_row_and_uses_compact_navigation_hints() {
     let height = 24;
     let buf = render_buffer(&mut app, width, height);
     let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
-    let hint_rows: Vec<&String> = rows
-        .iter()
-        .filter(|row| row.contains("Enter open"))
-        .collect();
-    assert_eq!(hint_rows.len(), 1, "one hint row, got: {hint_rows:?}");
+    assert!(
+        !rows.iter().any(|row| row.contains("Enter open")),
+        "category selection must not advertise Enter activation: {rows:#?}"
+    );
     let footer = rows.last().expect("footer row");
     assert!(footer.contains("↑↓ navigate"), "browser footer: {footer}");
     assert!(
@@ -1784,6 +2090,17 @@ fn bottom_bar_is_single_row_and_uses_compact_navigation_hints() {
             .any(|row| row.contains("page closed") || row.contains("draft discarded")),
         "no status row content"
     );
+
+    app.handle_key(key(KeyCode::Down));
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let hint_rows: Vec<&String> = rows
+        .iter()
+        .filter(|row| row.contains("Enter open"))
+        .collect();
+    assert_eq!(hint_rows.len(), 1, "one hint row, got: {hint_rows:?}");
+    let footer = rows.last().expect("footer row");
+    assert!(footer.contains("Enter open"), "page footer: {footer}");
 
     // Transaction and operation overlays share the compact navigation hint.
     app.handle_key(key(KeyCode::Char('t')));
@@ -1851,8 +2168,8 @@ fn preview_content_uses_the_recovered_bottom_row() {
         .collect();
     let fixture = FixtureModule::new(
         "dense",
-        "dense",
-        "Dense",
+        "storage",
+        "Storage",
         "Dense",
         0,
         &page_refs,
@@ -1874,15 +2191,15 @@ fn preview_content_uses_the_recovered_bottom_row() {
         .navigation()
         .rows()
         .iter()
-        .position(|row| row.label == "Dense")
-        .expect("dense category row");
+        .position(|row| row.label == "Storage")
+        .expect("storage category row");
     app.nav_cursor = cursor;
     let width = 100;
     let height = 20;
     let buf = render_buffer(&mut app, width, height);
     let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
     assert!(
-        rows[height as usize - 2].contains("Dense Page 15"),
+        rows[height as usize - 2].contains("Dense Page"),
         "preview list fills the row above the footer: {rows:#?}"
     );
     assert!(
@@ -1896,7 +2213,7 @@ fn preview_content_uses_the_recovered_bottom_row() {
 fn navigation_rendering_uses_explicit_page_scroll_and_wraps() {
     let (mut plane, caller, _root, _theme) = control_plane("render-dense-nav-scroll");
     let pages: Vec<(String, String, i32)> = (1..=50)
-        .map(|index| (format!("p{index}"), format!("Page {index}"), index))
+        .map(|index| (format!("p{index}"), format!("Page {index:02}"), index))
         .collect();
     let page_refs: Vec<(&str, &str, i32)> = pages
         .iter()
@@ -1904,8 +2221,8 @@ fn navigation_rendering_uses_explicit_page_scroll_and_wraps() {
         .collect();
     let fixture = FixtureModule::new(
         "dense",
-        "dense",
-        "Dense",
+        "storage",
+        "Storage",
         "Dense",
         0,
         &page_refs,
@@ -1938,12 +2255,15 @@ fn navigation_rendering_uses_explicit_page_scroll_and_wraps() {
 
     let top = sidebar(&mut app);
     assert_eq!(app.nav_viewport_height, 16);
-    assert!(top[0].contains("Dense"), "top starts at the category: {top:#?}");
+    assert!(
+        top[0].contains("Appearance"),
+        "top starts at the first alphabetical category: {top:#?}"
+    );
     app.handle_key(key(KeyCode::PageDown));
     assert_eq!((app.nav_cursor, app.nav_scroll), (16, 16));
     let next = sidebar(&mut app);
     assert!(
-        next[0].contains("Page 16") && !next.join("\n").contains("Page 15"),
+        next[0].contains("Page 14") && !next.join("\n").contains("Page 13"),
         "PageDown jumps the rendered tree by a full viewport: {next:#?}"
     );
 
@@ -1962,7 +2282,7 @@ fn navigation_rendering_uses_explicit_page_scroll_and_wraps() {
     assert_eq!((app.nav_cursor, app.nav_scroll), (0, 0));
     let top_again = sidebar(&mut app);
     assert!(
-        top_again[0].contains("Dense"),
+        top_again[0].contains("Appearance"),
         "Down at bottom returns to the first row: {top_again:#?}"
     );
     let buf = render_buffer(&mut app, width, height);
@@ -2022,6 +2342,45 @@ fn browser_screen_renders_navigation_tree_and_detail() {
     assert!(text.contains("Appearance"), "{text}");
     assert!(text.contains("Themes"), "{text}");
     assert!(text.contains("/") || text.contains("search"), "{text}");
+}
+
+#[test]
+fn category_preview_renders_markdown_and_enter_keeps_browser_view() {
+    let (mut app, _root, _theme) = demo_app();
+    app.nav_cursor = app
+        .navigation()
+        .rows()
+        .iter()
+        .position(|row| row.label == "System")
+        .expect("System category");
+    let width = 100;
+    let height = 28;
+    let before = render_buffer(&mut app, width, height);
+    let before_rows = buffer_rows(&before, Rect::new(0, 0, width, height));
+    let text = before_rows.join("\n");
+    for needle in [
+        "System",
+        "Host identity, date and time, locale, services and logging.",
+        "Configure the machine's name",
+        "running daemons and diagnostic",
+        "General",
+        "Advanced",
+    ] {
+        assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
+    }
+    assert!(
+        !text.contains("**"),
+        "markdown markers are rendered, not printed:\n{text}"
+    );
+
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(app.screen(), crate::app::Screen::Browser));
+    let after = render_buffer(&mut app, width, height);
+    let after_rows = buffer_rows(&after, Rect::new(0, 0, width, height));
+    assert_eq!(
+        before_rows, after_rows,
+        "Enter on a category must leave the browser preview unchanged"
+    );
 }
 
 #[test]

@@ -4,7 +4,6 @@ title = "Security"
 version = "1.0.0"
 class = "security"
 category = "security"
-category_title = "Security"
 navigation_order = 30
 mode = "security"
 protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }

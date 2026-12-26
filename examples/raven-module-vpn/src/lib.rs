@@ -34,7 +34,6 @@ pub fn manifest() -> ModuleManifest {
         target_class: Some("network".to_owned()),
         target_category: None,
         category: "network".to_owned(),
-        category_title: Some("Network".to_owned()),
         navigation_order: 60,
         mode: Some("vpn".to_owned()),
         protocol: ProtocolRange::new(

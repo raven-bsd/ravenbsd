@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::catalog::{
     CapabilityDescriptor, Catalog, ClassDescriptor, ExtensionSummary, ModuleHealth, ModuleKind,
-    ModuleState, ModuleSummary, Navigation,
+    ModuleState, ModuleSummary, Navigation, category_descriptor,
 };
 use crate::events::{EventNotification, EventTopic};
 use crate::sdk::{ModuleManifest, validate_arguments, validate_class_descriptor};
@@ -355,6 +355,7 @@ impl Registry {
             match manifest.kind {
                 ModuleKind::Class => {
                     let class = manifest.class.clone().unwrap_or_default();
+                    let category = category_descriptor(&manifest.category);
                     let attached: Vec<String> = self
                         .entries
                         .values()
@@ -370,12 +371,9 @@ impl Registry {
                         kind: ModuleKind::Class,
                         class,
                         title: manifest.title.clone(),
-                        category: manifest.category.clone(),
+                        category: category.id.to_owned(),
                         navigation: Navigation {
-                            category_title: manifest
-                                .category_title
-                                .clone()
-                                .unwrap_or_else(|| manifest.category.clone()),
+                            category_title: category.title.to_owned(),
                             order: manifest.navigation_order,
                         },
                         version: manifest.version.clone(),
@@ -391,8 +389,11 @@ impl Registry {
                 ModuleKind::Extension => extensions.push(ExtensionSummary {
                     id: manifest.id.clone(),
                     target_class: manifest.target_class.clone(),
-                    target_category: manifest.target_category.clone(),
-                    category: manifest.category.clone(),
+                    target_category: manifest
+                        .target_category
+                        .as_deref()
+                        .map(|category| category_descriptor(category).id.to_owned()),
+                    category: category_descriptor(&manifest.category).id.to_owned(),
                     own_class: manifest.own_class.clone(),
                     state: entry.state,
                 }),
@@ -951,7 +952,7 @@ impl Registry {
             .entries
             .values()
             .filter(|entry| entry.manifest.kind == ModuleKind::Class && entry.compatible)
-            .map(|entry| entry.manifest.category.clone())
+            .map(|entry| category_descriptor(&entry.manifest.category).id.to_owned())
             .collect();
         let mut updates = Vec::new();
         for (id, entry) in &self.entries {
@@ -966,8 +967,8 @@ impl Registry {
                 && entry
                     .manifest
                     .target_category
-                    .as_ref()
-                    .is_none_or(|category| categories.contains(category));
+                    .as_deref()
+                    .is_none_or(|category| categories.contains(category_descriptor(category).id));
             if !target_ok && entry.compatible {
                 updates.push((id.clone(), false, ErrorCode::Unavailable));
             }

@@ -24,7 +24,6 @@ fn class_manifest() -> ModuleManifest {
         target_class: None,
         target_category: None,
         category: "network".to_owned(),
-        category_title: Some("Network".to_owned()),
         navigation_order: 20,
         mode: Some("net".to_owned()),
         protocol: ProtocolRange::CURRENT,
@@ -63,6 +62,16 @@ fn mutation_capability() -> CapabilityDescriptor {
             max_seconds: 300,
         }),
     }
+}
+
+#[test]
+fn unknown_manifest_category_normalizes_to_misc() {
+    let mut manifest = class_manifest();
+    manifest.category = "yield".to_owned();
+    let descriptor = DescriptorBuilder::new(&manifest).expect("builder").build();
+    assert_eq!(descriptor.category, "misc");
+    assert_eq!(descriptor.navigation.category_title, "Misc");
+    validate_class_descriptor(&descriptor).expect("normalized descriptor is valid");
 }
 
 #[test]

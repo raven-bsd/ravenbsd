@@ -4,8 +4,8 @@
 use super::*;
 
 #[test]
-fn the_default_palette_is_raven_violet() {
-    assert_eq!(palette::Palette::default().name, "raven-violet");
+fn the_default_palette_is_ravenbsd() {
+    assert_eq!(palette::Palette::default().name, "ravenbsd");
 }
 
 #[test]

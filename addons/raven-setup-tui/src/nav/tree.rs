@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use raven_setup::catalog::{
     CapabilityDescriptor, CapabilityKind, Catalog, ClassDescriptor, ModuleKind, ModuleState,
+    category_descriptor,
 };
 use serde_json::json;
 
@@ -44,10 +46,24 @@ pub struct ClassNode {
 pub struct CategoryNode {
     pub id: String,
     pub title: String,
-    pub order: i32,
+    pub description: String,
     pub disabled: bool,
     pub classes: Vec<ClassNode>,
     pub extensions: Vec<ExtensionNode>,
+}
+
+fn alpha_cmp(left: &str, right: &str) -> Ordering {
+    left.to_lowercase()
+        .cmp(&right.to_lowercase())
+        .then_with(|| left.cmp(right))
+}
+
+fn overview_first_cmp(left: &str, right: &str) -> Ordering {
+    let left_overview = left.eq_ignore_ascii_case("overview");
+    let right_overview = right.eq_ignore_ascii_case("overview");
+    right_overview
+        .cmp(&left_overview)
+        .then_with(|| alpha_cmp(left, right))
 }
 
 /// What a flattened navigation row represents.
@@ -168,11 +184,12 @@ pub(crate) enum CategoryLeaf {
     Extension { id: String },
 }
 
-/// Flatten a category's classes into navigation leaves in display order.
+/// Flatten a category's classes into navigation leaves in alphabetical display order.
 ///
 /// Each class contributes all of its pages under the category (classes are an ownership/state
 /// concern, not an extra tree level). A class without pages contributes one class entry point.
-/// Class extensions follow that class's leaves, and category extensions come last.
+/// Class extensions follow that class's leaves, and category extensions come last; the flattened
+/// leaves are then sorted by their visible label so every sibling row is in alphabetical order.
 pub(crate) fn category_leaves(category: &CategoryNode) -> Vec<CategoryLeaf> {
     let mut leaves = Vec::new();
     for (class_index, class) in category.classes.iter().enumerate() {
@@ -197,7 +214,15 @@ pub(crate) fn category_leaves(category: &CategoryNode) -> Vec<CategoryLeaf> {
             id: extension.id.clone(),
         });
     }
-    leaves
+    let mut keyed: Vec<(String, CategoryLeaf)> = leaves
+        .into_iter()
+        .map(|leaf| {
+            let label = category_leaf_label(category, &leaf);
+            (label, leaf)
+        })
+        .collect();
+    keyed.sort_by(|(left, _), (right, _)| overview_first_cmp(left, right));
+    keyed.into_iter().map(|(_, leaf)| leaf).collect()
 }
 
 /// Display label for one flattened category leaf.
@@ -227,7 +252,7 @@ pub struct Navigation {
 struct CategoryBuild {
     id: String,
     title: String,
-    order: i32,
+    description: String,
     classes: Vec<ClassNode>,
     extensions: Vec<ExtensionNode>,
 }
@@ -262,7 +287,9 @@ impl Navigation {
                     })
                     .collect::<Vec<_>>()
             };
-            pages.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+            pages.sort_by(|a, b| {
+                overview_first_cmp(&a.title, &b.title).then_with(|| a.id.cmp(&b.id))
+            });
             let capabilities = if let Some(descriptor) = descriptors.get(&class_id) {
                 descriptor.capabilities.clone()
             } else {
@@ -279,23 +306,23 @@ impl Navigation {
                     })
                     .collect()
             };
-            let category = categories
-                .entry(module.category.clone())
+            let category = category_descriptor(&module.category);
+            let group = categories
+                .entry(category.id.to_owned())
                 .or_insert_with(|| CategoryBuild {
-                    id: module.category.clone(),
-                    title: module.navigation.category_title.clone(),
-                    order: module.navigation.order,
+                    id: category.id.to_owned(),
+                    title: category.title.to_owned(),
+                    description: category.description.to_owned(),
                     classes: Vec::new(),
                     extensions: Vec::new(),
                 });
-            category.order = category.order.min(module.navigation.order);
-            category.classes.push(ClassNode {
+            group.classes.push(ClassNode {
                 id: class_id,
                 title: module.title.clone(),
                 module: module.id.clone(),
                 version: module.version.clone(),
-                category: module.category.clone(),
-                category_title: module.navigation.category_title.clone(),
+                category: category.id.to_owned(),
+                category_title: category.title.to_owned(),
                 order: module.navigation.order,
                 state: module.state,
                 disabled: module.disabled,
@@ -328,15 +355,17 @@ impl Navigation {
                 .target_category
                 .clone()
                 .unwrap_or_else(|| extension.category.clone());
-            let category = categories
-                .entry(category_id.clone())
-                .or_insert_with(|| CategoryBuild {
-                    id: category_id.clone(),
-                    title: category_id,
-                    order: i32::MAX / 2,
-                    classes: Vec::new(),
-                    extensions: Vec::new(),
-                });
+            let resolved = category_descriptor(&category_id);
+            let category =
+                categories
+                    .entry(resolved.id.to_owned())
+                    .or_insert_with(|| CategoryBuild {
+                        id: resolved.id.to_owned(),
+                        title: resolved.title.to_owned(),
+                        description: resolved.description.to_owned(),
+                        classes: Vec::new(),
+                        extensions: Vec::new(),
+                    });
             category.extensions.push(ExtensionNode {
                 id: extension.id.clone(),
             });
@@ -346,7 +375,7 @@ impl Navigation {
             .map(|mut category| {
                 category
                     .classes
-                    .sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
+                    .sort_by(|a, b| alpha_cmp(&a.title, &b.title).then_with(|| a.id.cmp(&b.id)));
                 category.extensions.sort_by(|a, b| a.id.cmp(&b.id));
                 for class in &mut category.classes {
                     class.extensions.sort_by(|a, b| a.id.cmp(&b.id));
@@ -357,19 +386,14 @@ impl Navigation {
                 CategoryNode {
                     id: category.id,
                     title: category.title,
-                    order: category.order,
+                    description: category.description,
                     disabled,
                     classes: category.classes,
                     extensions: category.extensions,
                 }
             })
             .collect();
-        out.sort_by(|a, b| {
-            a.order
-                .cmp(&b.order)
-                .then_with(|| a.title.cmp(&b.title))
-                .then_with(|| a.id.cmp(&b.id))
-        });
+        out.sort_by(|a, b| alpha_cmp(&a.title, &b.title).then_with(|| a.id.cmp(&b.id)));
         Self { categories: out }
     }
 

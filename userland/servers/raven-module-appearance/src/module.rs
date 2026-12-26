@@ -132,7 +132,7 @@ impl AppearanceModule {
                 draft_from_file(&file)
             }
             None => ThemeDraft {
-                name: Some("raven-violet".to_owned()),
+                name: Some("ravenbsd".to_owned()),
                 variant: None,
                 background: None,
                 colors: BTreeMap::new(),
@@ -232,7 +232,7 @@ impl SetupModule for AppearanceModule {
             ));
         }
         let draft = Self::draft_from_value(draft)?;
-        let name = draft.name.unwrap_or_else(|| "raven-violet".to_owned());
+        let name = draft.name.unwrap_or_else(|| "ravenbsd".to_owned());
         let binding = json!({"capability": "themes.set", "argument": "name"});
         let mut name_node = text_node("theme_name", "Theme name", json!(name))?;
         name_node.extensions.insert(
@@ -242,13 +242,31 @@ impl SetupModule for AppearanceModule {
         let mut choice = raven_setup::sdk::view::view_node("theme_choice", ViewNodeKind::Choice)?;
         choice.label = Some("Preset".to_owned());
         choice.value = Some(json!(name));
-        choice
-            .extensions
-            .insert(raven_setup::sdk::BINDING_EXTENSION.to_owned(), binding);
+        choice.required = Some(vec![raven_setup::sdk::CHOICE_LIST_FEATURE.to_owned()]);
+        choice.extensions.insert(
+            raven_setup::sdk::BINDING_EXTENSION.to_owned(),
+            binding.clone(),
+        );
         choice.extensions.insert(
             raven_setup::sdk::OPTIONS_EXTENSION.to_owned(),
             json!({"capability": "themes.list", "result_path": "themes"}),
         );
+        choice.extensions.insert(
+            raven_setup::sdk::CHOICE_LIST_EXTENSION.to_owned(),
+            json!(true),
+        );
+        let mut fallback =
+            raven_setup::sdk::view::view_node("theme_choice_fallback", ViewNodeKind::Choice)?;
+        fallback.label = Some("Preset".to_owned());
+        fallback.value = Some(json!(name));
+        fallback
+            .extensions
+            .insert(raven_setup::sdk::BINDING_EXTENSION.to_owned(), binding);
+        fallback.extensions.insert(
+            raven_setup::sdk::OPTIONS_EXTENSION.to_owned(),
+            json!({"capability": "themes.list", "result_path": "themes"}),
+        );
+        choice.fallback = Some(Box::new(fallback));
         let action = apply_node("apply_theme", "Apply theme")?;
         let section = section_node("themes_section", "Themes", vec![name_node, choice, action])?;
         let view = View {
@@ -267,7 +285,7 @@ impl SetupModule for AppearanceModule {
     ) -> Result<InvokeResult, ProtocolError> {
         match capability {
             "themes.list" => Ok(InvokeResult::query(json!({
-                "themes": ["raven-violet", "mono", "classic"]
+                "themes": raven_theme::Palette::builtin_names()
             }))),
             "themes.current" => {
                 let (current, _) = self.current_draft()?;

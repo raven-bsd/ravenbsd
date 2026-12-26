@@ -156,6 +156,53 @@ fn dropdown_extension_requires_a_choice_with_options() {
 }
 
 #[test]
+fn choice_list_extension_requires_a_choice_with_options() {
+    let mut choice = view_node("theme", ViewNodeKind::Choice).expect("choice");
+    choice.value = Some(json!("ravenbsd"));
+    choice.extensions.insert(
+        crate::sdk::view::OPTIONS_EXTENSION.to_owned(),
+        json!(["ravenbsd", "mono"]),
+    );
+    choice.extensions.insert(
+        crate::sdk::view::CHOICE_LIST_EXTENSION.to_owned(),
+        json!(true),
+    );
+    let view = View {
+        title: None,
+        nodes: vec![choice],
+    };
+    validate_view(&view).expect("valid choice list");
+
+    let mut missing_options = view_node("theme", ViewNodeKind::Choice).expect("choice");
+    missing_options.extensions.insert(
+        crate::sdk::view::CHOICE_LIST_EXTENSION.to_owned(),
+        json!(true),
+    );
+    let view = View {
+        title: None,
+        nodes: vec![missing_options],
+    };
+    assert_eq!(
+        validate_view(&view).expect_err("missing options").code,
+        ErrorCode::Usage
+    );
+
+    let mut wrong_kind = view_node("theme", ViewNodeKind::Text).expect("text");
+    wrong_kind.extensions.insert(
+        crate::sdk::view::CHOICE_LIST_EXTENSION.to_owned(),
+        json!(true),
+    );
+    let view = View {
+        title: None,
+        nodes: vec![wrong_kind],
+    };
+    assert_eq!(
+        validate_view(&view).expect_err("wrong kind").code,
+        ErrorCode::Usage
+    );
+}
+
+#[test]
 fn apply_node_and_checkbox_ability_metadata_validate() {
     let apply = crate::sdk::view::apply_node("apply", "Apply").expect("apply node");
     assert_eq!(
