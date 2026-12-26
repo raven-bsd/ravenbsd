@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
-use raven_setup::sdk::view::{BINDING_EXTENSION, action_node, section_node, text_node, view_node};
+use raven_setup::sdk::view::{BINDING_EXTENSION, apply_node, section_node, text_node, view_node};
 use raven_setup::sdk::{DescriptorBuilder, ViewBuilder};
 use raven_setup::session::{
     InvokeResult, PlanDiffEntry, PlanStep, ProbeResult, StateCategory, ValidationIssue,
@@ -265,12 +265,7 @@ impl SetupModule for TelemetryModule {
             BINDING_EXTENSION.to_owned(),
             json!({"capability": "telemetry.services", "argument": "syslogd"}),
         );
-        let action = action_node(
-            "telemetry_apply",
-            "Apply logging services",
-            "telemetry.services",
-            Some(json!({"logd": logd_enabled, "syslogd": syslogd_enabled})),
-        )?;
+        let action = apply_node("telemetry_apply", "Apply logging services")?;
         let section = section_node(
             "telemetry_section",
             "Telemetry",

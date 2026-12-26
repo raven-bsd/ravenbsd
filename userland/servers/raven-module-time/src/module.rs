@@ -8,6 +8,7 @@ use std::io::Write;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use raven_libc_time::tz::NO_ZONE;
@@ -96,24 +97,32 @@ pub trait TimeBackend: Send {
     fn restore(&mut self, snapshot: &Value) -> Result<(), ProtocolError>;
 }
 
+#[derive(Clone, Debug)]
+struct CachedTimeState {
+    config: TimeConfig,
+    ntp: NtpStatus,
+}
+
 /// Live backend using CLOCK_REALTIME, `/etc/raven/conf.d/time.toml`, `/etc/localtime`,
 /// and the sntpd service manifest/enable state.
 #[derive(Clone, Debug)]
 pub struct LiveTimeBackend {
     root: PathBuf,
+    cache: Arc<Mutex<Option<CachedTimeState>>>,
 }
 
 impl LiveTimeBackend {
     /// Production backend rooted at `/`.
     pub fn new() -> Self {
-        Self {
-            root: PathBuf::from("/"),
-        }
+        Self::at(PathBuf::from("/"))
     }
 
     /// Backend rooted at `root` for image/tests.
     pub fn at(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            cache: Arc::new(Mutex::new(None)),
+        }
     }
 
     /// Root used for configuration.
@@ -125,7 +134,18 @@ impl LiveTimeBackend {
         self.root.join(relative)
     }
 
-    fn read_time_config(&self) -> Result<TimeConfig, ProtocolError> {
+    fn invalidate_cache(&self) {
+        if let Ok(mut cache) = self.cache.lock() {
+            *cache = None;
+        }
+    }
+
+    fn load_state(&self) -> Result<CachedTimeState, ProtocolError> {
+        if let Ok(cache) = self.cache.lock()
+            && let Some(state) = cache.as_ref()
+        {
+            return Ok(state.clone());
+        }
         let loaded = raven_config::ConfigLoader::new(&self.root)
             .load()
             .map_err(|error| {
@@ -146,56 +166,29 @@ impl LiveTimeBackend {
                 format!("cannot load service manifests: {error}"),
             )
         })?;
-        let ntp_servers = services
+        let service = services
             .manifests
             .iter()
-            .find(|manifest| manifest.name == SNTPD_NAME)
+            .find(|manifest| manifest.name == SNTPD_NAME);
+        let ntp_servers = service
             .map(|manifest| sntpd_servers(&manifest.args))
             .unwrap_or_default();
-        Ok(TimeConfig {
-            timezone,
-            ntp_servers,
-        })
-    }
-
-    fn read_ntp_status(&self) -> Result<NtpStatus, ProtocolError> {
-        let services = raven_config::load_service_state(&self.root).map_err(|error| {
-            ProtocolError::new(
-                ErrorCode::Unavailable,
-                format!("cannot load service manifests: {error}"),
-            )
-        })?;
-        let Some(service) = services
-            .manifests
-            .iter()
-            .find(|manifest| manifest.name == SNTPD_NAME)
-        else {
-            return Ok(NtpStatus {
-                configured: false,
-                enabled: false,
-                runtime: None,
-            });
+        let ntp = NtpStatus {
+            configured: service.is_some(),
+            enabled: service.is_some_and(|manifest| manifest.enable),
+            runtime: None,
         };
-        Ok(NtpStatus {
-            configured: true,
-            enabled: service.enable,
-            runtime: self.ntp_runtime(),
-        })
-    }
-
-    fn ntp_runtime(&self) -> Option<String> {
-        if self.root != Path::new("/") {
-            return None;
+        let state = CachedTimeState {
+            config: TimeConfig {
+                timezone,
+                ntp_servers,
+            },
+            ntp,
+        };
+        if let Ok(mut cache) = self.cache.lock() {
+            *cache = Some(state.clone());
         }
-        let output = Command::new("/bin/svcctl")
-            .args(["status", SNTPD_NAME])
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        text.split_whitespace().nth(1).map(str::to_owned)
+        Ok(state)
     }
 
     fn control_ntp(&self, action: &str) -> Result<(), ProtocolError> {
@@ -307,11 +300,11 @@ impl TimeBackend for LiveTimeBackend {
     }
 
     fn read_config(&self) -> Result<TimeConfig, ProtocolError> {
-        self.read_time_config()
+        Ok(self.load_state()?.config)
     }
 
     fn ntp_status(&self) -> Result<NtpStatus, ProtocolError> {
-        self.read_ntp_status()
+        Ok(self.load_state()?.ntp)
     }
 
     fn write_config(
@@ -320,8 +313,10 @@ impl TimeBackend for LiveTimeBackend {
         ntp_enabled: bool,
         tzif: &[u8],
     ) -> Result<(), ProtocolError> {
-        let current = self.read_time_config()?;
-        let current_ntp = self.read_ntp_status()?;
+        let current = self.load_state()?;
+        let current = current.config;
+        let current_ntp = self.load_state()?.ntp;
+        self.invalidate_cache();
         if current.timezone != config.timezone
             || !self.path(LOCALTIME).exists()
             || !self.path(TIME_CONFIG).exists()
@@ -356,14 +351,14 @@ impl TimeBackend for LiveTimeBackend {
         let sntpd_manifest = read_optional_text(&self.path(SNTPD_MANIFEST))?;
         let services_enable = read_optional_text(&self.path(SERVICES_ENABLE))?;
         let clock = self.read_clock()?;
-        let ntp_runtime = self.ntp_runtime();
+        let ntp = self.ntp_status()?;
         Ok(json!({
             "localtime": localtime,
             "time_config": time_config,
             "sntpd_manifest": sntpd_manifest,
             "services_enable": services_enable,
             "clock_seconds": clock.unix_seconds,
-            "ntp_runtime": ntp_runtime,
+            "ntp_enabled": ntp.enabled,
         }))
     }
 
@@ -390,13 +385,13 @@ impl TimeBackend for LiveTimeBackend {
         {
             self.set_clock(seconds)?;
         }
+        self.invalidate_cache();
         if self.root == Path::new("/") {
-            let old_runtime = snapshot
-                .get("ntp_runtime")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let want_running = matches!(old_runtime, "running" | "starting" | "restarting");
-            let _ = self.control_ntp(if want_running { "restart" } else { "stop" });
+            let enabled = snapshot
+                .get("ntp_enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let _ = self.control_ntp(if enabled { "restart" } else { "stop" });
         }
         Ok(())
     }
@@ -537,7 +532,14 @@ impl SetupModule for TimeModule {
         let config = self.backend.read_config()?;
         let ntp = self.backend.ntp_status()?;
         let state = zone_state(&config.timezone)?;
-        let persistent = self.baseline_draft()?;
+        let persistent = json!({
+            "date": format_date(clock.unix_seconds, &state),
+            "time": format_time(clock.unix_seconds, &state),
+            "timezone": config.timezone,
+            "ntp_enabled": ntp.enabled,
+            "ntp_servers": config.ntp_servers.join(", "),
+            "clock_edited": false,
+        });
         let observed = json!({
             "unix_seconds": clock.unix_seconds,
             "local_time": format_local_human(clock.unix_seconds, &state, &config.timezone),
@@ -651,10 +653,9 @@ impl SetupModule for TimeModule {
             BINDING_EXTENSION.to_owned(),
             json!({"capability": "time.configure", "argument": "timezone"}),
         );
-        zone_node.extensions.insert(
-            OPTIONS_EXTENSION.to_owned(),
-            json!({"capability": "time.zones", "result_path": "zones"}),
-        );
+        zone_node
+            .extensions
+            .insert(OPTIONS_EXTENSION.to_owned(), json!(zones::ids()));
         let set_section = section_node(
             "time_set_section",
             "Set date and time",
@@ -873,14 +874,6 @@ impl SetupModule for TimeModule {
                 code: Some("invalid".to_owned()),
                 message: error.message,
             }),
-        }
-        let ntp = self.backend.ntp_status()?;
-        if ntp_enabled && !ntp.configured {
-            errors.push(ValidationIssue {
-                path: Some("ntp_enabled".to_owned()),
-                code: Some("unavailable".to_owned()),
-                message: "sntpd service is not installed".to_owned(),
-            });
         }
         if ntp_enabled
             && draft

@@ -430,6 +430,75 @@ impl ControlPlane {
         result
     }
 
+    /// Open a session and render one requested page in a single probe/view/validate pass.
+    pub fn open_session_view(
+        &mut self,
+        caller: &Caller,
+        class: &str,
+        page: &str,
+    ) -> Result<(OpenSessionResult, ViewResult), ProtocolError> {
+        self.authorize(
+            caller,
+            "open_session",
+            Permission::Observe,
+            Some(class),
+            None,
+            None,
+        )?;
+        let result = (|| -> Result<(OpenSessionResult, ViewResult), ProtocolError> {
+            let module_id = self
+                .registry
+                .module_id_for_class(class)
+                .ok_or_else(|| {
+                    ProtocolError::new(
+                        ErrorCode::Unavailable,
+                        format!("class `{class}` is not installed"),
+                    )
+                })?
+                .to_owned();
+            let _descriptor = self.registry.describe_class(class)?;
+            let probe = self.registry.probe_class(class)?;
+            let draft = probe.persistent.clone();
+            let session_id = self.next_token("s");
+            let draft_revision = self.next_token("draft-opaque");
+            let view = self.registry.view_class(class, &draft, page)?;
+            let mut validation = self.registry.validate_class(class, &draft)?;
+            validation.draft_revision = draft_revision.clone();
+            let session = SessionState {
+                id: session_id.clone(),
+                class: class.to_owned(),
+                module_id,
+                base_revision: probe.revision.clone(),
+                base_probe: probe.clone(),
+                draft: draft.clone(),
+                draft_revision: draft_revision.clone(),
+            };
+            self.sessions.insert(session_id.clone(), session);
+            let opened = OpenSessionResult {
+                session: session_id,
+                revision: probe.revision.clone(),
+                draft_revision: draft_revision.clone(),
+                state: draft.clone(),
+                view: Some(view.clone()),
+            };
+            let result = ViewResult {
+                class: class.to_owned(),
+                page: page.to_owned(),
+                revision: probe.revision,
+                draft_revision,
+                state: draft,
+                view,
+                validation,
+            };
+            Ok((opened, result))
+        })();
+        match &result {
+            Ok(_) => self.audit_ok(caller, "open_session", Some(class), None, None),
+            Err(error) => self.audit_error(caller, "open_session", Some(class), None, None, error),
+        }
+        result
+    }
+
     /// Close a session and release its unstarted plans.
     pub fn close_session(
         &mut self,

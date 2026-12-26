@@ -15,7 +15,7 @@ use raven_setup::catalog::{
     CapabilityDescriptor, CapabilityKind, ClassDescriptor, ConfirmedCommitDescriptor,
 };
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
-use raven_setup::sdk::view::{BINDING_EXTENSION, action_node, section_node, text_node};
+use raven_setup::sdk::view::{BINDING_EXTENSION, apply_node, section_node, text_node};
 use raven_setup::sdk::{DescriptorBuilder, ViewBuilder};
 use raven_setup::session::{
     InvokeResult, PlanDiffEntry, PlanStep, ProbeResult, StateCategory, ValidationIssue,
@@ -451,12 +451,7 @@ impl SetupModule for NetworkModule {
                         })
                         .unwrap_or_else(|| "DHCP".to_owned()),
                 )?;
-                let action = action_node(
-                    "network_apply",
-                    "Apply network configuration",
-                    "network.configure",
-                    Some(config_to_json(&config)),
-                )?;
+                let action = apply_node("network_apply", "Apply network configuration")?;
                 section_node(
                     "network_interfaces_section",
                     "Interfaces",

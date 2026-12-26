@@ -3,6 +3,7 @@
 
 //! Test-only fixture module, scratch control planes and buffer helpers.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,6 +44,7 @@ pub(crate) struct FixtureModule {
     pub descriptor: ClassDescriptor,
     pub shared: Arc<Mutex<FixtureState>>,
     pub log: Arc<Mutex<Vec<String>>>,
+    pub calls: Arc<Mutex<BTreeMap<String, usize>>>,
     pub view_fn: ViewBuilderFn,
     pub confirm_required: bool,
 }
@@ -129,9 +131,32 @@ impl FixtureModule {
                 generation: 1,
             })),
             log: Arc::new(Mutex::new(Vec::new())),
+            calls: Arc::new(Mutex::new(BTreeMap::new())),
             view_fn: Arc::new(view_fn),
             confirm_required: false,
         }
+    }
+
+    fn record_call(&self, name: &str) {
+        *self
+            .calls
+            .lock()
+            .expect("calls")
+            .entry(name.to_owned())
+            .or_insert(0) += 1;
+    }
+
+    pub(crate) fn call_count(&self, name: &str) -> usize {
+        self.calls
+            .lock()
+            .expect("calls")
+            .get(name)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn reset_calls(&self) {
+        self.calls.lock().expect("calls").clear();
     }
 
     pub(crate) fn confirm_required(mut self, required: bool) -> Self {
@@ -167,6 +192,7 @@ impl SetupModule for FixtureModule {
     }
 
     fn probe(&self) -> Result<ProbeResult, ProtocolError> {
+        self.record_call("probe");
         let state = self.shared.lock().expect("state");
         Ok(ProbeResult {
             class: self.descriptor.id.clone(),
@@ -186,6 +212,7 @@ impl SetupModule for FixtureModule {
     }
 
     fn view(&self, draft: &Value, page: &str) -> Result<View, ProtocolError> {
+        self.record_call("view");
         Ok((self.view_fn)(draft, page))
     }
 
@@ -195,6 +222,7 @@ impl SetupModule for FixtureModule {
         capability: &str,
         arguments: &Value,
     ) -> Result<InvokeResult, ProtocolError> {
+        self.record_call("invoke");
         self.log
             .lock()
             .expect("log")
@@ -250,6 +278,7 @@ impl SetupModule for FixtureModule {
     }
 
     fn validate(&self, _draft: &Value) -> Result<ValidationResult, ProtocolError> {
+        self.record_call("validate");
         Ok(ValidationResult {
             valid: true,
             errors: Vec::new(),
@@ -259,6 +288,7 @@ impl SetupModule for FixtureModule {
     }
 
     fn plan(&self, base: &ProbeResult, draft: &Value) -> Result<ModulePlan, ProtocolError> {
+        self.record_call("plan");
         if draft == &base.persistent {
             return Ok(ModulePlan {
                 diff: Vec::new(),

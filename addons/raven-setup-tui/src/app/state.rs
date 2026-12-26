@@ -40,6 +40,19 @@ pub enum Screen {
     Page(Box<PageState>),
 }
 
+/// One locally staged checkbox-table toggle, sent only when the page is applied.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingToggle {
+    pub(crate) node_id: String,
+    pub(crate) row_key: String,
+    pub(crate) key_column: usize,
+    pub(crate) column_index: usize,
+    pub(crate) checked: bool,
+    pub(crate) tone: Option<String>,
+    pub(crate) capability: String,
+    pub(crate) arguments: Value,
+}
+
 /// Declarative page with its session, negotiated view and form state.
 pub struct PageState {
     pub(crate) class: String,
@@ -51,6 +64,7 @@ pub struct PageState {
     pub(crate) draft_revision: String,
     pub(crate) view_result: ViewResult,
     pub(crate) view: View,
+    pub(crate) baseline_view: View,
     pub(crate) validation: ValidationResult,
     pub(crate) fields: BTreeMap<String, FormField>,
     pub(crate) focusables: Vec<FocusItem>,
@@ -61,12 +75,13 @@ pub struct PageState {
     pub(crate) baseline_state: Value,
     pub(crate) baseline_fields: BTreeMap<String, String>,
     pub(crate) synced_fields: BTreeMap<String, String>,
+    pub(crate) pending_toggles: Vec<PendingToggle>,
     pub(crate) grid_columns: BTreeMap<String, usize>,
 }
 
 impl PageState {
     pub(crate) fn is_dirty(&self) -> bool {
-        if self.view_result.state != self.baseline_state {
+        if !self.pending_toggles.is_empty() || self.view_result.state != self.baseline_state {
             return true;
         }
         self.fields.iter().any(|(id, field)| {
@@ -89,6 +104,8 @@ impl PageState {
         self.baseline_state = self.view_result.state.clone();
         self.baseline_fields = field_values(&self.fields);
         self.synced_fields = self.baseline_fields.clone();
+        self.baseline_view = self.view.clone();
+        self.pending_toggles.clear();
     }
 
     pub(crate) fn sync_fields(&mut self) {
@@ -675,17 +692,9 @@ impl App {
             return Ok(());
         }
         let caller = self.caller.clone();
-        let opened = match self.plane.open_session(&caller, class) {
+        let (opened, result) = match self.plane.open_session_view(&caller, class, page) {
             Ok(opened) => opened,
             Err(error) => {
-                self.show_error(&error);
-                return Err(error);
-            }
-        };
-        let result = match self.plane.view(&caller, &opened.session, page) {
-            Ok(result) => result,
-            Err(error) => {
-                let _ = self.plane.close_session(&caller, &opened.session);
                 self.show_error(&error);
                 return Err(error);
             }
@@ -736,6 +745,7 @@ impl App {
         let baseline_state = result.state.clone();
         let baseline_fields = field_values(&fields);
         let synced_fields = baseline_fields.clone();
+        let baseline_view = view.clone();
         let state = PageState {
             class: class.to_owned(),
             class_title: class_title.clone(),
@@ -747,10 +757,12 @@ impl App {
             validation: result.validation.clone(),
             view_result: result,
             view,
+            baseline_view,
             fields,
             focusables,
             focus: 0,
             scroll: 0,
+            pending_toggles: Vec::new(),
             capabilities,
             schemas,
             baseline_state,
@@ -1127,7 +1139,6 @@ impl App {
                     }
                 } else {
                     self.forward_focus_key(&key);
-                    self.commit_ephemeral_focus();
                 }
             }
             KeyCode::PageUp => self.scroll_page(-5),
@@ -1686,18 +1697,18 @@ impl App {
             return;
         }
         let caller = self.caller.clone();
-        let result = match &self.screen {
-            Screen::Page(page) => {
-                let session = page.session.clone();
-                let baseline = page.baseline_state.clone();
-                match self.plane.reset_session_draft(&caller, &session, baseline) {
-                    Ok(()) => self.reload_page(true),
-                    Err(error) => Err(error),
-                }
-            }
+        let (session, baseline) = match &self.screen {
+            Screen::Page(page) => (page.session.clone(), page.baseline_state.clone()),
             Screen::Browser => return,
         };
-        if let Err(error) = result {
+        if let Err(error) = self.plane.reset_session_draft(&caller, &session, baseline) {
+            self.show_error(&error);
+            return;
+        }
+        if let Screen::Page(page) = &mut self.screen {
+            page.pending_toggles.clear();
+        }
+        if let Err(error) = self.reload_page(true) {
             self.show_error(&error);
         }
     }
@@ -1727,15 +1738,6 @@ impl App {
             .unwrap_or(false)
     }
 
-    fn commit_ephemeral_focus(&mut self) {
-        let Some(FocusItem::Field(id)) = self.current_focus() else {
-            return;
-        };
-        if self.field_is_ephemeral(&id) {
-            self.commit_field(&id);
-        }
-    }
-
     fn commit_field(&mut self, id: &str) {
         let outcome = {
             let Screen::Page(page) = &mut self.screen else {
@@ -1749,7 +1751,11 @@ impl App {
         let Ok(Some((capability, arguments))) = outcome else {
             return;
         };
-        let ephemeral = self.field_is_ephemeral(id);
+        // Normal form edits stay local until Apply. Only explicitly ephemeral view
+        // state (such as a filter) commits to the module on Enter.
+        if !self.field_is_ephemeral(id) {
+            return;
+        }
         let session = match &self.screen {
             Screen::Page(page) => page.session.clone(),
             Screen::Browser => return,
@@ -1759,7 +1765,7 @@ impl App {
             .plane
             .invoke(&caller, &session, &capability, &arguments)
         {
-            Ok(result) => self.handle_invoke_result(&capability, result, ephemeral),
+            Ok(result) => self.handle_invoke_result(&capability, result, true),
             Err(error) => {
                 self.show_error(&error);
             }
@@ -1837,7 +1843,7 @@ impl App {
     }
 
     fn toggle_ability_cell(&mut self, node_id: &str) {
-        let Some((binding, keys, session, _title)) = self.selection_context(node_id) else {
+        let Some((binding, keys, _session, _title)) = self.selection_context(node_id) else {
             return;
         };
         let Some(key) = binding
@@ -1848,7 +1854,7 @@ impl App {
         else {
             return;
         };
-        let Screen::Page(page) = &self.screen else {
+        let Screen::Page(page) = &mut self.screen else {
             return;
         };
         let Some(node) = find_node(&page.view, node_id) else {
@@ -1878,17 +1884,53 @@ impl App {
             .get(column_index)
             .and_then(|cell| cell.checked)
             .unwrap_or(false);
-        let arguments = toggle.resolve(&key, !checked);
-        let capability = toggle.capability;
-        let caller = self.caller.clone();
-        match self
-            .plane
-            .invoke(&caller, &session, &capability, &arguments)
-        {
-            Ok(result) => self.handle_invoke_result(&capability, result, false),
-            Err(error) => {
-                self.show_error(&error);
+        let new_checked = !checked;
+        let arguments = toggle.resolve(&key, new_checked);
+        let capability = toggle.capability.clone();
+        let tone = if new_checked {
+            &column.on_tone
+        } else {
+            &column.off_tone
+        };
+        let tone = (tone != "normal").then(|| tone.clone());
+        let baseline_checked = find_node(&page.baseline_view, node_id)
+            .and_then(|node| table_row_cell_checked(node, binding.key_column, &key, column_index));
+        if let Some(node) = find_node_mut(&mut page.view.nodes, node_id) {
+            set_table_cell_checkbox(
+                node,
+                binding.key_column,
+                &key,
+                column_index,
+                new_checked,
+                tone.as_deref(),
+            );
+        }
+        let existing = page.pending_toggles.iter().position(|pending| {
+            pending.node_id == node_id
+                && pending.row_key == key
+                && pending.column_index == column_index
+        });
+        if baseline_checked == Some(new_checked) {
+            if let Some(index) = existing {
+                page.pending_toggles.remove(index);
             }
+        } else if let Some(index) = existing {
+            let pending = &mut page.pending_toggles[index];
+            pending.checked = new_checked;
+            pending.tone = tone;
+            pending.capability = capability;
+            pending.arguments = arguments;
+        } else {
+            page.pending_toggles.push(PendingToggle {
+                node_id: node_id.to_owned(),
+                row_key: key,
+                key_column: binding.key_column,
+                column_index,
+                checked: new_checked,
+                tone,
+                capability,
+                arguments,
+            });
         }
     }
 
@@ -1989,7 +2031,13 @@ impl App {
             ));
             return;
         };
-        if immediate && let Err(error) = self.flush_active_page_edits() {
+        let kind = match &self.screen {
+            Screen::Page(page) => capability_kind(&page.capabilities, &capability),
+            Screen::Browser => None,
+        };
+        if (immediate || !matches!(kind, Some(CapabilityKind::Query) | None))
+            && let Err(error) = self.flush_active_page_edits()
+        {
             self.show_error(&error);
             return;
         }
@@ -2019,10 +2067,6 @@ impl App {
             }
             return;
         }
-        let kind = match &self.screen {
-            Screen::Page(page) => capability_kind(&page.capabilities, &capability),
-            Screen::Browser => None,
-        };
         let is_query = matches!(kind, Some(CapabilityKind::Query))
             || (kind.is_none() && result.result.is_some() && result.draft_revision.is_none());
         if is_query {
@@ -2208,6 +2252,10 @@ impl App {
     }
 
     fn preview_plan(&mut self) {
+        if let Err(error) = self.flush_active_page_edits() {
+            self.show_error(&error);
+            return;
+        }
         let session = match &self.screen {
             Screen::Page(page) if page.validation.valid => page.session.clone(),
             Screen::Page(_) => return,
@@ -2416,6 +2464,8 @@ fn refresh_page_state(
     let result = plane.view(caller, &page.session, &page.page)?;
     let mut view = capabilities.negotiate(&result.view)?;
     apply_local_selection_overrides(&mut view.nodes, &local_selection);
+    let baseline_view = view.clone();
+    apply_pending_toggles(&mut view.nodes, &page.pending_toggles);
     let mut fields = BTreeMap::new();
     let mut focusables = Vec::new();
     populate_fields(
@@ -2442,6 +2492,7 @@ fn refresh_page_state(
     let view_title = view.title.clone();
     page.view_result = result;
     page.view = view;
+    page.baseline_view = baseline_view;
     page.validation = validation;
     page.draft_revision = draft_revision;
     page.revision = revision;
@@ -2473,9 +2524,6 @@ fn flush_page_edits(
                 .map(|_| id.clone())
         })
         .collect();
-    if pending.is_empty() {
-        return Ok(());
-    }
     let session = page.session.clone();
     let mut updates = Vec::new();
     for id in pending {
@@ -2496,10 +2544,37 @@ fn flush_page_edits(
             }
         }
     }
-    let mut committed = false;
+    for toggle in &page.pending_toggles {
+        updates.push((toggle.capability.clone(), toggle.arguments.clone()));
+    }
+    if updates.is_empty() {
+        return Ok(());
+    }
+
+    // Send one configure request per capability where arguments do not conflict.
+    let mut grouped: Vec<(String, serde_json::Map<String, Value>)> = Vec::new();
     for (capability, arguments) in updates {
+        let object = arguments.as_object().cloned().unwrap_or_default();
+        let mut merged = false;
+        for (existing_capability, existing) in &mut grouped {
+            if existing_capability == &capability
+                && object
+                    .iter()
+                    .all(|(key, value)| existing.get(key).is_none_or(|old| old == value))
+            {
+                existing.extend(object.clone());
+                merged = true;
+                break;
+            }
+        }
+        if !merged {
+            grouped.push((capability, object));
+        }
+    }
+
+    for (capability, arguments) in grouped {
         let result = plane
-            .invoke(caller, &session, &capability, &arguments)
+            .invoke(caller, &session, &capability, &Value::Object(arguments))
             .map_err(|error| {
                 ProtocolError::new(
                     error.code,
@@ -2523,11 +2598,9 @@ fn flush_page_edits(
             .with_class(&page.class)
             .with_session(&session));
         }
-        committed = true;
     }
-    if committed {
-        refresh_page_state(plane, caller, capabilities, page, true)?;
-    }
+    page.pending_toggles.clear();
+    refresh_page_state(plane, caller, capabilities, page, true)?;
     Ok(())
 }
 
@@ -2877,6 +2950,120 @@ fn absorb_view_state(baseline: &mut Value, old_state: &Value, new_state: &Value)
     for (key, value) in new {
         if old.get(key) != Some(value) && baseline.get(key) == old.get(key) {
             baseline.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+fn cell_text(cell: &Value) -> Option<&str> {
+    match cell {
+        Value::String(text) => Some(text),
+        Value::Object(map) => map
+            .get("text")
+            .or_else(|| map.get("label"))
+            .or_else(|| map.get("value"))
+            .and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+fn cell_text_owned(cell: &Value) -> String {
+    match cell {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        Value::Object(map) => map
+            .get("text")
+            .or_else(|| map.get("label"))
+            .or_else(|| map.get("value"))
+            .map(|value| match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default(),
+        other => other.to_string(),
+    }
+}
+
+fn table_row_cell_checked(
+    node: &ViewNode,
+    key_column: usize,
+    key: &str,
+    column_index: usize,
+) -> Option<bool> {
+    let Value::Array(items) = node.value.as_ref()? else {
+        return None;
+    };
+    for item in items {
+        let Value::Array(cells) = item else {
+            continue;
+        };
+        if cells.get(key_column).and_then(cell_text) != Some(key) {
+            continue;
+        }
+        return match cells.get(column_index) {
+            Some(Value::Object(map)) => map.get("checked").and_then(Value::as_bool),
+            _ => None,
+        };
+    }
+    None
+}
+
+fn set_table_cell_checkbox(
+    node: &mut ViewNode,
+    key_column: usize,
+    key: &str,
+    column_index: usize,
+    checked: bool,
+    tone: Option<&str>,
+) -> bool {
+    let Some(Value::Array(items)) = node.value.as_mut() else {
+        return false;
+    };
+    for item in items {
+        let Value::Array(cells) = item else {
+            continue;
+        };
+        if cells.get(key_column).and_then(cell_text) != Some(key) {
+            continue;
+        }
+        let Some(cell) = cells.get_mut(column_index) else {
+            continue;
+        };
+        match cell {
+            Value::Object(map) => {
+                map.insert("checked".to_owned(), json!(checked));
+                if let Some(tone) = tone {
+                    map.insert("tone".to_owned(), json!(tone));
+                } else {
+                    map.remove("tone");
+                }
+            }
+            other => {
+                let text = cell_text_owned(other);
+                let mut map = serde_json::Map::new();
+                map.insert("text".to_owned(), json!(text));
+                map.insert("checked".to_owned(), json!(checked));
+                if let Some(tone) = tone {
+                    map.insert("tone".to_owned(), json!(tone));
+                }
+                *other = Value::Object(map);
+            }
+        }
+        return true;
+    }
+    false
+}
+
+fn apply_pending_toggles(nodes: &mut [ViewNode], pending: &[PendingToggle]) {
+    for toggle in pending {
+        if let Some(node) = find_node_mut(nodes, &toggle.node_id) {
+            set_table_cell_checkbox(
+                node,
+                toggle.key_column,
+                &toggle.row_key,
+                toggle.column_index,
+                toggle.checked,
+                toggle.tone.as_deref(),
+            );
         }
     }
 }

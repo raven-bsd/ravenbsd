@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
-use raven_setup::sdk::{DescriptorBuilder, view::action_node, view::section_node, view::text_node};
+use raven_setup::sdk::{DescriptorBuilder, view::apply_node, view::section_node, view::text_node};
 use raven_setup::session::{
     InvokeResult, PlanDiffEntry, PlanStep, ProbeResult, StateCategory, ValidationIssue,
     ValidationResult, View, ViewNodeKind,
@@ -249,12 +249,7 @@ impl SetupModule for AppearanceModule {
             raven_setup::sdk::OPTIONS_EXTENSION.to_owned(),
             json!({"capability": "themes.list", "result_path": "themes"}),
         );
-        let action = action_node(
-            "apply_theme",
-            "Apply theme",
-            "themes.set",
-            Some(json!({"name": name})),
-        )?;
+        let action = apply_node("apply_theme", "Apply theme")?;
         let section = section_node("themes_section", "Themes", vec![name_node, choice, action])?;
         let view = View {
             title: Some("Themes".to_owned()),

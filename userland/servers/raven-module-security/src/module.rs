@@ -12,7 +12,7 @@ use raven_setup::catalog::{
     CapabilityDescriptor, CapabilityKind, ClassDescriptor, ConfirmedCommitDescriptor,
 };
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
-use raven_setup::sdk::view::{BINDING_EXTENSION, action_node, section_node, text_node};
+use raven_setup::sdk::view::{BINDING_EXTENSION, apply_node, section_node, text_node};
 use raven_setup::sdk::{DescriptorBuilder, ViewBuilder};
 use raven_setup::session::{
     InvokeResult, PlanDiffEntry, PlanStep, ProbeResult, StateCategory, ValidationIssue,
@@ -267,12 +267,7 @@ impl SetupModule for SecurityModule {
                         "invalid pf.conf"
                     }),
                 )?;
-                let action = action_node(
-                    "security_apply_rules",
-                    "Apply firewall rules",
-                    "security.rules",
-                    Some(json!({"rules": draft_rules})),
-                )?;
+                let action = apply_node("security_apply_rules", "Apply firewall rules")?;
                 let section = section_node(
                     "security_firewall_section",
                     "Firewall",

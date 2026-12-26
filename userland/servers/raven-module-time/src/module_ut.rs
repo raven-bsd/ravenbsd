@@ -218,12 +218,12 @@ fn renders_human_time_timezone_choices_and_friendly_network_time() {
     assert!(date.extensions.contains_key(BINDING_EXTENSION));
     let timezone = find_node(&view.nodes, "time_timezone").expect("timezone");
     assert_eq!(timezone.kind, ViewNodeKind::Choice);
-    assert_eq!(
+    assert!(
         timezone
             .extensions
             .get(OPTIONS_EXTENSION)
-            .and_then(|value| { value.get("capability").and_then(serde_json::Value::as_str) }),
-        Some("time.zones")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|zones| zones.iter().any(|zone| zone == "Europe/Helsinki"))
     );
     let sync = find_node(&view.nodes, "time_ntp_enabled").expect("sync");
     assert_eq!(sync.kind, ViewNodeKind::Boolean);

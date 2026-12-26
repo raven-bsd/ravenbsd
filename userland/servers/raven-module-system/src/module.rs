@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
-use raven_setup::sdk::view::{BINDING_EXTENSION, action_node, section_node, text_node};
+use raven_setup::sdk::view::{BINDING_EXTENSION, apply_node, section_node, text_node};
 use raven_setup::sdk::{DescriptorBuilder, ViewBuilder};
 use raven_setup::session::{
     InvokeResult, PlanDiffEntry, PlanStep, ProbeResult, StateCategory, ValidationIssue,
@@ -214,12 +214,7 @@ impl SetupModule for SystemModule {
             "OS release",
             json!(format_os_release(&info.os_release)),
         )?;
-        let apply = action_node(
-            "system_apply_hostname",
-            "Apply hostname",
-            "system.hostname",
-            Some(json!({"hostname": hostname})),
-        )?;
+        let apply = apply_node("system_apply_hostname", "Apply hostname")?;
         let section = section_node(
             "system_section",
             "System information",

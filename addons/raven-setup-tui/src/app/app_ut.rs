@@ -285,13 +285,17 @@ fn appearance_edit_plan_cancel_and_apply_flow() {
         "mono"
     );
     press(&mut app, KeyCode::Enter);
-    assert_eq!(page(&app).view_result.state["name"], json!("mono"));
     assert_eq!(
         page(&app).fields["theme_choice"].control.choice_value(),
         "mono"
     );
+    assert_eq!(
+        page(&app).view_result.state["name"],
+        json!("raven-violet"),
+        "editing stays local until a form submit"
+    );
 
-    // Plan preview then explicit cancel: nothing is persisted.
+    // Plan preview flushes the local edit, then explicit cancel persists nothing.
     press(&mut app, KeyCode::Char('p'));
     match app.overlay() {
         Some(Overlay::Plan(overlay)) => {
@@ -381,9 +385,13 @@ fn dirty_state_tracks_real_edits_and_clears_after_apply() {
         page(&app).is_dirty(),
         "draft mutation stays pending until apply"
     );
-    assert_eq!(page(&app).view_result.state["name"], json!("mono"));
+    assert_eq!(
+        page(&app).fields["theme_choice"].control.choice_value(),
+        "mono"
+    );
+    assert_eq!(page(&app).view_result.state["name"], json!("raven-violet"));
 
-    // Plan preview cancel preserves dirty state; apply clears it.
+    // Plan preview flushes edits; cancel preserves dirty state, apply clears it.
     press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Esc);
     assert!(page(&app).is_dirty());
@@ -832,7 +840,11 @@ fn discard_button_resets_active_panel_and_other_dirty_pages_survive() {
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Enter);
     assert!(page(&app).is_dirty());
-    assert_eq!(page(&app).view_result.state["name"], json!("mono"));
+    assert_eq!(
+        page(&app).fields["theme_choice"].control.choice_value(),
+        "mono"
+    );
+    assert_eq!(page(&app).view_result.state["name"], json!("raven-violet"));
     // Focus order: fields -> view action -> Discard.
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Tab);
@@ -1038,6 +1050,104 @@ fn optional_fallback_view_uses_declared_fallback() {
 }
 
 #[test]
+fn form_editing_is_local_until_apply_and_never_reloads_the_module() {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "flag": {"type": "boolean"},
+            "mode": {"type": "string"}
+        }
+    });
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities("fixture", false, schema),
+        json!({"name": "old", "flag": false, "mode": "a"}),
+        |draft, _page| {
+            let name = draft["name"].as_str().unwrap_or("old");
+            let flag = draft["flag"].as_bool().unwrap_or(false);
+            let mode = draft["mode"].as_str().unwrap_or("a");
+            let mut flag_node = node("flag", ViewNodeKind::Boolean, "Flag", json!(flag));
+            flag_node.extensions.insert(
+                BINDING_EXTENSION.to_owned(),
+                json!({"capability": "fixture.set", "argument": "flag"}),
+            );
+            let mut mode_node = node("mode", ViewNodeKind::Choice, "Mode", json!(mode));
+            mode_node.extensions.insert(
+                BINDING_EXTENSION.to_owned(),
+                json!({"capability": "fixture.set", "argument": "mode"}),
+            );
+            mode_node
+                .extensions
+                .insert(crate::view::OPTIONS_EXTENSION.to_owned(), json!(["a", "b"]));
+            simple_view(
+                "Main",
+                vec![
+                    bound_text_node("name", "Name", name, "fixture.set", "name"),
+                    flag_node,
+                    mode_node,
+                ],
+            )
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-local-form");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("open page");
+    assert_eq!(fixture.call_count("probe"), 1);
+    assert_eq!(fixture.call_count("view"), 1);
+    assert_eq!(fixture.call_count("validate"), 1);
+    fixture.reset_calls();
+
+    // Typing, focusing, toggling and choosing all stay local.
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char(' '));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    for name in ["probe", "view", "validate", "invoke", "plan", "apply"] {
+        assert_eq!(
+            fixture.call_count(name),
+            0,
+            "`{name}` must not run during local form editing"
+        );
+    }
+    assert!(fixture.log_entries().is_empty());
+    assert!(page(&app).is_dirty());
+    assert_eq!(page(&app).fields["name"].control.text(), "oldx");
+    assert_eq!(page(&app).fields["flag"].control.bool_value(), true);
+    assert_eq!(page(&app).fields["mode"].control.choice_value(), "b");
+
+    // Apply flushes the staged form in one configure call per capability.
+    press_event(&mut app, ctrl('a'));
+    assert!(matches!(app.overlay(), Some(Overlay::ApplyAll(_))));
+    assert_eq!(fixture.call_count("invoke"), 1);
+    assert!(
+        !fixture
+            .log_entries()
+            .contains(&"invoke:fixture.status".to_owned())
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.active_page_dirty());
+    assert_eq!(
+        fixture.persistent(),
+        json!({"name": "oldx", "flag": true, "mode": "b"})
+    );
+    assert!(fixture.call_count("view") >= 1);
+}
+
+#[test]
 fn form_validation_blocks_invoke_until_valid() {
     let schema = json!({
         "type": "object",
@@ -1097,15 +1207,28 @@ fn form_validation_blocks_invoke_until_valid() {
         .control
         .set_text("1400");
     press(&mut app, KeyCode::Enter);
+    assert!(page(&app).fields["mtu"].error.is_none());
+    assert!(
+        fixture.log_entries().is_empty(),
+        "field commit only validates locally; module runs on Apply"
+    );
+    assert_eq!(page(&app).view_result.state["mtu"], json!(1500));
+    assert!(page(&app).is_dirty());
+    press_event(&mut app, ctrl('a'));
+    assert!(matches!(app.overlay(), Some(Overlay::ApplyAll(_))));
     assert!(
         fixture
             .log_entries()
             .iter()
             .any(|entry| entry == "invoke:fixture.set")
     );
+    press(&mut app, KeyCode::Enter);
     assert_eq!(page(&app).view_result.state["mtu"], json!(1400));
-    assert!(page(&app).fields["mtu"].error.is_none());
-    assert!(app.overlay().is_none());
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::TransactionDetail(summary))
+            if summary.state == TransactionState::Committed
+    ));
 }
 
 fn confirmed_fixture(
@@ -1733,8 +1856,20 @@ fn services_like_filter_select_info_and_immediate_action_flow() {
             .contains(&FocusItem::Action("start".to_owned()))
     );
 
-    // Ephemeral filter commits immediately, reloads and stays clean.
+    // Ephemeral filter edits locally, then Enter commits the view query once.
     press(&mut app, KeyCode::Right);
+    assert!(
+        !fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "invoke:fixture.filter"),
+        "changing a choice must not call the module"
+    );
+    assert_eq!(
+        page(&app).fields["filter"].control.choice_value(),
+        "running"
+    );
+    press(&mut app, KeyCode::Enter);
     assert!(
         fixture
             .log_entries()
@@ -2217,10 +2352,11 @@ fn checkbox_table_abilities_render_and_apply_discard_locally() {
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Char(' '));
     assert!(
-        fixture
+        !fixture
             .log_entries()
             .iter()
-            .any(|entry| entry == "invoke:fixture.toggle")
+            .any(|entry| entry == "invoke:fixture.toggle"),
+        "checkbox toggle is staged locally until Apply"
     );
     assert!(
         app.active_page_dirty(),
@@ -2248,6 +2384,12 @@ fn checkbox_table_abilities_render_and_apply_discard_locally() {
     }
     press(&mut app, KeyCode::Enter);
     assert!(!app.active_page_dirty(), "Apply clears pending changes");
+    assert!(
+        fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "invoke:fixture.toggle")
+    );
     assert!(
         fixture
             .log_entries()
