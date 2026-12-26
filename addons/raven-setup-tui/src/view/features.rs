@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use raven_setup::sdk::view::DROPDOWN_FEATURE;
 use raven_setup::session::{View, ViewNode, ViewNodeKind};
 use raven_setup::wire::{ErrorCode, ProtocolError};
 use serde_json::json;
@@ -42,6 +43,7 @@ impl ClientCapabilities {
         for kind in ALL_KINDS {
             caps.features.insert(view_kind_feature(kind).to_owned());
         }
+        caps.features.insert(DROPDOWN_FEATURE.to_owned());
         caps
     }
 

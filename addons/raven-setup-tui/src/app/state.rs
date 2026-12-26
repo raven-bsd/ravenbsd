@@ -575,7 +575,13 @@ impl App {
                 let _ = self.plane.close_session(&caller, &page.session);
                 continue;
             }
-            let result = flush_page_edits(&mut self.plane, &caller, &self.capabilities, &mut page, true);
+            let result = flush_page_edits(
+                &mut self.plane,
+                &caller,
+                &self.capabilities,
+                &mut page,
+                true,
+            );
             if let Err(error) = result {
                 self.dirty_pages.insert(key, page);
                 self.show_error(&error);
@@ -1044,6 +1050,9 @@ impl App {
     }
 
     fn handle_page_key(&mut self, key: KeyEvent) -> bool {
+        if self.handle_focused_dropdown_key(&key) {
+            return true;
+        }
         if key.code == KeyCode::Esc {
             if let Some(id) = self.dialog_cancel_action() {
                 self.invoke_action(&id);
@@ -1851,6 +1860,89 @@ impl App {
         }
     }
 
+    fn handle_focused_dropdown_key(&mut self, key: &KeyEvent) -> bool {
+        enum Action {
+            Ignore,
+            Move(isize),
+            Close,
+            Confirm,
+            CloseAndMove(isize),
+        }
+        let Some(FocusItem::Field(id)) = self.current_focus() else {
+            return false;
+        };
+        let Screen::Page(page) = &self.screen else {
+            return false;
+        };
+        let Some(field) = page.fields.get(&id) else {
+            return false;
+        };
+        if !field.control.is_dropdown() {
+            return false;
+        }
+        if !field.control.dropdown_open() {
+            return match key.code {
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    if let Screen::Page(page) = &mut self.screen
+                        && let Some(field) = page.fields.get_mut(&id)
+                    {
+                        field.control.open_dropdown();
+                        field.error = None;
+                    }
+                    true
+                }
+                _ => false,
+            };
+        }
+        let action = match key.code {
+            KeyCode::Up => Action::Move(-1),
+            KeyCode::Down => Action::Move(1),
+            KeyCode::Enter | KeyCode::Char(' ') => Action::Confirm,
+            KeyCode::Esc => Action::Close,
+            KeyCode::Tab => Action::CloseAndMove(1),
+            KeyCode::BackTab => Action::CloseAndMove(-1),
+            _ => Action::Ignore,
+        };
+        match action {
+            Action::Ignore => true,
+            Action::Move(delta) => {
+                if let Screen::Page(page) = &mut self.screen
+                    && let Some(field) = page.fields.get_mut(&id)
+                {
+                    field.control.move_dropdown_highlight(delta);
+                }
+                true
+            }
+            Action::Close => {
+                if let Screen::Page(page) = &mut self.screen
+                    && let Some(field) = page.fields.get_mut(&id)
+                {
+                    field.control.close_dropdown();
+                }
+                true
+            }
+            Action::Confirm => {
+                if let Screen::Page(page) = &mut self.screen
+                    && let Some(field) = page.fields.get_mut(&id)
+                {
+                    field.control.confirm_dropdown();
+                    field.error = None;
+                }
+                self.commit_field(&id);
+                true
+            }
+            Action::CloseAndMove(delta) => {
+                if let Screen::Page(page) = &mut self.screen
+                    && let Some(field) = page.fields.get_mut(&id)
+                {
+                    field.control.close_dropdown();
+                }
+                self.move_focus(delta);
+                true
+            }
+        }
+    }
+
     fn forward_focus_key(&mut self, key: &KeyEvent) {
         let Some(FocusItem::Field(id)) = self.current_focus() else {
             return;
@@ -2319,12 +2411,10 @@ impl App {
         };
         arguments.insert(argument, json!(key));
         let caller = self.caller.clone();
-        match self.plane.invoke(
-            &caller,
-            &session,
-            &capability,
-            &Value::Object(arguments),
-        ) {
+        match self
+            .plane
+            .invoke(&caller, &session, &capability, &Value::Object(arguments))
+        {
             Ok(result) => {
                 self.handle_invoke_result_with_format(
                     &capability,
@@ -2941,7 +3031,11 @@ fn refresh_page_state(
         old_scroll
     };
     page.dialog_scroll = if dialog_open {
-        if old_dialog_open { old_dialog_scroll } else { 0 }
+        if old_dialog_open {
+            old_dialog_scroll
+        } else {
+            0
+        }
     } else {
         0
     };
@@ -3300,16 +3394,14 @@ fn view_has_dialog(view: &View) -> bool {
 
 fn view_has_full_table(view: &View) -> bool {
     fn walk(nodes: &[ViewNode]) -> bool {
-        nodes.iter().any(|node| {
-            node.extensions.contains_key(TABLE_FILL_EXTENSION) || walk(&node.children)
-        })
+        nodes
+            .iter()
+            .any(|node| node.extensions.contains_key(TABLE_FILL_EXTENSION) || walk(&node.children))
     }
     walk(&view.nodes)
 }
 
-fn delete_binding(
-    node: &ViewNode,
-) -> Option<(String, String, serde_json::Map<String, Value>)> {
+fn delete_binding(node: &ViewNode) -> Option<(String, String, serde_json::Map<String, Value>)> {
     let value = node.extensions.get(DELETE_EXTENSION)?.as_object()?;
     let capability = value.get("capability")?.as_str()?.to_owned();
     let argument = value

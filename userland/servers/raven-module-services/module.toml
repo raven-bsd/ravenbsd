@@ -7,7 +7,7 @@ category = "system"
 category_title = "System"
 navigation_order = 30
 mode = "services"
-protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "services-module"
 service_identity = "raven-setup-services"
 privileges = ["services.config", "services.control"]

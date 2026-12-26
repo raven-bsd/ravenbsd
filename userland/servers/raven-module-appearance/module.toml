@@ -7,7 +7,7 @@ category = "appearance"
 category_title = "Appearance"
 navigation_order = 70
 mode = "appearance"
-protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "appearance-module"
 service_identity = "raven-setup-appearance"
 privileges = ["theme.read", "theme.write"]

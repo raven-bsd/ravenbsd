@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+# Managed by Raven Setup Telemetry.
+
+[syslogd]
+rotate_after = "1 MiB"
+keep_copies = 1

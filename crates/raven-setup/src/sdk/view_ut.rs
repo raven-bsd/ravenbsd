@@ -109,6 +109,53 @@ fn invalid_action_required_features_and_fallback_are_rejected() {
 }
 
 #[test]
+fn dropdown_extension_requires_a_choice_with_options() {
+    let mut choice = view_node("mode", ViewNodeKind::Choice).expect("choice");
+    choice.value = Some(json!("dhcp"));
+    choice.extensions.insert(
+        crate::sdk::view::OPTIONS_EXTENSION.to_owned(),
+        json!(["dhcp", "static"]),
+    );
+    choice
+        .extensions
+        .insert(crate::sdk::view::DROPDOWN_EXTENSION.to_owned(), json!(true));
+    let view = View {
+        title: None,
+        nodes: vec![choice],
+    };
+    validate_view(&view).expect("valid dropdown");
+
+    let mut missing_options = view_node("mode", ViewNodeKind::Choice).expect("choice");
+    missing_options
+        .extensions
+        .insert(crate::sdk::view::DROPDOWN_EXTENSION.to_owned(), json!(true));
+    let view = View {
+        title: None,
+        nodes: vec![missing_options],
+    };
+    assert_eq!(
+        validate_view(&view).expect_err("missing options").code,
+        ErrorCode::Usage
+    );
+
+    let mut wrong_kind = view_node("mode", ViewNodeKind::Text).expect("text");
+    wrong_kind
+        .extensions
+        .insert(crate::sdk::view::OPTIONS_EXTENSION.to_owned(), json!(["a"]));
+    wrong_kind
+        .extensions
+        .insert(crate::sdk::view::DROPDOWN_EXTENSION.to_owned(), json!(true));
+    let view = View {
+        title: None,
+        nodes: vec![wrong_kind],
+    };
+    assert_eq!(
+        validate_view(&view).expect_err("wrong kind").code,
+        ErrorCode::Usage
+    );
+}
+
+#[test]
 fn apply_node_and_checkbox_ability_metadata_validate() {
     let apply = crate::sdk::view::apply_node("apply", "Apply").expect("apply node");
     assert_eq!(

@@ -26,15 +26,30 @@ Kernel diagnostics and writes to
 both advance the generation.
 On older kernels without this operation the logger retries after 100 ms.
 .Pp
-Each file is bounded to 1 MiB and rotates to a single
-.Pa .1
-backup. Records are appended atomically and no passwords or credentials are logged.
+By default each file rotates at 1 MiB and keeps one numbered backup
+.Pa .1 .
+The rotation policy is configured by
+.Pa /etc/raven/conf.d/syslogd.toml :
+.Bd -literal -offset indent
+[syslogd]
+rotate_after = "5 MiB"
+keep_copies = 3
+.Ed
+.Pp
+When a file reaches
+.Va rotate_after ,
+numbered backups shift upward and the oldest copy beyond
+.Va keep_copies
+is removed. A missing or invalid file keeps the 1 MiB / one-copy defaults.
+Records are appended atomically and no passwords or credentials are logged.
 .Sh FILES
-.Bl -tag -width /etc/services.d/syslogd.toml -compact
+.Bl -tag -width /etc/raven/conf.d/syslogd.toml -compact
 .It Pa /var/log/messages
 System log.
 .It Pa /var/log/auth.log
 Authentication log.
+.It Pa /etc/raven/conf.d/syslogd.toml
+Log rotation policy.
 .It Pa /etc/services.d/syslogd.toml
 Service manifest.
 .El

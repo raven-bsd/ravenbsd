@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use super::{Empty, Message, RequestEnvelope, ResponseBody, ResponseEnvelope};
 use crate::wire::{ErrorCode, Method, ProtocolError, ProtocolRange, ProtocolVersion};
 
-const REQUEST_GOLDEN: &str = r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"req-42","method":"probe","params":{}}"#;
-const SUCCESS_GOLDEN: &str = r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"req-42","ok":true,"result":{}}"#;
+const REQUEST_GOLDEN: &str = r#"{"protocol":"raven-setup","version":{"major":1,"minor":1},"id":"req-42","method":"probe","params":{}}"#;
+const SUCCESS_GOLDEN: &str = r#"{"protocol":"raven-setup","version":{"major":1,"minor":1},"id":"req-42","ok":true,"result":{}}"#;
 
 #[test]
 fn request_matches_the_golden_wire_message() {
@@ -43,7 +43,7 @@ fn error_response_matches_the_golden_payload() {
     let serialized = message.to_json().expect("serialize");
     let expected = json!({
         "protocol": "raven-setup",
-        "version": {"major": 1, "minor": 0},
+        "version": {"major": 1, "minor": 1},
         "id": "req-42",
         "ok": false,
         "error": {
@@ -71,7 +71,7 @@ fn error_response_matches_the_golden_payload() {
 fn unknown_optional_fields_are_tolerated() {
     let request = r#"{
         "protocol": "raven-setup",
-        "version": {"major": 1, "minor": 0, "patch": 9},
+        "version": {"major": 1, "minor": 1, "patch": 9},
         "id": "req-1",
         "method": "catalog",
         "params": {},
@@ -82,7 +82,7 @@ fn unknown_optional_fields_are_tolerated() {
 
     let response = r#"{
         "protocol": "raven-setup",
-        "version": {"major": 1, "minor": 0},
+        "version": {"major": 1, "minor": 1},
         "id": "req-1",
         "ok": true,
         "result": {"modules": []},
@@ -96,7 +96,7 @@ fn unknown_optional_fields_are_tolerated() {
 
     let error = r#"{
         "protocol": "raven-setup",
-        "version": {"major": 1, "minor": 0},
+        "version": {"major": 1, "minor": 1},
         "id": "req-1",
         "ok": false,
         "error": {
@@ -118,7 +118,7 @@ fn unknown_optional_fields_are_tolerated() {
 
 #[test]
 fn unknown_method_is_rejected_with_eusage() {
-    let input = r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"req-1","method":"future_method","params":{}}"#;
+    let input = r#"{"protocol":"raven-setup","version":{"major":1,"minor":1},"id":"req-1","method":"future_method","params":{}}"#;
     let error = Message::from_json(input).expect_err("unknown method");
     assert_eq!(error.code, ErrorCode::Usage);
 }
@@ -126,14 +126,14 @@ fn unknown_method_is_rejected_with_eusage() {
 #[test]
 fn missing_required_fields_and_invalid_envelopes_are_rejected_with_eusage() {
     let cases = [
-        r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"req-1","method":"probe"}"#,
-        r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"req-1","method":"probe","params":[]}"#,
-        r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"","method":"probe","params":{}}"#,
-        r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"req-1","ok":true}"#,
-        r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"req-1","ok":false}"#,
-        r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"req-1","ok":true,"result":{},"error":{"code":"EUSAGE","message":"x"}}"#,
-        r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"req-1","ok":false,"result":{},"error":{"code":"EUSAGE","message":"x"}}"#,
-        r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"req-1","ok":true,"result":{},"method":"probe","params":{}}"#,
+        r#"{"protocol":"raven-setup","version":{"major":1,"minor":1},"id":"req-1","method":"probe"}"#,
+        r#"{"protocol":"raven-setup","version":{"major":1,"minor":1},"id":"req-1","method":"probe","params":[]}"#,
+        r#"{"protocol":"raven-setup","version":{"major":1,"minor":1},"id":"","method":"probe","params":{}}"#,
+        r#"{"protocol":"raven-setup","version":{"major":1,"minor":1},"id":"req-1","ok":true}"#,
+        r#"{"protocol":"raven-setup","version":{"major":1,"minor":1},"id":"req-1","ok":false}"#,
+        r#"{"protocol":"raven-setup","version":{"major":1,"minor":1},"id":"req-1","ok":true,"result":{},"error":{"code":"EUSAGE","message":"x"}}"#,
+        r#"{"protocol":"raven-setup","version":{"major":1,"minor":1},"id":"req-1","ok":false,"result":{},"error":{"code":"EUSAGE","message":"x"}}"#,
+        r#"{"protocol":"raven-setup","version":{"major":1,"minor":1},"id":"req-1","ok":true,"result":{},"method":"probe","params":{}}"#,
         "not json",
     ];
     for input in cases {
@@ -150,13 +150,13 @@ fn incompatible_protocol_or_version_is_rejected_before_body_fields() {
         ErrorCode::Proto
     );
 
-    let minor = r#"{"protocol":"raven-setup","version":{"major":1,"minor":1},"id":"req-1","method":"probe","params":{},"required_future_field":true}"#;
+    let minor = r#"{"protocol":"raven-setup","version":{"major":1,"minor":2},"id":"req-1","method":"probe","params":{},"required_future_field":true}"#;
     assert_eq!(
         Message::from_json(minor).expect_err("minor").code,
         ErrorCode::Proto
     );
 
-    let wrong_family = r#"{"protocol":"other","version":{"major":1,"minor":0},"id":"req-1","method":"probe","params":{}}"#;
+    let wrong_family = r#"{"protocol":"other","version":{"major":1,"minor":1},"id":"req-1","method":"probe","params":{}}"#;
     assert_eq!(
         Message::from_json(wrong_family).expect_err("family").code,
         ErrorCode::Proto
@@ -164,13 +164,13 @@ fn incompatible_protocol_or_version_is_rejected_before_body_fields() {
 
     let wider = ProtocolRange::new(ProtocolVersion::new(1, 0), ProtocolVersion::new(1, 2));
     let parsed = Message::parse(minor, &wider).expect("minor within negotiated range");
-    assert_eq!(parsed.version(), ProtocolVersion::new(1, 1));
+    assert_eq!(parsed.version(), ProtocolVersion::new(1, 2));
     let mismatch =
         Message::parse_negotiated(minor, ProtocolVersion::CURRENT).expect_err("mismatch");
     assert_eq!(mismatch.code, ErrorCode::Proto);
     assert_eq!(
         parsed
-            .validate_negotiated(ProtocolVersion::new(1, 1))
+            .validate_negotiated(ProtocolVersion::new(1, 2))
             .expect("selected version"),
         ()
     );

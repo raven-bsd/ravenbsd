@@ -43,7 +43,7 @@ category = "network"
 category_title = "Network"
 navigation_order = 20
 mode = "network"
-protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "network-module"
 service_identity = "raven-setup-network"
 capabilities = ["network.status"]
@@ -63,7 +63,7 @@ version = "1.0.0"
 own_class = "vpn"
 target_class = "network"
 category = "network"
-protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "vpn-module"
 service_identity = "vendor-zz-conflict"
 provides = ["vendor.zz-conflict.peers"]
@@ -81,7 +81,7 @@ title = "Bad"
 version = "1.0.0"
 target_class = "network"
 category = "network"
-protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "vpn-module"
 service_identity = "vendor-bad"
 provides = ["other.namespace"]

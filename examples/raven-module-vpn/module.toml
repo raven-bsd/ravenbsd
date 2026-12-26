@@ -8,7 +8,7 @@ category = "network"
 category_title = "Network"
 navigation_order = 60
 mode = "vpn"
-protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "vpn-module"
 service_identity = "raven-setup-vpn"
 privileges = ["network.vpn"]

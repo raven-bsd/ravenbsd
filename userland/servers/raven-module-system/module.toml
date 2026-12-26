@@ -7,7 +7,7 @@ category = "system"
 category_title = "System"
 navigation_order = 10
 mode = "system"
-protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "system-module"
 service_identity = "raven-setup-system"
 privileges = ["sys.hostname.read", "sys.hostname.write"]

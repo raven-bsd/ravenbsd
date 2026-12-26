@@ -23,7 +23,10 @@ pub fn manifest() -> ModuleManifest {
         category_title: Some("Network".to_owned()),
         navigation_order: 20,
         mode: Some("network".to_owned()),
-        protocol: ProtocolRange::CURRENT,
+        protocol: ProtocolRange::new(
+            raven_setup::wire::ProtocolVersion::new(1, 0),
+            raven_setup::wire::ProtocolVersion::new(1, 1),
+        ),
         executable: "network-module".to_owned(),
         service_identity: "raven-setup-network".to_owned(),
         service_args: Vec::new(),

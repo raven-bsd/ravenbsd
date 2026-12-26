@@ -112,6 +112,7 @@ pub fn validate(file: &Path, node: &Node) -> Result<(), ConfigError> {
             "secrets" => validate_secrets(file, value)?,
             "network" => crate::network::validate_node(file, value)?,
             "time" => validate_time(file, value)?,
+            "syslogd" => validate_syslogd(file, value)?,
             other => {
                 return Err(ConfigError::file(file, "unknown configuration key").with_key(other));
             }
@@ -193,6 +194,59 @@ fn validate_time(file: &Path, node: &Node) -> Result<(), ConfigError> {
                     .with_key(format!("time.{other}")));
             }
         }
+    }
+    Ok(())
+}
+
+fn validate_syslogd(file: &Path, node: &Node) -> Result<(), ConfigError> {
+    let table = node
+        .as_table()
+        .ok_or_else(|| ConfigError::file(file, "`syslogd` must be a table").with_key("syslogd"))?;
+    let mut rotate_after_mb = None;
+    let mut keep_copies = None;
+    for (key, value) in table {
+        match key.as_str() {
+            "rotate_after" => {
+                let bytes = parse_size(value).map_err(|message| {
+                    ConfigError::file(file, message).with_key("syslogd.rotate_after")
+                })?;
+                const MIB: u64 = 1024 * 1024;
+                if bytes == 0 || bytes % MIB != 0 {
+                    return Err(
+                        ConfigError::file(file, "size must be a whole number of MiB")
+                            .with_key("syslogd.rotate_after"),
+                    );
+                }
+                rotate_after_mb = Some(u32::try_from(bytes / MIB).map_err(|_| {
+                    ConfigError::file(file, "rotation size is too large")
+                        .with_key("syslogd.rotate_after")
+                })?);
+            }
+            "keep_copies" => {
+                let copies = value
+                    .as_i64()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .ok_or_else(|| {
+                        ConfigError::file(
+                            file,
+                            "`syslogd.keep_copies` must be a non-negative integer",
+                        )
+                        .with_key("syslogd.keep_copies")
+                    })?;
+                keep_copies = Some(copies);
+            }
+            other => {
+                return Err(ConfigError::file(file, "unknown configuration key")
+                    .with_key(format!("syslogd.{other}")));
+            }
+        }
+    }
+    if rotate_after_mb.is_some() || keep_copies.is_some() {
+        raven_syslogd::RotationConfig::new(
+            rotate_after_mb.unwrap_or(raven_syslogd::DEFAULT_ROTATE_AFTER_MB),
+            keep_copies.unwrap_or(raven_syslogd::DEFAULT_KEEP_COPIES),
+        )
+        .map_err(|message| ConfigError::file(file, message).with_key("syslogd"))?;
     }
     Ok(())
 }

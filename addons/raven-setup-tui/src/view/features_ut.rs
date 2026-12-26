@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use raven_setup::sdk::view::{DROPDOWN_EXTENSION, DROPDOWN_FEATURE, OPTIONS_EXTENSION};
 use raven_setup::session::{View, ViewNode, ViewNodeKind};
 use raven_setup::wire::ErrorCode;
 use serde_json::json;
@@ -76,6 +77,55 @@ fn safety_control_is_never_silently_downgraded() {
     let caps = ClientCapabilities::tui().without("view.secret");
     let error = caps.negotiate(&view).expect_err("secret required");
     assert_eq!(error.code, ErrorCode::UnsupportedView);
+}
+
+#[test]
+fn dropdown_requires_the_advertised_feature_and_can_fall_back_to_radio() {
+    let mut dropdown = node("size", ViewNodeKind::Choice);
+    dropdown.value = Some(json!("5 MB"));
+    dropdown.required = Some(vec![DROPDOWN_FEATURE.to_owned()]);
+    dropdown
+        .extensions
+        .insert(DROPDOWN_EXTENSION.to_owned(), json!(true));
+    dropdown.extensions.insert(
+        OPTIONS_EXTENSION.to_owned(),
+        json!(["1 MB", "5 MB", "Custom..."]),
+    );
+    let mut fallback = node("size_fallback", ViewNodeKind::Choice);
+    fallback.value = Some(json!("5 MB"));
+    fallback.extensions.insert(
+        OPTIONS_EXTENSION.to_owned(),
+        json!(["1 MB", "5 MB", "Custom..."]),
+    );
+    dropdown.fallback = Some(Box::new(fallback));
+    let view = View {
+        title: None,
+        nodes: vec![dropdown.clone()],
+    };
+    let negotiated = ClientCapabilities::tui()
+        .negotiate(&view)
+        .expect("dropdown supported");
+    assert_eq!(negotiated, view);
+    let without = ClientCapabilities::tui().without(DROPDOWN_FEATURE);
+    let negotiated = without.negotiate(&view).expect("radio fallback");
+    assert_eq!(negotiated.nodes[0].id, "size_fallback");
+    assert!(
+        !negotiated.nodes[0]
+            .extensions
+            .contains_key(DROPDOWN_EXTENSION)
+    );
+
+    let mut strict = dropdown;
+    strict.fallback = None;
+    let view = View {
+        title: None,
+        nodes: vec![strict],
+    };
+    let error = without
+        .negotiate(&view)
+        .expect_err("missing dropdown feature fails closed");
+    assert_eq!(error.code, ErrorCode::UnsupportedView);
+    assert!(error.message.contains(DROPDOWN_FEATURE));
 }
 
 #[test]

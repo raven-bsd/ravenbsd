@@ -19,8 +19,8 @@ use crate::test_support::{
 use crate::theme::DashboardTheme;
 use crate::view::{
     BINDING_EXTENSION, ClientCapabilities, DELETE_EXTENSION, DIALOG_CANCEL_EXTENSION,
-    EPHEMERAL_EXTENSION, INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION, PICKER_EXTENSION,
-    SELECTION_EXTENSION, TABLE_FILL_EXTENSION, TABS_EXTENSION,
+    DROPDOWN_EXTENSION, EPHEMERAL_EXTENSION, INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION,
+    PICKER_EXTENSION, SELECTION_EXTENSION, TABLE_FILL_EXTENSION, TABS_EXTENSION,
 };
 
 fn press(app: &mut App, code: KeyCode) -> bool {
@@ -3114,6 +3114,84 @@ fn modal_dialog_traps_focus_and_escape_cancels_without_flushing() {
             .any(|item| matches!(item, FocusItem::Selection(id) if id == "table")),
         "dialog cancel returns to the table"
     );
+}
+
+#[test]
+fn dropdown_field_opens_selects_and_commits_ephemerally() {
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        vec![mutation_capability(
+            "fixture.set",
+            json!({
+                "type": "object",
+                "properties": {"size": {"type": "string"}},
+                "additionalProperties": false
+            }),
+            false,
+            raven_setup::transaction::TransactionSemantics::Compensating,
+        )],
+        json!({"size": "5 MB"}),
+        |draft, _page| {
+            let value = draft
+                .get("size")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("5 MB");
+            let mut dropdown = node("size", ViewNodeKind::Choice, "Rotate after", json!(value));
+            dropdown.extensions.insert(
+                OPTIONS_EXTENSION.to_owned(),
+                json!(["1 MB", "5 MB", "Custom..."]),
+            );
+            dropdown
+                .extensions
+                .insert(DROPDOWN_EXTENSION.to_owned(), json!(true));
+            dropdown.extensions.insert(
+                BINDING_EXTENSION.to_owned(),
+                json!({"capability": "fixture.set", "argument": "size"}),
+            );
+            dropdown
+                .extensions
+                .insert(EPHEMERAL_EXTENSION.to_owned(), json!(true));
+            simple_view("Main", vec![dropdown])
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-dropdown");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("open page");
+    assert_eq!(
+        page(&app).focusables.first(),
+        Some(&FocusItem::Field("size".to_owned()))
+    );
+    let buf = crate::render::render_buffer(&mut app, 100, 24);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 24));
+    assert!(text.contains("5 MB"), "{text}");
+
+    press(&mut app, KeyCode::Enter);
+    assert!(page(&app).fields["size"].control.dropdown_open());
+    press(&mut app, KeyCode::Down);
+    let buf = crate::render::render_buffer(&mut app, 100, 24);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 24));
+    assert!(text.contains("Custom..."), "{text}");
+    press(&mut app, KeyCode::Enter);
+    assert!(!page(&app).fields["size"].control.dropdown_open());
+    assert_eq!(page(&app).view_result.state["size"], json!("Custom..."));
+    assert!(fixture.call_count("invoke") > 0);
+
+    press(&mut app, KeyCode::Enter);
+    assert!(page(&app).fields["size"].control.dropdown_open());
+    press(&mut app, KeyCode::Esc);
+    assert!(!page(&app).fields["size"].control.dropdown_open());
+    assert!(matches!(app.screen, Screen::Page(_)));
 }
 
 #[test]

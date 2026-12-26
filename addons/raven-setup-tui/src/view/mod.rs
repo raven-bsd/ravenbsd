@@ -15,9 +15,10 @@ pub use data::{TableCell, TableData, row_key, table_data};
 pub use features::{ClientCapabilities, view_kind_feature};
 pub use form::{
     ABILITIES_EXTENSION, APPLY_ACTION_EXTENSION, BINDING_EXTENSION, DELETE_EXTENSION,
-    DIALOG_CANCEL_EXTENSION, EPHEMERAL_EXTENSION, FieldBinding, FieldControl, FieldValue,
-    FormField, IMMEDIATE_ACTION_EXTENSION, INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION,
-    OptionsBinding, PICKER_EXTENSION, PickerBinding, RESULT_FORMAT_EXTENSION, ResultFormat,
-    SELECTION_EXTENSION, SPACING_EXTENSION, SchemaField, SchemaForm, SchemaKind, SelectionBinding,
-    TABLE_FILL_EXTENSION, TABS_EXTENSION, TONE_EXTENSION, validate_json_value,
+    DIALOG_CANCEL_EXTENSION, DROPDOWN_EXTENSION, DROPDOWN_FEATURE, EPHEMERAL_EXTENSION,
+    FieldBinding, FieldControl, FieldValue, FormField, IMMEDIATE_ACTION_EXTENSION,
+    INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION, OptionsBinding, PICKER_EXTENSION, PickerBinding,
+    RESULT_FORMAT_EXTENSION, ResultFormat, SELECTION_EXTENSION, SPACING_EXTENSION, SchemaField,
+    SchemaForm, SchemaKind, SelectionBinding, TABLE_FILL_EXTENSION, TABS_EXTENSION, TONE_EXTENSION,
+    validate_json_value,
 };

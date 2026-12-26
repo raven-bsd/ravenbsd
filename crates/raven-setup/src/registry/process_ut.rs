@@ -28,17 +28,17 @@ version = "1.0.0"
 class = "test"
 category = "system"
 category_title = "System"
-protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "module"
 service_identity = "svc-test"
 capabilities = ["test.status"]
 "#;
     std::fs::write(module_dir.join("module.toml"), manifest).expect("manifest");
-    let script = r#"#!/bin/sh
+    let script = r#"#!/usr/bin/sh
 while IFS= read -r line; do
     case "$line" in
         *'"method":"hello"'*)
-            printf '%s\n' '{"ok":true,"result":{"protocol":{"major":1,"minor":0},"server":"raven-module-test"}}'
+            printf '%s\n' '{"ok":true,"result":{"protocol":{"major":1,"minor":1},"server":"raven-module-test"}}'
             ;;
         *'"method":"descriptor"'*)
             printf '%s\n' '{"ok":true,"result":{"id":"test","category":"system","navigation":{"category_title":"System","order":10},"title":"Test","module":"raven-module-test","version":"1.0.0","configuration":{"state_model":["observed","persistent"],"supports_confirmed_commit":false},"pages":[],"capabilities":[]}}'
@@ -94,7 +94,7 @@ version = "1.0.0"
 class = "test"
 category = "system"
 category_title = "System"
-protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "missing"
 service_identity = "svc-test"
 "#,

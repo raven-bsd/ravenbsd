@@ -52,6 +52,14 @@ pub const ABILITIES_EXTENSION: &str = "x-setup-abilities";
 pub const APPLY_ACTION_EXTENSION: &str = "x-setup-apply";
 /// Render a Choice node as a classic tab strip; its options are the tab labels.
 pub const TABS_EXTENSION: &str = "x-setup-tabs";
+/// Render a Choice node as a collapsed dropdown instead of a radio group.
+///
+/// Shape: `true`. The node must carry options through `x-setup-options` (an array or an
+/// options binding). Frontends that do not advertise [`DROPDOWN_FEATURE`] use the node's
+/// declared `fallback`.
+pub const DROPDOWN_EXTENSION: &str = "x-setup-dropdown";
+/// Presentation feature required by dropdown Choice nodes.
+pub const DROPDOWN_FEATURE: &str = "view.choice.dropdown";
 /// Expand a table node to fill the remaining page height.
 pub const TABLE_FILL_EXTENSION: &str = "x-setup-table-fill";
 /// Mark a dialog action as the modal cancel action (discard edits without flushing).
@@ -314,6 +322,44 @@ fn validate_node(
     }
     if let Some(abilities) = node.extensions.get(ABILITIES_EXTENSION) {
         validate_abilities(abilities)?;
+    }
+    if let Some(dropdown) = node.extensions.get(DROPDOWN_EXTENSION) {
+        if node.kind != ViewNodeKind::Choice {
+            return Err(usage(format!(
+                "view node `{}` can only use `{DROPDOWN_EXTENSION}` on a choice",
+                node.id
+            )));
+        }
+        if dropdown.as_bool() != Some(true) {
+            return Err(usage(format!(
+                "view node `{}` dropdown extension must be true",
+                node.id
+            )));
+        }
+        match node.extensions.get(OPTIONS_EXTENSION) {
+            Some(Value::Array(items)) if !items.is_empty() => {
+                if items
+                    .iter()
+                    .any(|item| item.as_str().is_none_or(str::is_empty))
+                {
+                    return Err(usage(format!(
+                        "view node `{}` dropdown options must be non-empty strings",
+                        node.id
+                    )));
+                }
+            }
+            Some(Value::Object(binding))
+                if binding
+                    .get("capability")
+                    .and_then(Value::as_str)
+                    .is_some_and(|capability| !capability.is_empty()) => {}
+            _ => {
+                return Err(usage(format!(
+                    "view node `{}` dropdown requires options",
+                    node.id
+                )));
+            }
+        }
     }
     if let Some(action) = &node.action
         && !is_valid_name(&action.capability)

@@ -23,7 +23,10 @@ pub fn manifest() -> ModuleManifest {
         category_title: Some("Security".to_owned()),
         navigation_order: 10,
         mode: Some("users".to_owned()),
-        protocol: ProtocolRange::CURRENT,
+        protocol: ProtocolRange::new(
+            raven_setup::wire::ProtocolVersion::new(1, 0),
+            raven_setup::wire::ProtocolVersion::new(1, 1),
+        ),
         executable: "users-module".to_owned(),
         service_identity: "raven-setup-users".to_owned(),
         service_args: Vec::new(),

@@ -932,6 +932,8 @@ impl<'a> PageRenderer<'a> {
                         FieldControl::Multiline { .. } | FieldControl::Json { .. }
                     ) {
                         height = multiline_height;
+                    } else if let FieldControl::Dropdown { options, open, .. } = &field.control {
+                        height = 1 + if *open { options.len() as u16 } else { 0 };
                     }
                 }
                 let changed = self.page.field_changed(&node.id);
@@ -964,6 +966,17 @@ impl<'a> PageRenderer<'a> {
                     let area = Rect::new(control_x, y, control_w, height);
                     if compact_selector && let FieldControl::Choice { radio } = &field.control {
                         draw_compact_choice(self.buf, area, radio, theme, ascii);
+                    } else if let FieldControl::Dropdown {
+                        options,
+                        selected,
+                        highlight,
+                        open,
+                    } = &field.control
+                    {
+                        draw_dropdown(
+                            self.buf, area, options, *selected, *highlight, *open, theme, focused,
+                            field_bg, ascii,
+                        );
                     } else {
                         field.control.render(area, self.buf);
                     }
@@ -1539,6 +1552,82 @@ impl<'a> PageRenderer<'a> {
             y = self.fill_to;
         }
         self.y = y;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_dropdown(
+    buf: &mut Buffer,
+    area: Rect,
+    options: &[String],
+    selected: usize,
+    highlight: usize,
+    open: bool,
+    theme: DashboardTheme,
+    focused: bool,
+    field_bg: Color,
+    ascii: bool,
+) {
+    if area.width == 0 || area.height == 0 || options.is_empty() {
+        return;
+    }
+    let selected_text = options.get(selected).map(String::as_str).unwrap_or("");
+    let marker = glyph("▾", "v", ascii);
+    let line_style = Style::new()
+        .fg(if focused { theme.primary } else { theme.fg })
+        .bg(field_bg)
+        .add_modifier(if focused {
+            Modifier::BOLD
+        } else {
+            Modifier::empty()
+        });
+    put(
+        buf,
+        area.x,
+        area.y,
+        area.width,
+        &format!("[ {selected_text} {marker} ]"),
+        line_style,
+    );
+    if !open {
+        return;
+    }
+    for (index, option) in options.iter().enumerate() {
+        let y = area.y.saturating_add(1 + index as u16);
+        if y >= area.bottom() {
+            break;
+        }
+        let highlighted = index == highlight;
+        let pointer = if highlighted {
+            glyph("▸", ">", ascii)
+        } else {
+            " "
+        };
+        let style = Style::new()
+            .fg(if highlighted { theme.primary } else { theme.fg })
+            .bg(if highlighted {
+                theme.selected
+            } else {
+                field_bg
+            })
+            .add_modifier(if highlighted {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            });
+        clear_rect(
+            buf,
+            Rect::new(area.x, y, area.width, 1),
+            Style::new().bg(style.bg.unwrap_or(field_bg)),
+        );
+        put(
+            buf,
+            area.x,
+            y,
+            area.width,
+            &format!("{pointer} {option}"),
+            style,
+        );
     }
 }
 
@@ -3385,6 +3474,7 @@ fn style_control(
             radio.checked_style = Style::new().fg(theme.primary).add_modifier(Modifier::BOLD);
             radio.unchecked_style = Style::new().fg(theme.muted);
         }
+        FieldControl::Dropdown { .. } => {}
     }
 }
 

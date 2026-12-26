@@ -258,6 +258,15 @@ fn shipped_module_manifests_carry_static_navigation_metadata() {
             "{} needs static capability_meta",
             path.display()
         );
+        manifest
+            .negotiate_protocol(&ProtocolRange::CURRENT)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "{} does not negotiate current protocol: {}",
+                    path.display(),
+                    error.message
+                )
+            });
         count += 1;
     }
     assert!(

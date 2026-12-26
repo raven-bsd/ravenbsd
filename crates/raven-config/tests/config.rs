@@ -220,15 +220,48 @@ fn dotted_get_reaches_nested_values() {
 }
 
 #[test]
+fn syslogd_rotation_drop_in_is_validated() {
+    let root = TempDir::new("syslogd");
+    root.write("etc/raven/profiles/base.toml", "profile = \"base\"\n");
+    root.write(
+        "etc/raven/conf.d/syslogd.toml",
+        "[syslogd]\nrotate_after = \"5 MiB\"\nkeep_copies = 3\n",
+    );
+    let config = ConfigLoader::new(root.path()).load().unwrap();
+    assert_eq!(
+        config.get("syslogd.rotate_after").and_then(Node::as_str),
+        Some("5 MiB")
+    );
+    assert_eq!(
+        config.get("syslogd.keep_copies").and_then(Node::as_i64),
+        Some(3)
+    );
+
+    root.write(
+        "etc/raven/conf.d/syslogd.toml",
+        "[syslogd]\nrotate_after = \"5 MiB\"\nkeep_copies = 11\n",
+    );
+    let error = ConfigLoader::new(root.path()).load().unwrap_err();
+    assert_eq!(error.key.as_deref(), Some("syslogd"));
+
+    root.write(
+        "etc/raven/conf.d/syslogd.toml",
+        "[syslogd]\nrotate_after = \"512 KiB\"\nkeep_copies = 1\n",
+    );
+    let error = ConfigLoader::new(root.path()).load().unwrap_err();
+    assert_eq!(error.key.as_deref(), Some("syslogd.rotate_after"));
+}
+
+#[test]
 fn service_manifests_load_and_apply_the_enable_file() {
     let root = TempDir::new("services");
     root.write(
         "etc/services.d/a.toml",
-        "name = \"a\"\ndescription = \"test service a\"\nexec = \"/bin/a\"\n",
+        "name = \"a\"\ndescription = \"test service a\"\nexec = \"/usr/bin/a\"\n",
     );
     root.write(
         "etc/services.d/b.toml",
-        "name = \"b\"\ndescription = \"test service b\"\nexec = \"/bin/b\"\n",
+        "name = \"b\"\ndescription = \"test service b\"\nexec = \"/usr/bin/b\"\n",
     );
     let set = load_services(root.path()).unwrap();
     assert_eq!(set.manifests.len(), 2);
@@ -246,11 +279,11 @@ fn a_manifest_cycle_is_an_error() {
     let root = TempDir::new("cycle");
     root.write(
         "etc/services.d/a.toml",
-        "name = \"a\"\ndescription = \"test service a\"\nexec = \"/bin/a\"\nneeds = [\"b\"]\n",
+        "name = \"a\"\ndescription = \"test service a\"\nexec = \"/usr/bin/a\"\nneeds = [\"b\"]\n",
     );
     root.write(
         "etc/services.d/b.toml",
-        "name = \"b\"\ndescription = \"test service b\"\nexec = \"/bin/b\"\nneeds = [\"a\"]\n",
+        "name = \"b\"\ndescription = \"test service b\"\nexec = \"/usr/bin/b\"\nneeds = [\"a\"]\n",
     );
     let error = load_services(root.path()).unwrap_err();
     assert!(error.to_string().contains("start order"));
@@ -261,11 +294,11 @@ fn enable_and_disable_are_idempotent_and_sorted() {
     let root = TempDir::new("enable");
     root.write(
         "etc/services.d/a.toml",
-        "name = \"a\"\ndescription = \"test service a\"\nexec = \"/bin/a\"\n",
+        "name = \"a\"\ndescription = \"test service a\"\nexec = \"/usr/bin/a\"\n",
     );
     root.write(
         "etc/services.d/b.toml",
-        "name = \"b\"\ndescription = \"test service b\"\nexec = \"/bin/b\"\n",
+        "name = \"b\"\ndescription = \"test service b\"\nexec = \"/usr/bin/b\"\n",
     );
     assert!(set_enabled(root.path(), "a", false).unwrap());
     assert!(!set_enabled(root.path(), "a", false).unwrap());

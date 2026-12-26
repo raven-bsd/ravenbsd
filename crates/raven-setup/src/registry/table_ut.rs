@@ -124,7 +124,7 @@ fn catalog_starts_no_backends_and_activation_respects_dependencies() {
             "raven-module-base",
             "base",
             "1.0.0",
-            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }",
+            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }",
             &[],
         ),
     );
@@ -135,7 +135,7 @@ fn catalog_starts_no_backends_and_activation_respects_dependencies() {
             "raven-module-network",
             "network",
             "1.0.0",
-            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }",
+            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }",
             &["raven-module-base"],
         ),
     );
@@ -196,7 +196,7 @@ fn duplicate_class_identity_and_extension_namespaces_are_rejected() {
             "raven-module-network",
             "network",
             "1.0.0",
-            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }",
+            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }",
             &[],
         ),
     );
@@ -207,19 +207,19 @@ fn duplicate_class_identity_and_extension_namespaces_are_rejected() {
             "raven-module-conflict",
             "network",
             "1.0.0",
-            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }",
+            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }",
             &[],
         ),
     );
     write_manifest(
         &root,
         "valid-extension",
-        "id = \"vendor.vpn\"\nkind = \"extension\"\ntitle = \"VPN\"\nversion = \"1.0.0\"\nown_class = \"vpn\"\ntarget_class = \"network\"\ncategory = \"network\"\nprotocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }\nexecutable = \"module\"\nservice_identity = \"vendor-vpn\"\nprovides = [\"vendor.vpn.peers\"]\n",
+        "id = \"vendor.vpn\"\nkind = \"extension\"\ntitle = \"VPN\"\nversion = \"1.0.0\"\nown_class = \"vpn\"\ntarget_class = \"network\"\ncategory = \"network\"\nprotocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }\nexecutable = \"module\"\nservice_identity = \"vendor-vpn\"\nprovides = [\"vendor.vpn.peers\"]\n",
     );
     write_manifest(
         &root,
         "bad-extension",
-        "id = \"vendor.bad\"\nkind = \"extension\"\ntitle = \"Bad\"\nversion = \"1.0.0\"\ntarget_class = \"network\"\ncategory = \"network\"\nprotocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }\nexecutable = \"module\"\nservice_identity = \"vendor-bad\"\nprovides = [\"other.capability\"]\n",
+        "id = \"vendor.bad\"\nkind = \"extension\"\ntitle = \"Bad\"\nversion = \"1.0.0\"\ntarget_class = \"network\"\ncategory = \"network\"\nprotocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }\nexecutable = \"module\"\nservice_identity = \"vendor-bad\"\nprovides = [\"other.capability\"]\n",
     );
     let log = Arc::new(Mutex::new(Vec::new()));
     let mut registry = Registry::new(ProtocolRange::CURRENT).expect("registry");
@@ -271,7 +271,7 @@ fn incompatible_manifest_is_listed_without_launch_and_other_classes_work() {
             "raven-module-network",
             "network",
             "1.0.0",
-            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }",
+            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }",
             &[],
         ),
     );
@@ -318,7 +318,7 @@ fn disabled_manifest_is_listed_without_activation() {
                 "raven-module-packages",
                 "packages",
                 "1.0.0",
-                "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }",
+                "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }",
                 &[],
             )
         ),
@@ -354,7 +354,7 @@ fn crash_and_removal_invalidate_module_and_dependents() {
             "raven-module-base",
             "base",
             "1.0.0",
-            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }",
+            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }",
             &[],
         ),
     );
@@ -365,7 +365,7 @@ fn crash_and_removal_invalidate_module_and_dependents() {
             "raven-module-network",
             "network",
             "1.0.0",
-            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }",
+            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }",
             &["raven-module-base"],
         ),
     );
@@ -412,7 +412,7 @@ fn failed_upgrade_keeps_previous_active_version() {
             "raven-module-network",
             "network",
             "1.0.0",
-            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }",
+            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }",
             &[],
         ),
     );
@@ -444,7 +444,7 @@ fn failed_upgrade_keeps_previous_active_version() {
             "raven-module-network",
             "network",
             "2.0.0",
-            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }",
+            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }",
             &[],
         ),
     );
@@ -479,7 +479,7 @@ fn dependency_cycles_are_rejected() {
             "raven-module-a",
             "a",
             "1.0.0",
-            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }",
+            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }",
             &["raven-module-b"],
         ),
     );
@@ -490,7 +490,7 @@ fn dependency_cycles_are_rejected() {
             "raven-module-b",
             "b",
             "1.0.0",
-            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }",
+            "{ min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }",
             &["raven-module-a"],
         ),
     );

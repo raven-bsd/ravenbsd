@@ -1663,6 +1663,7 @@ version = "0.1.0"
 dependencies = [
  "raven-auth",
  "raven-svc-manifest",
+ "raven-syslogd",
  "serde_json",
  "toml",
 ]
@@ -3162,7 +3163,11 @@ name = "raven-module-telemetry"
 version = "0.1.0"
 dependencies = [
  "raven-config",
+ "raven-proto-fs",
+ "raven-proto-svc",
+ "raven-scheme",
  "raven-setup",
+ "raven-syslogd",
  "serde",
  "serde_json",
 ]

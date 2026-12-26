@@ -16,7 +16,7 @@ fn catalog_matches_the_golden_discovery_model() {
             "category": "network",
             "navigation": {"category_title": "Network", "order": 20},
             "version": "1.0.0",
-            "protocol": {"min": {"major": 1, "minor": 0}, "max": {"major": 1, "minor": 0}},
+            "protocol": {"min": {"major": 1, "minor": 0}, "max": {"major": 1, "minor": 1}},
             "state": "discovered",
             "compatible": true,
             "extensions": []

@@ -17,7 +17,7 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 
 /// Minor protocol version implemented by this crate. Backwards-compatible additions increment
 /// this value.
-pub const PROTOCOL_MINOR: u16 = 0;
+pub const PROTOCOL_MINOR: u16 = 1;
 
 /// A protocol major/minor version pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

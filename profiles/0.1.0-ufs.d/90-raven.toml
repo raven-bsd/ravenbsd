@@ -16,3 +16,8 @@ generated = true
 src = "etc/raven/conf.d/network.toml"
 path = "/etc/raven/conf.d/network.toml"
 mode = 0o644
+
+[[initfs.files]]
+src = "etc/raven/conf.d/syslogd.toml"
+path = "/etc/raven/conf.d/syslogd.toml"
+mode = 0o644

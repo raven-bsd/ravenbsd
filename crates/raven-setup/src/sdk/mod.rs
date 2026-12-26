@@ -23,11 +23,11 @@ pub use server::{ModuleRequest, ModuleResponse, ModuleServer, serve, serve_strea
 pub use validation::{validate_arguments, validate_schema};
 pub use view::{
     ABILITIES_EXTENSION, APPLY_ACTION_EXTENSION, BINDING_EXTENSION, DELETE_EXTENSION,
-    DIALOG_CANCEL_EXTENSION, EPHEMERAL_EXTENSION, IMMEDIATE_ACTION_EXTENSION,
-    INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION, PICKER_EXTENSION, RESULT_FORMAT_EXTENSION,
-    SELECTION_EXTENSION, SPACING_EXTENSION, TABLE_FILL_EXTENSION, TABS_EXTENSION, TONE_EXTENSION,
-    ViewBuilder, action_node, apply_node, section_node, text_node, validate_abilities,
-    validate_view,
+    DIALOG_CANCEL_EXTENSION, DROPDOWN_EXTENSION, DROPDOWN_FEATURE, EPHEMERAL_EXTENSION,
+    IMMEDIATE_ACTION_EXTENSION, INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION, PICKER_EXTENSION,
+    RESULT_FORMAT_EXTENSION, SELECTION_EXTENSION, SPACING_EXTENSION, TABLE_FILL_EXTENSION,
+    TABS_EXTENSION, TONE_EXTENSION, ViewBuilder, action_node, apply_node, section_node, text_node,
+    validate_abilities, validate_view,
 };
 
 pub(crate) fn is_valid_name(value: &str) -> bool {

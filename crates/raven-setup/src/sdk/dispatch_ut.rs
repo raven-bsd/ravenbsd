@@ -156,7 +156,7 @@ fn handle_request_dispatches_hello_schema_and_invoke() {
         panic!("hello failed");
     };
     let hello_result: HelloResult = serde_json::from_value(result).expect("hello result");
-    assert_eq!(hello_result.protocol, ProtocolVersion::new(1, 0));
+    assert_eq!(hello_result.protocol, ProtocolVersion::new(1, 1));
     assert_eq!(hello_result.server, "raven-setup-sdk");
     assert!(
         hello_result
@@ -220,7 +220,7 @@ fn handle_request_maps_errors_to_failed_envelopes() {
     assert_eq!(response.error().expect("error").code, ErrorCode::Usage);
 
     let mut wrong_version = RequestEnvelope::new("req-6", Method::Schema, json!({}));
-    wrong_version.version = ProtocolVersion::new(1, 1);
+    wrong_version.version = ProtocolVersion::new(1, 2);
     let response = dispatcher.handle_request(&wrong_version);
     assert_eq!(response.error().expect("error").code, ErrorCode::Proto);
 

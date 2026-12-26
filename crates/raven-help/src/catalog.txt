@@ -179,7 +179,7 @@ see: syslogd(8), logd(8), dmesg(1)
 [syslogd]
 summary: persist system and authentication logs under /var/log
 usage: syslogd [--help]
-description: Read retained native/logd records and append them to /var/log/messages or /var/log/auth.log. The log files are bounded by rotating to a single .1 backup at 1 MiB. Records are written with O_APPEND and no credentials or passwords are ever logged.
+description: Read retained native/logd records and append them to /var/log/messages or /var/log/auth.log. By default each file rotates at 1 MiB and keeps one numbered .1 backup; /etc/raven/conf.d/syslogd.toml configures the size and number of old copies. Records are written with O_APPEND and no credentials or passwords are ever logged.
 option: --help | Show this extended help and exit
 example: syslogd
 see: logd(8), logger(1), dmesg(1)

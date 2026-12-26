@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 
 use raven_setup::session::{ViewNode, ViewNodeKind};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{
-    BINDING_EXTENSION, FieldBinding, FormField, OPTIONS_EXTENSION, OptionsBinding, SchemaForm,
-    SchemaKind,
+    BINDING_EXTENSION, DROPDOWN_EXTENSION, FieldBinding, FormField, OPTIONS_EXTENSION,
+    OptionsBinding, SchemaForm, SchemaKind,
 };
 
 fn text_node(id: &str, value: &str) -> ViewNode {
@@ -186,6 +186,44 @@ fn choice_field_requires_a_known_option() {
     }));
     let (_, arguments) = field.commit_arguments().expect("valid").expect("bound");
     assert_eq!(arguments, json!({"mode": "static"}));
+}
+
+#[test]
+fn dropdown_control_opens_selects_and_reports_its_value() {
+    let mut node = text_node("size", "5 MB");
+    node.kind = ViewNodeKind::Choice;
+    node.label = Some("Rotate after".to_owned());
+    node.extensions.insert(
+        OPTIONS_EXTENSION.to_owned(),
+        json!(["1 MB", "5 MB", "Custom..."]),
+    );
+    node.extensions
+        .insert(DROPDOWN_EXTENSION.to_owned(), json!(true));
+    let options = node
+        .extensions
+        .get(OPTIONS_EXTENSION)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut field = FormField::from_node(&node, &options).expect("dropdown field");
+    assert!(field.control.is_dropdown());
+    assert_eq!(field.control.text(), "5 MB");
+    assert!(!field.control.dropdown_open());
+    field.control.open_dropdown();
+    assert!(field.control.dropdown_open());
+    assert_eq!(field.control.height(20), 4);
+    field.control.move_dropdown_highlight(1);
+    assert!(field.control.confirm_dropdown());
+    assert!(!field.control.dropdown_open());
+    assert_eq!(field.control.choice_value(), "Custom...");
+    field.control.set_text("1 MB");
+    assert_eq!(field.control.text(), "1 MB");
 }
 
 #[test]

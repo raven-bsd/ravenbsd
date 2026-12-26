@@ -7,7 +7,7 @@ category = "security"
 category_title = "Security"
 navigation_order = 30
 mode = "security"
-protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "security-module"
 service_identity = "raven-setup-security"
 privileges = ["pf.conf.read", "pf.conf.write"]

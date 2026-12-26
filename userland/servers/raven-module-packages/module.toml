@@ -8,7 +8,7 @@ category = "software"
 category_title = "Software"
 navigation_order = 10
 mode = "packages"
-protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "packages-module"
 service_identity = "raven-setup-packages"
 privileges = ["rpx.inspect", "rpx.plan", "rpx.apply"]

@@ -18,9 +18,10 @@ use serde_json::{Map, Number, Value, json};
 
 pub use raven_setup::sdk::{
     ABILITIES_EXTENSION, APPLY_ACTION_EXTENSION, BINDING_EXTENSION, DELETE_EXTENSION,
-    DIALOG_CANCEL_EXTENSION, EPHEMERAL_EXTENSION, IMMEDIATE_ACTION_EXTENSION,
-    INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION, PICKER_EXTENSION, RESULT_FORMAT_EXTENSION,
-    SELECTION_EXTENSION, SPACING_EXTENSION, TABLE_FILL_EXTENSION, TABS_EXTENSION, TONE_EXTENSION,
+    DIALOG_CANCEL_EXTENSION, DROPDOWN_EXTENSION, DROPDOWN_FEATURE, EPHEMERAL_EXTENSION,
+    IMMEDIATE_ACTION_EXTENSION, INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION, PICKER_EXTENSION,
+    RESULT_FORMAT_EXTENSION, SELECTION_EXTENSION, SPACING_EXTENSION, TABLE_FILL_EXTENSION,
+    TABS_EXTENSION, TONE_EXTENSION,
 };
 
 /// Field-to-capability binding (`x-setup-binding`).
@@ -244,13 +245,33 @@ pub enum FieldValue {
 
 /// Stateful glamour input control for one form field.
 pub enum FieldControl {
-    Text { input: TextInputModel },
-    Secret { input: PasswordModel },
-    Multiline { input: TextAreaModel },
-    Numeric { input: TextInputModel },
-    Boolean { checkbox: CheckboxModel },
-    Choice { radio: RadioModel },
-    Json { input: TextAreaModel },
+    Text {
+        input: TextInputModel,
+    },
+    Secret {
+        input: PasswordModel,
+    },
+    Multiline {
+        input: TextAreaModel,
+    },
+    Numeric {
+        input: TextInputModel,
+    },
+    Boolean {
+        checkbox: CheckboxModel,
+    },
+    Choice {
+        radio: RadioModel,
+    },
+    Dropdown {
+        options: Vec<String>,
+        selected: usize,
+        highlight: usize,
+        open: bool,
+    },
+    Json {
+        input: TextAreaModel,
+    },
 }
 
 fn textinput(value: &str) -> TextInputModel {
@@ -320,6 +341,22 @@ impl FieldControl {
                     Some(Self::Text {
                         input: textinput(&text),
                     })
+                } else if node
+                    .extensions
+                    .get(DROPDOWN_EXTENSION)
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    let selected = options
+                        .iter()
+                        .position(|option| option == &text)
+                        .unwrap_or(0);
+                    Some(Self::Dropdown {
+                        options: options.to_vec(),
+                        selected,
+                        highlight: selected,
+                        open: false,
+                    })
                 } else {
                     let mut radio = RadioModel::new(options.to_vec());
                     radio.orientation = Orientation::Vertical;
@@ -361,6 +398,9 @@ impl FieldControl {
                 .get(radio.selected)
                 .cloned()
                 .unwrap_or_default(),
+            Self::Dropdown {
+                options, selected, ..
+            } => options.get(*selected).cloned().unwrap_or_default(),
         }
     }
 
@@ -376,6 +416,17 @@ impl FieldControl {
             Self::Choice { radio } => {
                 if let Some(index) = radio.options.iter().position(|option| option == value) {
                     radio.select(index);
+                }
+            }
+            Self::Dropdown {
+                options,
+                selected,
+                highlight,
+                ..
+            } => {
+                if let Some(index) = options.iter().position(|option| option == value) {
+                    *selected = index;
+                    *highlight = index;
                 }
             }
         }
@@ -404,6 +455,7 @@ impl FieldControl {
                 .get(radio.selected)
                 .cloned()
                 .unwrap_or_default(),
+            Self::Dropdown { .. } => self.text(),
             _ => self.text(),
         }
     }
@@ -412,14 +464,25 @@ impl FieldControl {
     pub fn options(&self) -> Vec<String> {
         match self {
             Self::Choice { radio } => radio.options.clone(),
+            Self::Dropdown { options, .. } => options.clone(),
             _ => Vec::new(),
         }
     }
 
     /// Select one choice option by index.
     pub fn select(&mut self, index: usize) {
-        if let Self::Choice { radio } = self {
-            radio.select(index);
+        match self {
+            Self::Choice { radio } => radio.select(index),
+            Self::Dropdown {
+                options,
+                selected,
+                highlight,
+                ..
+            } if index < options.len() => {
+                *selected = index;
+                *highlight = index;
+            }
+            _ => {}
         }
     }
 
@@ -427,7 +490,76 @@ impl FieldControl {
     pub fn selected(&self) -> usize {
         match self {
             Self::Choice { radio } => radio.selected,
+            Self::Dropdown { selected, .. } => *selected,
             _ => 0,
+        }
+    }
+
+    /// Whether this control is a collapsed/expanded dropdown.
+    pub fn is_dropdown(&self) -> bool {
+        matches!(self, Self::Dropdown { .. })
+    }
+
+    /// Open the dropdown list, if this is a dropdown.
+    pub fn open_dropdown(&mut self) {
+        if let Self::Dropdown {
+            selected,
+            highlight,
+            open,
+            ..
+        } = self
+        {
+            *highlight = *selected;
+            *open = true;
+        }
+    }
+
+    /// Close the dropdown list without changing the selection.
+    pub fn close_dropdown(&mut self) {
+        if let Self::Dropdown { open, .. } = self {
+            *open = false;
+        }
+    }
+
+    /// Whether this dropdown is currently expanded.
+    pub fn dropdown_open(&self) -> bool {
+        matches!(self, Self::Dropdown { open: true, .. })
+    }
+
+    /// Move the highlighted dropdown option.
+    pub fn move_dropdown_highlight(&mut self, delta: isize) {
+        if let Self::Dropdown {
+            options,
+            highlight,
+            open: true,
+            ..
+        } = self
+        {
+            let len = options.len();
+            if len == 0 {
+                return;
+            }
+            *highlight = (*highlight as isize + delta).rem_euclid(len as isize) as usize;
+        }
+    }
+
+    /// Commit the highlighted dropdown option and close the list.
+    pub fn confirm_dropdown(&mut self) -> bool {
+        if let Self::Dropdown {
+            selected,
+            highlight,
+            open,
+            ..
+        } = self
+        {
+            if !*open {
+                return false;
+            }
+            *selected = *highlight;
+            *open = false;
+            true
+        } else {
+            false
         }
     }
 
@@ -437,7 +569,7 @@ impl FieldControl {
             Self::Text { input } | Self::Numeric { input } => input.focus(),
             Self::Secret { input } => input.focus(),
             Self::Multiline { input } | Self::Json { input } => input.focus(),
-            Self::Boolean { .. } | Self::Choice { .. } => {}
+            Self::Boolean { .. } | Self::Choice { .. } | Self::Dropdown { .. } => {}
         }
     }
 
@@ -447,7 +579,7 @@ impl FieldControl {
             Self::Text { input } | Self::Numeric { input } => input.blur(),
             Self::Secret { input } => input.blur(),
             Self::Multiline { input } | Self::Json { input } => input.blur(),
-            Self::Boolean { .. } | Self::Choice { .. } => {}
+            Self::Boolean { .. } | Self::Choice { .. } | Self::Dropdown { .. } => {}
         }
     }
 
@@ -459,6 +591,7 @@ impl FieldControl {
             Self::Multiline { input } | Self::Json { input } => input.handle_key(key),
             Self::Boolean { checkbox } => return checkbox.handle_key(key),
             Self::Choice { radio } => return radio.handle_key(key),
+            Self::Dropdown { .. } => return true,
         }
         true
     }
@@ -467,6 +600,9 @@ impl FieldControl {
     pub fn height(&self, width: u16) -> u16 {
         match self {
             Self::Choice { radio } => radio.options.len().max(1) as u16,
+            Self::Dropdown { options, open, .. } => {
+                1 + if *open { options.len() as u16 } else { 0 }
+            }
             Self::Multiline { input } | Self::Json { input } => {
                 let _ = width;
                 input.line_count().max(1) as u16
@@ -496,6 +632,18 @@ impl FieldControl {
             }
             Self::Boolean { checkbox } => checkbox.render(area, buf),
             Self::Choice { radio } => radio.render(area, buf),
+            Self::Dropdown { .. } => {
+                // Page rendering draws the themed dropdown with the surrounding theme and
+                // ASCII mode; this fallback keeps the control usable in generic forms.
+                let text = self.text();
+                buf.set_stringn(
+                    area.x,
+                    area.y,
+                    format!("[ {text} ]"),
+                    area.width as usize,
+                    ratatui::style::Style::default(),
+                );
+            }
         }
     }
 }

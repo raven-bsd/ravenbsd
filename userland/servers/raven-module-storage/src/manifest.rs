@@ -23,7 +23,10 @@ pub fn manifest() -> ModuleManifest {
         category_title: Some("Storage".to_owned()),
         navigation_order: 40,
         mode: Some("storage".to_owned()),
-        protocol: ProtocolRange::CURRENT,
+        protocol: ProtocolRange::new(
+            raven_setup::wire::ProtocolVersion::new(1, 0),
+            raven_setup::wire::ProtocolVersion::new(1, 1),
+        ),
         executable: "storage-module".to_owned(),
         service_identity: "raven-setup-storage".to_owned(),
         service_args: Vec::new(),

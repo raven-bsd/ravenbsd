@@ -7,11 +7,11 @@ category = "system"
 category_title = "System"
 navigation_order = 40
 mode = "telemetry"
-protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "telemetry-module"
 service_identity = "raven-setup-telemetry"
-privileges = ["services.config"]
-capabilities = ["telemetry.status", "telemetry.services"]
+privileges = ["services.config", "services.control"]
+capabilities = ["telemetry.status", "telemetry.logging.toggle", "telemetry.rotation.edit", "telemetry.rotation.configure", "telemetry.rotation.cancel"]
 
 [packaging]
 package = "raven-module-telemetry"
@@ -26,9 +26,24 @@ order = 10
 [[capability_meta]]
 id = "telemetry.status"
 kind = "query"
-summary = "Show logging service status"
+summary = "Show logging status, log files and rotation"
 
 [[capability_meta]]
-id = "telemetry.services"
+id = "telemetry.logging.toggle"
 kind = "mutation"
-summary = "Enable or disable logd/syslogd"
+summary = "Turn saved logs on or off"
+
+[[capability_meta]]
+id = "telemetry.rotation.edit"
+kind = "mutation"
+summary = "Open the log rotation editor"
+
+[[capability_meta]]
+id = "telemetry.rotation.configure"
+kind = "mutation"
+summary = "Change the staged log rotation settings"
+
+[[capability_meta]]
+id = "telemetry.rotation.cancel"
+kind = "mutation"
+summary = "Close the log rotation editor"

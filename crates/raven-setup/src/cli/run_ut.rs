@@ -101,8 +101,7 @@ fn module_cli_metadata_maps_service_domain_verbs_positionals_and_mutations() {
         "additionalProperties": false
     });
     template.descriptor.cli_commands = vec![
-        crate::catalog::CliCommandDescriptor::new("status", "services.status")
-            .positional(["name"]),
+        crate::catalog::CliCommandDescriptor::new("status", "services.status").positional(["name"]),
         crate::catalog::CliCommandDescriptor::new("restart", "services.set")
             .positional(["name"])
             .default_value("action", json!("restart")),
@@ -140,13 +139,7 @@ fn module_cli_metadata_maps_service_domain_verbs_positionals_and_mutations() {
     let dry = run(
         &mut plane,
         &alice,
-        &args(&[
-            "service",
-            "restart",
-            "sshd",
-            "--dry-run",
-            "--json",
-        ]),
+        &args(&["service", "restart", "sshd", "--dry-run", "--json"]),
     );
     assert_eq!(dry.exit, 0, "stderr: {}", dry.stderr);
     assert_eq!(shared.lock().expect("state").state, json!({}));
@@ -429,18 +422,18 @@ category = "system"
 category_title = "System"
 navigation_order = 10
 mode = "live"
-protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
 executable = "live-module"
 service_identity = "svc-live"
 capabilities = ["live.status"]
 "#,
     )
     .expect("manifest");
-    let script = r#"#!/bin/sh
+    let script = r#"#!/usr/bin/sh
 while IFS= read -r line; do
     case "$line" in
         *'"method":"hello"'*)
-            printf '%s\n' '{"ok":true,"result":{"protocol":{"major":1,"minor":0},"server":"independent-live"}}'
+            printf '%s\n' '{"ok":true,"result":{"protocol":{"major":1,"minor":1},"server":"independent-live"}}'
             ;;
         *'"method":"descriptor"'*)
             printf '%s\n' '{"ok":true,"result":{"id":"live","category":"system","navigation":{"category_title":"System","order":10},"title":"Live","module":"independent-live","version":"1.0.0","configuration":{"state_model":["observed"],"supports_confirmed_commit":false},"pages":[{"id":"main","title":"Main","order":10}],"capabilities":[]}}'
