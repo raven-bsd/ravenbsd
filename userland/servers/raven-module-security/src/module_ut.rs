@@ -227,7 +227,7 @@ fn firewall_page_is_a_full_table_with_modal_editor_and_plain_language() {
     assert!(!add.extensions.contains_key("x-setup-immediate"));
 
     let toggle = find_node(&view.nodes, "firewall_toggle").expect("toggle action");
-    assert_eq!(toggle.label.as_deref(), Some("Firewall: ON · turn off"));
+    assert_eq!(toggle.label.as_deref(), Some("Enabled"));
     assert_eq!(
         toggle.extensions.get("x-setup-inline-action"),
         Some(&json!(true))
@@ -487,14 +487,14 @@ fn toggle_off_and_on_preserve_rules_and_reload_live() {
     let off_draft = off_probe.persistent.clone();
     let view = module.view(&off_draft, "firewall").expect("off view");
     let toggle = find_node(&view.nodes, "firewall_toggle").expect("toggle");
-    assert_eq!(toggle.label.as_deref(), Some("Firewall: OFF · turn on"));
+    assert_eq!(toggle.label.as_deref(), Some("Disabled"));
     let table = find_node(&view.nodes, "firewall_rules").expect("table");
     assert!(
         table
             .help
             .as_deref()
             .unwrap_or("")
-            .contains("Firewall is OFF")
+            .contains("Filtering is OFF")
     );
 
     let stored = parse_document(backend.rules().expect("config").as_str()).unwrap();
@@ -550,7 +550,7 @@ fn toggle_off_and_on_preserve_rules_and_reload_live() {
             .unwrap()
             .label
             .as_deref(),
-        Some("Firewall: ON · turn off")
+        Some("Enabled")
     );
 }
 

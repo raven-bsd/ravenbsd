@@ -681,10 +681,54 @@ impl<'a> PageRenderer<'a> {
     }
 
     fn draw_nodes(&mut self, nodes: &[ViewNode], scope: &str) {
-        for node in nodes {
-            self.draw_node(node, scope);
-            self.previous_kind = Some(node.kind);
+        let mut index = 0;
+        while index < nodes.len() {
+            if Self::is_inline_action(&nodes[index]) {
+                let start = index;
+                while index < nodes.len() && Self::is_inline_action(&nodes[index]) {
+                    index += 1;
+                }
+                self.draw_inline_action_bar(&nodes[start..index]);
+                self.previous_kind = Some(ViewNodeKind::Action);
+            } else {
+                let node = &nodes[index];
+                self.draw_node(node, scope);
+                self.previous_kind = Some(node.kind);
+                index += 1;
+            }
         }
+    }
+
+    fn is_inline_action(node: &ViewNode) -> bool {
+        node.kind == ViewNodeKind::Action && node.extensions.contains_key(INLINE_ACTION_EXTENSION)
+    }
+
+    fn draw_inline_action_bar(&mut self, nodes: &[ViewNode]) {
+        let theme = self.theme;
+        self.begin_node(&nodes[0]);
+        let y = self.y;
+        let buttons: Vec<(&str, bool)> = nodes
+            .iter()
+            .map(|node| {
+                let label = node
+                    .title
+                    .as_deref()
+                    .or(node.label.as_deref())
+                    .unwrap_or(&node.id);
+                let focused = matches!(&self.focus, Some(FocusItem::Action(id)) if id == &node.id);
+                (label, focused)
+            })
+            .collect();
+        if buttons.iter().any(|(_, focused)| *focused) {
+            self.focus_row_y = Some(y);
+        }
+        draw_left_button_row(
+            self.buf,
+            Rect::new(2, y, self.width.saturating_sub(2), 1),
+            &buttons,
+            theme,
+        );
+        self.y = y.saturating_add(1);
     }
 
     fn node_heading(node: &ViewNode) -> String {
@@ -740,8 +784,7 @@ impl<'a> PageRenderer<'a> {
             | ViewNodeKind::Choice
             | ViewNodeKind::Multiline => {
                 let focused = matches!(&self.focus, Some(FocusItem::Field(id)) if id == &node.id);
-                if node.kind == ViewNodeKind::Choice
-                    && node.extensions.contains_key(TABS_EXTENSION)
+                if node.kind == ViewNodeKind::Choice && node.extensions.contains_key(TABS_EXTENSION)
                 {
                     let labels: Vec<String> = node
                         .extensions
@@ -948,7 +991,7 @@ impl<'a> PageRenderer<'a> {
                 self.y = y + height + extra;
             }
             ViewNodeKind::Action => {
-                if node.extensions.contains_key(INLINE_ACTION_EXTENSION) {
+                if Self::is_inline_action(node) {
                     let label = node
                         .title
                         .as_deref()
@@ -1645,7 +1688,9 @@ fn draw_page(
             put(
                 buf,
                 area.x.saturating_add(2),
-                area.y.saturating_add(table_height).saturating_add(offset as u16),
+                area.y
+                    .saturating_add(table_height)
+                    .saturating_add(offset as u16),
                 area.width.saturating_sub(4),
                 line,
                 Style::new().fg(theme.muted),
@@ -1844,8 +1889,7 @@ fn full_table_help(nodes: &[ViewNode]) -> Option<&str> {
 
 fn nodes_have_full_table(nodes: &[ViewNode]) -> bool {
     nodes.iter().any(|node| {
-        node.extensions.contains_key(TABLE_FILL_EXTENSION)
-            || nodes_have_full_table(&node.children)
+        node.extensions.contains_key(TABLE_FILL_EXTENSION) || nodes_have_full_table(&node.children)
     })
 }
 

@@ -13,7 +13,8 @@ use serde_json::json;
 use super::{App, FocusItem, Overlay, QuitChoice, Screen};
 use crate::nav::NavRowKind;
 use crate::test_support::{
-    FixtureModule, buffer_text, control_plane, ctrl, key, mutation_capability, query_capability,
+    FixtureModule, buffer_rows, buffer_text, control_plane, ctrl, key, mutation_capability,
+    query_capability,
 };
 use crate::theme::DashboardTheme;
 use crate::view::{
@@ -2731,7 +2732,11 @@ fn browser_page_keys_jump_viewport_and_clamp_at_ends() {
     app.set_nav_viewport_height(5);
 
     press(&mut app, KeyCode::PageUp);
-    assert_eq!((app.nav_cursor, app.nav_scroll), (0, 0), "PageUp clamps at top");
+    assert_eq!(
+        (app.nav_cursor, app.nav_scroll),
+        (0, 0),
+        "PageUp clamps at top"
+    );
 
     press(&mut app, KeyCode::PageDown);
     assert_eq!((app.nav_cursor, app.nav_scroll), (5, 5));
@@ -2832,7 +2837,10 @@ fn table_selection_enter_commits_select_capability_without_info_query() {
 
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
-    assert!(app.overlay().is_none(), "selection is an ephemeral mutation");
+    assert!(
+        app.overlay().is_none(),
+        "selection is an ephemeral mutation"
+    );
     assert_eq!(page(&app).view_result.state["name"], "beta");
     assert_eq!(
         page(&app).focusables.get(page(&app).focus),
@@ -2848,7 +2856,6 @@ fn table_selection_enter_commits_select_capability_without_info_query() {
         fixture.log_entries()
     );
 }
-
 
 #[test]
 fn tabs_widget_switches_tab_ephemerally_and_table_fills_page() {
@@ -2881,10 +2888,8 @@ fn tabs_widget_switches_tab_ephemerally_and_table_fills_page() {
                 BINDING_EXTENSION.to_owned(),
                 json!({"capability": "fixture.tab", "argument": "tab"}),
             );
-            tabs.extensions.insert(
-                OPTIONS_EXTENSION.to_owned(),
-                json!(["Users", "Groups"]),
-            );
+            tabs.extensions
+                .insert(OPTIONS_EXTENSION.to_owned(), json!(["Users", "Groups"]));
             tabs.extensions
                 .insert(EPHEMERAL_EXTENSION.to_owned(), json!(true));
             tabs.extensions
@@ -2899,7 +2904,8 @@ fn tabs_widget_switches_tab_ephemerally_and_table_fills_page() {
                 SELECTION_EXTENSION.to_owned(),
                 json!({"argument": "name", "key_column": 0, "selected": tab, "ephemeral": true}),
             );
-            table.extensions
+            table
+                .extensions
                 .insert(TABLE_FILL_EXTENSION.to_owned(), json!(true));
             table.help = Some("Table hint sits above one blank line".to_owned());
             let note = node("note", ViewNodeKind::Text, "Note", json!(""));
@@ -2927,7 +2933,10 @@ fn tabs_widget_switches_tab_ephemerally_and_table_fills_page() {
     let buf = crate::render::render_buffer(&mut app, 100, 26);
     let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 26));
     assert!(text.contains("Users") && text.contains("Groups"), "{text}");
-    assert!(text.contains("╭") && text.contains("╰"), "classic tabs: {text}");
+    assert!(
+        text.contains("╭") && text.contains("╰"),
+        "classic tabs: {text}"
+    );
     assert!(!text.contains("Discard"), "{text}");
     let rows = crate::test_support::buffer_rows(&buf, ratatui::layout::Rect::new(0, 0, 100, 26));
     let content = |row: &str| row.chars().skip(28).collect::<String>();
@@ -3034,12 +3043,7 @@ fn modal_dialog_traps_focus_and_escape_cancels_without_flushing() {
                     BINDING_EXTENSION.to_owned(),
                     json!({"capability": "fixture.configure", "argument": "name"}),
                 );
-                let mut cancel = node(
-                    "dialog_cancel",
-                    ViewNodeKind::Action,
-                    "Cancel",
-                    json!(null),
-                );
+                let mut cancel = node("dialog_cancel", ViewNodeKind::Action, "Cancel", json!(null));
                 cancel.action = Some(raven_setup::session::ActionBinding {
                     capability: "fixture.cancel".to_owned(),
                     arguments: Some(json!({"cancel": true})),
@@ -3112,7 +3116,6 @@ fn modal_dialog_traps_focus_and_escape_cancels_without_flushing() {
     );
 }
 
-
 #[test]
 fn inline_add_button_and_delete_key_dispatch_selected_row() {
     let fixture = FixtureModule::new(
@@ -3149,6 +3152,19 @@ fn inline_add_button_and_delete_key_dispatch_selected_row() {
             });
             add.extensions
                 .insert(INLINE_ACTION_EXTENSION.to_owned(), json!(true));
+            let mut toggle = node(
+                "toggle_button",
+                ViewNodeKind::Action,
+                "Enabled",
+                json!(null),
+            );
+            toggle.action = Some(raven_setup::session::ActionBinding {
+                capability: "fixture.add".to_owned(),
+                arguments: Some(json!({})),
+            });
+            toggle
+                .extensions
+                .insert(INLINE_ACTION_EXTENSION.to_owned(), json!(true));
             let mut table = node(
                 "groups_table",
                 ViewNodeKind::Table,
@@ -3168,7 +3184,7 @@ fn inline_add_button_and_delete_key_dispatch_selected_row() {
                 DELETE_EXTENSION.to_owned(),
                 json!({"capability": "fixture.delete", "argument": "name"}),
             );
-            simple_view("Main", vec![add, table])
+            simple_view("Main", vec![add, toggle, table])
         },
     );
     let (mut plane, caller, _root, _theme) = control_plane("app-inline-delete");
@@ -3187,6 +3203,20 @@ fn inline_add_button_and_delete_key_dispatch_selected_row() {
     let buf = crate::render::render_buffer(&mut app, 100, 26);
     let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 26));
     assert!(text.contains("Add group"), "{text}");
+    let rows = buffer_rows(&buf, ratatui::layout::Rect::new(0, 0, 100, 26));
+    let bar = rows
+        .iter()
+        .find(|row| row.contains("Add group"))
+        .expect("inline action row");
+    assert!(
+        bar.contains("Enabled"),
+        "inline actions share one button bar: {rows:#?}"
+    );
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Action("toggle_button".to_owned()))
+    );
     press(&mut app, KeyCode::Tab);
     assert_eq!(
         page(&app).focusables.get(page(&app).focus),

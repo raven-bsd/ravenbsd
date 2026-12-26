@@ -418,9 +418,9 @@ impl SecurityModule {
             false,
         )?);
         let toggle_label = if document.enabled {
-            "Firewall: ON · turn off"
+            "Enabled"
         } else {
-            "Firewall: OFF · turn on"
+            "Disabled"
         };
         nodes.push(inline_action_node(
             "firewall_toggle",
@@ -483,7 +483,7 @@ impl SecurityModule {
             "Rules are checked top to bottom; anything unmatched is blocked · Enter edits · Del deletes"
                 .to_owned()
         } else {
-            "Firewall is OFF — traffic is not filtered · Enter edits · Del deletes".to_owned()
+            "Filtering is OFF — traffic is not filtered · Enter edits · Del deletes".to_owned()
         });
         table.extensions.insert(
             SELECTION_EXTENSION.to_owned(),
