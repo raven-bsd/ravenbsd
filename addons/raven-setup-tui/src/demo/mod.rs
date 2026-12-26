@@ -930,19 +930,6 @@ pub fn install_demo_modules(plane: &mut ControlPlane) {
             vec![query("storage.status", "Show storage summary")],
             json!({"root": "ufs"}),
         ),
-        DemoModule::new(
-            "packages",
-            "software",
-            "Software",
-            "Software",
-            60,
-            &[
-                ("packages", "Packages", 10),
-                ("repositories", "Repositories", 20),
-            ],
-            vec![query("packages.status", "Show package summary")],
-            json!({"installed": ["raven-setup", "rtop"]}),
-        ),
     ];
     for module in modules {
         plane

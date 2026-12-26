@@ -29,7 +29,6 @@ fn demo_modules_populate_all_navigation_categories_and_open_cleanly() {
         "Security",
         "Hardware",
         "Storage",
-        "Software",
         "Appearance",
     ] {
         assert!(
@@ -40,7 +39,7 @@ fn demo_modules_populate_all_navigation_categories_and_open_cleanly() {
     assert!(app.navigation().page("appearance", "themes").is_some());
     assert!(app.navigation().page("system", "general").is_some());
     assert!(app.navigation().page("network", "interfaces").is_some());
-    assert!(app.navigation().page("packages", "packages").is_some());
+    assert!(app.navigation().page("packages", "packages").is_none());
     let pages: Vec<(String, String)> = app
         .navigation()
         .categories
