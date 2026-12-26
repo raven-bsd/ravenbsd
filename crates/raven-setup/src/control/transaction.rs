@@ -368,6 +368,7 @@ impl ControlPlane {
                     *status = StepStatus::Compensated;
                 }
                 tx.state = TransactionState::RolledBack;
+                let original_message = original_error.message.clone();
                 tx.error = Some(original_error);
                 tx.report = Some(TransactionReport {
                     applied: false,
@@ -390,7 +391,7 @@ impl ControlPlane {
                     &tx_id,
                     "rolled_back",
                     ErrorCode::Partial,
-                    "apply failed after external changes; compensation completed".to_owned(),
+                    format!("{original_message}; compensation completed"),
                 ))
             }
             Err(compensation_error) => {

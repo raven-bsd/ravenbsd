@@ -11,7 +11,7 @@ protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
 executable = "security-module"
 service_identity = "raven-setup-security"
 privileges = ["pf.conf.read", "pf.conf.write"]
-capabilities = ["security.firewall.add", "security.firewall.edit", "security.firewall.configure", "security.firewall.delete_request", "security.firewall.cancel"]
+capabilities = ["security.firewall.add", "security.firewall.edit", "security.firewall.configure", "security.firewall.delete_request", "security.firewall.cancel", "security.firewall.toggle"]
 
 [packaging]
 package = "raven-module-security"
@@ -47,3 +47,8 @@ summary = "Open the delete confirmation for a firewall rule"
 id = "security.firewall.cancel"
 kind = "mutation"
 summary = "Close the active rule dialog"
+
+[[capability_meta]]
+id = "security.firewall.toggle"
+kind = "mutation"
+summary = "Enable or disable the whole firewall"

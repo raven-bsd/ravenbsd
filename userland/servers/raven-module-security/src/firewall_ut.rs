@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use super::{
-    FirewallRule, RuleAction, RuleDirection, RuleForm, RuleNetwork, RuleService, parse_rules,
-    serialize_rules,
+    DISABLED_MARKER, FirewallDocument, FirewallRule, RuleAction, RuleDirection, RuleForm,
+    RuleNetwork, RuleService, parse_document, parse_rules, serialize_document, serialize_rules,
 };
 
 fn profile_rules() -> String {
@@ -248,6 +248,45 @@ fn empty_input_serializes_the_implicit_default_block() {
         serialize_rules(&[]).expect("serialize empty"),
         "block all\n"
     );
+}
+
+#[test]
+fn disabled_document_preserves_rules_behind_a_stateless_bypass() {
+    let rules = parse_rules(&profile_rules()).expect("parse default policy");
+    let document = FirewallDocument {
+        enabled: false,
+        rules: rules.clone(),
+    };
+    let text = serialize_document(&document).expect("serialize disabled");
+    assert!(text.starts_with(DISABLED_MARKER));
+    assert!(text.contains("pass quick from any to any no state\n"));
+    assert!(text.ends_with("block all\n"));
+    raven_pfctl::parse_config(&text).expect("pfctl parses disabled document");
+    let ruleset = raven_pf::parse(&text).expect("netd parses disabled document");
+    assert_eq!(ruleset.rules.len(), rules.len() + 2);
+    assert_eq!(ruleset.rules[0].state, raven_pf::StatePolicy::None);
+    assert!(ruleset.rules[0].quick);
+    assert_eq!(parse_document(&text).expect("parse disabled"), document);
+    assert_eq!(parse_rules(&text).expect("rules only"), rules);
+
+    let on_text = serialize_document(&FirewallDocument {
+        enabled: true,
+        rules,
+    })
+    .expect("serialize enabled");
+    assert!(!on_text.contains(DISABLED_MARKER));
+    assert!(!on_text.contains("no state"));
+}
+
+#[test]
+fn tampered_disabled_marker_is_rejected() {
+    let marked_without_bypass = format!("{DISABLED_MARKER}\nblock all\n");
+    assert!(parse_document(&marked_without_bypass).is_err());
+    let marker_wrong_rule =
+        format!("{DISABLED_MARKER}\npass quick from any to any keep state\nblock all\n");
+    assert!(parse_document(&marker_wrong_rule).is_err());
+    let marker_after_rules = format!("block all\n{DISABLED_MARKER}\n");
+    assert!(parse_document(&marker_after_rules).is_err());
 }
 
 #[test]

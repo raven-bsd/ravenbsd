@@ -19,6 +19,9 @@ use raven_pfctl::ast::{
 
 /// Message shown when the firewall configuration cannot be used safely.
 pub const BROKEN_MESSAGE: &str = "pf.conf is broken";
+/// Managed marker written while the whole firewall is disabled.
+pub const DISABLED_MARKER: &str = "# raven-setup: firewall disabled";
+const DISABLED_BYPASS: &str = "pass quick from any to any no state";
 
 /// Action choices shown in the rule editor.
 pub const ACTION_OPTIONS: [&str; 2] = ["Allow", "Block"];
@@ -100,6 +103,15 @@ pub enum RuleService {
     CustomTcp,
     /// Custom UDP destination port, or any UDP port when absent.
     CustomUdp,
+}
+
+/// Firewall document: whole-firewall switch plus visual rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirewallDocument {
+    /// Whether filtering is enabled.
+    pub enabled: bool,
+    /// Visual firewall rules.
+    pub rules: Vec<FirewallRule>,
 }
 
 /// One user-facing firewall rule.
@@ -490,13 +502,31 @@ fn optional_address_text(value: &str, label: &str) -> Result<Option<String>, Str
     Ok((!trimmed.is_empty()).then_some(trimmed))
 }
 
-/// Serialize visual rules followed by the implicit final block-all rule.
+/// Serialize an enabled visual ruleset followed by the implicit final block-all rule.
 ///
 /// The emitted syntax deliberately stays within the intersection accepted by
 /// the `raven-pfctl` validator and `netd`'s `raven-pf` parser.
 pub fn serialize_rules(rules: &[FirewallRule]) -> Result<String, String> {
+    serialize_document(&FirewallDocument {
+        enabled: true,
+        rules: rules.to_vec(),
+    })
+}
+
+/// Serialize the whole firewall switch and visual rules.
+///
+/// A disabled firewall keeps every saved rule after a stateless pass-all bypass, so it
+/// passes traffic without consuming firewall state entries and can be re-enabled without
+/// losing its rule list.
+pub fn serialize_document(document: &FirewallDocument) -> Result<String, String> {
     let mut out = String::new();
-    for rule in rules {
+    if !document.enabled {
+        out.push_str(DISABLED_MARKER);
+        out.push('\n');
+        out.push_str(DISABLED_BYPASS);
+        out.push('\n');
+    }
+    for rule in &document.rules {
         out.push_str(&serialize_rule(rule)?);
         out.push('\n');
     }
@@ -564,16 +594,37 @@ fn serialize_rule(rule: &FirewallRule) -> Result<String, String> {
     Ok(line)
 }
 
-/// Parse an existing configuration into visual rules.
+/// Parse an enabled configuration into visual rules.
 ///
 /// A trailing catch-all block rule is the implicit default deny and is omitted.
 /// Configurations using constructs outside the visual model are rejected so an
 /// apply never silently discards externally authored firewall policy.
 pub fn parse_rules(text: &str) -> Result<Vec<FirewallRule>, String> {
+    Ok(parse_document(text)?.rules)
+}
+
+/// Parse a whole-firewall document.
+///
+/// A managed disabled marker is accepted only when followed by the exact stateless bypass
+/// rule; the bypass is hidden from the visual rule list. Any mismatch is rejected as broken so
+/// an externally edited file cannot silently appear disabled while filtering.
+pub fn parse_document(text: &str) -> Result<FirewallDocument, String> {
+    let disabled = text.lines().any(|line| line.trim() == DISABLED_MARKER);
     let config = raven_pfctl::parse_config(text).map_err(|error| error.display())?;
     let total = config.statements.len();
+    let start = if disabled {
+        let Some(Statement::Rule(rule)) = config.statements.first() else {
+            return Err("disabled marker has no bypass rule".to_owned());
+        };
+        if !is_disabled_bypass(rule) {
+            return Err("disabled marker does not match the bypass rule".to_owned());
+        }
+        1
+    } else {
+        0
+    };
     let mut rules = Vec::new();
-    for (index, statement) in config.statements.iter().enumerate() {
+    for (index, statement) in config.statements.iter().enumerate().skip(start) {
         match statement {
             Statement::Rule(rule) => {
                 if index + 1 == total && is_implicit_block_all(rule) {
@@ -588,7 +639,24 @@ pub fn parse_rules(text: &str) -> Result<Vec<FirewallRule>, String> {
             }
         }
     }
-    Ok(rules)
+    Ok(FirewallDocument {
+        enabled: !disabled,
+        rules,
+    })
+}
+
+fn is_disabled_bypass(rule: &PfRule) -> bool {
+    matches!(rule.action, PfAction::Pass)
+        && rule.quick
+        && !rule.log
+        && rule.direction.is_none()
+        && rule.interface.is_none()
+        && rule.af.is_none()
+        && rule.proto.is_none()
+        && rule.source.is_any()
+        && rule.destination.is_any()
+        && rule.flags.is_none()
+        && matches!(rule.state, StateMode::None)
 }
 
 fn is_implicit_block_all(rule: &PfRule) -> bool {

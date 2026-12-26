@@ -102,6 +102,7 @@ fn requests_roundtrip() {
         },
         IfaceRequest::ArpList,
         IfaceRequest::Quiesce,
+        IfaceRequest::ReloadFirewall,
     ] {
         let bytes = encode(request);
         assert_eq!(IfaceRequest::decode(&bytes), Ok(request), "{request:?}");
@@ -111,6 +112,14 @@ fn requests_roundtrip() {
 #[test]
 fn quiesce_golden_bytes() {
     assert_eq!(encode(IfaceRequest::Quiesce), [0x01, 0x00, 0x0e, 0x00]);
+}
+
+#[test]
+fn reload_firewall_golden_bytes() {
+    assert_eq!(
+        encode(IfaceRequest::ReloadFirewall),
+        [0x01, 0x00, 0x0f, 0x00]
+    );
 }
 
 #[test]

@@ -33,6 +33,7 @@ pub fn manifest() -> ModuleManifest {
             "security.firewall.configure".to_owned(),
             "security.firewall.delete_request".to_owned(),
             "security.firewall.cancel".to_owned(),
+            "security.firewall.toggle".to_owned(),
         ],
         dependencies: Vec::new(),
         provides: Vec::new(),

@@ -104,6 +104,78 @@ fn assert_platform_discover(policy: Option<crate::FilterPolicy>, interface: Inte
     );
 }
 
+#[test]
+fn reload_swaps_the_shared_policy_without_resetting_sockets() {
+    let policy = crate::FilterPolicy::from_text("block all\n").unwrap();
+    let mut server = Netd::with_filter(Loopback::new(MAC), MAC, 0, Some(policy.clone()));
+    let control = server.open("net:").unwrap();
+    let listener = server.open("net:tcp/127.0.0.1:7000").unwrap();
+    let bind = Endpoint {
+        ip: [127, 0, 0, 1],
+        port: 7000,
+    };
+    assert_eq!(
+        call_socket(&mut server, listener, Call::Bind(bind)),
+        Response::Ok
+    );
+    assert_eq!(
+        call_socket(&mut server, listener, Call::Listen { backlog: 1 }),
+        Response::Ok
+    );
+    assert!(server.reload_firewall_rules("not valid").is_err());
+    assert_eq!(policy.rules(), 1, "invalid reload keeps the active policy");
+    server
+        .reload_firewall_rules("pass quick from any to any no state\nblock all\n")
+        .expect("reload");
+    assert_eq!(policy.rules(), 2);
+    assert_eq!(server.socket_files(), 1, "reload keeps open sockets");
+    let response = call_iface(&mut server, control, IfaceRequest::List);
+    let interfaces = IfaceResponse::decode_interface_list(&response).expect("control decode");
+    assert_eq!(interfaces.len(), 1);
+}
+
+#[test]
+fn reload_firewall_maps_loader_results_and_keeps_policy_on_failure() {
+    let policy = crate::FilterPolicy::from_text("block all\n").unwrap();
+    let mut server = Netd::with_filter(Loopback::new(MAC), MAC, 0, Some(policy.clone()));
+    let mut response = [0u8; 64];
+    let check = |server: &mut Netd<Loopback>,
+                 loaded: Result<Option<raven_pf::Ruleset>, crate::filter::LoadError>,
+                 response: &mut [u8]| {
+        let count = server
+            .reload_firewall_with(loaded, response)
+            .expect("control response");
+        IfaceResponse::decode(&response[..count]).expect("response decode")
+    };
+    assert_eq!(
+        check(&mut server, Ok(None), &mut response),
+        IfaceResponse::Err(Errno::ENOENT)
+    );
+    assert_eq!(
+        check(
+            &mut server,
+            Err(crate::filter::LoadError::NotReady),
+            &mut response
+        ),
+        IfaceResponse::Err(Errno::EAGAIN)
+    );
+    assert_eq!(
+        check(
+            &mut server,
+            Err(crate::filter::LoadError::Invalid("bad".to_owned())),
+            &mut response
+        ),
+        IfaceResponse::Err(Errno::EINVAL)
+    );
+    assert_eq!(policy.rules(), 1, "failed reloads keep the old policy");
+    let ruleset = raven_pf::parse("pass quick from any to any no state\nblock all\n").unwrap();
+    assert_eq!(
+        check(&mut server, Ok(Some(ruleset)), &mut response),
+        IfaceResponse::Ok
+    );
+    assert_eq!(policy.rules(), 2);
+}
+
 fn new_netd() -> Netd<Loopback> {
     Netd::new(Loopback::new(MAC), MAC, 0)
 }

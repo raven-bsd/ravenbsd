@@ -59,6 +59,8 @@ pub const OP_SOCKET_LIST: u16 = 12;
 pub const OP_COUNTERS: u16 = 13;
 /// Interface control operation: reset and close all live TCP sessions.
 pub const OP_QUIESCE: u16 = 14;
+/// Interface control operation: reload the packet-filter policy.
+pub const OP_RELOAD_FIREWALL: u16 = 15;
 
 /// Response tag: success without a body.
 const TAG_OK: u16 = 0;
@@ -672,6 +674,8 @@ pub enum IfaceRequest {
     },
     /// Abort all live TCP connections and close listeners for shutdown.
     Quiesce,
+    /// Reload the packet-filter policy from its configured source.
+    ReloadFirewall,
 }
 
 impl IfaceRequest {
@@ -737,6 +741,7 @@ impl IfaceRequest {
                 name.write(&mut writer)?;
             }
             Self::Quiesce => writer.put_u16(OP_QUIESCE)?,
+            Self::ReloadFirewall => writer.put_u16(OP_RELOAD_FIREWALL)?,
         }
         Ok(writer.position())
     }
@@ -817,6 +822,7 @@ impl IfaceRequest {
                 name: IfName::read(&mut reader).map_err(DecodeError::from)?,
             },
             OP_QUIESCE => Self::Quiesce,
+            OP_RELOAD_FIREWALL => Self::ReloadFirewall,
             _ => return Err(DecodeError::tag()),
         };
         if !reader.is_empty() {

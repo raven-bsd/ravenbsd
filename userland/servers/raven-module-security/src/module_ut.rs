@@ -1,48 +1,107 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
 use super::{
-    BROKEN_MESSAGE, CAP_ADD, CAP_CANCEL, CAP_CONFIGURE, CAP_DELETE, CAP_EDIT, LiveSecurityBackend,
-    SecurityBackend, SecurityModule,
+    BROKEN_MESSAGE, CAP_ADD, CAP_CANCEL, CAP_CONFIGURE, CAP_DELETE, CAP_EDIT, CAP_TOGGLE,
+    LiveSecurityBackend, SecurityBackend, SecurityModule,
 };
-use crate::firewall::{RuleService, parse_rules};
+use crate::firewall::{DISABLED_MARKER, RuleService, parse_document, parse_rules};
 use raven_setup::catalog::CapabilityKind;
 use raven_setup::registry::SetupModule;
 use raven_setup::session::{ViewNode, ViewNodeKind};
 use raven_setup::wire::ErrorCode;
 
-struct MemoryBackend {
+#[derive(Default)]
+struct MemoryState {
     rules: Mutex<Option<String>>,
-    fail: AtomicBool,
+    reloads: Mutex<Vec<Option<String>>>,
+    fail_write: AtomicBool,
+    fail_reload: AtomicBool,
+    unsupported_reload: AtomicBool,
+}
+
+#[derive(Clone)]
+struct MemoryBackend {
+    state: Arc<MemoryState>,
+}
+
+impl MemoryBackend {
+    fn new(initial: Option<&str>) -> Self {
+        Self {
+            state: Arc::new(MemoryState {
+                rules: Mutex::new(initial.map(str::to_owned)),
+                reloads: Mutex::new(Vec::new()),
+                fail_write: AtomicBool::new(false),
+                fail_reload: AtomicBool::new(false),
+                unsupported_reload: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    fn rules(&self) -> Option<String> {
+        self.state.rules.lock().expect("rules").clone()
+    }
+
+    fn reloads(&self) -> Vec<Option<String>> {
+        self.state.reloads.lock().expect("reloads").clone()
+    }
+
+    fn set_fail_reload(&self, fail: bool) {
+        self.state.fail_reload.store(fail, Ordering::SeqCst);
+    }
+
+    fn set_unsupported_reload(&self, unsupported: bool) {
+        self.state
+            .unsupported_reload
+            .store(unsupported, Ordering::SeqCst);
+    }
 }
 
 impl SecurityBackend for MemoryBackend {
     fn read_rules(&self) -> Result<Option<String>, raven_setup::wire::ProtocolError> {
-        Ok(self.rules.lock().expect("rules").clone())
+        Ok(self.rules())
     }
 
     fn write_rules(&self, rules: Option<&str>) -> Result<(), raven_setup::wire::ProtocolError> {
-        if self.fail.load(Ordering::SeqCst) {
+        if self.state.fail_write.load(Ordering::SeqCst) {
             return Err(raven_setup::wire::ProtocolError::new(
                 ErrorCode::Apply,
                 "simulated write failure",
             ));
         }
-        *self.rules.lock().expect("rules") = rules.map(str::to_owned);
+        *self.state.rules.lock().expect("rules") = rules.map(str::to_owned);
+        Ok(())
+    }
+
+    fn reload_rules(&self) -> Result<(), raven_setup::wire::ProtocolError> {
+        if self.state.unsupported_reload.load(Ordering::SeqCst) {
+            return Err(raven_setup::wire::ProtocolError::new(
+                ErrorCode::Unsupported,
+                "simulated unsupported reload",
+            ));
+        }
+        if self.state.fail_reload.load(Ordering::SeqCst) {
+            return Err(raven_setup::wire::ProtocolError::new(
+                ErrorCode::Apply,
+                "simulated reload failure",
+            ));
+        }
+        self.state
+            .reloads
+            .lock()
+            .expect("reloads")
+            .push(self.rules());
         Ok(())
     }
 }
 
 fn memory(initial: Option<&str>) -> MemoryBackend {
-    MemoryBackend {
-        rules: Mutex::new(initial.map(str::to_owned)),
-        fail: AtomicBool::new(false),
-    }
+    MemoryBackend::new(initial)
 }
 
 fn default_rules() -> String {
@@ -117,7 +176,14 @@ fn descriptor_has_one_visual_page_and_no_rbac_or_one_time_query() {
             .iter()
             .map(|capability| capability.id.as_str())
             .collect::<Vec<_>>(),
-        vec![CAP_ADD, CAP_EDIT, CAP_CONFIGURE, CAP_DELETE, CAP_CANCEL]
+        vec![
+            CAP_ADD,
+            CAP_EDIT,
+            CAP_CONFIGURE,
+            CAP_DELETE,
+            CAP_CANCEL,
+            CAP_TOGGLE
+        ]
     );
     assert!(
         descriptor
@@ -135,6 +201,7 @@ fn descriptor_has_one_visual_page_and_no_rbac_or_one_time_query() {
 
     let probe = module.probe().expect("probe");
     assert_eq!(probe.observed["status"], "ok");
+    assert_eq!(probe.observed["enabled"], true);
     assert!(
         probe.observed["rules"]
             .as_array()
@@ -155,6 +222,18 @@ fn firewall_page_is_a_full_table_with_modal_editor_and_plain_language() {
     assert_eq!(add.kind, ViewNodeKind::Action);
     assert_eq!(
         add.extensions.get("x-setup-inline-action"),
+        Some(&json!(true))
+    );
+    assert!(!add.extensions.contains_key("x-setup-immediate"));
+
+    let toggle = find_node(&view.nodes, "firewall_toggle").expect("toggle action");
+    assert_eq!(toggle.label.as_deref(), Some("Firewall: ON · turn off"));
+    assert_eq!(
+        toggle.extensions.get("x-setup-inline-action"),
+        Some(&json!(true))
+    );
+    assert_eq!(
+        toggle.extensions.get("x-setup-immediate"),
         Some(&json!(true))
     );
 
@@ -246,8 +325,7 @@ fn add_edit_delete_apply_and_compensate_keep_visual_and_plain_plan_previews() {
     let original =
         "pass in quick on eth0 proto tcp from any to any port 22 keep state\nblock all\n";
     let backend = memory(Some(original));
-    let module_ref = SecurityModule::new(backend);
-    let mut module = module_ref;
+    let mut module = SecurityModule::new(backend.clone());
     let probe = module.probe().expect("probe");
     let mut draft = probe.persistent.clone();
 
@@ -285,19 +363,16 @@ fn add_edit_delete_apply_and_compensate_keep_visual_and_plain_plan_previews() {
         .apply(&draft, &plan.steps, &prepared)
         .expect("apply add");
     let stored = module.probe().expect("after add").persistent;
-    let rules = parse_rules(
-        module
-            .backend
-            .read_rules()
-            .expect("read")
-            .expect("config")
-            .as_str(),
-    )
-    .expect("parse stored");
+    let rules = parse_rules(backend.rules().expect("config").as_str()).expect("parse stored");
     assert_eq!(rules.len(), 2);
     assert_eq!(rules[0].service, RuleService::Https);
     assert_eq!(rules[0].action_label(), "Allow");
     assert_eq!(stored["rules"][0]["service"], "https");
+    let reloads = backend.reloads();
+    assert_eq!(reloads.len(), 1);
+    let reloaded = parse_document(reloads[0].as_deref().expect("reloaded text")).unwrap();
+    assert!(reloaded.enabled);
+    assert_eq!(reloaded.rules[0].service, RuleService::Https);
 
     let mut draft = module.probe().expect("reprobe").persistent;
     module
@@ -330,17 +405,10 @@ fn add_edit_delete_apply_and_compensate_keep_visual_and_plain_plan_previews() {
     module
         .apply(&draft, &edit_plan.steps, &prepared)
         .expect("apply edit");
-    let stored_rules = parse_rules(
-        module
-            .backend
-            .read_rules()
-            .expect("read")
-            .expect("config")
-            .as_str(),
-    )
-    .unwrap();
+    let stored_rules = parse_rules(backend.rules().expect("config").as_str()).unwrap();
     assert_eq!(stored_rules[1].action_label(), "Block");
     assert_eq!(stored_rules[1].service_label(), "TCP 8080");
+    assert_eq!(backend.reloads().len(), 2);
 
     let mut draft = module.probe().expect("reprobe").persistent;
     module
@@ -359,11 +427,12 @@ fn add_edit_delete_apply_and_compensate_keep_visual_and_plain_plan_previews() {
         .plan(&module.probe().unwrap(), &draft)
         .expect("cancelled plan");
     assert_eq!(
-        parse_rules(&module.backend.read_rules().unwrap().unwrap())
+        parse_rules(backend.rules().expect("config").as_str())
             .unwrap()
             .len(),
         2
     );
+    assert_eq!(backend.reloads().len(), 2, "cancel does not reload");
 
     module
         .invoke(&mut draft, CAP_DELETE, &json!({"rule": "2"}))
@@ -377,17 +446,172 @@ fn add_edit_delete_apply_and_compensate_keep_visual_and_plain_plan_previews() {
         .apply(&draft, &delete_plan.steps, &prepared)
         .expect("apply delete");
     assert_eq!(
-        parse_rules(&module.backend.read_rules().unwrap().unwrap())
+        parse_rules(backend.rules().expect("config").as_str())
             .unwrap()
             .len(),
         1
     );
+    assert_eq!(backend.reloads().len(), 3);
 
     module.compensate(&prepared_before).expect("compensate");
+    assert_eq!(backend.rules().as_deref(), Some(original));
+    assert_eq!(backend.reloads().len(), 4);
     assert_eq!(
-        module.backend.read_rules().unwrap().as_deref(),
+        backend.reloads().last().cloned().flatten().as_deref(),
         Some(original)
     );
+}
+
+#[test]
+fn toggle_off_and_on_preserve_rules_and_reload_live() {
+    let original =
+        "pass in quick on eth0 proto tcp from any to any port 22 keep state\nblock all\n";
+    let backend = memory(Some(original));
+    let mut module = SecurityModule::new(backend.clone());
+    let probe = module.probe().expect("probe");
+    let mut draft = probe.persistent.clone();
+
+    module
+        .invoke(&mut draft, CAP_TOGGLE, &json!({}))
+        .expect("toggle off");
+    let plan = module.plan(&probe, &draft).expect("off plan");
+    assert_eq!(plan.diff[0].target, "firewall.enabled");
+    assert_eq!(plan.diff[0].before, Some(json!("Enabled")));
+    assert_eq!(plan.diff[0].after, Some(json!("Disabled")));
+    let prepared = module.prepare(&draft, &plan.steps).expect("prepare");
+    module
+        .apply(&draft, &plan.steps, &prepared)
+        .expect("apply off");
+    let off_probe = module.probe().expect("probe off");
+    assert_eq!(off_probe.observed["enabled"], false);
+    let off_draft = off_probe.persistent.clone();
+    let view = module.view(&off_draft, "firewall").expect("off view");
+    let toggle = find_node(&view.nodes, "firewall_toggle").expect("toggle");
+    assert_eq!(toggle.label.as_deref(), Some("Firewall: OFF · turn on"));
+    let table = find_node(&view.nodes, "firewall_rules").expect("table");
+    assert!(
+        table
+            .help
+            .as_deref()
+            .unwrap_or("")
+            .contains("Firewall is OFF")
+    );
+
+    let stored = parse_document(backend.rules().expect("config").as_str()).unwrap();
+    assert!(!stored.enabled);
+    assert_eq!(stored.rules.len(), 1, "rules are preserved while disabled");
+    assert!(backend.rules().unwrap().starts_with(DISABLED_MARKER));
+    assert!(
+        backend.reloads()[0]
+            .as_deref()
+            .unwrap()
+            .contains(DISABLED_MARKER)
+    );
+
+    // Editing a rule while disabled keeps the firewall disabled and preserves its new rule.
+    let mut draft = module.probe().expect("reprobe off").persistent;
+    open_add(&mut module, &mut draft);
+    configure(
+        &mut module,
+        &mut draft,
+        json!({"service": "HTTPS", "network": "Wired"}),
+    );
+    let edit_plan = module.plan(&module.probe().unwrap(), &draft).expect("plan");
+    module
+        .apply(&draft, &edit_plan.steps, &prepared)
+        .expect("apply while off");
+    let stored = parse_document(backend.rules().expect("config").as_str()).unwrap();
+    assert!(!stored.enabled);
+    assert_eq!(stored.rules.len(), 2);
+    assert_eq!(stored.rules[0].service, RuleService::Https);
+
+    let mut draft = module.probe().expect("reprobe off 2").persistent;
+    module
+        .invoke(&mut draft, CAP_TOGGLE, &json!({}))
+        .expect("toggle on");
+    let on_plan = module
+        .plan(&module.probe().unwrap(), &draft)
+        .expect("on plan");
+    assert_eq!(on_plan.diff[0].before, Some(json!("Disabled")));
+    assert_eq!(on_plan.diff[0].after, Some(json!("Enabled")));
+    module
+        .apply(&draft, &on_plan.steps, &prepared)
+        .expect("apply on");
+    let stored = parse_document(backend.rules().expect("config").as_str()).unwrap();
+    assert!(stored.enabled);
+    assert_eq!(stored.rules.len(), 2);
+    assert!(!backend.rules().unwrap().contains(DISABLED_MARKER));
+    assert_eq!(backend.reloads().len(), 3);
+    let on_view = module
+        .view(&module.probe().unwrap().persistent, "firewall")
+        .expect("on view");
+    assert_eq!(
+        find_node(&on_view.nodes, "firewall_toggle")
+            .unwrap()
+            .label
+            .as_deref(),
+        Some("Firewall: ON · turn off")
+    );
+}
+
+#[test]
+fn reload_failure_leaves_apply_failed_and_compensation_restores_old_policy() {
+    let original =
+        "pass in quick on eth0 proto tcp from any to any port 22 keep state\nblock all\n";
+    let backend = memory(Some(original));
+    let mut module = SecurityModule::new(backend.clone());
+    let probe = module.probe().expect("probe");
+    let mut draft = probe.persistent.clone();
+    open_add(&mut module, &mut draft);
+    configure(
+        &mut module,
+        &mut draft,
+        json!({"service": "HTTPS", "direction": "Outgoing"}),
+    );
+    let plan = module.plan(&probe, &draft).expect("plan");
+    let prepared = module.prepare(&draft, &plan.steps).expect("prepare");
+    backend.set_fail_reload(true);
+    let error = module
+        .apply(&draft, &plan.steps, &prepared)
+        .expect_err("reload fails");
+    assert_eq!(error.code, ErrorCode::Apply);
+    assert!(backend.rules().unwrap().contains("port 443"));
+    assert!(backend.reloads().is_empty());
+
+    backend.set_fail_reload(false);
+    module.compensate(&prepared).expect("compensate");
+    assert_eq!(backend.rules().as_deref(), Some(original));
+    assert_eq!(backend.reloads().len(), 1);
+    assert_eq!(backend.reloads()[0].as_deref(), Some(original));
+}
+
+#[test]
+fn old_netd_unsupported_reload_rolls_back_without_second_reload_failure() {
+    let original =
+        "pass in quick on eth0 proto tcp from any to any port 22 keep state\nblock all\n";
+    let backend = memory(Some(original));
+    let mut module = SecurityModule::new(backend.clone());
+    let probe = module.probe().expect("probe");
+    let mut draft = probe.persistent.clone();
+    open_add(&mut module, &mut draft);
+    configure(
+        &mut module,
+        &mut draft,
+        json!({"service": "HTTPS", "direction": "Outgoing"}),
+    );
+    let plan = module.plan(&probe, &draft).expect("plan");
+    let prepared = module.prepare(&draft, &plan.steps).expect("prepare");
+    backend.set_unsupported_reload(true);
+    let error = module
+        .apply(&draft, &plan.steps, &prepared)
+        .expect_err("reload unsupported");
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(error.message.contains("unsupported reload"));
+    module
+        .compensate(&prepared)
+        .expect("old policy already active");
+    assert_eq!(backend.rules().as_deref(), Some(original));
+    assert!(backend.reloads().is_empty());
 }
 
 #[test]
@@ -406,7 +630,7 @@ fn broken_external_config_shows_exact_message_and_blocks_editing() {
     let validation = module.validate(&draft).expect("validate broken");
     assert!(!validation.valid);
     assert_eq!(validation.errors[0].message, BROKEN_MESSAGE);
-    let stale_ok_draft = json!({"status": "ok", "rules": []});
+    let stale_ok_draft = json!({"status": "ok", "enabled": true, "rules": []});
     let validation = module.validate(&stale_ok_draft).expect("validate reload");
     assert!(!validation.valid);
     assert_eq!(validation.errors[0].message, BROKEN_MESSAGE);
@@ -416,6 +640,10 @@ fn broken_external_config_shows_exact_message_and_blocks_editing() {
         .expect_err("add blocked");
     assert_eq!(error.code, ErrorCode::Validation);
     assert_eq!(error.message, BROKEN_MESSAGE);
+    let error = module
+        .invoke(&mut draft, CAP_TOGGLE, &json!({}))
+        .expect_err("toggle blocked");
+    assert_eq!(error.message, BROKEN_MESSAGE);
 
     let missing = SecurityModule::new(memory(None));
     let probe = missing.probe().expect("missing probe");
@@ -424,6 +652,11 @@ fn broken_external_config_shows_exact_message_and_blocks_editing() {
         missing.validate(&probe.persistent).unwrap().errors[0].message,
         BROKEN_MESSAGE
     );
+
+    let tampered = format!("{DISABLED_MARKER}\nblock all\n");
+    let broken = SecurityModule::new(memory(Some(&tampered)));
+    let probe = broken.probe().expect("tampered probe");
+    assert_eq!(probe.observed["status"], "broken");
 }
 
 #[test]
@@ -483,11 +716,11 @@ fn unchanged_edit_has_an_empty_plan() {
 }
 
 #[test]
-fn apply_propagates_backend_errors_and_restores_snapshot() {
-    let backend = memory(Some(
-        "pass quick on eth0 proto tcp from any to any port 22 keep state\nblock all\n",
-    ));
-    let mut module = SecurityModule::new(backend);
+fn edit_apply_compensates_and_reloads() {
+    let original =
+        "pass in quick on eth0 proto tcp from any to any port 22 keep state\nblock all\n";
+    let backend = memory(Some(original));
+    let mut module = SecurityModule::new(backend.clone());
     let probe = module.probe().expect("probe");
     let mut draft = probe.persistent.clone();
     module
@@ -500,12 +733,10 @@ fn apply_propagates_backend_errors_and_restores_snapshot() {
     );
     let plan = module.plan(&probe, &draft).expect("plan");
     let prepared = module.prepare(&draft, &plan.steps).expect("prepare");
-    module
-        .invoke(&mut draft, CAP_CONFIGURE, &json!({"network": "Wired"}))
-        .expect("configure back");
-    let plan = module.plan(&probe, &draft).expect("plan");
     module.apply(&draft, &plan.steps, &prepared).expect("apply");
+    assert_eq!(backend.reloads().len(), 1);
     module.compensate(&prepared).expect("compensate");
+    assert_eq!(backend.rules().as_deref(), Some(original));
     assert_eq!(
         module.probe().expect("probe").persistent["rules"][0]["network"],
         "wired"

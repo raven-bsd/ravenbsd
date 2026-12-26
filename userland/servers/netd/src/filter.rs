@@ -37,11 +37,38 @@ pub fn new_log() -> FilterLog {
     Rc::new(RefCell::new(Vec::new()))
 }
 
-/// One immutable filter policy, cloned per interface (the log handle is shared).
-#[derive(Clone, Debug)]
+struct PolicyState {
+    ruleset: Option<Ruleset>,
+    generation: u64,
+}
+
+/// One shared packet-filter policy, cloned per interface.
+///
+/// Clones observe replacements in place: a reload installs a new ruleset and bumps the
+/// generation so each [`FilterDevice`] refreshes its own engine on the next frame. The log handle
+/// is shared as before.
+#[derive(Clone)]
 pub struct FilterPolicy {
-    ruleset: Ruleset,
+    state: Rc<RefCell<PolicyState>>,
     log: FilterLog,
+}
+
+impl core::fmt::Debug for FilterPolicy {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let state = self.state.borrow();
+        formatter
+            .debug_struct("FilterPolicy")
+            .field("enabled", &state.ruleset.is_some())
+            .field("generation", &state.generation)
+            .field(
+                "rules",
+                &state
+                    .ruleset
+                    .as_ref()
+                    .map_or(0, |ruleset| ruleset.rules.len()),
+            )
+            .finish()
+    }
 }
 
 impl FilterPolicy {
@@ -49,7 +76,22 @@ impl FilterPolicy {
     #[must_use]
     pub fn new(ruleset: Ruleset) -> Self {
         Self {
-            ruleset,
+            state: Rc::new(RefCell::new(PolicyState {
+                ruleset: Some(ruleset),
+                generation: 0,
+            })),
+            log: new_log(),
+        }
+    }
+
+    /// Create a disabled policy that passes traffic and may later be enabled in place.
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self {
+            state: Rc::new(RefCell::new(PolicyState {
+                ruleset: None,
+                generation: 0,
+            })),
             log: new_log(),
         }
     }
@@ -82,13 +124,21 @@ impl FilterPolicy {
     /// Number of filter rules.
     #[must_use]
     pub fn rules(&self) -> usize {
-        self.ruleset.rules.len()
+        self.state
+            .borrow()
+            .ruleset
+            .as_ref()
+            .map_or(0, |ruleset| ruleset.rules.len())
     }
 
     /// Number of NAT/RDR rules.
     #[must_use]
     pub fn nat_rules(&self) -> usize {
-        self.ruleset.nat.len()
+        self.state
+            .borrow()
+            .ruleset
+            .as_ref()
+            .map_or(0, |ruleset| ruleset.nat.len())
     }
 
     /// Take the pending log lines.
@@ -96,8 +146,34 @@ impl FilterPolicy {
         core::mem::take(&mut *self.log.borrow_mut())
     }
 
-    fn into_parts(self) -> (Ruleset, FilterLog) {
-        (self.ruleset, self.log)
+    fn generation(&self) -> u64 {
+        self.state.borrow().generation
+    }
+
+    fn ruleset(&self) -> Option<Ruleset> {
+        self.state.borrow().ruleset.clone()
+    }
+
+    /// Replace the active ruleset and bump the generation seen by every filter device.
+    ///
+    /// Passing `None` disables filtering while preserving the shared policy and log handles.
+    pub fn replace_ruleset(&self, ruleset: Option<Ruleset>) {
+        let mut state = self.state.borrow_mut();
+        state.ruleset = ruleset;
+        state.generation = state.generation.wrapping_add(1);
+    }
+
+    /// Parse a complete ruleset and install it atomically in place.
+    ///
+    /// A parse failure leaves the previous active ruleset unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns the parser error text.
+    pub fn replace_from_text(&self, text: &str) -> Result<(), String> {
+        let ruleset = parse(text).map_err(|error| format!("{error}"))?;
+        self.replace_ruleset(Some(ruleset));
+        Ok(())
     }
 }
 
@@ -367,6 +443,8 @@ enum Outcome {
 pub struct FilterDevice<D: Device> {
     inner: D,
     engine: Option<Engine>,
+    policy: Option<FilterPolicy>,
+    generation: u64,
     interface: &'static str,
     log: FilterLog,
     dropped: u64,
@@ -384,6 +462,8 @@ struct FrameContext<'a> {
 
 impl<D: Device> FilterDevice<D> {
     pub(crate) fn move_tcp_address(&mut self, source: &mut Self, address: [u8; 4], now: Instant) {
+        self.refresh_policy();
+        source.refresh_policy();
         if let (Some(to), Some(from)) = (&mut self.engine, &mut source.engine) {
             to.move_tcp_address(
                 from,
@@ -397,20 +477,35 @@ impl<D: Device> FilterDevice<D> {
     /// Wrap `inner`; `None` keeps the historical pass-through behaviour.
     #[must_use]
     pub fn new(inner: D, policy: Option<FilterPolicy>, interface: &'static str) -> Self {
-        let (engine, log) = match policy {
-            Some(policy) => {
-                let (ruleset, log) = policy.into_parts();
-                (Some(Engine::new(ruleset)), log)
-            }
-            None => (None, new_log()),
+        let (engine, generation, log) = match &policy {
+            Some(policy) => (
+                policy.ruleset().map(Engine::new),
+                policy.generation(),
+                policy.log(),
+            ),
+            None => (None, 0, new_log()),
         };
         Self {
             inner,
             engine,
+            policy,
+            generation,
             interface,
             log,
             dropped: 0,
         }
+    }
+
+    fn refresh_policy(&mut self) {
+        let Some(policy) = &self.policy else {
+            return;
+        };
+        let generation = policy.generation();
+        if generation == self.generation {
+            return;
+        }
+        self.engine = policy.ruleset().map(Engine::new);
+        self.generation = generation;
     }
 
     /// Frames dropped by the filter since start.
@@ -472,12 +567,14 @@ impl<D: Device> Device for FilterDevice<D> {
     }
 
     fn receive(&mut self, now: Instant, consume: &mut dyn FnMut(&[u8])) -> bool {
+        self.refresh_policy();
         let Self {
             inner,
             engine,
             interface,
             log,
             dropped,
+            ..
         } = self;
         let caps = inner.capabilities();
         let log = Rc::clone(log);
@@ -512,12 +609,14 @@ impl<D: Device> Device for FilterDevice<D> {
         len: usize,
         fill: &mut dyn FnMut(&mut [u8]),
     ) -> Result<(), TxError> {
+        self.refresh_policy();
         let Self {
             inner,
             engine,
             interface,
             log,
             dropped,
+            ..
         } = self;
         let Some(engine) = engine.as_mut() else {
             return inner.transmit(now, len, fill);

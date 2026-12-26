@@ -70,7 +70,7 @@ mod program {
         /// Test-only `tx-debug` counter print at the NIC reclaim decision.
         tx_debug: bool,
         /// `/etc/pf.conf` policy shared by every interface.
-        pf: Option<FilterPolicy>,
+        pf: FilterPolicy,
     }
 
     fn main(args: raven_rt::Args) -> i32 {
@@ -80,22 +80,28 @@ mod program {
         let mut wlan_deferred = false;
         // Fail closed: a present but malformed ruleset stops netd instead of starting
         // unfiltered. An absent file keeps the historical no-filter behaviour.
-        let pf = match load_pf_policy() {
+        let loaded = match load_pf_policy() {
             Ok(policy) => policy,
             Err(error) => {
                 raven_rt::console_eprintln!("netd: pf config: {error}; refusing to start");
                 return 1;
             }
         };
-        match &pf {
-            Some(policy) => raven_rt::console_println!(
-                "netd: pf loaded rules={} nat={}",
-                policy.rules(),
-                policy.nat_rules()
-            ),
-            None => raven_rt::console_println!("netd: pf absent"),
-        }
-        let netd = Netd::with_filter(Loopback::new(MAC), MAC, now, pf.clone());
+        let pf = match loaded {
+            Some(policy) => {
+                raven_rt::console_println!(
+                    "netd: pf loaded rules={} nat={}",
+                    policy.rules(),
+                    policy.nat_rules()
+                );
+                policy
+            }
+            None => {
+                raven_rt::console_println!("netd: pf absent");
+                FilterPolicy::disabled()
+            }
+        };
+        let netd = Netd::with_filter(Loopback::new(MAC), MAC, now, Some(pf.clone()));
         let mut handler = NetHandler {
             netd,
             events: BTreeMap::new(),
@@ -188,7 +194,7 @@ mod program {
                     &mut handler.wireless,
                     &mut handler.netd,
                     now,
-                    handler.pf.clone(),
+                    Some(handler.pf.clone()),
                     queue,
                 )
                 && !wlan_deferred
@@ -293,7 +299,7 @@ mod program {
                 &mut self.netd,
                 now,
                 (self.nic_mode, static_config),
-                self.pf.clone(),
+                Some(self.pf.clone()),
                 self.tx_debug,
                 queue,
             )?;

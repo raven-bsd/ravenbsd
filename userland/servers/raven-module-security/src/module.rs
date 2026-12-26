@@ -11,9 +11,9 @@ use serde_json::{Map, Value, json};
 use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
 use raven_setup::sdk::view::{
-    BINDING_EXTENSION, DELETE_EXTENSION, DIALOG_CANCEL_EXTENSION, INLINE_ACTION_EXTENSION,
-    OPTIONS_EXTENSION, SELECTION_EXTENSION, TABLE_FILL_EXTENSION, action_node, apply_node,
-    view_node,
+    BINDING_EXTENSION, DELETE_EXTENSION, DIALOG_CANCEL_EXTENSION, IMMEDIATE_ACTION_EXTENSION,
+    INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION, SELECTION_EXTENSION, TABLE_FILL_EXTENSION,
+    action_node, apply_node, view_node,
 };
 use raven_setup::sdk::{DescriptorBuilder, ViewBuilder};
 use raven_setup::session::{
@@ -24,8 +24,8 @@ use raven_setup::transaction::TransactionSemantics;
 use raven_setup::wire::{ErrorCode, ProtocolError};
 
 use super::firewall::{
-    ACTION_OPTIONS, BROKEN_MESSAGE, DIRECTION_OPTIONS, FirewallRule, NETWORK_OPTIONS, RuleAction,
-    RuleForm, SERVICE_OPTIONS, parse_rules, serialize_rules,
+    ACTION_OPTIONS, BROKEN_MESSAGE, DIRECTION_OPTIONS, FirewallDocument, FirewallRule,
+    NETWORK_OPTIONS, RuleAction, RuleForm, SERVICE_OPTIONS, parse_document, serialize_document,
 };
 use super::manifest::manifest;
 
@@ -35,6 +35,7 @@ const CAP_EDIT: &str = "security.firewall.edit";
 const CAP_CONFIGURE: &str = "security.firewall.configure";
 const CAP_DELETE: &str = "security.firewall.delete_request";
 const CAP_CANCEL: &str = "security.firewall.cancel";
+const CAP_TOGGLE: &str = "security.firewall.toggle";
 const DIALOG_RULE: &str = "rule";
 const DIALOG_DELETE: &str = "delete";
 const RULE_MODE_ADD: &str = "add";
@@ -46,6 +47,67 @@ pub trait SecurityBackend: Send {
     fn read_rules(&self) -> Result<Option<String>, ProtocolError>;
     /// Atomically write the firewall configuration text or remove it when `None`.
     fn write_rules(&self, rules: Option<&str>) -> Result<(), ProtocolError>;
+    /// Ask the running network service to load the just-written configuration.
+    fn reload_rules(&self) -> Result<(), ProtocolError>;
+}
+
+#[cfg(target_os = "ravenbsd")]
+fn request_firewall_reload() -> Result<(), ProtocolError> {
+    use raven_proto_net::{Errno, IfaceRequest, IfaceResponse};
+    use raven_scheme::Client;
+
+    const READ_WRITE: u32 = 3;
+    let failed = |message: &str| ProtocolError::new(ErrorCode::Apply, message.to_owned());
+    let client = Client::new();
+    let handle = client
+        .open("net:", READ_WRITE)
+        .map_err(|_| failed("The network service is unavailable; the firewall was not applied."))?;
+    let mut encoded = [0u8; 16];
+    let length = IfaceRequest::ReloadFirewall
+        .encode(&mut encoded)
+        .map_err(|_| failed("The firewall reload request could not be prepared."))?;
+    let mut response = [0u8; 64];
+    let read = client.call(handle, &encoded[..length], &mut response);
+    let _ = client.close(handle);
+    let read = read.map_err(|error| {
+        if error == Errno::EINVAL {
+            ProtocolError::new(
+                ErrorCode::Unsupported,
+                "The running network service does not support live firewall reload. Restart the service and apply again.",
+            )
+        } else {
+            failed("The network service is unavailable; the firewall was not applied.")
+        }
+    })?;
+    let bytes = response
+        .get(..read)
+        .ok_or_else(|| failed("The network service returned an invalid firewall response."))?;
+    match IfaceResponse::decode(bytes)
+        .map_err(|_| failed("The network service returned an invalid firewall response."))?
+    {
+        IfaceResponse::Ok => Ok(()),
+        IfaceResponse::Err(Errno::EAGAIN) => Err(failed(
+            "The network service is not ready; try applying again.",
+        )),
+        IfaceResponse::Err(Errno::ENOENT) => {
+            Err(failed("The firewall configuration could not be reloaded."))
+        }
+        IfaceResponse::Err(Errno::EINVAL) => {
+            Err(failed("The network service rejected the firewall rules."))
+        }
+        IfaceResponse::Err(_) => Err(failed(
+            "The network service could not apply the firewall rules.",
+        )),
+        _ => Err(failed(
+            "The network service returned an invalid firewall response.",
+        )),
+    }
+}
+
+#[cfg(not(target_os = "ravenbsd"))]
+fn request_firewall_reload() -> Result<(), ProtocolError> {
+    // Host builds have no running netd; tests use explicit backends.
+    Ok(())
 }
 
 /// Live file backend rooted on the system or a test tree.
@@ -137,6 +199,10 @@ impl SecurityBackend for LiveSecurityBackend {
             },
         }
     }
+
+    fn reload_rules(&self) -> Result<(), ProtocolError> {
+        request_firewall_reload()
+    }
 }
 
 fn apply_io(error: std::io::Error) -> ProtocolError {
@@ -148,10 +214,13 @@ fn apply_io(error: std::io::Error) -> ProtocolError {
 
 struct Snapshot {
     raw: Option<String>,
-    rules: Result<Vec<FirewallRule>, ()>,
+    document: Result<FirewallDocument, ()>,
 }
 
 enum PendingChange {
+    Toggle {
+        enabled: bool,
+    },
     Add(FirewallRule),
     Edit {
         index: usize,
@@ -235,7 +304,8 @@ impl SecurityModule {
                 "additionalProperties": false
             }),
         );
-        let cancel = mutation(CAP_CANCEL, "Close the active rule dialog", empty);
+        let cancel = mutation(CAP_CANCEL, "Close the active rule dialog", empty.clone());
+        let toggle = mutation(CAP_TOGGLE, "Enable or disable the whole firewall", empty);
         Ok(DescriptorBuilder::new(&manifest)?
             .state_model(vec![
                 StateCategory::Observed,
@@ -249,16 +319,17 @@ impl SecurityModule {
             .capability(configure)?
             .capability(delete_request)?
             .capability(cancel)?
+            .capability(toggle)?
             .build())
     }
 
     fn load_snapshot(&self) -> Result<Snapshot, ProtocolError> {
         let raw = self.backend.read_rules()?;
-        let rules = match &raw {
-            Some(text) => parse_rules(text).map_err(|_| ()),
+        let document = match &raw {
+            Some(text) => parse_document(text).map_err(|_| ()),
             None => Err(()),
         };
-        Ok(Snapshot { raw, rules })
+        Ok(Snapshot { raw, document })
     }
 
     fn validate_rules(rules: &str) -> Result<(), ProtocolError> {
@@ -283,13 +354,21 @@ impl SecurityModule {
     fn draft_change(
         &self,
         draft: &Value,
-    ) -> Result<Option<(PendingChange, Vec<FirewallRule>)>, ProtocolError> {
-        let Some(dialog) = dialog_kind(draft) else {
-            return Ok(None);
-        };
+    ) -> Result<Option<(PendingChange, FirewallDocument)>, ProtocolError> {
         let snapshot = self.load_snapshot()?;
-        let rules = snapshot.rules.map_err(|()| Self::broken_error())?;
-        match dialog {
+        let mut document = snapshot.document.map_err(|()| Self::broken_error())?;
+        let Some(dialog) = dialog_kind(draft) else {
+            let requested = draft_enabled(draft, document.enabled);
+            if requested == document.enabled {
+                return Ok(None);
+            }
+            document.enabled = requested;
+            return Ok(Some((
+                PendingChange::Toggle { enabled: requested },
+                document,
+            )));
+        };
+        let change = match dialog {
             DIALOG_RULE => {
                 let form = view_rule_form(draft);
                 let rule = form.to_rule().map_err(Self::validation_error)?;
@@ -297,11 +376,11 @@ impl SecurityModule {
                     .get("rule_mode")
                     .and_then(Value::as_str)
                     .unwrap_or(RULE_MODE_ADD);
-                let change = match mode {
+                match mode {
                     RULE_MODE_ADD => PendingChange::Add(rule),
                     RULE_MODE_EDIT => {
                         let index = view_rule_index(draft);
-                        let before = rules.get(index).cloned().ok_or_else(|| {
+                        let before = document.rules.get(index).cloned().ok_or_else(|| {
                             Self::validation_error(
                                 "This rule no longer exists. Reload the page and try again.",
                             )
@@ -313,36 +392,54 @@ impl SecurityModule {
                         }
                     }
                     _ => return Err(Self::validation_error("Unknown rule editor mode.")),
-                };
-                Ok(Some((change, rules)))
+                }
             }
             DIALOG_DELETE => {
                 let index = view_rule_index(draft);
-                let rule = rules.get(index).cloned().ok_or_else(|| {
+                let rule = document.rules.get(index).cloned().ok_or_else(|| {
                     Self::validation_error(
                         "This rule no longer exists. Reload the page and try again.",
                     )
                 })?;
-                Ok(Some((PendingChange::Delete { index, rule }, rules)))
+                PendingChange::Delete { index, rule }
             }
-            _ => Ok(None),
-        }
+            _ => return Ok(None),
+        };
+        Ok(Some((change, document)))
     }
 
-    fn view_rules(draft: &Value, rules: &[FirewallRule]) -> Result<View, ProtocolError> {
+    fn view_rules(draft: &Value, document: &FirewallDocument) -> Result<View, ProtocolError> {
         let mut nodes = Vec::new();
         nodes.push(inline_action_node(
             "firewall_add",
             "Add rule",
             CAP_ADD,
             json!({}),
+            false,
         )?);
-        nodes.push(Self::rules_table_node(draft, rules)?);
+        let toggle_label = if document.enabled {
+            "Firewall: ON · turn off"
+        } else {
+            "Firewall: OFF · turn on"
+        };
+        nodes.push(inline_action_node(
+            "firewall_toggle",
+            toggle_label,
+            CAP_TOGGLE,
+            json!({}),
+            true,
+        )?);
+        nodes.push(Self::rules_table_node(
+            draft,
+            &document.rules,
+            document.enabled,
+        )?);
         match dialog_kind(draft) {
             Some(DIALOG_RULE) => nodes.push(Self::rule_dialog_node(draft)?),
             Some(DIALOG_DELETE) => {
                 let index = view_rule_index(draft);
-                let summary = rules
+                let summary = document
+                    .rules
                     .get(index)
                     .map(FirewallRule::summary)
                     .unwrap_or_else(|| "this rule".to_owned());
@@ -357,7 +454,11 @@ impl SecurityModule {
         Ok(builder.build())
     }
 
-    fn rules_table_node(draft: &Value, rules: &[FirewallRule]) -> Result<ViewNode, ProtocolError> {
+    fn rules_table_node(
+        draft: &Value,
+        rules: &[FirewallRule],
+        enabled: bool,
+    ) -> Result<ViewNode, ProtocolError> {
         let selected = view_selected(draft, rules);
         let mut rows = vec![json!([
             "#", "Action", "Dir", "Network", "Service", "From/To"
@@ -378,10 +479,12 @@ impl SecurityModule {
         }
         let mut table = view_node("firewall_rules", ViewNodeKind::Table)?;
         table.value = Some(Value::Array(rows));
-        table.help = Some(
+        table.help = Some(if enabled {
             "Rules are checked top to bottom; anything unmatched is blocked · Enter edits · Del deletes"
-                .to_owned(),
-        );
+                .to_owned()
+        } else {
+            "Firewall is OFF — traffic is not filtered · Enter edits · Del deletes".to_owned()
+        });
         table.extensions.insert(
             SELECTION_EXTENSION.to_owned(),
             json!({
@@ -492,10 +595,15 @@ fn inline_action_node(
     label: &str,
     capability: &str,
     arguments: Value,
+    immediate: bool,
 ) -> Result<ViewNode, ProtocolError> {
     let mut node = action_node(id, label, capability, Some(arguments))?;
     node.extensions
         .insert(INLINE_ACTION_EXTENSION.to_owned(), json!(true));
+    if immediate {
+        node.extensions
+            .insert(IMMEDIATE_ACTION_EXTENSION.to_owned(), json!(true));
+    }
     Ok(node)
 }
 
@@ -565,6 +673,13 @@ fn dialog_kind(draft: &Value) -> Option<&str> {
         .filter(|dialog| *dialog == DIALOG_RULE || *dialog == DIALOG_DELETE)
 }
 
+fn draft_enabled(draft: &Value, fallback: bool) -> bool {
+    draft
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(fallback)
+}
+
 fn view_selected(draft: &Value, rules: &[FirewallRule]) -> String {
     let selected = draft.get("selected").and_then(Value::as_str);
     if let Some(selected) = selected
@@ -627,9 +742,13 @@ impl SetupModule for SecurityModule {
 
     fn probe(&self) -> Result<ProbeResult, ProtocolError> {
         let snapshot = self.load_snapshot()?;
-        let observed = match &snapshot.rules {
-            Ok(rules) => json!({"status": "ok", "rules": rules}),
-            Err(()) => json!({"status": "broken", "rules": []}),
+        let observed = match &snapshot.document {
+            Ok(document) => json!({
+                "status": "ok",
+                "enabled": document.enabled,
+                "rules": document.rules
+            }),
+            Err(()) => json!({"status": "broken", "enabled": false, "rules": []}),
         };
         let persistent = observed.clone();
         Ok(ProbeResult {
@@ -657,8 +776,8 @@ impl SetupModule for SecurityModule {
             ));
         }
         let snapshot = self.load_snapshot()?;
-        match snapshot.rules {
-            Ok(rules) => Self::view_rules(draft, &rules),
+        match &snapshot.document {
+            Ok(document) => Self::view_rules(draft, document),
             Err(()) => {
                 let node = help_node(
                     "firewall_unavailable",
@@ -678,7 +797,7 @@ impl SetupModule for SecurityModule {
         match capability {
             CAP_ADD => {
                 let snapshot = self.load_snapshot()?;
-                snapshot.rules.map_err(|()| Self::broken_error())?;
+                snapshot.document.map_err(|()| Self::broken_error())?;
                 let object = draft_map_mut(draft);
                 object.insert("dialog".to_owned(), json!(DIALOG_RULE));
                 object.insert("rule_mode".to_owned(), json!(RULE_MODE_ADD));
@@ -691,8 +810,8 @@ impl SetupModule for SecurityModule {
                 let key = arg_string(arguments, "rule")?;
                 let index = rule_key_to_index(&key)?;
                 let snapshot = self.load_snapshot()?;
-                let rules = snapshot.rules.map_err(|()| Self::broken_error())?;
-                let rule = rules.get(index).ok_or_else(|| {
+                let document = snapshot.document.map_err(|()| Self::broken_error())?;
+                let rule = document.rules.get(index).ok_or_else(|| {
                     Self::validation_error(
                         "This rule no longer exists. Reload the page and try again.",
                     )
@@ -729,8 +848,8 @@ impl SetupModule for SecurityModule {
                 let key = arg_string(arguments, "rule")?;
                 let index = rule_key_to_index(&key)?;
                 let snapshot = self.load_snapshot()?;
-                let rules = snapshot.rules.map_err(|()| Self::broken_error())?;
-                if index >= rules.len() {
+                let document = snapshot.document.map_err(|()| Self::broken_error())?;
+                if index >= document.rules.len() {
                     return Err(Self::validation_error(
                         "This rule no longer exists. Reload the page and try again.",
                     ));
@@ -751,6 +870,19 @@ impl SetupModule for SecurityModule {
                 object.remove("rule_form");
                 Ok(InvokeResult::mutation("draft"))
             }
+            CAP_TOGGLE => {
+                if dialog_kind(draft).is_some() {
+                    return Err(Self::validation_error(
+                        "Close the active rule dialog before toggling the firewall.",
+                    ));
+                }
+                let snapshot = self.load_snapshot()?;
+                let document = snapshot.document.map_err(|()| Self::broken_error())?;
+                let enabled = !document.enabled;
+                let object = draft_map_mut(draft);
+                object.insert("enabled".to_owned(), json!(enabled));
+                Ok(InvokeResult::mutation("draft"))
+            }
             _ => Err(ProtocolError::new(
                 ErrorCode::Unavailable,
                 format!("unknown security capability `{capability}`"),
@@ -767,7 +899,7 @@ impl SetupModule for SecurityModule {
             Some(DIALOG_DELETE) => Ok(()),
             _ => {
                 let snapshot = self.load_snapshot()?;
-                match snapshot.rules {
+                match snapshot.document {
                     Ok(_) => Ok(()),
                     Err(()) => Err(Self::broken_error()),
                 }
@@ -795,28 +927,56 @@ impl SetupModule for SecurityModule {
     }
 
     fn plan(&self, _base: &ProbeResult, draft: &Value) -> Result<ModulePlan, ProtocolError> {
-        let Some((change, _rules)) = self.draft_change(draft)? else {
+        let Some((change, _document)) = self.draft_change(draft)? else {
             return Ok(empty_plan());
         };
-        let (action, before, after) = match &change {
-            PendingChange::Add(rule) => ("add", None, Some(json!(rule.summary()))),
+        let (target, action, field, before, after) = match &change {
+            PendingChange::Toggle { enabled } => {
+                let (before, after) = if *enabled {
+                    ("Disabled", "Enabled")
+                } else {
+                    ("Enabled", "Disabled")
+                };
+                (
+                    "firewall.enabled",
+                    "set",
+                    "firewall",
+                    Some(json!(before)),
+                    Some(json!(after)),
+                )
+            }
+            PendingChange::Add(rule) => (
+                "firewall.rule",
+                "add",
+                "rule",
+                None,
+                Some(json!(rule.summary())),
+            ),
             PendingChange::Edit { before, after, .. } => {
                 if before == after {
                     return Ok(empty_plan());
                 }
                 (
+                    "firewall.rule",
                     "edit",
+                    "rule",
                     Some(json!(before.summary())),
                     Some(json!(after.summary())),
                 )
             }
-            PendingChange::Delete { rule, .. } => ("delete", Some(json!(rule.summary())), None),
+            PendingChange::Delete { rule, .. } => (
+                "firewall.rule",
+                "delete",
+                "rule",
+                Some(json!(rule.summary())),
+                None,
+            ),
         };
         Ok(ModulePlan {
             diff: vec![PlanDiffEntry {
-                target: "firewall.rule".to_owned(),
+                target: target.to_owned(),
                 action: action.to_owned(),
-                field: Some("rule".to_owned()),
+                field: Some(field.to_owned()),
                 before: before.clone(),
                 after: after.clone(),
                 sensitive: false,
@@ -824,9 +984,9 @@ impl SetupModule for SecurityModule {
             steps: vec![PlanStep {
                 step_id: "security.firewall".to_owned(),
                 owner: "raven-module-security".to_owned(),
-                target: "firewall.rule".to_owned(),
+                target: target.to_owned(),
                 action: action.to_owned(),
-                field: Some("rule".to_owned()),
+                field: Some(field.to_owned()),
                 before,
                 after,
                 sensitive: false,
@@ -834,7 +994,7 @@ impl SetupModule for SecurityModule {
                 resources: vec!["firewall.rules".to_owned()],
                 depends_on: Vec::new(),
             }],
-            targets: vec!["firewall.rule".to_owned()],
+            targets: vec![target.to_owned()],
             warnings: Vec::new(),
             semantics: TransactionSemantics::Compensating,
             confirmation: None,
@@ -851,38 +1011,39 @@ impl SetupModule for SecurityModule {
         _steps: &[PlanStep],
         _prepared: &Value,
     ) -> Result<ModuleApplied, ProtocolError> {
-        let Some((change, mut rules)) = self.draft_change(draft)? else {
+        let Some((change, mut document)) = self.draft_change(draft)? else {
             return Ok(ModuleApplied {
                 applied: true,
                 message: None,
             });
         };
         match change {
-            PendingChange::Add(rule) => rules.insert(0, rule),
+            PendingChange::Toggle { enabled } => document.enabled = enabled,
+            PendingChange::Add(rule) => document.rules.insert(0, rule),
             PendingChange::Edit {
                 index,
                 before,
                 after,
             } => {
-                if rules.get(index) != Some(&before) {
+                if document.rules.get(index) != Some(&before) {
                     return Err(ProtocolError::new(
                         ErrorCode::Conflict,
                         "The firewall changed. Reload the page and try again.",
                     ));
                 }
-                rules[index] = after;
+                document.rules[index] = after;
             }
             PendingChange::Delete { index, rule } => {
-                if rules.get(index) != Some(&rule) {
+                if document.rules.get(index) != Some(&rule) {
                     return Err(ProtocolError::new(
                         ErrorCode::Conflict,
                         "The firewall changed. Reload the page and try again.",
                     ));
                 }
-                rules.remove(index);
+                document.rules.remove(index);
             }
         }
-        let rules = serialize_rules(&rules).map_err(Self::validation_error)?;
+        let rules = serialize_document(&document).map_err(Self::validation_error)?;
         Self::validate_rules(&rules)
             .map_err(|error| ProtocolError::new(ErrorCode::Apply, error.message))?;
         self.backend.write_rules(Some(&rules))?;
@@ -893,6 +1054,7 @@ impl SetupModule for SecurityModule {
                 "firewall rules verification failed after apply",
             ));
         }
+        self.backend.reload_rules()?;
         Ok(ModuleApplied {
             applied: true,
             message: None,
@@ -901,7 +1063,22 @@ impl SetupModule for SecurityModule {
 
     fn compensate(&mut self, prepared: &Value) -> Result<(), ProtocolError> {
         match prepared.get("rules") {
-            Some(Value::String(rules)) => self.backend.write_rules(Some(rules)),
+            Some(Value::String(rules)) => {
+                self.backend.write_rules(Some(rules))?;
+                match self.backend.reload_rules() {
+                    Ok(()) => Ok(()),
+                    // An older netd rejects the reload opcode before changing policy, so the
+                    // restored file already matches the still-active old ruleset.
+                    Err(error) if error.code == ErrorCode::Unsupported => Ok(()),
+                    Err(error) => Err(ProtocolError::new(
+                        ErrorCode::Rollback,
+                        format!(
+                            "firewall policy was restored but not reactivated: {}",
+                            error.message
+                        ),
+                    )),
+                }
+            }
             Some(Value::Null) => self.backend.write_rules(None),
             _ => Err(ProtocolError::new(
                 ErrorCode::Rollback,

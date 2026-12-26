@@ -241,11 +241,16 @@ atomics. No allocation happens on the input path beyond state/log-table operatio
   (`Verdict::Block`) or forwards a rewritten copy (`Decision.translation`);
 * `FilterDevice::transmit` fills the egress frame, filters it the same way and drops or rewrites
   before the inner device queues it;
-* one `Engine` (and one `Ruleset` clone) exists per interface: `lo` is wrapped by
-  `Netd::with_filter`, `eth0` by `Netd::attach_nic_with_filter`; both share one log handle;
+* one `Engine` exists per interface: `lo` is wrapped by `Netd::with_filter`, `eth0` by
+  `Netd::attach_nic_with_filter`; interfaces share one reloadable `FilterPolicy` (ruleset,
+  generation and log handle) and refresh their engine on the next frame after a reload;
 * `netd` loads `file:/etc/pf.conf` then `initfs:/etc/pf.conf` at start. Absent means no filter;
   malformed means `netd` prints `netd: pf config: <line>: <error>; refusing to start` and exits
   before registering `net:`;
+* `netd` also accepts `IfaceRequest::ReloadFirewall` (op 15) on the `net:` control channel. It
+  re-reads the configuration, parses before swapping, and bumps the shared policy generation so
+  existing interfaces pick it up without resetting sockets, addresses, routes or carrier state;
+  invalid or missing reloads keep the previous policy;
 * `netd` drains `Engine` log records after every poll and prints
   `netd: pf <pass|block> <in|out> <iface> <proto> <src>:<sport> -> <dst>:<dport> [reason=..]`;
 * NAT/RDR rewrites the IPv4/IPv6 addresses and TCP/UDP ports and recomputes the IPv4 header and

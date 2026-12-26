@@ -10,7 +10,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::filter::{FilterDevice, FilterLog, FilterPolicy, new_log};
+use crate::filter::{FilterDevice, FilterLog, FilterPolicy};
 use crate::multipath::{Physical, Session};
 use crate::network::StaticConfig;
 use raven_abi::errno::Errno;
@@ -533,6 +533,7 @@ pub struct Netd<D: Device> {
     mptcp_default: bool,
     core: NetCore<FilterDevice<D>>,
     filter_log: FilterLog,
+    filter_policy: FilterPolicy,
     nic: Option<Box<Physical>>,
     wired_carrier: bool,
     wlan: Option<Wlan>,
@@ -563,14 +564,20 @@ impl<D: Device> Netd<D> {
     /// Create the server with a packet-filter policy on the loopback interface.
     #[must_use]
     pub fn with_filter(device: D, mac: [u8; 6], now_ms: i64, policy: Option<FilterPolicy>) -> Self {
-        let filter_log = policy.as_ref().map_or_else(new_log, FilterPolicy::log);
-        let mut core = NetCore::new(FilterDevice::new(device, policy, "lo"), mac, now_ms);
+        let filter_policy = policy.unwrap_or_else(FilterPolicy::disabled);
+        let filter_log = filter_policy.log();
+        let mut core = NetCore::new(
+            FilterDevice::new(device, Some(filter_policy.clone()), "lo"),
+            mac,
+            now_ms,
+        );
         core.set_ipv4(Ipv4Addr::new(127, 0, 0, 1), 8, None);
         Self {
             continuity: Default::default(),
             core,
             mptcp_default: true,
             filter_log,
+            filter_policy,
             nic: None,
             wired_carrier: true,
             wlan: None,
@@ -1180,6 +1187,17 @@ impl<D: Device> Netd<D> {
     /// Take the pending packet-filter log lines from every interface.
     pub fn take_filter_log(&mut self) -> Vec<String> {
         core::mem::take(&mut *self.filter_log.borrow_mut())
+    }
+
+    /// Replace the active filter ruleset from text without restarting the network stack.
+    ///
+    /// Parsing is atomic: invalid text leaves the active ruleset unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns the filter parser error text.
+    pub fn reload_firewall_rules(&mut self, text: &str) -> Result<(), String> {
+        self.filter_policy.replace_from_text(text)
     }
 
     /// Number of open socket files (control files are excluded).
@@ -2567,6 +2585,16 @@ impl<D: Device> Netd<D> {
                 append_iface(response, &mut offset, IfaceResponse::Count { count })?;
                 Ok(offset)
             }
+            IfaceRequest::ReloadFirewall => {
+                #[cfg(target_os = "none")]
+                {
+                    self.reload_firewall_with(crate::filter::load(), response)
+                }
+                #[cfg(not(target_os = "none"))]
+                {
+                    self.iface_error(response, Errno::EOPNOTSUPP)
+                }
+            }
         }
     }
 
@@ -2689,6 +2717,23 @@ impl<D: Device> Netd<D> {
             mtu: config.mtu,
             mac: config.mac,
         })
+    }
+
+    #[cfg(any(target_os = "none", test))]
+    fn reload_firewall_with(
+        &mut self,
+        loaded: Result<Option<raven_pf::Ruleset>, crate::filter::LoadError>,
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        match loaded {
+            Ok(Some(ruleset)) => {
+                self.filter_policy.replace_ruleset(Some(ruleset));
+                self.iface_ok(response)
+            }
+            Ok(None) => self.iface_error(response, Errno::ENOENT),
+            Err(crate::filter::LoadError::NotReady) => self.iface_error(response, Errno::EAGAIN),
+            Err(crate::filter::LoadError::Invalid(_)) => self.iface_error(response, Errno::EINVAL),
+        }
     }
 
     fn iface_ok(&self, response: &mut [u8]) -> Result<usize, Errno> {

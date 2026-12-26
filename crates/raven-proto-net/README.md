@@ -31,9 +31,9 @@ golden test in `tests/golden.rs` or in the module tests.
 * Errno values in responses are `raven-abi` errno numbers (Linux values, DR-13).
 * Decoders consume exactly the whole input; trailing bytes are an error, so a short read is never
   silently accepted.
-* The ICMP socket kind, the route-list/DHCP/socket/counter control operations and their records
-  are additive version-1 extensions. Older decoders reject the new kind/op/tag instead of
-  misinterpreting it; no existing message changed.
+* The ICMP socket kind, the route-list/DHCP/socket/counter/firewall-reload control operations
+  and their records are additive version-1 extensions. Older decoders reject the new kind/op/tag
+  instead of misinterpreting it; no existing message changed.
 
 ## Socket requests
 

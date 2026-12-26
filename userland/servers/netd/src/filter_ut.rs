@@ -489,6 +489,129 @@ fn a_translation_without_a_usable_pool_fails_closed() {
 }
 
 #[test]
+fn reloading_the_policy_updates_existing_devices_without_dropping_links() {
+    let policy = FilterPolicy::from_text(
+        "pass out quick on lo proto udp from any to any port 53 keep state\nblock all\n",
+    )
+    .unwrap();
+    let mut first = FilterDevice::new(Wire::ethernet(), Some(policy.clone()), "lo");
+    let mut second = FilterDevice::new(Wire::ethernet(), Some(policy.clone()), "lo");
+    let frame = udp_frame(CLIENT, 40000, SERVER, 53);
+    for device in [&mut first, &mut second] {
+        device
+            .transmit(Instant::from_millis(0), frame.len(), &mut |out| {
+                out.copy_from_slice(&frame)
+            })
+            .unwrap();
+    }
+    assert_eq!(first.inner.tx.len(), 1);
+    assert_eq!(second.inner.tx.len(), 1);
+
+    policy
+        .replace_from_text("block out quick on lo proto udp from any to any port 53\nblock all\n")
+        .expect("replacement");
+    for device in [&mut first, &mut second] {
+        device
+            .transmit(Instant::from_millis(1), frame.len(), &mut |out| {
+                out.copy_from_slice(&frame)
+            })
+            .unwrap();
+    }
+    assert_eq!(first.inner.tx.len(), 1, "existing device picked up block");
+    assert_eq!(second.inner.tx.len(), 1, "shared clone picked up block");
+    assert_eq!(first.dropped(), 1);
+    assert_eq!(second.dropped(), 1);
+}
+
+#[test]
+fn reloading_clears_old_states_and_failed_reloads_keep_the_policy() {
+    let policy = FilterPolicy::from_text(
+        "pass out quick on lo proto udp from any to any port 53 keep state\nblock all\n",
+    )
+    .unwrap();
+    let mut device = FilterDevice::new(Wire::ethernet(), Some(policy.clone()), "lo");
+    let request = udp_frame(CLIENT, 40000, SERVER, 53);
+    device
+        .transmit(Instant::from_millis(0), request.len(), &mut |out| {
+            out.copy_from_slice(&request)
+        })
+        .unwrap();
+    assert_eq!(device.inner.tx.len(), 1);
+    let reply = udp_frame(SERVER, 53, CLIENT, 40000);
+    device.inner.queue(reply.clone());
+    let mut delivered = false;
+    device.receive(Instant::from_millis(1), &mut |_| delivered = true);
+    assert!(delivered, "reply uses the state created before reload");
+
+    assert!(policy.replace_from_text("not valid").is_err());
+    let mut still_allowed = false;
+    device.inner.queue(reply.clone());
+    device.receive(Instant::from_millis(2), &mut |_| still_allowed = true);
+    assert!(still_allowed, "failed reload keeps the old policy");
+
+    policy.replace_from_text("block all\n").expect("disable");
+    let mut blocked = false;
+    device.inner.queue(reply);
+    device.receive(Instant::from_millis(3), &mut |_| blocked = true);
+    assert!(!blocked, "reload clears the old state");
+}
+
+#[test]
+fn a_disabled_policy_can_be_enabled_in_place_and_passes_without_state() {
+    let policy = FilterPolicy::disabled();
+    let mut device = FilterDevice::new(Wire::ethernet(), Some(policy.clone()), "lo");
+    let frame = udp_frame(CLIENT, 40000, SERVER, 53);
+    device
+        .transmit(Instant::from_millis(0), frame.len(), &mut |out| {
+            out.copy_from_slice(&frame)
+        })
+        .unwrap();
+    assert_eq!(device.inner.tx.len(), 1);
+
+    policy
+        .replace_from_text("block out quick on lo proto udp from any to any port 53\nblock all\n")
+        .expect("enable");
+    device
+        .transmit(Instant::from_millis(1), frame.len(), &mut |out| {
+            out.copy_from_slice(&frame)
+        })
+        .unwrap();
+    assert_eq!(device.inner.tx.len(), 1);
+    assert_eq!(device.dropped(), 1);
+}
+
+#[test]
+fn disabled_bypass_passes_traffic_without_creating_state() {
+    let policy = FilterPolicy::from_text(
+        "# raven-setup: firewall disabled\n\
+         pass quick from any to any no state\n\
+         block in quick on lo proto udp from any to any port 53\n\
+         block all\n",
+    )
+    .unwrap();
+    let mut device = FilterDevice::new(Wire::ethernet(), Some(policy), "lo");
+    for port in 0..64u16 {
+        let outgoing = udp_frame(CLIENT, 40000 + port, SERVER, 53);
+        device
+            .transmit(Instant::from_millis(0), outgoing.len(), &mut |out| {
+                out.copy_from_slice(&outgoing)
+            })
+            .unwrap();
+        let incoming = udp_frame(SERVER, 53, CLIENT, 40000 + port);
+        device.inner.queue(incoming.clone());
+        let mut delivered = false;
+        device.receive(Instant::from_millis(1), &mut |_| delivered = true);
+        assert!(delivered);
+    }
+    assert_eq!(device.inner.tx.len(), 64);
+    assert_eq!(
+        device.engine.as_ref().unwrap().states().len(),
+        0,
+        "disabled bypass must not consume the state table"
+    );
+}
+
+#[test]
 fn the_internal_address_helpers_are_consistent() {
     assert_eq!(
         IpAddr::parse("203.0.113.7").unwrap(),
