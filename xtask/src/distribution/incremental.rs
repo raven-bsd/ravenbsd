@@ -24,12 +24,16 @@ pub(super) fn payload_revision(root: &Path) -> Result<(String, u32)> {
             "addons",
             "boot",
             "crates",
+            "docs/man1",
+            "docs/man2",
+            "docs/man8",
             "etc",
             "libc",
             "profiles",
             "proprietary",
             "rootfs",
             "scripts",
+            "tests/brush/bash-compat.sh",
             "tests/fixtures",
             "tests/libc",
             "toolchain",
@@ -104,12 +108,76 @@ pub(super) fn filesystems(work: &Path, p: &Profile) -> [PathBuf; 2] {
     [stage.join("initfs.img"), stage.join("rootfs.ufs")]
 }
 
+// Keep the clock seed independent of UFS-only commits. This timestamp is
+// never a freshness proof: the stamp below includes the actual built bytes.
+pub(super) fn bootstrap_epoch(root: &Path, name: &str) -> Result<u32> {
+    use crate::profiles::Profile;
+    let profile = Profile::load_relaxed(root, name)?;
+    let mut paths = Profile::definition_files(root, name)?;
+    for path in paths.clone() {
+        let target = root.join(path).canonicalize()?;
+        paths.insert(target.strip_prefix(root)?.to_string_lossy().into_owned());
+    }
+    for file in &profile.initfs.files {
+        if !file.generated {
+            paths.insert(file.src.clone());
+        }
+    }
+    let mut args = vec![
+        "log",
+        "-1",
+        "--format=%ct",
+        "HEAD",
+        "--",
+        "userland/init",
+        "userland/rt",
+        "libc",
+        "crates/raven-initfs",
+        "xtask/src/initfs.rs",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    Ok(pipeline::output(root, "git", &args)?.parse()?)
+}
+
+/// Cargo and the native recipes have refreshed the full payload. Fingerprint
+/// only what the sibling profile packs, including modes and generated drivers.
+pub(crate) fn bootstrap(
+    root: &Path,
+    arch: crate::build::Arch,
+    profile: &crate::profiles::Profile,
+    epoch: u64,
+) -> Result<Native> {
+    use crate::build::{Component, artifact_path};
+    use crate::initfs::{dynamic_stage_files, source_path};
+    let mut entries = BTreeMap::new();
+    for program in &profile.initfs.programs {
+        let path = artifact_path(root, arch, Component::User, &program.package);
+        entries.insert(
+            program.path.as_str(),
+            (program.mode, digest(&fs::read(path)?)),
+        );
+    }
+    for file in &profile.initfs.files {
+        let path = source_path(root, arch, &file.src);
+        entries.insert(file.path.as_str(), (file.mode, digest(&fs::read(path)?)));
+    }
+    for (path, src) in dynamic_stage_files(arch, profile.initfs.dynamic) {
+        entries.insert(path, (0o755, digest(&fs::read(root.join(src))?)));
+    }
+    Native::new(
+        root,
+        "bootstrap",
+        &digest(&serde_json::to_vec(&(arch.as_str(), epoch, entries))?),
+        vec![root.join("build").join(arch.as_str()).join("initfs.img")],
+    )
+}
+
 // A native recipe is current only if *all* its staged files still match.
 // Paths come from the selected profile, never from a previous stamp.
-pub(super) struct Native {
+pub(crate) struct Native {
     stamp: PathBuf,
     key: String,
-    pub(super) outputs: Vec<PathBuf>,
+    pub(crate) outputs: Vec<PathBuf>,
 }
 
 impl Native {
@@ -143,7 +211,7 @@ impl Native {
         })
     }
 
-    pub(super) fn current(&self) -> bool {
+    pub(crate) fn current(&self) -> bool {
         Stamp::matches(&self.stamp, &self.key, &self.outputs)
     }
 
@@ -156,7 +224,7 @@ impl Native {
         Ok(())
     }
 
-    pub(super) fn record(&self) -> Result<()> {
+    pub(crate) fn record(&self) -> Result<()> {
         Stamp::save(&self.stamp, &self.key, &self.outputs)
     }
 }

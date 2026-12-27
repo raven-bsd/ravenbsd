@@ -8,6 +8,38 @@ Status: the EMMC2 `disk:` scheme, blockd, fsd-ufs read-write and the vfsd mount 
 **real BCM2711 MMIO/DMA/IRQ path, the real-card pivot and cross-boot persistence are UNVERIFIED**
 until SD3 captures a board log. No board result is claimed here.
 
+## Radio release bootstrap and recovery
+
+For `rpi4-0.1-release`, firmware loads the flat kernel and its page-aligned
+`rpi4-0.1-release-boot` archive. The kernel checks the archive CRCs before
+starting static `/init`. The archive stays reserved: exec and the spawner
+continue to use its trusted `ld-elf.so.1` and `libc.so.1` after pivot.
+
+* `svcd` starts logging, initfs, RAM and sticky tmpfs, null, zero, random,
+  procfs and the storage chain. `devd` reads `/etc/drivers.toml` and the
+  live DTB (or `/etc/pi4.dtb`). Its verified archive launches include
+  `platd`, EMMC2, GENET, the BWFM worker and the later PCI xHCI driver.
+  Cypress firmware stays on UFS. The archive retains resolver, network
+  and packet-filter defaults for the services' initfs lookup paths.
+* `blockd` scans `disk:0`; `fsd-ufs` serves partition 2 read-write. `vfsd`
+  starts on `initfs:` using the archive mount table. The `pivot` marker
+  requests UFS at `/`, retaining `/proc`, `/tmp` and device mounts.
+  The root manifest merge replaces the recovery getty before startup,
+  applies UFS `rc.conf` and runs the normal USB, console, logging, login,
+  network and SSH plan. The UFS account file selects Brush. Setup, rtop,
+  OpenSSL, SSH helpers and the other applications live on UFS. `rsh`
+  can also run commands absent from the archive via the mounted file service.
+* If UFS is unavailable, the pivot mount fails, or the root service merge
+  fails and `svcd` restores `initfs:`, the local getty uses the USB keyboard,
+  framebuffer console and PTY without waiting for persistent syslog.
+  Sign in with the **image's original** account credentials; UFS password
+  changes are unavailable here. Autologin and the standalone root shell
+  service are disabled. `etc/passwd` selects `rsh` with built-in `cat`;
+  use `dmesg`, `svcctl list`, `ps`, `lsblk`, `mount` and `cat /etc/mounts`
+  for diagnosis. `/tmp` is writable RAM. This console needs working
+  bootstrap services and console hardware; it does not provide the UFS
+  applications or remote login. A missing disk may leave no devices to list.
+
 ## 1. Test stack
 
 `cargo xtask qtest --case pi4-root --arch aarch64` builds `tests/fixtures/pi4-root/build.sh` and

@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Post-pivot programs, shell setup and the hosted driver's licence package.
+[initfs]
+programs = [
+    { package = "raven-sysd", path = "/usr/libexec/sysd" },
+    { package = "raven-sleep", path = "/usr/bin/sleep" },
+    { package = "raven-date", path = "/usr/bin/date" },
+    { package = "raven-hostname", path = "/usr/bin/hostname" },
+    { package = "netd", path = "/usr/libexec/netd" },
+    { package = "resolvd", path = "/usr/libexec/resolvd" },
+    { package = "raven-ifconfig", path = "/usr/bin/ifconfig" },
+    { package = "raven-ping", path = "/usr/bin/ping" },
+    { package = "raven-route", path = "/usr/bin/route" },
+    { package = "raven-netstat", path = "/usr/bin/netstat" },
+]
+files = [
+    { src = "etc/services.d/sysd.toml", path = "/etc/services.d/sysd.toml" },
+    { src = "profiles/pi4-release.d/netd.manifest", path = "/etc/services.d/netd.toml" },
+    { src = "etc/services.d/resolvd.toml", path = "/etc/services.d/resolvd.toml" },
+    { src = "profiles/pi4-release.d/platd.manifest", path = "/etc/services.d/platd.toml" },
+    { src = "profiles/pi4-release.d/genet.manifest", path = "/etc/services.d/genet.toml" },
+    { src = "profiles/0.1.0-ufs.d/profile", path = "/etc/profile" },
+    { src = "etc/brush/brushrc", path = "/etc/brush/brushrc" },
+    { src = "etc/brush/bobtheshell.sh", path = "/etc/brush/bobtheshell.sh" },
+    { src = "tests/brush/bash-compat.sh", path = "/etc/brush-compat.sh", mode = 0o755 },
+    { src = "build/rump-host-aarch64-genet-dynamic/NOTICE", path = "/usr/share/licenses/rump-genet/NOTICE", generated = true },
+    { src = "build/rump-host-aarch64-genet-dynamic/SOURCE-LICENSES.txt", path = "/usr/share/licenses/rump-genet/SOURCE-LICENSES.txt", generated = true },
+    { src = "build/rump-host-aarch64-genet-dynamic/manifest.json", path = "/usr/share/licenses/rump-genet/manifest.json", generated = true },
+    { src = "build/rump-host-aarch64-genet-dynamic/licenses/BSD-2-Clause.txt", path = "/usr/share/licenses/rump-genet/licenses/BSD-2-Clause.txt", generated = true },
+    { src = "build/rump-host-aarch64-genet-dynamic/licenses/BSD-3-Clause.txt", path = "/usr/share/licenses/rump-genet/licenses/BSD-3-Clause.txt", generated = true },
+]

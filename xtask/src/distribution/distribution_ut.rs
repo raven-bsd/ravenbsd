@@ -3,6 +3,47 @@
 use super::*;
 
 #[test]
+fn pi_bootstrap_key_tracks_staged_inputs_independently_of_ufs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir_all(root.join("profiles")).unwrap();
+    fs::create_dir_all(root.join("build/aarch64")).unwrap();
+    fs::write(
+        root.join("profiles/demo.toml"),
+        r#"
+name = "demo"
+[boot]
+cmdline = "console=ttyAMA0"
+log_level = "info"
+[[initfs.files]]
+src = "config"
+path = "/etc/config"
+"#,
+    )
+    .unwrap();
+    fs::write(root.join("config"), "early").unwrap();
+    let mut profile = crate::profiles::Profile::load(root, "demo").unwrap();
+    let archive = root.join("build/aarch64/initfs.img");
+    let key = |p: &crate::profiles::Profile, epoch| {
+        incremental::bootstrap(root, crate::build::Arch::Aarch64, p, epoch).unwrap()
+    };
+    fs::write(&archive, "archive").unwrap();
+    key(&profile, 1).record().unwrap();
+    fs::write(root.join("build/aarch64/rootfs.ufs"), "changed").unwrap();
+    assert!(key(&profile, 1).current());
+    assert!(!key(&profile, 2).current());
+    profile.initfs.files[0].mode = 0o600;
+    assert!(!key(&profile, 1).current());
+    profile.initfs.files[0].mode = 0o644;
+    fs::write(root.join("config"), "changed").unwrap();
+    assert!(!key(&profile, 1).current());
+    fs::write(root.join("config"), "early").unwrap();
+    assert!(key(&profile, 1).current());
+    fs::write(&archive, "corrupt").unwrap();
+    assert!(!key(&profile, 1).current());
+}
+
+#[test]
 fn payload_revision_ignores_private_kernel_edits_but_tracks_shared_sources() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -39,6 +80,11 @@ fn payload_revision_ignores_private_kernel_edits_but_tracks_shared_sources() {
         "kernel/src/kstat/mod.rs",
         "crates/raven-abi/src/lib.rs",
         "profiles/pi4-rootfs.toml",
+        "profiles/rpi4-0.1-release-boot.toml",
+        "profiles/rpi4-0.1-release-boot.d/getty.manifest",
+        "profiles/rpi4-0.1-release/rootfs.toml",
+        "docs/man1/ls.1",
+        "tests/brush/bash-compat.sh",
         "libc/ravenlibc/src/lib.rs",
         "userland/drivers/sd/src/main.rs",
         "xtask/src/rootfs.rs",

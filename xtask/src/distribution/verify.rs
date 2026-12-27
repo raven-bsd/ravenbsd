@@ -172,6 +172,32 @@ pub(super) fn radio_package(disk: &ufs::Image) -> Result<()> {
     Ok(())
 }
 
+fn modes(profile: &crate::profiles::Profile, arch: Arch) -> BTreeMap<&str, u32> {
+    let mut result = BTreeMap::new();
+    for prog in &profile.initfs.programs {
+        result.insert(prog.path.as_str(), prog.mode);
+    }
+    for file in &profile.initfs.files {
+        result.insert(file.path.as_str(), file.mode);
+    }
+    for (path, _) in crate::initfs::dynamic_stage_files(arch, profile.initfs.dynamic) {
+        result.insert(path, 0o755);
+    }
+    result
+}
+
+fn check_file(arch: Arch, path: &str, mode: u32, bytes: &[u8]) -> Result<()> {
+    native(path)?;
+    if bytes.starts_with(b"\x7fELF") {
+        portable(bytes).with_context(|| path.to_string())?;
+    }
+    crate::initfs::require_dynamic_application(arch, path, bytes)?;
+    if mode & 0o111 != 0 {
+        executable(path, bytes)?;
+    }
+    Ok(())
+}
+
 fn check_root(
     root: &Path,
     p: &Profile,
@@ -201,15 +227,12 @@ fn check_root(
     }
     let arch = Arch::parse(&p.architecture).context("architecture")?;
     let payload = crate::profiles::Profile::load_relaxed(root, &p.payload)?;
+    let boot_name = image::ufs_boot_profile(root, &p.payload);
+    let boot =
+        crate::profiles::Profile::load_relaxed(root, boot_name.as_ref().unwrap_or(&p.payload))?;
     let spec = rootfs::load_spec(&rootfs::spec_path(root, &p.payload).context("root spec")?)?;
-    let mut required = BTreeMap::new();
-    let mut owners = BTreeMap::new();
-    for prog in &payload.initfs.programs {
-        required.insert(prog.path.as_str(), prog.mode);
-    }
-    for file in &payload.initfs.files {
-        required.insert(file.path.as_str(), file.mode);
-        owners.insert(file.path.as_str(), (file.uid, file.gid));
+    let mut expected = modes(&boot, arch);
+    for file in &boot.initfs.files {
         if !file.generated && !file.src.starts_with("build/") {
             let source = crate::initfs::source_path(root, arch, &file.src);
             ensure!(
@@ -220,26 +243,20 @@ fn check_root(
             );
         }
     }
-    for (path, _) in crate::initfs::dynamic_stage_files(arch, true) {
-        required.insert(path, 0o755);
-    }
     for entry in fs.entries() {
         let path = std::str::from_utf8(entry.path)?;
-        native(path)?;
-        if entry.data.starts_with(b"\x7fELF") {
-            portable(entry.data).with_context(|| path.to_string())?;
-        }
-        crate::initfs::require_dynamic_application(arch, path, entry.data)?;
         ensure!(
-            required.get(path) == Some(&entry.mode),
+            expected.remove(path) == Some(entry.mode),
             "unexpected initfs entry or mode: {path}"
         );
+        check_file(arch, path, entry.mode, entry.data)?;
     }
-    for (path, mode) in &required {
-        let bytes = data(fs, path)?;
-        if mode & 0o111 != 0 {
-            executable(path, bytes)?;
-        }
+    ensure!(expected.is_empty(), "missing bootstrap files: {expected:?}");
+    let read = |path: &str| ufs::cat(disk, path).map_err(anyhow::Error::msg);
+    let mut required = modes(&payload, arch);
+    let mut owners = BTreeMap::new();
+    for file in &payload.initfs.files {
+        owners.insert(file.path.as_str(), (file.uid, file.gid));
     }
     for file in &spec.files {
         required.insert(&file.path, file.mode);
@@ -258,21 +275,30 @@ fn check_root(
             "UFS mode/type mismatch for {path}: {:o} expected {mode:o}",
             attr.mode
         );
-        let actual = ufs::cat(disk, path).map_err(anyhow::Error::msg)?;
+        let actual = read(path)?;
+        check_file(arch, path, mode, &actual)?;
         if let Some(overlay) = spec.files.iter().find(|f| f.path == path) {
             if overlay.src == "build/brush" {
-                ensure!(actual == data(fs, "/usr/bin/brush")?, "invalid shell");
+                ensure!(actual == read("/usr/bin/brush")?, "invalid shell");
             } else {
                 ensure!(
                     !overlay.generated && actual == fs::read(root.join(&overlay.src))?,
                     "invalid UFS overlay {path}"
                 );
             }
-        } else {
+        } else if let Some(file) = payload
+            .initfs
+            .files
+            .iter()
+            .find(|f| f.path == path && !f.generated && !f.src.starts_with("build/"))
+        {
+            let source = crate::initfs::source_path(root, arch, &file.src);
             ensure!(
-                actual == data(fs, path)?,
-                "bootstrap and UFS differ: {path}"
+                actual == fs::read(source)?,
+                "UFS profile data mismatch: {path}"
             );
+        } else if let Some(entry) = fs.get(path) {
+            ensure!(actual == entry.data, "bootstrap and UFS differ: {path}");
         }
     }
     for dir in &spec.directories {
@@ -284,13 +310,13 @@ fn check_root(
             dir.path
         );
     }
-    let ca = data(fs, "/usr/share/ca-certificates/ca-bundle.pem")?;
+    let ca = read("/usr/share/ca-certificates/ca-bundle.pem")?;
     ensure!(
-        data(fs, "/etc/ssl/cert.pem")? == ca,
+        read("/etc/ssl/cert.pem")? == ca,
         "OpenSSL trust store mismatch"
     );
     ensure!(
-        digest(ca)
+        digest(&ca)
             == inputs
                 .iter()
                 .find(|i| i.path.starts_with("ca/"))
@@ -302,8 +328,6 @@ fn check_root(
         "/init",
         "/usr/lib/libc.so.1",
         "/usr/libexec/ld-elf.so.1",
-        "/usr/lib/libssl.so.3",
-        "/usr/lib/libcrypto.so.3",
         "/usr/libexec/genet",
         "/usr/libexec/platd",
         "/usr/libexec/fbconsd",
@@ -311,13 +335,27 @@ fn check_root(
         "/usr/libexec/usb-hid",
         "/usr/libexec/blockd",
         "/usr/libexec/fsd-ufs",
-        "/usr/bin/openrsync",
-        "/usr/bin/raven",
+        "/usr/libexec/emmc2",
+        "/usr/libexec/pi4-xhci",
+        "/usr/libexec/getty",
+        "/usr/bin/login",
+        "/usr/bin/rsh",
     ] {
         ensure!(
             data(fs, path)?.starts_with(b"\x7fELF"),
-            "missing ELF: {path}"
+            "missing bootstrap ELF: {path}"
         );
+    }
+    for path in [
+        "/usr/lib/libssl.so.3",
+        "/usr/lib/libcrypto.so.3",
+        "/usr/bin/openrsync",
+        "/usr/bin/raven",
+        "/usr/bin/brush",
+        "/usr/bin/rtop",
+        "/usr/libexec/netd",
+    ] {
+        ensure!(read(path)?.starts_with(b"\x7fELF"), "missing ELF: {path}");
     }
     let fallback = fs::read_to_string(root.join("tests/fixtures/pi4-platd/pi4-platd.dtb.hex"))?;
     let hex: String = fallback
@@ -344,10 +382,12 @@ fn check_root(
     ensure!(
         console["console"]["enabled"].as_bool() == Some(false)
             && fs.get("/etc/shadow").is_some_and(|e| e.mode == 0o600)
-            && std::str::from_utf8(data(fs, "/etc/passwd")?)?
+            && read("/etc/raven/autologin.toml")? == data(fs, "/etc/raven/autologin.toml")?
+            && read("/etc/shadow")? == data(fs, "/etc/shadow")?
+            && std::str::from_utf8(&read("/etc/passwd")?)?
                 .lines()
                 .any(|l| l.starts_with("root:x:0:0:") && l.ends_with(":/usr/bin/brush"))
-            && std::str::from_utf8(&ufs::cat(disk, "/etc/mounts").map_err(anyhow::Error::msg)?)?
+            && std::str::from_utf8(&read("/etc/mounts")?)?
                 .lines()
                 .any(|l| l == "/ ufs:"),
         "invalid login or root mount policy"
@@ -364,13 +404,13 @@ fn check_root(
         "/usr/bin/sftp",
     ] {
         ensure!(
-            !data(fs, path)?.is_empty(),
+            !read(path)?.is_empty(),
             "missing login or transfer dependency {path}"
         );
     }
     drivers(
         std::str::from_utf8(data(fs, "/etc/drivers.toml")?)?,
-        std::str::from_utf8(data(fs, "/etc/services.d/genet.toml")?)?,
+        std::str::from_utf8(&read("/etc/services.d/genet.toml")?)?,
     )
 }
 

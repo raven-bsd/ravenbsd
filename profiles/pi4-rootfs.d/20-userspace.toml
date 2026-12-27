@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-# Release service and tool set: the shell services, network stack and platform
-# service, plus the REL1c getty/login accounts. Paths already supplied by `base`
-# (`/init`, `/usr/bin/uname`, `/usr/bin/echo`, the `/etc/raven` files) are not repeated.
+# Shared SD bootstrap and local recovery. The persistent system adds
+# 21-session.toml and the remaining release fragments.
 [[initfs.programs]]
 package = "raven-svcctl"
 path = "/usr/bin/svcctl"
@@ -11,10 +10,6 @@ path = "/usr/bin/svcctl"
 [[initfs.programs]]
 package = "raven-logd"
 path = "/usr/libexec/logd"
-
-[[initfs.programs]]
-package = "raven-sysd"
-path = "/usr/libexec/sysd"
 
 [[initfs.programs]]
 package = "raven-randd"
@@ -57,18 +52,6 @@ package = "raven-rsh"
 path = "/usr/bin/rsh"
 
 [[initfs.programs]]
-package = "raven-sleep"
-path = "/usr/bin/sleep"
-
-[[initfs.programs]]
-package = "raven-date"
-path = "/usr/bin/date"
-
-[[initfs.programs]]
-package = "raven-hostname"
-path = "/usr/bin/hostname"
-
-[[initfs.programs]]
 package = "raven-dmesg"
 path = "/usr/bin/dmesg"
 
@@ -83,30 +66,6 @@ path = "/usr/bin/umount"
 [[initfs.programs]]
 package = "raven-ps"
 path = "/usr/bin/ps"
-
-[[initfs.programs]]
-package = "netd"
-path = "/usr/libexec/netd"
-
-[[initfs.programs]]
-package = "resolvd"
-path = "/usr/libexec/resolvd"
-
-[[initfs.programs]]
-package = "raven-ifconfig"
-path = "/usr/bin/ifconfig"
-
-[[initfs.programs]]
-package = "raven-ping"
-path = "/usr/bin/ping"
-
-[[initfs.programs]]
-package = "raven-route"
-path = "/usr/bin/route"
-
-[[initfs.programs]]
-package = "raven-netstat"
-path = "/usr/bin/netstat"
 
 [[initfs.programs]]
 package = "raven-platd"
@@ -124,36 +83,6 @@ path = "/usr/libexec/devd"
 src = "build/rump-host-aarch64-genet-dynamic/bin/rump-host"
 path = "/usr/libexec/genet"
 mode = 0o755
-generated = true
-
-[[initfs.files]]
-src = "build/rump-host-aarch64-genet-dynamic/NOTICE"
-path = "/usr/share/licenses/rump-genet/NOTICE"
-mode = 0o644
-generated = true
-
-[[initfs.files]]
-src = "build/rump-host-aarch64-genet-dynamic/SOURCE-LICENSES.txt"
-path = "/usr/share/licenses/rump-genet/SOURCE-LICENSES.txt"
-mode = 0o644
-generated = true
-
-[[initfs.files]]
-src = "build/rump-host-aarch64-genet-dynamic/manifest.json"
-path = "/usr/share/licenses/rump-genet/manifest.json"
-mode = 0o644
-generated = true
-
-[[initfs.files]]
-src = "build/rump-host-aarch64-genet-dynamic/licenses/BSD-2-Clause.txt"
-path = "/usr/share/licenses/rump-genet/licenses/BSD-2-Clause.txt"
-mode = 0o644
-generated = true
-
-[[initfs.files]]
-src = "build/rump-host-aarch64-genet-dynamic/licenses/BSD-3-Clause.txt"
-path = "/usr/share/licenses/rump-genet/licenses/BSD-3-Clause.txt"
-mode = 0o644
 generated = true
 
 [[initfs.programs]]
@@ -175,10 +104,6 @@ path = "/usr/libexec/usb-hid"
 [[initfs.files]]
 src = "etc/services.d/logd.toml"
 path = "/etc/services.d/logd.toml"
-
-[[initfs.files]]
-src = "etc/services.d/sysd.toml"
-path = "/etc/services.d/sysd.toml"
 
 [[initfs.files]]
 src = "etc/services.d/randd.toml"
@@ -218,28 +143,12 @@ src = "etc/services.d/rsh.toml"
 path = "/etc/services.d/rsh.toml"
 
 [[initfs.files]]
-src = "profiles/pi4-release.d/netd.manifest"
-path = "/etc/services.d/netd.toml"
-
-[[initfs.files]]
-src = "etc/services.d/resolvd.toml"
-path = "/etc/services.d/resolvd.toml"
-
-[[initfs.files]]
-src = "profiles/pi4-release.d/platd.manifest"
-path = "/etc/services.d/platd.toml"
-
-[[initfs.files]]
 src = "profiles/pi4-release.d/pcid.manifest"
 path = "/etc/services.d/pcid.toml"
 
 [[initfs.files]]
 src = "profiles/pi4-rootfs.d/devd.manifest"
 path = "/etc/services.d/devd.toml"
-
-[[initfs.files]]
-src = "profiles/pi4-release.d/genet.manifest"
-path = "/etc/services.d/genet.toml"
 
 [[initfs.files]]
 src = "profiles/pi4-release.d/getty.manifest"
@@ -279,26 +188,6 @@ mode = 0o644
 src = "etc/shadow"
 path = "/etc/shadow"
 mode = 0o600
-
-[[initfs.files]]
-src = "profiles/0.1.0-ufs.d/profile"
-path = "/etc/profile"
-mode = 0o644
-
-[[initfs.files]]
-src = "etc/brush/brushrc"
-path = "/etc/brush/brushrc"
-mode = 0o644
-
-[[initfs.files]]
-src = "etc/brush/bobtheshell.sh"
-path = "/etc/brush/bobtheshell.sh"
-mode = 0o644
-
-[[initfs.files]]
-src = "tests/brush/bash-compat.sh"
-path = "/etc/brush-compat.sh"
-mode = 0o755
 
 [[initfs.files]]
 src = "profiles/release.d/home-raven.keep"

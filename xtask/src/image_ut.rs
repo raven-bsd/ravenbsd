@@ -11,6 +11,143 @@ use crate::fat::FatImageBuilder;
 
 use super::*;
 
+fn pi_boot() -> (Profile, Profile) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let release = crate::rootfs::RADIO_PROFILE;
+    let boot = ufs_boot_profile(root, release).unwrap_or_else(|| release.into());
+    (
+        Profile::load(root, &boot).unwrap(),
+        Profile::load(root, release).unwrap(),
+    )
+}
+
+#[test]
+fn pi_bootstrap_selection_is_opt_in() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    assert_eq!(ufs_boot_profile(root, "pi4-release"), None);
+    assert_eq!(ufs_boot_profile(root, "pi4-rootfs"), None);
+    let (boot, release) = pi_boot();
+    assert_eq!(boot.name, format!("{}-boot", release.name));
+    assert!(boot.initfs.dynamic && boot.initfs.release);
+}
+
+#[test]
+fn pi_bootstrap_only_embeds_early_drivers_runtime_and_recovery() {
+    let (boot, release) = pi_boot();
+    let paths = |profile: &Profile| {
+        profile
+            .initfs
+            .programs
+            .iter()
+            .map(|p| p.path.clone())
+            .chain(profile.initfs.files.iter().map(|f| f.path.clone()))
+            .chain(
+                crate::initfs::dynamic_stage_files(Arch::Aarch64, profile.initfs.dynamic)
+                    .into_iter()
+                    .map(|(path, _)| path.into()),
+            )
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let archive = paths(&boot);
+    let disk = paths(&release);
+    for path in [
+        "/init",
+        "/usr/lib/libc.so.1",
+        "/usr/libexec/ld-elf.so.1",
+        "/etc/raven/root-mode",
+        "/etc/mounts",
+        "/etc/pi4.dtb",
+        "/etc/drivers.toml",
+        "/etc/pf.conf",
+        "/etc/resolv.conf",
+        "/etc/raven/conf.d/network.toml",
+        "/usr/libexec/genet",
+        "/usr/libexec/bwfm",
+        "/usr/libexec/platd",
+        "/usr/libexec/emmc2",
+        "/usr/libexec/pi4-xhci",
+        "/usr/bin/login",
+        "/usr/bin/rsh",
+        "/usr/bin/dmesg",
+        "/usr/bin/lsblk",
+        "/usr/bin/svcctl",
+        "/usr/bin/ps",
+        "/usr/bin/mount",
+    ] {
+        assert!(archive.contains(path) && disk.contains(path), "{path}");
+    }
+    for path in [
+        "/usr/bin/brush",
+        "/usr/bin/ls",
+        "/usr/bin/raven",
+        "/usr/bin/rtop",
+        "/usr/libexec/sshd",
+        "/usr/libexec/netd",
+        "/usr/libexec/resolvd",
+        "/usr/lib/libcrypto.so.3",
+        "/usr/lib/libssl.so.3",
+        "/etc/ssl/cert.pem",
+        "/usr/bin/dtrace",
+        "/usr/share/man/man1/ls.1",
+    ] {
+        assert!(disk.contains(path) && !archive.contains(path), "{path}");
+    }
+    assert!(
+        boot.initfs
+            .programs
+            .iter()
+            .all(|p| release.initfs.programs.contains(p))
+    );
+}
+
+#[test]
+fn pi_bootstrap_recovery_is_authenticated_and_self_contained() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let (boot, _) = pi_boot();
+    let file = |path: &str| boot.initfs.files.iter().find(|f| f.path == path).unwrap();
+    let text = |path: &str| fs::read_to_string(root.join(&file(path).src)).unwrap();
+    assert_eq!(file("/etc/shadow").mode, 0o600);
+    assert_eq!(file("/etc/shadow").src, "etc/shadow");
+    assert!(
+        text("/etc/passwd")
+            .lines()
+            .all(|line| line.ends_with(":/usr/bin/rsh"))
+    );
+    assert!(text("/etc/raven/autologin.toml").contains("enabled = false"));
+    assert!(text("/etc/mounts").lines().any(|l| l == "/ initfs:"));
+    assert_eq!(text("/etc/raven/root-mode").trim(), "pivot");
+    let services = [
+        "logd", "randd", "nulld", "zerod", "initfsd", "ramfsd", "tmpfs", "procfsd", "devd",
+        "blockd", "fsd-ufs", "vfsd", "pcid", "usb-hid", "usb-xhci", "usb-boot", "fbconsd", "consd",
+        "ptyd", "getty",
+    ];
+    for name in services {
+        let manifest: toml::Value =
+            toml::from_str(&text(&format!("/etc/services.d/{name}.toml"))).unwrap();
+        assert_eq!(manifest["name"].as_str(), Some(name));
+        assert!(manifest["description"].is_str());
+        assert!(
+            boot.initfs
+                .programs
+                .iter()
+                .any(|p| Some(p.path.as_str()) == manifest["exec"].as_str()),
+            "{name}"
+        );
+        for need in manifest
+            .get("needs")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let need = need.as_str().unwrap();
+            assert!(
+                need.starts_with("scheme:") || services.contains(&need),
+                "{name}: {need}"
+            );
+        }
+    }
+}
+
 #[test]
 fn both_release_profiles_ship_the_dynamic_dtrace_cli_without_autostart() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();

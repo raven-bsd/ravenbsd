@@ -15,6 +15,13 @@ is pinned independently of the bootstrap's `devd` fallback DTB. On hardware
 overlay, hosted BWFM executable and radio service overrides. It reads the
 Cypress inventory, licence, provenance and firmware from UFS, checking the
 approved hashes, ownership and read-only modes.
+The radio profile verifies archive entries against the bootstrap profile
+and UFS entries against the complete release and rootfs spec. Executables on
+both filesystems undergo the architecture and dynamic-link checks. Shared
+build products must match; the recovery account file, getty and mount table
+are checked against their respective sources. For this profile the inventory
+lists the archive and checks the session and network payload on the image's
+UFS partition. A standalone archive inventory can only check the bootstrap.
 
 For a read-only archive listing use `scripts/release-inventory.sh
 build/images/ravenbsd-pi4.img`. This also accepts internal UEFI images and

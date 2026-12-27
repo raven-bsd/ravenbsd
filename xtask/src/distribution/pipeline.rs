@@ -136,6 +136,7 @@ pub(super) fn invalidate(checkout: &Path) -> Result<()> {
 
 pub(super) struct BuildInputs<'a> {
     pub epoch: u32,
+    pub boot_epoch: u32,
     pub key: &'a str,
     pub tools: &'a str,
 }
@@ -286,6 +287,7 @@ pub(super) fn build(
         .env("LANG", "C")
         .env("TZ", "UTC")
         .env("SOURCE_DATE_EPOCH", state.epoch.to_string())
+        .env("RAVEN_BOOT_EPOCH", state.boot_epoch.to_string())
         .env("RAVEN_SD_REUSE", if reuse { "1" } else { "0" })
         .env("RAVEN_WORLD_TARBALLS", cache.join("world"))
         .env("CARGO_TARGET_DIR", checkout.join("target"))

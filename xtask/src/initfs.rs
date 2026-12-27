@@ -99,15 +99,71 @@ pub(crate) fn run(root: &Path, arch: Arch, profile: &str) -> Result<u8> {
 /// Build the initfs and return its path.
 pub(crate) fn build(root: &Path, arch: Arch, profile_name: &str) -> Result<PathBuf> {
     let profile = Profile::load(root, profile_name)?;
-    ensure_prerequisites(root, arch, &profile)?;
+    prepare(root, arch, &profile)?;
+    pack(root, arch, &profile, image_epoch(root))
+}
+
+fn prepare(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
+    ensure_prerequisites(root, arch, profile)?;
     let workspace = Workspace::load(root)?;
     let release = release_user_programs(
         profile.initfs.release,
         std::env::var("RAVEN_USER_RELEASE").ok().as_deref(),
     );
-    build_profile_programs(&workspace, arch, &profile, release)?;
+    build_profile_programs(&workspace, arch, profile, release)
+}
 
-    let mut builder = InitfsBuilder::new().with_image_epoch(image_epoch(root));
+/// Prepare the full SD payload once, including generated UFS-only add-ons.
+/// The bootstrap selects from those same build products and may supply its
+/// own regular configuration files for recovery.
+pub(crate) fn build_sd_bootstrap(
+    root: &Path,
+    arch: Arch,
+    payload: &Profile,
+    name: &str,
+) -> Result<PathBuf> {
+    use crate::distribution::incremental;
+    let boot = Profile::load(root, name)?;
+    if boot.initfs.dynamic != payload.initfs.dynamic
+        || boot.initfs.release != payload.initfs.release
+        || !boot
+            .initfs
+            .programs
+            .iter()
+            .all(|p| payload.initfs.programs.contains(p))
+        || !boot
+            .initfs
+            .files
+            .iter()
+            .filter(|f| f.generated)
+            .all(|f| payload.initfs.files.contains(f))
+    {
+        bail!("{name}: bootstrap build products must match the SD payload");
+    }
+    prepare(root, arch, payload)?;
+    if !incremental::worker(root) {
+        return pack(root, arch, &boot, image_epoch(root));
+    }
+    let epoch = std::env::var("RAVEN_BOOT_EPOCH")?.parse()?;
+    let stamp = incremental::bootstrap(root, arch, &boot, epoch)?;
+    if stamp.current() {
+        println!("==> Reusing verified bootstrap initfs");
+        let output = &stamp.outputs[0];
+        verify_dynamic_payload(
+            &fs::read(output)?,
+            root,
+            arch,
+            stages_dynamic_runtime(&boot),
+        )?;
+        return Ok(output.clone());
+    }
+    let path = pack(root, arch, &boot, epoch)?;
+    stamp.record()?;
+    Ok(path)
+}
+
+fn pack(root: &Path, arch: Arch, profile: &Profile, epoch: u64) -> Result<PathBuf> {
+    let mut builder = InitfsBuilder::new().with_image_epoch(epoch);
     for program in &profile.initfs.programs {
         let path = build::artifact_path(root, arch, Component::User, &program.package);
         let data = fs::read(&path).with_context(|| {
@@ -148,7 +204,7 @@ pub(crate) fn build(root: &Path, arch: Arch, profile_name: &str) -> Result<PathB
         builder.add_file(&file.path, &data, file.mode)?;
     }
     let image = builder.build();
-    verify_dynamic_payload(&image, root, arch, stages_dynamic_runtime(&profile))?;
+    verify_dynamic_payload(&image, root, arch, stages_dynamic_runtime(profile))?;
     let output = root.join("build").join(arch.as_str()).join("initfs.img");
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent)
