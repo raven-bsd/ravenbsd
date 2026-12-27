@@ -103,7 +103,7 @@ fn reject_ambiguous_usb_storage_even_with_sd_udev_label() {
 }
 
 #[test]
-fn compare_kernel_partitions_with_regular_file_and_reject_efi() {
+fn compare_kernel_partitions_without_filtering_boot_flags_or_types() {
     use std::os::unix::fs::FileExt;
     let file = tempfile::tempfile().unwrap();
     file.set_len(16 << 20).unwrap();
@@ -117,14 +117,14 @@ fn compare_kernel_partitions_with_regular_file_and_reject_efi() {
     assert!(partitions(&file, &card().children).is_ok());
     sector[446] = 0x80;
     file.write_all_at(&sector, 0).unwrap();
-    assert!(
-        partitions(&file, &card().children).is_err(),
-        "active boot partition"
-    );
+    assert!(partitions(&file, &card().children).is_ok());
     sector[446] = 0;
     sector[450] = 0xef;
     file.write_all_at(&sector, 0).unwrap();
-    assert!(partitions(&file, &card().children).is_err());
+    assert!(partitions(&file, &card().children).is_ok());
+    sector[450] = 0x99;
+    file.write_all_at(&sector, 0).unwrap();
+    assert!(partitions(&file, &card().children).is_ok());
 }
 
 #[test]
@@ -184,9 +184,12 @@ fn refuse_critical_mount_swap_and_stacked_descendants() {
         "swap",
         "crypto_LUKS",
         "zfs_member",
+        "unrecognized",
     ] {
         let mut c = card();
         c.children[0].signature = sig.into();
+        assert!(eligible(&c, &BTreeSet::new()).is_ok(), "{sig}");
+        c.children[0].busy = true;
         assert!(eligible(&c, &BTreeSet::new()).is_err(), "{sig}");
     }
     for depth in 0..3 {

@@ -65,14 +65,6 @@ fn unused(node: &Node, active: &BTreeSet<String>) -> Result<()> {
         "{} mounted, swap, or layered storage",
         node.dev
     );
-    ensure!(
-        matches!(
-            node.signature.as_str(),
-            "" | "vfat" | "exfat" | "ntfs" | "ext2" | "ext3" | "ext4" | "ufs" | "iso9660"
-        ),
-        "unsupported or protected signature {:?}",
-        node.signature
-    );
     for child in &node.children {
         unused(child, active)?;
     }
@@ -645,12 +637,9 @@ impl Card {
         self.table = partitions(file, &self.children)?;
         for node in std::iter::once(&mut self.whole).chain(&mut self.children) {
             let found = signature(file, node.start, node.len)?;
-            ensure!(
-                node.signature.is_empty() || node.signature == found,
-                "signature disagreement on {}",
-                node.dev
-            );
-            node.signature = found;
+            if !found.is_empty() {
+                node.signature = found;
+            }
         }
         self.check(file)?;
         eligible(self, &active()?)
@@ -697,9 +686,6 @@ unsafe extern "C" {
     fn blkid_partlist_get_partition(list: Probe, n: i32) -> Probe;
     fn blkid_partition_get_start(part: Probe) -> i64;
     fn blkid_partition_get_size(part: Probe) -> i64;
-    fn blkid_partition_get_type(part: Probe) -> i32;
-    fn blkid_partition_get_flags(part: Probe) -> u64;
-    fn blkid_partition_get_type_string(part: Probe) -> *const libc::c_char;
     fn blkid_probe_lookup_value(
         p: Probe,
         key: *const libc::c_char,
@@ -734,39 +720,12 @@ fn partitions(file: &File, children: &[Node]) -> Result<String> {
             let ty = blkid_parttable_get_type(table);
             ensure!(!ty.is_null(), "unknown partition table");
             let ty = std::ffi::CStr::from_ptr(ty).to_str()?;
-            ensure!(matches!(ty, "gpt" | "dos"), "unsupported table {ty}");
+            // Compare the disk geometry with the kernel's devices. Boot flags,
+            // partition types and previous filesystems don't establish host use.
             let mut ranges = Vec::new();
             for i in 0..count {
                 let part = blkid_partlist_get_partition(list, i);
                 ensure!(!part.is_null(), "missing partition");
-                ensure!(
-                    blkid_partition_get_flags(part) == 0,
-                    "bootable or protected partition flags"
-                );
-                if ty == "dos" {
-                    ensure!(
-                        matches!(
-                            blkid_partition_get_type(part),
-                            1 | 4 | 6 | 7 | 11 | 12 | 14 | 0x83
-                        ),
-                        "protected or unknown MBR partition"
-                    );
-                } else {
-                    let guid = blkid_partition_get_type_string(part);
-                    ensure!(!guid.is_null(), "unknown GPT type");
-                    let guid = std::ffi::CStr::from_ptr(guid)
-                        .to_str()?
-                        .to_ascii_lowercase();
-                    ensure!(
-                        matches!(
-                            guid.as_str(),
-                            "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
-                                | "0fc63daf-8483-4772-8e79-3d69d8477de4"
-                                | "516e7cb6-6ecf-11d6-8ff8-00022d09712b"
-                        ),
-                        "EFI, protected or unknown GPT partition {guid}"
-                    );
-                }
                 ranges.push((
                     u64::try_from(blkid_partition_get_start(part))?,
                     u64::try_from(blkid_partition_get_size(part))?,
@@ -820,7 +779,9 @@ fn signature(file: &File, start: u64, sectors: u64) -> Result<String> {
                         .to_string_lossy()
                         .into_owned())
                 }
-                _ => Err(anyhow::anyhow!("ambiguous or unreadable storage signature")),
+                0 => Ok(String::new()),
+                -2 => Ok("multiple signatures".into()),
+                _ => Err(anyhow::anyhow!("unreadable storage signature")),
             }
         };
         blkid_free_probe(p);
