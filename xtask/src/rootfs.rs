@@ -484,7 +484,7 @@ pub(crate) fn build_sd_root(
         spec_path.display()
     );
     let profile = Profile::load(root, profile_name)?;
-    // The distribution worker has just built this same profile for the initfs.
+    // The distribution worker prepares the whole payload before packing its initfs.
     if !crate::distribution::incremental::worker(root) {
         let workspace = Workspace::load(root)?;
         crate::initfs::build_profile_programs(&workspace, arch, &profile, release)?;

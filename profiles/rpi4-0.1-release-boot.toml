@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# The SD worker builds the parent release's programs once. Shared fragments
+# supply the storage chain, console, drivers and disabled standalone rsh.
+name = "rpi4-0.1-release-boot"
+extends = "base"
+
+[boot]
+cmdline = "console=ttyAMA0 loglevel=info pi4-bt=mini"
+log_level = "info"
+
+[initfs]
+release = true
+dynamic = true
+programs = [
+    { package = "procfsd", path = "/usr/libexec/procfsd" },
+    { package = "lsblk", path = "/usr/bin/lsblk" },
+]
+files = [
+    { src = "etc/services.d/procfsd.toml", path = "/etc/services.d/procfsd.toml" },
+    { src = "profiles/shell.d/tmpfs.service.manifest", path = "/etc/services.d/tmpfs.toml" },
+    { src = "build/rump-host-aarch64-bwfm-dynamic/bin/rump-host", path = "/usr/libexec/bwfm", mode = 0o755, generated = true },
+    # Live network services also look here when their root config is absent.
+    { src = "etc/raven/conf.d/network.toml", path = "/etc/raven/conf.d/network.toml" },
+    { src = "profiles/0.1.0-ufs.d/pf.conf", path = "/etc/pf.conf" },
+]

@@ -49,7 +49,11 @@ fn check(
     let short = metadata["kernel_revision"]
         .as_str()
         .context("kernel revision")?;
-    let epoch = metadata["epoch"].as_u64().context("epoch")?;
+    let epoch = metadata
+        .get("initfs_epoch")
+        .unwrap_or(&metadata["epoch"])
+        .as_u64()
+        .context("epoch")?;
     let mut manifest = verify::inspect(root, image, p, inputs, short, epoch)?;
     manifest
         .as_object_mut()
@@ -117,13 +121,13 @@ pub(super) fn run(
         }
     }
     let (payload_revision, default_epoch) = incremental::payload_revision(root)?;
-    let epoch = std::env::var("SOURCE_DATE_EPOCH")
+    let explicit_epoch = std::env::var("SOURCE_DATE_EPOCH")
         .ok()
         .filter(|_| build)
         .map(|s| s.parse::<u32>())
         .transpose()
-        .context("invalid SOURCE_DATE_EPOCH")?
-        .unwrap_or(default_epoch);
+        .context("invalid SOURCE_DATE_EPOCH")?;
+    let epoch = explicit_epoch.unwrap_or(default_epoch);
     let mut metadata = json!({
         "version":kernel["package"]["version"].as_str().context("missing kernel version")?,"revision":revision,"kernel_revision":head.short,
         "dirty":head.dirty,"profile":name,"architecture":p.architecture,"platform":p.platform,
@@ -135,6 +139,13 @@ pub(super) fn run(
             "linker":pipeline::output(root,"ld.lld",&["--version"])?,
             "clang":pipeline::output(root,"clang",&["--version"])?.lines().next()},
     });
+    let mut boot_epoch = epoch;
+    if let Some(name) = crate::image::ufs_boot_profile(root, &p.payload) {
+        if explicit_epoch.is_none() {
+            boot_epoch = incremental::bootstrap_epoch(root, &name)?;
+        }
+        metadata["initfs_epoch"] = json!(boot_epoch);
+    }
     let clean = std::env::var("CLEAN").as_deref() == Ok("1");
     if build {
         println!("Verifying source inputs");
@@ -152,6 +163,9 @@ pub(super) fn run(
         let saved: Value = serde_json::from_slice(&fs::read(dir.join(&json_file))?)?;
         if !build {
             metadata["epoch"] = saved["epoch"].clone();
+            if metadata.get("initfs_epoch").is_some() {
+                metadata["initfs_epoch"] = saved["initfs_epoch"].clone();
+            }
         }
         if metadata
             .as_object()
@@ -180,6 +194,7 @@ pub(super) fn run(
     let key = digest(&serde_json::to_vec(&(
         &payload_revision,
         epoch,
+        boot_epoch,
         p,
         inputs,
         &metadata["toolchain"],
@@ -194,6 +209,7 @@ pub(super) fn run(
         lock,
         &pipeline::BuildInputs {
             epoch,
+            boot_epoch,
             key: &key,
             tools: &digest(&serde_json::to_vec(&metadata["toolchain"])?),
         },

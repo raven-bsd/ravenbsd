@@ -91,7 +91,15 @@ impl HandleTransfer for raven_spawn::RtSys {
     }
 }
 
-/// Spawn an initfs image with `attributes` using the real syscalls.
+// rsh uses the same descriptor and signal setup on either root. Only an
+// absent main executable permits a file lookup, never a failed verification
+// or a missing interpreter for an archive executable.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+fn use_file_image(initfs: &raven_initfs::Initfs<'_>, path: &str) -> bool {
+    initfs.find_metadata(path).is_none()
+}
+
+/// Spawn an archive or mounted-root image with `attributes` using the real syscalls.
 ///
 /// # Errors
 /// [`SpawnError`] from the loader, a rejected handle transfer or a mapping failure.
@@ -106,7 +114,7 @@ pub fn spawn_with_attributes(
     spawn_with_attributes_with(initfs, path, options, attributes, &mut sys)
 }
 
-/// Spawn an initfs image with `attributes` and a caller-provided syscall sink.
+/// Spawn an archive or mounted-root image with `attributes` and a caller-provided syscall sink.
 ///
 /// # Errors
 /// [`SpawnError`] from the loader, a rejected handle transfer or a mapping failure.
@@ -119,6 +127,9 @@ pub fn spawn_with_attributes_with<S: Sys + HandleTransfer>(
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
     let mut attributed = AttributeSys::new(sys, attributes);
+    if use_file_image(initfs, path) {
+        return raven_spawn::spawn_file_image_with(path, options, &mut attributed);
+    }
     raven_spawn::spawn_with(initfs, path, options, &mut attributed)
 }
 

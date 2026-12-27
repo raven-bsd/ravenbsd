@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-3-Clause
+name = "getty"
+description = "Authenticated local recovery console when the SD root cannot be activated."
+exec = "/usr/libexec/getty"
+needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty", "usb-boot"]
+restart = "always"
+restart_delay_ms = 200
+max_restarts = 1000
+grants = ["initfs"]
+
+[env]
+RAVEN_RECOVERY = "1"

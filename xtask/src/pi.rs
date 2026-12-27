@@ -120,8 +120,7 @@ pub(crate) fn boot_partition(
         arch == Arch::Aarch64,
         "the pi4 platform requires --arch aarch64"
     );
-    // The profile still builds the normal initfs; the Pi boot partition only changes the image
-    // layout, not the root contents.
+    // Firmware and command line always belong to the selected SD profile.
     let profile = Profile::load(root, profile_name)?;
     // The Pi firmware reads the boot partition's `cmdline.txt` and publishes it as
     // `/chosen/bootargs`; without the file the kernel starts with an empty command line.
@@ -129,6 +128,9 @@ pub(crate) fn boot_partition(
     let workspace = Workspace::load(root)?;
     let initfs_path = match initfs_override {
         Some(path) => resolve_override(root, path),
+        None if let Some(boot) = crate::image::ufs_boot_profile(root, profile_name) => {
+            crate::initfs::build_sd_bootstrap(root, arch, &profile, &boot)?
+        }
         None => crate::initfs::build(root, arch, profile_name)?,
     };
     let initfs =

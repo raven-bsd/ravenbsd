@@ -39,7 +39,12 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let dir = volume.root_dir();
     if let Ok(kernel) = dir.open_file("kernel8.img") {
         kernel.take(fat.len() as u64).read_to_end(&mut blob)?;
-        report(&verify::archive(&blob)?.1, "pi4")
+        let disk = table
+            .partitions
+            .iter()
+            .find(|p| p.index == 2)
+            .map(|p| ufs_inject::Image::new(path, p.start_lba * 512, p.sectors() * 512));
+        report(&verify::archive(&blob)?.1, "pi4", disk.as_ref())
     } else {
         dir.open_file("raven/initfs.img")?
             .take(fat.len() as u64)
@@ -54,10 +59,18 @@ fn standalone(raw: &[u8], kind: &str) -> Result<()> {
         fs.as_initfs().total_len() == raw.len() as u64,
         "trailing data"
     );
-    report(&fs, kind)
+    report(&fs, kind, None)
 }
 
-fn report(fs: &VerifiedInitfs<'_>, kind: &str) -> Result<()> {
+fn report(fs: &VerifiedInitfs<'_>, kind: &str, disk: Option<&ufs_inject::Image>) -> Result<()> {
+    let bootstrap = kind == "pi4"
+        && fs.get("/usr/libexec/bwfm").is_some()
+        && fs
+            .get("/etc/passwd")
+            .is_some_and(|e| e.data.ends_with(b":/usr/bin/rsh\n"));
+    if bootstrap {
+        verify::storage(fs)?;
+    }
     let mut flags = 0;
     let mut flag = |issue: &str, value: &str| {
         println!("release-inventory: flag={issue} {value}");
@@ -68,21 +81,45 @@ fn report(fs: &VerifiedInitfs<'_>, kind: &str) -> Result<()> {
         "/usr/bin/rsh",
         "/usr/bin/login",
         "/usr/libexec/getty",
+        "/etc/passwd",
+        "/etc/shadow",
+        "/etc/drivers.toml",
+    ];
+    let session = [
         "/usr/bin/ls",
         "/usr/bin/ping",
         "/usr/bin/brush",
-        "/etc/passwd",
-        "/etc/shadow",
         "/usr/libexec/netd",
         "/etc/services.d/netd.toml",
-        "/etc/drivers.toml",
     ];
+    if bootstrap {
+        required.extend([
+            "/init",
+            "/usr/libexec/ld-elf.so.1",
+            "/usr/lib/libc.so.1",
+            "/usr/libexec/emmc2",
+            "/usr/libexec/blockd",
+            "/usr/libexec/fsd-ufs",
+            "/usr/libexec/vfsd",
+            "/usr/libexec/pi4-xhci",
+            "/usr/libexec/usb-hid",
+            "/usr/libexec/fbconsd",
+            "/usr/libexec/consd",
+            "/usr/libexec/ptyd",
+        ]);
+        if let Some(disk) = disk {
+            for path in session {
+                ufs_inject::lstat(disk, path).map_err(anyhow::Error::msg)?;
+            }
+        }
+    } else {
+        required.extend(session);
+    }
     if kind == "pi4" {
         required.extend([
             "/usr/libexec/genet",
             "/usr/libexec/devd",
             "/usr/libexec/platd",
-            "/etc/services.d/genet.toml",
             "/etc/services.d/devd.toml",
             "/etc/pi4.dtb",
         ]);
@@ -157,6 +194,20 @@ fn report(fs: &VerifiedInitfs<'_>, kind: &str) -> Result<()> {
         ]);
     }
     for (path, value) in contracts {
+        if bootstrap
+            && matches!(
+                path,
+                "/etc/services.d/netd.toml" | "/etc/services.d/genet.toml"
+            )
+        {
+            if let Some(disk) = disk {
+                let bytes = ufs_inject::cat(disk, path).map_err(anyhow::Error::msg)?;
+                if memchr::memmem::find(&bytes, value.as_bytes()).is_none() {
+                    flag("nic-contract", path);
+                }
+            }
+            continue;
+        }
         if !fs
             .get(path)
             .is_some_and(|e| memchr::memmem::find(e.data, value.as_bytes()).is_some())

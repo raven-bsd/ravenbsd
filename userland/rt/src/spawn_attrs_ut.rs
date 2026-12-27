@@ -5,6 +5,22 @@
 
 use super::*;
 
+#[test]
+fn attributed_shell_commands_only_use_file_for_absent_main() {
+    let mut builder = raven_initfs::InitfsBuilder::new();
+    builder.add_file("/usr/bin/rsh", b"shell", 0o755).unwrap();
+    let bytes = builder.build();
+    let fs = raven_initfs::Initfs::parse(&bytes).unwrap();
+    assert!(use_file_image(&fs, "/usr/bin/ls"));
+    assert!(!use_file_image(&fs, "/usr/bin/rsh"));
+    // A bad CRC must not be interpreted as a missing executable.
+    let offset = fs.get("/usr/bin/rsh").unwrap().data_offset as usize;
+    let mut damaged = bytes;
+    damaged[offset] ^= 1;
+    let fs = raven_initfs::Initfs::parse_unchecked(&damaged).unwrap();
+    assert!(!use_file_image(&fs, "/usr/bin/rsh"));
+}
+
 fn push_word(bytes: &mut Vec<u8>, value: usize) {
     bytes.extend_from_slice(&value.to_le_bytes());
 }

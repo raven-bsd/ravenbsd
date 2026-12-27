@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# devd spawns both radio workers directly from verified archive entries.
+[[initfs.file_overrides]]
+src = "profiles/rpi4-0.1-release.d/devd.manifest"
+path = "/etc/services.d/devd.toml"
+
+# The UFS merge replaces this getty before it starts. Only the initfs
+# account file selects rsh; login uses the same protected shadow file.
+[[initfs.file_overrides]]
+src = "profiles/rpi4-0.1-release-boot.d/getty.manifest"
+path = "/etc/services.d/getty.toml"
+
+[[initfs.file_overrides]]
+src = "etc/passwd"
+path = "/etc/passwd"

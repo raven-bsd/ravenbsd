@@ -69,6 +69,24 @@ inputs, so a kernel-only commit leaves filesystem bytes stable. An explicit
 the current clean checkout. After upgrading from a build without these cache
 records, the first build populates them automatically.
 
+### Radio release bootstrap
+
+The Pi SD builder selects `<payload>-boot.toml` when the payload has both a
+rootfs spec and that sibling profile. `rpi4-0.1-release-boot` shares the Pi
+storage and console fragments with `rpi4-0.1-release`. The worker prepares
+the complete release once, packs the selected programs and generated files
+into the bootstrap, and installs the full release plus its overlays on UFS.
+`pi4` continues to use `pi4-rootfs` for both. See the
+[boot and recovery sequence](pi4-root.md#radio-release-bootstrap-and-recovery).
+
+On a filesystem cache miss the worker checks the bootstrap destinations,
+modes and SHA-256 of every staged input, including both runtime libraries,
+and verifies the cached archive hash before reuse. UFS-only payload changes
+can therefore reuse the archive. `initfs_epoch` in the radio manifest records
+the kernel clock seed separately from the UFS `epoch`. Its default is the
+last change to the bootstrap declarations, regular configuration files,
+init, runtime, libc or archive builder. `SOURCE_DATE_EPOCH` sets both.
+
 ## Inputs and outputs
 
 The initial build needs network access to the Rust registry and pinned upstream
