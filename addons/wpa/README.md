@@ -4,7 +4,9 @@
 # Hosted WPA2-Personal
 
 `raven-wpa` implements `pi4_radio::wlan::Supplicant` with the RSN state
-machine from NetBSD's import of wpa_supplicant 2.11. `build.sh` extracts
+machine from NetBSD's import of wpa_supplicant 2.11. For `rpi4-0.1-release`,
+xtask supplies the SHA-256-verified hostap files in `RAVEN_WPA_DIST`.
+For standalone fixture builds `build.sh` extracts
 `external/bsd/wpa/dist` at Git tree `5e0f77109747a104000f640029b2e94f9b66a504`
 from the local NetBSD donor. Set `RAVEN_NETBSD` if the checkout is outside
 the standard `ravenbsd-resources` directory. The build retains the original

@@ -75,6 +75,7 @@ fn cache_refuses_symlinked_subdirectories() {
 
 #[test]
 fn reject_host_paths_in_release_binaries() {
+    assert!(verify::portable(b"/mnt/work/build/work-rpi4-0.1-release/src/build").is_err());
     assert!(verify::portable(b"ELF\0/home/alice/.cargo/registry").is_err());
     assert!(verify::portable(b"ELF\0/mnt/dev/build/work-pi4/src/build").is_err());
     assert!(verify::portable(b"/usr/share/ca-certificates").is_ok());
@@ -85,7 +86,8 @@ fn reject_host_paths_in_release_binaries() {
 fn completed_image_inspection() {
     let root = std::path::PathBuf::from(std::env::var_os("IMAGE_SOURCE").unwrap());
     let image = std::path::PathBuf::from(std::env::var_os("IMAGE_UNDER_TEST").unwrap());
-    let p = &catalog(&root).unwrap()["pi4"];
+    let name = std::env::var("IMAGE_PROFILE").unwrap_or_else(|_| "pi4".into());
+    let p = &catalog(&root).unwrap()[&name];
     let head = crate::repo::head_info(&root).unwrap();
     verify::inspect(
         &root,
@@ -168,6 +170,126 @@ fn refuse_shared_worktree_outputs() {
     let dir = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(dir.path(), dir.path().join("build")).unwrap();
     assert!(pipeline::directory(&dir.path().join("build")).is_err());
+}
+
+#[test]
+fn inventory_accepts_radio_network_startup_only_with_bwfm() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("initfs");
+    for bwfm in [false, true] {
+        let mut b = raven_initfs::InitfsBuilder::new();
+        for name in [
+            "/usr/bin/rsh",
+            "/usr/bin/login",
+            "/usr/libexec/getty",
+            "/usr/bin/ls",
+            "/usr/bin/ping",
+            "/usr/bin/brush",
+            "/etc/passwd",
+            "/etc/shadow",
+            "/usr/libexec/netd",
+            "/usr/libexec/genet",
+            "/usr/libexec/devd",
+            "/usr/libexec/platd",
+            "/etc/pi4.dtb",
+        ] {
+            b.add_file(name, b"fixture", 0o755).unwrap();
+        }
+        if bwfm {
+            b.add_file("/usr/libexec/bwfm", b"fixture", 0o755).unwrap();
+        }
+        for (name, data) in [
+            (
+                "/etc/services.d/netd.toml",
+                include_str!("../../../profiles/rpi4-0.1-release.d/netd.manifest"),
+            ),
+            (
+                "/etc/services.d/devd.toml",
+                include_str!("../../../profiles/rpi4-0.1-release.d/devd.manifest"),
+            ),
+            (
+                "/etc/services.d/genet.toml",
+                include_str!("../../../profiles/pi4-release.d/genet.manifest"),
+            ),
+            (
+                "/etc/drivers.toml",
+                include_str!("../../../userland/init/pi4-rootfs-drivers.conf"),
+            ),
+        ] {
+            b.add_file(name, data.as_bytes(), 0o644).unwrap();
+        }
+        fs::write(&path, b.build()).unwrap();
+        assert_eq!(
+            inventory::run(&[
+                "--initfs".into(),
+                path.display().to_string(),
+                "--kind".into(),
+                "pi4".into()
+            ])
+            .is_ok(),
+            bwfm
+        );
+    }
+}
+
+#[test]
+fn read_back_cypress_inventory_from_ufs_and_reject_missing_firmware() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let staging = dir.path().join("staging");
+    let package = staging.join("usr/lib/firmware/cypress");
+    for sub in ["", "wifi", "bluetooth"] {
+        fs::create_dir_all(package.join(sub)).unwrap();
+        for item in
+            fs::read_dir(root.join(raven_pi4::firmware::SOURCE_DIRECTORY).join(sub)).unwrap()
+        {
+            let item = item.unwrap();
+            if item.file_type().unwrap().is_file() {
+                let path = package.join(sub).join(item.file_name());
+                fs::copy(item.path(), &path).unwrap();
+                let mut perms = fs::metadata(&path).unwrap().permissions();
+                perms.set_readonly(true);
+                fs::set_permissions(path, perms).unwrap();
+            }
+        }
+    }
+    let image = dir.path().join("test.ufs");
+    crate::rootfs::build_ufs_root(&staging, 16 * 1024 * 1024, &image).unwrap();
+    let disk = ufs_inject::Image::new(image, 0, 0);
+    verify::radio_package(&disk).unwrap();
+    ufs_inject::remove(
+        &disk,
+        "/usr/lib/firmware/cypress/bluetooth/BCM4345C0.hcd",
+        false,
+    )
+    .unwrap();
+    assert!(verify::radio_package(&disk).is_err());
+}
+
+#[test]
+fn release_profile_selects_radio_inputs_only_for_the_versioned_image() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let profiles = catalog(root).unwrap();
+    assert!(!profiles.contains_key("pi4-radio"));
+    let name = "rpi4-0.1-release";
+    assert_eq!(profiles[name].payload, name);
+    assert!(crate::profiles::Profile::load_relaxed(root, "pi4-radio").is_err());
+    for (profile, radio) in [(name, true), ("pi4", false)] {
+        let files = sources(root, &profiles[profile]).unwrap();
+        let has = |s: &str| files.iter().any(|f| f.path.ends_with(s));
+        assert_eq!(has("overlays/miniuart-bt.dtbo"), radio);
+        assert_eq!(has("overlays/disable-bt.dtbo"), !radio);
+        assert_eq!(has("sys/dev/ic/bwfm.c"), radio);
+        assert_eq!(has("wpa/dist/src/rsn_supp/wpa.c"), radio);
+        if radio {
+            for path in include_str!("../../../addons/drivers/rump/bwfm-sources.list")
+                .lines()
+                .filter(|s| s.starts_with("sys/"))
+            {
+                assert!(has(path), "{path}");
+            }
+        }
+    }
 }
 
 #[test]

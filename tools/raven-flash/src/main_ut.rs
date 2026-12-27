@@ -2,6 +2,31 @@
 use super::*;
 
 #[test]
+fn accept_only_published_pi_profile_names() {
+    for name in ["pi4", "rpi4-0.1-release", "pi4-radio", "other"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("ravenbsd-{name}.img"));
+        fs::write(&path, []).unwrap();
+        fs::write(path.with_extension("img.sha256"), "").unwrap();
+        fs::write(
+            path.with_extension("manifest.json"),
+            serde_json::json!({
+                "verification":"passed","dirty":false,"profile":name,"platform":"pi4",
+                "architecture":"aarch64","sha256":"bad"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let expected = if matches!(name, "pi4" | "rpi4-0.1-release") {
+            "checksum file and manifest disagree"
+        } else {
+            "unsupported or unverified distribution"
+        };
+        assert_eq!(load(&path).unwrap_err().to_string(), expected);
+    }
+}
+
+#[test]
 #[ignore = "requires a published image and its sidecars"]
 fn published_image_roundtrip_to_larger_regular_file() {
     let path = std::env::var_os("IMAGE_UNDER_TEST").unwrap();

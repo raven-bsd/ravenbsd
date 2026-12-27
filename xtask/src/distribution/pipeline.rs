@@ -12,10 +12,13 @@ use std::{
 // Only change the target disambiguator. Leave Cargo's artifact filenames,
 // fingerprints, host tools and proc macros alone.
 pub(super) fn normalize_metadata(args: &mut [String], root: &Path, manifest: &Path) -> Result<()> {
-    if !args
-        .windows(2)
-        .any(|a| a[0] == "--target" && a[1] == "aarch64-unknown-ravenbsd")
-    {
+    if !args.windows(2).any(|a| {
+        a[0] == "--target"
+            && matches!(
+                a[1].as_str(),
+                "aarch64-unknown-ravenbsd" | "aarch64-unknown-none-softfloat"
+            )
+    }) {
         return Ok(());
     }
     let Some(index) = args
@@ -233,6 +236,7 @@ pub(super) fn build(
         "MAKEFLAGS",
         "MFLAGS",
         "RAVEN_LIBC_DIR",
+        "RAVEN_WPA_DIST",
         "UUCORE_TARGET_UTIL",
     ] {
         cmd.env_remove(key);
@@ -260,6 +264,14 @@ pub(super) fn build(
         if input.path.starts_with("netbsd/") {
             cmd.env("RAVEN_NETBSD", cache.join("netbsd").join(&input.revision))
                 .env("RAVEN_NETBSD_REV", &input.revision);
+            // Only expose pinned hostap files to the C include search.
+            if let Some((_, relative)) = input.path.split_once("/external/bsd/wpa/dist/") {
+                let dist = checkout.join("build/wpa-dist");
+                let destination = dist.join(relative);
+                fs::create_dir_all(destination.parent().context("missing WPA directory")?)?;
+                fs::copy(path, destination)?;
+                cmd.env("RAVEN_WPA_DIST", dist);
+            }
         } else if input.path.starts_with("rpi-firmware/") {
             cmd.env(
                 "RAVEN_RPI_FIRMWARE",

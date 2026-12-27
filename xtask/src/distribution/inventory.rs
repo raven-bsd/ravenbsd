@@ -124,7 +124,24 @@ fn report(fs: &VerifiedInitfs<'_>, kind: &str) -> Result<()> {
             flag("build-path", path);
         }
     }
-    let mut contracts = vec![("/etc/services.d/netd.toml", "scheme:nic")];
+    let mut contracts = if kind == "pi4" && fs.get("/usr/libexec/bwfm").is_some() {
+        vec![
+            (
+                "/etc/services.d/netd.toml",
+                r#"args = ["netd", "wlan", "dhcp-first"]"#,
+            ),
+            (
+                "/etc/services.d/netd.toml",
+                r#"namespace_exact = ["sys", "nic", "wlan"]"#,
+            ),
+            (
+                "/etc/services.d/devd.toml",
+                r#""radio-probe", "radio-wifi""#,
+            ),
+        ]
+    } else {
+        vec![("/etc/services.d/netd.toml", "scheme:nic")]
+    };
     if kind == "pi4" {
         contracts.extend([
             ("/etc/services.d/genet.toml", "scheme:nic"),

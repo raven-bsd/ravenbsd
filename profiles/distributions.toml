@@ -5,3 +5,10 @@ platform = "pi4"
 description = "Raspberry Pi 4 SD card, FAT firmware and journaled UFS2 root"
 payload = "pi4-rootfs"
 sources = "pi4-sources.lock"
+
+["rpi4-0.1-release"]
+architecture = "aarch64"
+platform = "pi4"
+description = "Raspberry Pi 4 SD release with hosted BWFM and Cypress radio firmware"
+payload = "rpi4-0.1-release"
+sources = "pi4-sources.lock"

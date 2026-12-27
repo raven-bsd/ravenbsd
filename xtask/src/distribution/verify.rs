@@ -7,7 +7,7 @@ use std::io::{Cursor, Read};
 use ufs_inject as ufs;
 
 pub(super) fn portable(bytes: &[u8]) -> Result<()> {
-    for marker in ["/.cargo/registry", "/build/work-pi4/src/"] {
+    for marker in ["/.cargo/registry", "/build/work-"] {
         if let Some(pos) = memchr::memmem::find(bytes, marker.as_bytes()) {
             bail!("host path at byte {pos}: {marker}");
         }
@@ -136,6 +136,42 @@ pub(super) fn executable(path: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn radio_package(disk: &ufs::Image) -> Result<()> {
+    use raven_pi4::firmware::{Package, UFS_DIRECTORY};
+    let read = |name: &str| -> Result<Vec<u8>> {
+        let path = format!("{UFS_DIRECTORY}/{name}");
+        let attr = ufs::lstat(disk, &path).map_err(anyhow::Error::msg)?;
+        ensure!(
+            ufs::type_name(attr.kind) == "file" && (attr.uid, attr.gid, attr.mode) == (0, 0, 0o444),
+            "invalid Cypress file {name}"
+        );
+        ufs::cat(disk, &path).map_err(anyhow::Error::msg)
+    };
+    let list = read("SHA256SUMS")?;
+    let package = Package::verify(&list).context("unapproved Cypress firmware manifest")?;
+    let mut files = Vec::new();
+    for sub in ["", "/bluetooth", "/wifi"] {
+        let path = format!("{UFS_DIRECTORY}{sub}");
+        let attr = ufs::lstat(disk, &path).map_err(anyhow::Error::msg)?;
+        ensure!(
+            ufs::type_name(attr.kind) == "directory",
+            "invalid Cypress directory {path}"
+        );
+        for name in ufs::list(disk, &path).map_err(anyhow::Error::msg)? {
+            if sub.is_empty() && matches!(name.as_str(), "bluetooth" | "wifi" | "SHA256SUMS") {
+                continue;
+            }
+            files.push(format!("{sub}/{name}").trim_start_matches('/').to_owned());
+        }
+    }
+    files.sort();
+    ensure!(
+        package.verify_files(files.iter().map(String::as_str), read)?,
+        "incorrect UFS Cypress package"
+    );
+    Ok(())
+}
+
 fn check_root(
     root: &Path,
     p: &Profile,
@@ -145,6 +181,16 @@ fn check_root(
 ) -> Result<()> {
     let report = ufs::fsck(disk).map_err(anyhow::Error::msg)?;
     ensure!(report.is_clean(), "UFS fsck: {:?}", report.findings);
+    if p.payload == rootfs::RADIO_PROFILE {
+        radio_package(disk)?;
+        executable("/usr/libexec/bwfm", data(fs, "/usr/libexec/bwfm")?)?;
+    } else {
+        ensure!(
+            fs.get("/usr/libexec/bwfm").is_none()
+                && ufs::lstat(disk, raven_pi4::firmware::UFS_DIRECTORY).is_err(),
+            "unexpected radio payload"
+        );
+    }
     for name in ufs::list(disk, "/").map_err(anyhow::Error::msg)? {
         native(&format!("/{name}"))?;
     }
@@ -459,7 +505,10 @@ pub(super) fn inspect(
     }
     let profile = crate::profiles::Profile::load_relaxed(root, &p.payload)?;
     ensure!(
-        read("config.txt")? == crate::pi::CONFIG_TXT.as_bytes()
+        read("config.txt")?
+            == crate::pi::boot_config(Some(&profile.boot.cmdline))?
+                .0
+                .as_bytes()
             && read("cmdline.txt")? == format!("{}\n", profile.boot.cmdline).as_bytes(),
         "boot configuration mismatch"
     );

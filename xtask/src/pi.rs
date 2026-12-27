@@ -142,7 +142,7 @@ pub(crate) fn boot_partition(
         None => build_kernel_elf(root, &workspace)?,
     };
     let kernel8 = kernel8_image(&kernel_elf, &initfs)?;
-    let firmware = firmware_dir(root)?;
+    let firmware = firmware_dir(root, profile_name)?;
     println!("==> Building Pi firmware FAT");
     let mut esp = build_esp(&kernel8, &firmware, Some(cmdline))?;
     if cmdline
@@ -400,9 +400,7 @@ fn verify_radio_fat(bytes: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
-fn build_esp(kernel8: &[u8], firmware: &Path, cmdline: Option<&str>) -> Result<Vec<u8>> {
-    let size = usize::try_from(ESP_SECTORS * SECTOR_SIZE)?;
-    let mut fat = FatImageBuilder::new(size)?.with_epoch(source_date_epoch());
+pub(crate) fn boot_config(cmdline: Option<&str>) -> Result<(String, [&'static str; 2])> {
     let mut overlays = OVERLAY_FILES;
     let mut config = CONFIG_TXT.to_owned();
     let mut bt = cmdline
@@ -419,6 +417,13 @@ fn build_esp(kernel8: &[u8], firmware: &Path, cmdline: Option<&str>) -> Result<V
             overlays[0] = "overlays/miniuart-bt.dtbo";
         }
     }
+    Ok((config, overlays))
+}
+
+fn build_esp(kernel8: &[u8], firmware: &Path, cmdline: Option<&str>) -> Result<Vec<u8>> {
+    let size = usize::try_from(ESP_SECTORS * SECTOR_SIZE)?;
+    let mut fat = FatImageBuilder::new(size)?.with_epoch(source_date_epoch());
+    let (config, overlays) = boot_config(cmdline)?;
     fat.add_file("config.txt", config.as_bytes())?;
     fat.add_file("kernel8.img", kernel8)?;
     if let Some(cmdline) = cmdline {
@@ -460,7 +465,7 @@ fn boot_cmdline<'a>(profile: &'a Profile, override_value: Option<&'a str>) -> &'
 }
 
 /// Locate the read-only Pi firmware boot directory.
-fn firmware_dir(root: &Path) -> Result<PathBuf> {
+fn firmware_dir(root: &Path, profile: &str) -> Result<PathBuf> {
     if let Some(value) = std::env::var_os("RAVEN_RPI_FIRMWARE") {
         let directory = PathBuf::from(value);
         if directory.is_dir() {
@@ -471,7 +476,7 @@ fn firmware_dir(root: &Path) -> Result<PathBuf> {
             directory.display()
         );
     }
-    crate::distribution::firmware(root)
+    crate::distribution::firmware(root, profile)
 }
 
 fn resolve_override(root: &Path, path: &Path) -> PathBuf {

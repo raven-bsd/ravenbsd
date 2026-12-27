@@ -23,7 +23,8 @@ Obtain the checksum through a trusted channel and compare it with the displayed
 digest. A sidecar and manifest supplied together check consistency; neither
 authenticates the distributor. Keep the original three filenames together.
 Use a foreground controlling terminal and privileges sufficient for exclusive
-block access and cache invalidation. Run these commands individually:
+block access and cache invalidation. Run these commands individually. For the
+radio release use `ravenbsd-rpi4-0.1-release.img` in both image commands:
 
 ```sh
 raven-flash verify ravenbsd-pi4.img

@@ -240,7 +240,11 @@ if [ "$driver" = bwfm ]; then
     if [ "$dynamic" = 1 ]; then
         rust_flags="$rust_flags -C relocation-model=pic"
     fi
-    RUSTFLAGS="$rust_flags" cargo build --offline --release \
+    rust_flags="$rust_flags --remap-path-prefix=$root=/ravenbsd"
+    if [ -n "${RAVEN_REMAP_CARGO:-}" ]; then
+        rust_flags="$rust_flags --remap-path-prefix=$RAVEN_REMAP_CARGO=/cargo"
+    fi
+    RUSTFLAGS="$rust_flags" cargo build --locked --release \
         --manifest-path addons/drivers/rump/sdio-owner/Cargo.toml \
         --target "$rust_target" \
         --target-dir "$out/sdio-owner-target"
@@ -464,7 +468,8 @@ for name in ("bin/rump-host", "NOTICE", "licenses/BSD-2-Clause.txt",
     mode = stat.S_IMODE(os.stat(path).st_mode)
     files.append({"path": name, "mode": "%04o" % mode, "sha256": sha256(path)})
 files.sort(key=lambda item: item["path"])
-for base, _, names in os.walk(os.path.join(out, "licenses", "netbsd")):
+for base, dirs, names in os.walk(os.path.join(out, "licenses", "netbsd")):
+    dirs.sort()
     for name in sorted(names):
         path = os.path.join(base, name)
         files.append({"path": os.path.relpath(path, out),

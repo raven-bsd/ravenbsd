@@ -38,7 +38,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     if args == ["profiles"] {
         for (name, p) in profiles {
             println!(
-                "{name:12} {:10} {:10} {}",
+                "{name:18} {:10} {:10} {}",
                 p.architecture, p.platform, p.description
             );
         }
@@ -91,11 +91,17 @@ fn sources(root: &Path, p: &Profile) -> Result<Vec<Input>> {
         base: String,
         revision: String,
         files: BTreeMap<String, String>,
+        #[serde(default)]
+        radio: BTreeMap<String, String>,
     }
     let donors: BTreeMap<String, Donor> =
         toml::from_str(&fs::read_to_string(root.join("profiles").join(&p.sources))?)?;
     let mut list = Vec::new();
-    for (name, d) in donors {
+    for (name, mut d) in donors {
+        if p.payload == crate::rootfs::RADIO_PROFILE {
+            d.files.remove("boot/overlays/disable-bt.dtbo");
+            d.files.extend(d.radio);
+        }
         for (file, sha256) in d.files {
             list.push(Input {
                 path: format!("{name}/{}/{file}", d.revision),
@@ -147,9 +153,14 @@ pub(crate) fn world_cache(root: &Path) -> Result<std::path::PathBuf> {
     Ok(cache.join("world"))
 }
 
-pub(crate) fn firmware(root: &Path) -> Result<std::path::PathBuf> {
+pub(crate) fn firmware(root: &Path, profile: &str) -> Result<std::path::PathBuf> {
     let cache = root.join("build/sources");
-    let pins: Vec<_> = sources(root, &catalog(root)?["pi4"])?
+    let name = if profile == crate::rootfs::RADIO_PROFILE {
+        profile
+    } else {
+        "pi4"
+    };
+    let pins: Vec<_> = sources(root, &catalog(root)?[name])?
         .into_iter()
         .filter(|i| i.path.starts_with("rpi-firmware/"))
         .collect();

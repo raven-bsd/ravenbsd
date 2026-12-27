@@ -29,6 +29,8 @@ installation reachable. Python is used by existing source and fixture builders.
 
 ```sh
 make profiles
+make image PROFILE=rpi4-0.1-release JOBS=4
+make verify PROFILE=rpi4-0.1-release
 make image PROFILE=pi4
 make image PROFILE=pi4 JOBS=4
 make image PROFILE=pi4 CLEAN=1
@@ -37,12 +39,19 @@ make clean PROFILE=pi4
 ```
 
 Run the commands independently. Release operations require a clean Git tree.
+`rpi4-0.1-release` selects the Pi 4 radio profile with hosted BWFM, independent
+network startup, the mini UART Bluetooth overlay and the verified
+[Cypress package](../proprietary/README.md) on UFS. Review its licence before
+redistribution. The image includes no Wi-Fi credentials. The driver crate and
+QEMU case retain their `pi4-radio` names.
+
 `profiles/distributions.toml` maps `pi4` to AArch64, the Pi 4 firmware backend
 and `pi4-rootfs`. `JOBS` bounds nested Cargo, TLS, SSH and libc-world builds.
 By default the worker uses available parallelism. The frontend shows progress
 and elapsed seconds; see `build/work-pi4/build.log` for the worker command and
 full output. Private component logs are under `build/work-pi4/src/build/`.
-One operation at a time holds the Pi profile lock. A symlinked `build` directory
+The radio profile uses `build/work-rpi4-0.1-release/`. Each profile has its own lock.
+A symlinked `build` directory
 is rejected. Use separate real checkouts for independent builds.
 
 `CLEAN=1` discards private profile state before rebuilding. Scoped `clean` keeps
@@ -58,7 +67,8 @@ files. Git supplies the in-tree TLS, SSH, driver glue and patches. Cargo uses
 the tracked lockfiles. The disposable `build/sources` cache holds:
 
 * Individual NetBSD driver and Raspberry Pi firmware inputs pinned by revision
-  and SHA-256 in `profiles/pi4-sources.lock`.
+  and SHA-256 in `profiles/pi4-sources.lock`. The radio release selects extra
+  BWFM and hostap 2.11 files from the same NetBSD revision.
 * The openrsync archive pinned in `libc/ravenlibc/world.toml`, built by
   `libc-world` with the RavenBSD platform patch.
 * The pinned curl CA bundle, staged for the fetch tools and OpenSSL.
@@ -67,7 +77,15 @@ Missing files are downloaded into temporary files and hashed before insertion.
 A bad cached file stops the build. Remove the named cache file to fetch it
 again. No sibling repositories or old image contents are required.
 
-The three public paths are:
+Each build publishes three files for the selected profile. For `rpi4-0.1-release`:
+
+```text
+build/images/ravenbsd-rpi4-0.1-release.img
+build/images/ravenbsd-rpi4-0.1-release.img.sha256
+build/images/ravenbsd-rpi4-0.1-release.manifest.json
+```
+
+For `pi4`:
 
 ```text
 build/images/ravenbsd-pi4.img

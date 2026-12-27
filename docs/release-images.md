@@ -11,6 +11,11 @@ CA data and persistent overlays against the resolved profile. The firmware DTB
 is pinned independently of the bootstrap's `devd` fallback DTB. On hardware
 `devd` first requests the live boot blob.
 
+`make verify PROFILE=rpi4-0.1-release` also checks the mini UART Bluetooth
+overlay, hosted BWFM executable and radio service overrides. It reads the
+Cypress inventory, licence, provenance and firmware from UFS, checking the
+approved hashes, ownership and read-only modes.
+
 For a read-only archive listing use `scripts/release-inventory.sh
 build/images/ravenbsd-pi4.img`. This also accepts internal UEFI images and
 `--initfs FILE --kind uefi` or `--initfs FILE --kind pi4`. It checks launchers

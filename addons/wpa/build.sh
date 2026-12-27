@@ -19,11 +19,16 @@ if [ "${1:-}" = notice ]; then
     exit 0
 fi
 out=${OUT_DIR:?}
-mkdir -p "$out/dist"
-git -C "$donor" archive "$tree" > "$out/source.tar"
-tar -xf "$out/source.tar" -C "$out/dist"
-src=$out/dist/src
-cat "$out/dist/README" "$out/dist/COPYING" > "$out/NOTICE"
+mkdir -p "$out"
+dist=${RAVEN_WPA_DIST:-}
+if [ -z "$dist" ]; then
+    dist=$out/dist
+    mkdir -p "$dist"
+    git -C "$donor" archive "$tree" > "$out/source.tar"
+    tar -xf "$out/source.tar" -C "$dist"
+fi
+src=$dist/src
+cat "$dist/README" "$dist/COPYING" > "$out/NOTICE"
 printf 'NetBSD external/bsd/wpa/dist git tree %s\n' "$tree" > "$out/SOURCE"
 units="station runtime rsn_supp/wpa rsn_supp/wpa_ie rsn_supp/pmksa_cache
     common/wpa_common common/ieee802_11_common utils/common utils/wpabuf
@@ -34,7 +39,7 @@ units="station runtime rsn_supp/wpa rsn_supp/wpa_ie rsn_supp/pmksa_cache
 if [ -n "${CARGO_FEATURE_SIMULATED_AP:-}" ]; then
     units="$units ap ap/wpa_auth_ie ap/pmksa_cache_auth"
 fi
-set -- -O2 -ffunction-sections -fdata-sections -fno-strict-aliasing \
+set -- -O2 -ffunction-sections -fdata-sections -fno-strict-aliasing "-ffile-prefix-map=$root=/ravenbsd" \
     -I"$src" -I"$src/utils" -DCONFIG_NO_STDOUT_DEBUG -DCONFIG_NO_WPA_MSG \
     -DCONFIG_NO_HOSTAPD_LOGGER -DCONFIG_NO_RANDOM_POOL -DCONFIG_NO_RC4 \
     -DCONFIG_SHA256 -DCONFIG_CRYPTO_INTERNAL -DCONFIG_NO_RADIUS

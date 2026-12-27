@@ -106,6 +106,16 @@ pub(super) fn run(
             pipeline::output(root, "git", &["rev-parse", &format!("HEAD:{path}")])?,
         );
     }
+    if p.payload == crate::rootfs::RADIO_PROFILE {
+        let lockfile = "addons/drivers/rump/sdio-owner/Cargo.lock";
+        locks.insert(lockfile, digest(&fs::read(root.join(lockfile))?));
+        for path in ["addons/wpa", raven_pi4::firmware::SOURCE_DIRECTORY] {
+            trees.insert(
+                path,
+                pipeline::output(root, "git", &["rev-parse", &format!("HEAD:{path}")])?,
+            );
+        }
+    }
     if build && let Ok(epoch) = std::env::var("SOURCE_DATE_EPOCH") {
         ensure!(epoch.parse::<u32>().is_ok(), "invalid SOURCE_DATE_EPOCH");
     }

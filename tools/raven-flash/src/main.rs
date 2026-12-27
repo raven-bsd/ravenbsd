@@ -85,7 +85,7 @@ fn load(path: &Path) -> Result<Vec<u8>> {
     ensure!(
         info["verification"] == "passed"
             && info["dirty"] == false
-            && info["profile"] == "pi4"
+            && matches!(info["profile"].as_str(), Some("pi4" | "rpi4-0.1-release"))
             && info["platform"] == "pi4"
             && info["architecture"] == "aarch64",
         "unsupported or unverified distribution"
@@ -111,9 +111,10 @@ fn load(path: &Path) -> Result<Vec<u8>> {
     );
     validate(&bytes, sha, &info["partitions"])?;
     println!(
-        "{name:?}: RavenBSD {} / {} · {} bytes\nSHA-256 verified: {sha}",
+        "{name:?}: RavenBSD {} / {} / {} · {} bytes\nSHA-256 verified: {sha}",
         info["version"],
         info["platform"],
+        info["profile"],
         bytes.len()
     );
     Ok(bytes)
