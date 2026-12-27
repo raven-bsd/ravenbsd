@@ -159,7 +159,7 @@ stage_sysroot() {
     if [ -n "${RAVEN_BUILTINS:-}" ]; then
         builtins=$RAVEN_BUILTINS
     elif [ "$arch" = aarch64 ]; then
-        builtins=/usr/lib/gcc-cross/aarch64-linux-gnu/11/libgcc.a
+        builtins=$(clang --target=aarch64-linux-gnu --print-libgcc-file-name)
     else
         builtins=$resource/lib/linux/libclang_rt.builtins-x86_64.a
     fi
@@ -178,11 +178,11 @@ configure() {
     (
         cd "$build"
         CC=clang \
-        CFLAGS="--target=$target --sysroot=$sysroot -D__ravenbsd__=1 -D__unix__=1 -fno-stack-protector $fp_flags" \
+        CFLAGS="--target=$target --sysroot=../$arch/sysroot -D__ravenbsd__=1 -D__unix__=1 -fno-stack-protector $fp_flags" \
         LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096" \
         "$source/Configure" "$openssl_target" shared enable-pie no-tests no-asm no-dso no-engine no-async \
             no-threads no-legacy no-ssl3 no-comp \
-            --prefix="$install" --openssldir="$install/ssl"
+            --prefix=/usr --openssldir=/etc/ssl
     )
 }
 

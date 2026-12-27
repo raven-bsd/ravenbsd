@@ -141,10 +141,15 @@ pub(super) fn build(root: &Path, work: &Path, p: &Profile, inputs: &[Input]) -> 
     ] {
         cmd.env_remove(key);
     }
-    for key in ["CARGO_BUILD_JOBS", "TLS_JOBS", "SSH_JOBS"] {
+    for key in ["JOBS", "CARGO_BUILD_JOBS", "TLS_JOBS", "SSH_JOBS"] {
         cmd.env(key, &jobs);
     }
+    let cargo = std::env::var_os("CARGO_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
+        .context("missing Cargo home")?;
     cmd.env("RAVEN_USER_RELEASE", "1")
+        .env("RAVEN_REMAP_CARGO", cargo.canonicalize()?)
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
         .env("SOURCE_DATE_EPOCH", epoch)

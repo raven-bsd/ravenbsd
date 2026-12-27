@@ -406,7 +406,11 @@ fn rebuild_addon(root: &Path, addon: &str, arch: &str) -> Result<()> {
             script.display()
         );
     }
-    let status = std::process::Command::new("sh")
+    let mut command = std::process::Command::new("sh");
+    if addon == "ssh" && std::env::var_os("RAVEN_WORLD_TARBALLS").is_some() {
+        command.env("RAVEN_TLS_READY", "1");
+    }
+    let status = command
         .arg(&script)
         .arg("--arch")
         .arg(arch)
@@ -533,7 +537,7 @@ pub(crate) fn openrsync(root: &Path, arch: Arch) -> Result<()> {
             "--host-alias",
             "linux",
             "--jobs",
-            "1",
+            &std::env::var("CARGO_BUILD_JOBS").unwrap_or_else(|_| "1".into()),
             "--timeout-secs",
             "0",
             "--keep",

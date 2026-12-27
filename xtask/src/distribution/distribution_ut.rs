@@ -2,6 +2,47 @@
 use super::*;
 
 #[test]
+fn cache_refuses_symlinked_subdirectories() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    std::os::unix::fs::symlink(temp.path(), cache.join("ca")).unwrap();
+    fs::write(temp.path().join("cert"), b"test").unwrap();
+    let input = Input {
+        path: "ca/cert".into(),
+        url: String::new(),
+        revision: "test".into(),
+        sha256: digest(b"test"),
+    };
+    assert!(fetch(&cache, &[input]).is_err());
+}
+
+#[test]
+fn reject_host_paths_in_release_binaries() {
+    assert!(verify::portable(b"ELF\0/home/alice/.cargo/registry").is_err());
+    assert!(verify::portable(b"ELF\0/mnt/dev/build/work-pi4/src/build").is_err());
+    assert!(verify::portable(b"/usr/share/ca-certificates").is_ok());
+}
+
+#[test]
+#[ignore = "requires a completed distribution and its source checkout"]
+fn completed_image_inspection() {
+    let root = std::path::PathBuf::from(std::env::var_os("IMAGE_SOURCE").unwrap());
+    let image = std::path::PathBuf::from(std::env::var_os("IMAGE_UNDER_TEST").unwrap());
+    let p = &catalog(&root).unwrap()["pi4"];
+    let head = crate::repo::head_info(&root).unwrap();
+    verify::inspect(
+        &root,
+        &image,
+        p,
+        &sources(&root, p).unwrap(),
+        &head.short,
+        crate::initfs::image_epoch(&root),
+    )
+    .unwrap();
+}
+
+#[test]
 fn embedded_bootstrap_rejects_bad_crc_wrong_partition_and_trailing_data() {
     let mut kernel = vec![0; 4096];
     let mut b = raven_initfs::InitfsBuilder::new();

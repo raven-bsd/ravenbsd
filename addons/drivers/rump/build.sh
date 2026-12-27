@@ -155,7 +155,7 @@ if [ "$driver" = bwfm ]; then
 fi
 
 target=$arch-unknown-ravenbsd
-common="--target=$target --sysroot=$sysroot -std=gnu11 -O2 -g \
+common="--target=$target --sysroot=$sysroot -std=gnu11 -O2 -g -ffile-prefix-map=$root=/ravenbsd \
     -fno-stack-protector -fno-pic -fno-pie -ffunction-sections \
     -fdata-sections -Wno-macro-redefined -I$inc -I$src/rumpuser"
 [ "$dynamic" = 0 ] || common="$common -fPIC"

@@ -189,6 +189,12 @@ pub(crate) fn rustflags_for(
         Component::Loader => {}
     }
     flags.push(format!("--remap-path-prefix={}=/ravenbsd", root.display()));
+    if let Some(home) = std::env::var_os("RAVEN_REMAP_CARGO") {
+        flags.push(format!(
+            "--remap-path-prefix={}=/cargo",
+            Path::new(&home).display()
+        ));
+    }
     flags
 }
 

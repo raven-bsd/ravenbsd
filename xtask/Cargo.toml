@@ -11,6 +11,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+memchr = "2"
 anyhow = "1.0"
 fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 raven-elf = { path = "../crates/raven-elf" }

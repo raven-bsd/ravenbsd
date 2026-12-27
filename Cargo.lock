@@ -5763,6 +5763,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "fatfs",
+ "memchr",
  "raven-elf",
  "raven-initfs",
  "raven-pi4",

@@ -155,12 +155,25 @@ fn acquire(
 }
 
 fn fetch(cache: &Path, inputs: &[Input]) -> Result<()> {
+    pipeline::directory(cache)?;
     let mut fetched = 0;
     for input in inputs {
+        let mut path = cache.to_owned();
+        let mut parts = Path::new(&input.path).components().peekable();
+        while let Some(part) = parts.next() {
+            ensure!(
+                matches!(part, std::path::Component::Normal(_)),
+                "invalid source path"
+            );
+            path.push(part);
+            if parts.peek().is_some() {
+                pipeline::directory(&path)?;
+            }
+        }
         if acquire(&cache.join(&input.path), &input.sha256, |file| {
             println!("fetch {}", input.url);
             let mut cmd = Command::new("curl");
-            cmd.args(["--proto", "=https", "-fsSL", "--retry", "3", "-o"])
+            cmd.args(["-q", "--proto", "=https", "-fsSL", "--retry", "3", "-o"])
                 .arg(file)
                 .arg(&input.url);
             ensure!(cmd.status()?.success(), "failed: {cmd:?}");

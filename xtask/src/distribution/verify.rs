@@ -6,6 +6,15 @@ use raven_initfs::VerifiedInitfs;
 use std::io::{Cursor, Read};
 use ufs_inject as ufs;
 
+pub(super) fn portable(bytes: &[u8]) -> Result<()> {
+    for marker in ["/.cargo/registry", "/build/work-pi4/src/"] {
+        if let Some(pos) = memchr::memmem::find(bytes, marker.as_bytes()) {
+            bail!("host path at byte {pos}: {marker}");
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn archive(kernel: &[u8]) -> Result<(&[u8], VerifiedInitfs<'_>)> {
     for pos in (4096..kernel.len()).step_by(4096) {
         let bytes = &kernel[pos..];
@@ -103,6 +112,9 @@ fn check_root(
     for entry in fs.entries() {
         let path = std::str::from_utf8(entry.path)?;
         native(path)?;
+        if entry.data.starts_with(b"\x7fELF") {
+            portable(entry.data).with_context(|| path.to_string())?;
+        }
         crate::initfs::require_dynamic_application(arch, path, entry.data)?;
         ensure!(
             required.get(path) == Some(&entry.mode),
@@ -154,6 +166,10 @@ fn check_root(
         );
     }
     let ca = data(fs, "/usr/share/ca-certificates/ca-bundle.pem")?;
+    ensure!(
+        data(fs, "/etc/ssl/cert.pem")? == ca,
+        "OpenSSL trust store mismatch"
+    );
     ensure!(
         digest(ca)
             == inputs

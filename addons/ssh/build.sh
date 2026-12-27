@@ -199,7 +199,7 @@ stage_sysroot() {
     if [ -n "${RAVEN_BUILTINS:-}" ]; then
         builtins=$RAVEN_BUILTINS
     elif [ "$arch" = aarch64 ]; then
-        builtins=/usr/lib/gcc-cross/aarch64-linux-gnu/11/libgcc.a
+        builtins=$(clang --target=aarch64-linux-gnu --print-libgcc-file-name)
     else
         builtins=$resource/lib/linux/libclang_rt.builtins-x86_64.a
     fi
@@ -245,12 +245,12 @@ configure() {
         ac_cv_func_setresuid=yes ac_cv_func_setresgid=yes ac_cv_func_tcgetpgrp=yes \
         ac_cv_func_snprintf=yes ac_cv_func_vsnprintf=yes ac_cv_func_arc4random_buf=yes \
         ac_cv_func_crypt=yes ac_cv_func_getpgrp=yes \
-        CFLAGS="--target=$target --sysroot=$sysroot -D__ravenbsd__=1 -D__unix__=1 -fno-stack-protector -fPIE $fp_flags -I$t1_stage/include -include $compat/ssh_compat.h" \
+        CFLAGS="--target=$target --sysroot=$sysroot -ffile-prefix-map=$root=/ravenbsd -D__ravenbsd__=1 -D__unix__=1 -fno-stack-protector -fPIE $fp_flags -I$t1_stage/include -include $compat/ssh_compat.h" \
         LDFLAGS="--target=$target --sysroot=$sysroot -fuse-ld=lld $linker_flavor -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/usr/libexec/ld-elf.so.1 -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 $sysroot/usr/lib/Scrt1.o $sysroot/usr/lib/crti.o -L$sysroot/lib -L$sysroot/usr/lib -L$t1_stage/lib" \
         LIBS="-L$sysroot/lib -L$sysroot/usr/lib -L$t1_stage/lib -lcrypto -lc -lclang_rt.builtins $sysroot/usr/lib/crtn.o" \
         "$source/configure" --host="$host_triplet" --build=x86_64-pc-linux-gnu \
             --without-pie \
-            --prefix="$install" --sysconfdir="$install/etc/ssh" --libexecdir=/usr/libexec \
+            --prefix=/usr --sysconfdir=/etc/ssh --libexecdir=/usr/libexec \
             --with-ssl-dir="$t1_stage" --without-openssl-header-check \
             --without-zlib --without-pam --without-selinux --without-audit --without-kerberos5 --without-libedit
     )
@@ -264,8 +264,10 @@ build() {
     # `get_random_device` a frame too small for the 224-byte record the libc `fstat` writes, and
     # the early boot `ssh-keygen` then returns through a zeroed frame (rip=0). Reusing the archive
     # by existence alone let a stale header reach the release image.
-    log "T1: rebuilding libcrypto/libssl against the current libc headers"
-    sh "$root/addons/tls/build.sh" --arch "$arch"
+    if [ "${RAVEN_TLS_READY:-0}" != 1 ]; then
+        log "T1: rebuilding libcrypto/libssl against the current libc headers"
+        sh "$root/addons/tls/build.sh" --arch "$arch"
+    fi
     check_t1
     stage_sysroot
     find_lld

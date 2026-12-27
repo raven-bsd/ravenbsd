@@ -20,3 +20,9 @@ src = "build/tls/certs/ca-bundle.pem"
 path = "/usr/share/ca-certificates/ca-bundle.pem"
 mode = 0o644
 generated = true
+
+[[initfs.files]]
+src = "build/tls/certs/ca-bundle.pem"
+path = "/etc/ssl/cert.pem"
+mode = 0o644
+generated = true
