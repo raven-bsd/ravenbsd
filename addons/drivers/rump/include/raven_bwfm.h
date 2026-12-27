@@ -40,6 +40,11 @@ bool raven_bwfm_access(const char *, uint32_t, bool);
 int raven_bwfm_command(const uint8_t *, size_t);
 int raven_bwfm_status(char *, size_t, size_t *);
 
+/* Root-owned 0600 saved WPA2-Personal profiles. */
+int raven_bwfm_profile_read(uint8_t **out, size_t *out_len);
+int raven_bwfm_profile_write(const uint8_t *data, size_t len);
+void raven_bwfm_profile_free(uint8_t *buf, size_t len);
+
 /* Run deferred NetBSD mountroot hook and link-set 802.11 registration. */
 void raven_bwfm_init_80211_funcs(void);
 void raven_bwfm_run_mountroot(void);

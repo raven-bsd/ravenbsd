@@ -100,7 +100,7 @@ mod program {
                 return Err(String::from("incomplete Wi-Fi request"));
             }
         }
-        let mut reply = alloc::vec![0u8; 16 * 1024];
+        let mut reply = alloc::vec![0u8; 32 * 1024];
         let n = client.read(handle, 0, &mut reply).map_err(describe)?;
         let status = core::str::from_utf8(reply.get(..n).ok_or("short Wi-Fi status")?)
             .map_err(|_| String::from("invalid Wi-Fi status"))?;

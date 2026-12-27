@@ -78,12 +78,19 @@ impl NetworkBackend for MemoryBackend {
     }
 
     fn snapshot(&self) -> Result<Value, raven_setup::wire::ProtocolError> {
-        Ok(json!({"config": config_to_json(&self.config.lock().expect("config"))}))
+        Ok(json!({
+            "config": config_to_json(&self.config.lock().expect("config")),
+            "wifi_country": *self.country.lock().expect("country"),
+        }))
     }
 
     fn restore(&self, snapshot: &Value) -> Result<(), raven_setup::wire::ProtocolError> {
         let config = json_to_config(&snapshot["config"])?;
         *self.config.lock().expect("config") = config;
+        *self.country.lock().expect("country") = snapshot
+            .get("wifi_country")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         Ok(())
     }
 
@@ -97,6 +104,11 @@ impl NetworkBackend for MemoryBackend {
 
     fn wifi_country(&self) -> Option<String> {
         self.country.lock().expect("country").clone()
+    }
+
+    fn wifi_set_country(&self, country: Option<&str>) -> Result<(), raven_setup::wire::ProtocolError> {
+        *self.country.lock().expect("country") = country.map(str::to_owned);
+        Ok(())
     }
 
     fn wifi_scan(&self) -> Result<(), raven_setup::wire::ProtocolError> {
@@ -123,6 +135,10 @@ impl NetworkBackend for MemoryBackend {
         status.state = "connected".to_owned();
         status.channel = Some(6);
         status.frequency_mhz = frequency;
+        status.current_ssid = Some(ssid.to_vec());
+        if !status.saved_networks.iter().any(|saved| saved == ssid) {
+            status.saved_networks.push(ssid.to_vec());
+        }
         status.networks.clear();
         Ok(())
     }
@@ -135,13 +151,28 @@ impl NetworkBackend for MemoryBackend {
 
     fn wifi_reconnect(&self) -> Result<(), raven_setup::wire::ProtocolError> {
         self.record("reconnect");
-        self.wifi.lock().expect("wifi").state = "connecting".to_owned();
+        self.wifi.lock().expect("wifi").state = "authenticating".to_owned();
         Ok(())
     }
 
-    fn wifi_forget(&self) -> Result<(), raven_setup::wire::ProtocolError> {
-        self.record("forget");
-        self.wifi.lock().expect("wifi").state = "idle".to_owned();
+    fn wifi_forget(&self, ssid: Option<&[u8]>) -> Result<(), raven_setup::wire::ProtocolError> {
+        self.record(if ssid.is_some() { "forget-saved" } else { "forget" });
+        let mut wifi = self.wifi.lock().expect("wifi");
+        match ssid {
+            Some(target) => {
+                wifi.saved_networks.retain(|saved| saved.as_slice() != target);
+                if wifi.current_ssid.as_deref() == Some(target) {
+                    wifi.current_ssid = None;
+                    wifi.state = "idle".to_owned();
+                }
+            }
+            None => {
+                if let Some(current) = wifi.current_ssid.take() {
+                    wifi.saved_networks.retain(|saved| saved != &current);
+                }
+                wifi.state = "idle".to_owned();
+            }
+        }
         Ok(())
     }
 }
@@ -220,6 +251,8 @@ fn wifi_fixture() -> WifiStatus {
         state: "idle".to_owned(),
         channel: None,
         frequency_mhz: None,
+        current_ssid: None,
+        saved_networks: Vec::new(),
         networks: vec![
             WifiNetwork {
                 label: network_label(&ssid, 2437),
@@ -500,6 +533,130 @@ fn wifi_scan_select_connect_never_exposes_passphrase_in_state() {
 }
 
 #[test]
+fn wifi_connected_view_shows_ssid_and_saved_profiles_without_no_networks_banner() {
+    let mut wifi = wifi_fixture();
+    wifi.state = "connected".to_owned();
+    wifi.channel = Some(6);
+    wifi.frequency_mhz = Some(2437);
+    wifi.current_ssid = Some(b"Home Net".to_vec());
+    wifi.saved_networks = vec![b"Home Net".to_vec(), b"Guest House".to_vec()];
+    wifi.networks.clear();
+    let backend = MemoryBackend::new(static_config())
+        .with_live(live_fixture())
+        .with_wifi(wifi);
+    let mut module = NetworkModule::new(backend.clone());
+    let base = module.probe().expect("probe");
+    let mut draft = base.persistent.clone();
+    let view = module.view(&draft, "wifi").expect("wifi view");
+    let text = serde_json::to_string(&view).expect("view json");
+    assert!(text.contains("Connected"));
+    assert!(text.contains("Home Net"));
+    assert!(text.contains("Guest House"));
+    assert!(!text.contains("No networks found"));
+    let saved = find_node(&view.nodes, "network_wifi_saved").expect("saved table");
+    assert_eq!(
+        saved.extensions[DELETE_EXTENSION]["capability"],
+        json!(CAP_WIFI_FORGET)
+    );
+    module
+        .invoke(
+            &mut draft,
+            CAP_WIFI_FORGET,
+            &json!({"network": "Guest House"}),
+        )
+        .expect("forget saved");
+    {
+        let status = backend.wifi.lock().expect("wifi");
+        assert_eq!(status.saved_networks, vec![b"Home Net".to_vec()]);
+        assert_eq!(status.current_ssid, Some(b"Home Net".to_vec()));
+    }
+    module
+        .invoke(&mut draft, CAP_WIFI_DISCONNECT, &json!({}))
+        .expect("disconnect");
+    {
+        let status = backend.wifi.lock().expect("wifi");
+        assert_eq!(status.state, "idle");
+        assert_eq!(status.saved_networks, vec![b"Home Net".to_vec()]);
+    }
+    let disconnected = module.view(&draft, "wifi").expect("disconnected view");
+    let disconnected_text = serde_json::to_string(&disconnected).expect("view json");
+    assert!(disconnected_text.contains("Reconnect"));
+    assert!(disconnected_text.contains("Home Net"));
+    module
+        .invoke(&mut draft, CAP_WIFI_FORGET, &json!({}))
+        .expect("forget current");
+    let status = backend.wifi.lock().expect("wifi");
+    assert!(status.saved_networks.is_empty());
+    assert!(status.current_ssid.is_none());
+    assert_eq!(
+        backend.calls.lock().expect("calls").as_slice(),
+        &["forget-saved", "disconnect", "forget"]
+    );
+}
+
+#[test]
+fn wifi_country_edits_validate_plan_apply_and_compensate() {
+    let backend = MemoryBackend::new(static_config()).with_wifi(wifi_fixture());
+    let mut module = NetworkModule::new(backend.clone());
+    let base = module.probe().expect("probe");
+    let mut draft = base.persistent.clone();
+    let error = module
+        .invoke(&mut draft, CAP_CONFIGURE, &json!({"country": "us"}))
+        .expect_err("lowercase country");
+    assert_eq!(error.code, ErrorCode::Validation);
+    let error = module
+        .invoke(&mut draft, CAP_CONFIGURE, &json!({"country": "USA"}))
+        .expect_err("three letters");
+    assert_eq!(error.code, ErrorCode::Validation);
+    let error = module
+        .invoke(&mut draft, CAP_CONFIGURE, &json!({"country": "US 1000"}))
+        .expect_err("revision too large");
+    assert_eq!(error.code, ErrorCode::Validation);
+    module
+        .invoke(&mut draft, CAP_CONFIGURE, &json!({"country": "US 0"}))
+        .expect("configure country");
+    assert_eq!(draft["wifi_country_input"], "US 0");
+    let view = module.view(&draft, "wifi").expect("wifi view");
+    let country = find_node(&view.nodes, "network_wifi_country").expect("country field");
+    assert_eq!(country.value, Some(json!("US 0")));
+    assert!(find_node(&view.nodes, "network_wifi_country_save").is_some());
+    assert!(
+        module
+            .validate(&draft)
+            .expect("validate")
+            .warnings
+            .iter()
+            .any(|warning| warning.message.contains("next boot"))
+    );
+    module
+        .invoke(&mut draft, CAP_WIFI_COUNTRY_SAVE, &json!({}))
+        .expect("country action");
+    let plan = module.plan(&base, &draft).expect("plan");
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].step_id, "network.wifi_country");
+    assert_eq!(
+        plan.diff
+            .iter()
+            .find(|entry| entry.target == "network.wifi_country")
+            .expect("country diff")
+            .after,
+        Some(json!("US 0"))
+    );
+    let prepared = module.prepare(&draft, &plan.steps).expect("prepare");
+    module.apply(&draft, &plan.steps, &prepared).expect("apply");
+    assert_eq!(backend.wifi_country().as_deref(), Some("US 0"));
+    module.compensate(&prepared).expect("compensate");
+    assert_eq!(backend.wifi_country(), None);
+
+    module
+        .invoke(&mut draft, CAP_CONFIGURE, &json!({"country": ""}))
+        .expect("clear country");
+    assert_eq!(draft["wifi_country_input"], "");
+    let plan = module.plan(&base, &draft).expect("empty plan");
+    assert!(plan.steps.is_empty());
+}
+
+#[test]
 fn wifi_cancel_clears_staged_secret_and_unavailable_page_is_honest() {
     let backend = MemoryBackend::new(static_config()).with_wifi(wifi_fixture());
     let mut module = NetworkModule::new(backend.clone());
@@ -568,5 +725,29 @@ fn live_backend_reads_legacy_file_and_writes_per_interface_drop_in() {
     assert!(text.contains("[network.interface.eth0.static]"));
     assert!(text.contains("address = \"10.0.2.16\""));
     assert!(!text.contains("mode = \"dhcp\"\n[network.static]"));
+    module
+        .invoke(&mut draft, CAP_CONFIGURE, &json!({"country": "US 100"}))
+        .expect("configure country");
+    assert!(!module.view(&draft, "wifi").unwrap().nodes.is_empty());
+    let plan = module.plan(&base, &draft).expect("plan country");
+    let prepared = module.prepare(&draft, &plan.steps).expect("prepare country");
+    module.apply(&draft, &plan.steps, &prepared).expect("apply country");
+    let country_path = root.join("etc/raven/wifi-country");
+    assert_eq!(std::fs::read_to_string(&country_path).unwrap(), "US 100\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&country_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+    }
+    assert_eq!(backend_wifi_country(&root), Some("US 100".to_owned()));
+    module.compensate(&prepared).expect("compensate country");
+    assert!(!country_path.exists());
     let _ = std::fs::remove_dir_all(root);
+}
+
+fn backend_wifi_country(root: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(root.join("etc/raven/wifi-country"))
+        .ok()
+        .map(|text| text.trim().to_owned())
 }

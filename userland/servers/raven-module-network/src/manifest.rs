@@ -48,6 +48,7 @@ pub fn manifest() -> ModuleManifest {
             "network.wifi.reconnect".to_owned(),
             "network.wifi.forget".to_owned(),
             "network.wifi.refresh".to_owned(),
+            "network.wifi.country".to_owned(),
         ],
         dependencies: Vec::new(),
         provides: Vec::new(),

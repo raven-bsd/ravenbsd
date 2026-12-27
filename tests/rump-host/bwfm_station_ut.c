@@ -4,11 +4,44 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../../addons/drivers/rump/src/bwfm_station.c"
 
+#undef malloc
+#undef free
+
 static struct bwfm_softc device;
 struct ifnet *rump_host_ifnet = &device.sc_if;
+static uint8_t profile_data[BWFM_PROFILE_LIMIT];
+static size_t profile_length;
+static bool profile_present;
+
+void *kmem_alloc(size_t n, int flags) { (void)flags; return malloc(n); }
+void kmem_free(void *ptr, size_t n) { (void)n; free(ptr); }
+int raven_bwfm_profile_read(uint8_t **out, size_t *out_len)
+{
+	if (!profile_present)
+		return ENOENT;
+	uint8_t *copy = kmem_alloc(profile_length ? profile_length : 1, KM_SLEEP);
+	assert(copy != NULL);
+	if (profile_length)
+		memcpy(copy, profile_data, profile_length);
+	*out = copy;
+	*out_len = profile_length;
+	return 0;
+}
+int raven_bwfm_profile_write(const uint8_t *data, size_t len)
+{
+	assert(len <= sizeof(profile_data));
+	if (len)
+		memcpy(profile_data, data, len);
+	profile_length = len;
+	profile_present = true;
+	return 0;
+}
+void raven_bwfm_profile_free(uint8_t *buf, size_t len) { (void)len; free(buf); }
+void rump_host_printf(const char *fmt, ...) { (void)fmt; }
 static int key_error;
 static struct bwfm_wsec_key captured;
 static int send_result;

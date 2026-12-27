@@ -5,7 +5,8 @@
 //!
 //! The station management endpoint carries small binary commands and a tab-separated status
 //! response. Passphrases are accepted only in memory, copied into a zeroizing command packet and
-//! never included in errors, views, drafts, plans or logs.
+//! saved by the root-owned station only after a successful connection; they are never included in
+//! errors, views, drafts, plans or logs. Status reports connected/current and saved SSIDs only.
 
 use std::fmt::Write as _;
 
@@ -44,6 +45,10 @@ pub struct WifiStatus {
     pub channel: Option<u16>,
     /// Current primary frequency in MHz, when connected.
     pub frequency_mhz: Option<u16>,
+    /// SSID of the current or retained station profile, when one is selected.
+    pub current_ssid: Option<Vec<u8>>,
+    /// Deduplicated saved profile SSIDs (credentials are never reported).
+    pub saved_networks: Vec<Vec<u8>>,
     /// Deduplicated scan results (populated while idle).
     pub networks: Vec<WifiNetwork>,
 }
@@ -58,6 +63,8 @@ impl WifiStatus {
             state: "unavailable".to_owned(),
             channel: None,
             frequency_mhz: None,
+            current_ssid: None,
+            saved_networks: Vec::new(),
             networks: Vec::new(),
         }
     }
@@ -117,6 +124,21 @@ pub fn simple_packet(command: u8) -> Option<(Zeroizing<[u8; 100]>, usize)> {
     let mut packet = Zeroizing::new([0u8; 100]);
     packet[0] = command;
     Some((packet, 1))
+}
+
+/// Encode a forget command for one saved profile, or the current profile when `ssid` is `None`.
+pub fn forget_packet(ssid: Option<&[u8]>) -> Result<(Zeroizing<[u8; 100]>, usize), &'static str> {
+    let mut packet = Zeroizing::new([0u8; 100]);
+    packet[0] = b'F';
+    let Some(ssid) = ssid else {
+        return Ok((packet, 1));
+    };
+    if !(1..=32).contains(&ssid.len()) {
+        return Err("network name must be 1–32 bytes");
+    }
+    packet[1] = ssid.len() as u8;
+    packet[2..2 + ssid.len()].copy_from_slice(ssid);
+    Ok((packet, 2 + ssid.len()))
 }
 
 /// Escape an SSID for human display while keeping every raw byte distinguishable.
@@ -227,6 +249,8 @@ pub fn parse_status(text: &str) -> Result<WifiStatus, String> {
         state: state.to_owned(),
         channel: None,
         frequency_mhz: None,
+        current_ssid: None,
+        saved_networks: Vec::new(),
         networks: Vec::new(),
     };
     for line in lines {
@@ -244,12 +268,31 @@ pub fn parse_status(text: &str) -> Result<WifiStatus, String> {
             status.frequency_mhz = Some(frequency);
             continue;
         }
+        if let Some(ssid_text) = line.strip_prefix("ssid\t") {
+            status.current_ssid = Some(parse_status_ssid(ssid_text)?);
+            continue;
+        }
+        if let Some(ssid_text) = line.strip_prefix("saved\t") {
+            let ssid = parse_status_ssid(ssid_text)?;
+            if !status.saved_networks.iter().any(|saved| saved == &ssid) {
+                status.saved_networks.push(ssid);
+            }
+            continue;
+        }
         if state == "idle" {
             let network = parse_network_line(line)?;
             merge_network(&mut status.networks, network);
         }
     }
     Ok(status)
+}
+
+fn parse_status_ssid(text: &str) -> Result<Vec<u8>, String> {
+    let ssid = decode_ssid(text)?;
+    if ssid.is_empty() || ssid.len() > 32 {
+        return Err(String::from("status contains an invalid SSID"));
+    }
+    Ok(ssid)
 }
 
 fn parse_network_line(line: &str) -> Result<WifiNetwork, String> {
@@ -323,7 +366,7 @@ mod live {
     use raven_setup::wire::{ErrorCode, ProtocolError};
 
     use super::{
-        WifiStatus, connect_packet, parse_status, simple_packet,
+        WifiStatus, connect_packet, forget_packet, parse_status, simple_packet,
     };
 
     const WLAN_MANAGE: &str = "wlan:manage";
@@ -439,8 +482,9 @@ mod live {
         send(&packet[..length])
     }
 
-    pub(crate) fn forget() -> Result<(), ProtocolError> {
-        let (packet, length) = simple_packet(b'F').expect("valid simple command");
+    pub(crate) fn forget(ssid: Option<&[u8]>) -> Result<(), ProtocolError> {
+        let (packet, length) = forget_packet(ssid)
+            .map_err(|message| ProtocolError::new(ErrorCode::Validation, message))?;
         send(&packet[..length])
     }
 }
@@ -487,7 +531,7 @@ mod live {
         ))
     }
 
-    pub(crate) fn forget() -> Result<(), ProtocolError> {
+    pub(crate) fn forget(_ssid: Option<&[u8]>) -> Result<(), ProtocolError> {
         Err(ProtocolError::new(
             ErrorCode::Unsupported,
             "live Wi-Fi control requires the RavenBSD wlan: service",
@@ -502,13 +546,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status_parses_connected_channel_and_frequency() {
-        let status = parse_status("connected\nch 6\t2437 MHz\n").unwrap();
+    fn status_parses_connected_channel_ssid_and_saved_profiles() {
+        let status = parse_status(
+            "connected\nch 6\t2437 MHz\nssid\tHome\\x20Net\nsaved\tHome\\x20Net\nsaved\tCafé\\x20\\x5c\n",
+        )
+        .unwrap();
         assert!(status.available);
         assert_eq!(status.state, "connected");
         assert_eq!(status.channel, Some(6));
         assert_eq!(status.frequency_mhz, Some(2437));
+        assert_eq!(status.current_ssid.as_deref(), Some(b"Home Net".as_slice()));
+        assert_eq!(
+            status.saved_networks,
+            vec![b"Home Net".to_vec(), b"Caf\xc3\xa9 \\".to_vec()]
+        );
         assert!(status.networks.is_empty());
+    }
+
+    #[test]
+    fn status_deduplicates_saved_profiles_and_rejects_invalid_ssids() {
+        let status = parse_status(
+            "idle\nsaved\tHome\nsaved\tHome\nHome\t-52 dBm\tch 6\t2437 MHz\tRSN\n",
+        )
+        .unwrap();
+        assert_eq!(status.saved_networks, vec![b"Home".to_vec()]);
+        assert_eq!(status.networks.len(), 1);
+        assert!(parse_status("connected\nssid\t\n").is_err());
+        assert!(parse_status("connected\nssid\t123456789012345678901234567890123\n").is_err());
+        assert!(parse_status("connected\nssid\tBad\\q\n").is_err());
+    }
+
+    #[test]
+    fn forget_packet_targets_current_or_specific_ssid() {
+        let (packet, length) = forget_packet(None).unwrap();
+        assert_eq!(length, 1);
+        assert_eq!(&packet[..1], b"F");
+        let (packet, length) = forget_packet(Some(b"a\0b")).unwrap();
+        assert_eq!(length, 5);
+        assert_eq!(&packet[..5], &[b'F', 3, b'a', 0, b'b']);
+        assert!(forget_packet(Some(b"")).is_err());
+        assert!(forget_packet(Some(&[1u8; 33])).is_err());
+        assert!(simple_packet(b'P').is_none());
     }
 
     #[test]

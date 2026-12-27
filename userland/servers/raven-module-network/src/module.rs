@@ -22,9 +22,9 @@ use raven_setup::catalog::{
 };
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
 use raven_setup::sdk::view::{
-    BINDING_EXTENSION, DIALOG_CANCEL_EXTENSION, IMMEDIATE_ACTION_EXTENSION, INLINE_ACTION_EXTENSION,
-    OPTIONS_EXTENSION, SELECTION_EXTENSION, TONE_EXTENSION, action_node, apply_node, section_node,
-    view_node,
+    BINDING_EXTENSION, DELETE_EXTENSION, DIALOG_CANCEL_EXTENSION, IMMEDIATE_ACTION_EXTENSION,
+    INLINE_ACTION_EXTENSION, OPTIONS_EXTENSION, SELECTION_EXTENSION, TONE_EXTENSION, action_node,
+    apply_node, section_node, view_node,
 };
 use raven_setup::sdk::{DescriptorBuilder, ViewBuilder};
 use raven_setup::session::{
@@ -56,8 +56,10 @@ const CAP_WIFI_DISCONNECT: &str = "network.wifi.disconnect";
 const CAP_WIFI_RECONNECT: &str = "network.wifi.reconnect";
 const CAP_WIFI_FORGET: &str = "network.wifi.forget";
 const CAP_WIFI_REFRESH: &str = "network.wifi.refresh";
+const CAP_WIFI_COUNTRY_SAVE: &str = "network.wifi.country";
+const WIFI_COUNTRY_PATH: &str = "etc/raven/wifi-country";
 const BOOT_APPLY_NOTE: &str =
-    "Interface, DNS, routing and MPTCP changes are written to /etc/raven/conf.d/network.toml and take effect at the next boot.";
+    "Interface, DNS, routing, MPTCP and Wi-Fi country changes are written below /etc/raven and take effect at the next boot.";
 
 /// Network backend contract.
 pub trait NetworkBackend: Send {
@@ -83,6 +85,10 @@ pub trait NetworkBackend: Send {
     fn wifi_country(&self) -> Option<String> {
         None
     }
+    /// Persist the regulatory country; `None` removes the override.
+    fn wifi_set_country(&self, _country: Option<&str>) -> Result<(), ProtocolError> {
+        Err(unsupported_backend())
+    }
     /// Start a Wi-Fi scan.
     fn wifi_scan(&self) -> Result<(), ProtocolError> {
         Err(unsupported_backend())
@@ -104,8 +110,8 @@ pub trait NetworkBackend: Send {
     fn wifi_reconnect(&self) -> Result<(), ProtocolError> {
         Err(unsupported_backend())
     }
-    /// Forget the current network profile.
-    fn wifi_forget(&self) -> Result<(), ProtocolError> {
+    /// Forget one saved profile, or the current profile when `ssid` is `None`.
+    fn wifi_forget(&self, _ssid: Option<&[u8]>) -> Result<(), ProtocolError> {
         Err(unsupported_backend())
     }
 }
@@ -144,6 +150,10 @@ impl LiveNetworkBackend {
     fn drop_in_path(&self) -> PathBuf {
         self.root.join(NETWORK_DROP_IN)
     }
+
+    fn wifi_country_path(&self) -> PathBuf {
+        self.root.join(WIFI_COUNTRY_PATH)
+    }
 }
 
 impl Default for LiveNetworkBackend {
@@ -179,16 +189,27 @@ impl NetworkBackend for LiveNetworkBackend {
     }
 
     fn snapshot(&self) -> Result<Value, ProtocolError> {
-        match std::fs::read_to_string(self.drop_in_path()) {
-            Ok(text) => Ok(json!({"drop_in": text})),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(json!({"drop_in": null}))
+        let drop_in = match std::fs::read_to_string(self.drop_in_path()) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(ProtocolError::new(
+                    ErrorCode::Unavailable,
+                    format!("cannot read network drop-in: {error}"),
+                ));
             }
-            Err(error) => Err(ProtocolError::new(
-                ErrorCode::Unavailable,
-                format!("cannot read network drop-in: {error}"),
-            )),
-        }
+        };
+        let wifi_country = match std::fs::read_to_string(self.wifi_country_path()) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(ProtocolError::new(
+                    ErrorCode::Unavailable,
+                    format!("cannot read Wi-Fi country: {error}"),
+                ));
+            }
+        };
+        Ok(json!({"drop_in": drop_in, "wifi_country": wifi_country}))
     }
 
     fn restore(&self, snapshot: &Value) -> Result<(), ProtocolError> {
@@ -203,21 +224,48 @@ impl NetworkBackend for LiveNetworkBackend {
                         )
                     })?;
                 }
-                write_atomic(&path, text)
+                write_atomic(&path, text)?;
             }
             Some(Value::Null) => match std::fs::remove_file(&path) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(ProtocolError::new(
-                    ErrorCode::Rollback,
-                    format!("cannot remove network drop-in: {error}"),
-                )),
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Rollback,
+                        format!("cannot remove network drop-in: {error}"),
+                    ));
+                }
             },
-            _ => Err(ProtocolError::new(
-                ErrorCode::Rollback,
-                "missing network drop-in snapshot",
-            )),
+            _ => {
+                return Err(ProtocolError::new(
+                    ErrorCode::Rollback,
+                    "missing network drop-in snapshot",
+                ));
+            }
         }
+        if let Some(country) = snapshot.get("wifi_country") {
+            match country {
+                Value::String(text) => write_country_file(&self.wifi_country_path(), text)
+                    .map_err(|error| ProtocolError::new(ErrorCode::Rollback, error.message))?,
+                Value::Null => match std::fs::remove_file(self.wifi_country_path()) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(ProtocolError::new(
+                            ErrorCode::Rollback,
+                            format!("cannot remove Wi-Fi country: {error}"),
+                        ));
+                    }
+                },
+                _ => {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Rollback,
+                        "invalid Wi-Fi country snapshot",
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn live_state(&self) -> Result<LiveState, ProtocolError> {
@@ -229,7 +277,7 @@ impl NetworkBackend for LiveNetworkBackend {
     }
 
     fn wifi_country(&self) -> Option<String> {
-        let text = std::fs::read_to_string(self.root.join("etc/raven/wifi-country")).ok()?;
+        let text = std::fs::read_to_string(self.wifi_country_path()).ok()?;
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return None;
@@ -238,6 +286,25 @@ impl NetworkBackend for LiveNetworkBackend {
             return Some("invalid".to_owned());
         }
         Some(trimmed.to_owned())
+    }
+
+    fn wifi_set_country(&self, country: Option<&str>) -> Result<(), ProtocolError> {
+        let path = self.wifi_country_path();
+        let country = match country {
+            Some(country) => normalize_wifi_country(country)?,
+            None => None,
+        };
+        match country {
+            Some(country) => write_country_file(&path, &format!("{country}\n")),
+            None => match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(ProtocolError::new(
+                    ErrorCode::Apply,
+                    format!("cannot remove Wi-Fi country: {error}"),
+                )),
+            },
+        }
     }
 
     fn wifi_scan(&self) -> Result<(), ProtocolError> {
@@ -261,9 +328,61 @@ impl NetworkBackend for LiveNetworkBackend {
         wifi::reconnect()
     }
 
-    fn wifi_forget(&self) -> Result<(), ProtocolError> {
-        wifi::forget()
+    fn wifi_forget(&self, ssid: Option<&[u8]>) -> Result<(), ProtocolError> {
+        wifi::forget(ssid)
     }
+}
+
+fn write_country_file(path: &Path, text: &str) -> Result<(), ProtocolError> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            ProtocolError::new(
+                ErrorCode::Apply,
+                format!("cannot create {}: {error}", parent.display()),
+            )
+        })?;
+    }
+    let temp = path.with_file_name(format!(".wifi-country.tmp-{}", std::process::id()));
+    let _ = std::fs::remove_file(&temp);
+    let result = (|| -> Result<(), ProtocolError> {
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o644)
+            .open(&temp)
+            .map_err(|error| {
+                ProtocolError::new(ErrorCode::Apply, format!("country temp: {error}"))
+            })?;
+        file.write_all(text.as_bytes()).map_err(|error| {
+            ProtocolError::new(ErrorCode::Apply, format!("country write: {error}"))
+        })?;
+        file.sync_all().map_err(|error| {
+            ProtocolError::new(ErrorCode::Apply, format!("country sync: {error}"))
+        })?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o644))
+            .map_err(|error| {
+                ProtocolError::new(ErrorCode::Apply, format!("country mode: {error}"))
+            })?;
+        drop(file);
+        std::fs::rename(&temp, path).map_err(|error| {
+            ProtocolError::new(ErrorCode::Apply, format!("country rename: {error}"))
+        })?;
+        if let Some(parent) = path.parent() {
+            let directory = std::fs::File::open(parent).map_err(|error| {
+                ProtocolError::new(ErrorCode::Apply, format!("country directory: {error}"))
+            })?;
+            directory.sync_all().map_err(|error| {
+                ProtocolError::new(ErrorCode::Apply, format!("country directory sync: {error}"))
+            })?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 fn write_atomic(path: &Path, text: &str) -> Result<(), ProtocolError> {
@@ -387,6 +506,48 @@ fn parse_dns_field(value: &Value) -> Result<Vec<Ipv4Addr>, ProtocolError> {
             "DNS servers must be a string or array of strings",
         )),
     }
+}
+
+fn normalize_wifi_country(text: &str) -> Result<Option<String>, ProtocolError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() < 2 || !bytes[0].is_ascii_uppercase() || !bytes[1].is_ascii_uppercase() {
+        return Err(ProtocolError::new(
+            ErrorCode::Validation,
+            "Wi-Fi country must start with a two-letter uppercase ISO code",
+        ));
+    }
+    if bytes.len() == 2 {
+        return Ok(Some(text.to_owned()));
+    }
+    if !(4..=6).contains(&bytes.len()) || bytes[2] != b' ' {
+        return Err(ProtocolError::new(
+            ErrorCode::Validation,
+            "Wi-Fi country must be an uppercase ISO code, optionally followed by a space and a 0–999 revision",
+        ));
+    }
+    if !bytes[3..].iter().all(u8::is_ascii_digit) {
+        return Err(ProtocolError::new(
+            ErrorCode::Validation,
+            "Wi-Fi country revision must be digits only",
+        ));
+    }
+    let revision = text[3..].parse::<u16>().map_err(|_| {
+        ProtocolError::new(
+            ErrorCode::Validation,
+            "Wi-Fi country revision must be between 0 and 999",
+        )
+    })?;
+    if revision > 999 {
+        return Err(ProtocolError::new(
+            ErrorCode::Validation,
+            "Wi-Fi country revision must be between 0 and 999",
+        ));
+    }
+    Ok(Some(format!("{} {revision}", &text[..2])))
 }
 
 fn is_ephemeral_key(key: &str) -> bool {
@@ -651,6 +812,19 @@ impl NetworkModule {
         self.staged_passphrase.borrow_mut().take();
     }
 
+    fn draft_country_target(&self, draft: &Value) -> Result<Option<Option<String>>, ProtocolError> {
+        let Some(value) = draft
+            .as_object()
+            .and_then(|object| object.get("wifi_country_input"))
+        else {
+            return Ok(None);
+        };
+        let text = value.as_str().ok_or_else(|| {
+            ProtocolError::new(ErrorCode::Validation, "Wi-Fi country must be a string")
+        })?;
+        Ok(Some(normalize_wifi_country(text)?))
+    }
+
     fn empty_args_schema() -> Value {
         json!({
             "type": "object",
@@ -702,7 +876,8 @@ impl NetworkModule {
                     "address": {"type": "string", "maxLength": 15},
                     "prefix": {"type": "integer", "minimum": 0, "maximum": 32},
                     "gateway": {"type": "string", "maxLength": 15},
-                    "dns": {"type": ["array", "string"], "items": {"type": "string"}}
+                    "dns": {"type": ["array", "string"], "items": {"type": "string"}},
+                    "country": {"type": "string", "maxLength": 32}
                 },
                 "additionalProperties": false
             }),
@@ -779,12 +954,21 @@ impl NetworkModule {
             ))?
             .capability(Self::mutation(
                 CAP_WIFI_FORGET,
-                "Forget the current Wi-Fi profile and derive a new one on connect",
-                Self::empty_args_schema(),
+                "Forget one saved Wi-Fi profile or the current profile",
+                json!({
+                    "type": "object",
+                    "properties": {"network": {"type": "string", "minLength": 1, "maxLength": 512}},
+                    "additionalProperties": false
+                }),
             ))?
             .capability(Self::mutation(
                 CAP_WIFI_REFRESH,
                 "Refresh the Wi-Fi page status and scan results",
+                Self::empty_args_schema(),
+            ))?
+            .capability(Self::mutation(
+                CAP_WIFI_COUNTRY_SAVE,
+                "Save the Wi-Fi regulatory country for the next boot",
                 Self::empty_args_schema(),
             ))?;
         Ok(builder.supports_confirmed_commit(true).build())
@@ -859,14 +1043,20 @@ impl NetworkModule {
                 CAP_WIFI_DISCONNECT,
             )?);
         }
-        if matches!(wifi.state.as_str(), "connected" | "failed") {
+        if matches!(wifi.state.as_str(), "connected" | "failed")
+            || (wifi.state == "idle" && wifi.current_ssid.is_some())
+        {
             actions.push(immediate_action_node(
                 "network_wifi_reconnect",
                 "Reconnect",
                 CAP_WIFI_RECONNECT,
             )?);
         }
-        if !matches!(wifi.state.as_str(), "idle" | "rf_disabled")
+        if wifi.current_ssid.is_some()
+            || matches!(
+                wifi.state.as_str(),
+                "associating" | "authenticating" | "connected" | "failed"
+            )
             || Self::wifi_ephemeral(draft).contains_key("wifi_active_ssid")
         {
             actions.push(immediate_action_node(
@@ -875,6 +1065,11 @@ impl NetworkModule {
                 CAP_WIFI_FORGET,
             )?);
         }
+        actions.push(immediate_action_node(
+            "network_wifi_country_save",
+            "Save country",
+            CAP_WIFI_COUNTRY_SAVE,
+        )?);
         actions.push(immediate_action_node(
             "network_wifi_refresh",
             "Refresh",
@@ -902,6 +1097,22 @@ impl NetworkModule {
             return Ok(ViewBuilder::new("Network").push(nodes.remove(0))?.build());
         }
         let ephemeral = Self::wifi_ephemeral(draft);
+        let country_input = draft
+            .as_object()
+            .and_then(|object| object.get("wifi_country_input"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| country.clone().unwrap_or_default());
+        let current_label = wifi
+            .current_ssid
+            .as_deref()
+            .map(wifi::display_ssid)
+            .or_else(|| {
+                ephemeral
+                    .get("wifi_active_ssid")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
         let (state_text, state_tone) = wifi_state_text(&wifi.state);
         let mut status_children = vec![read_only_node(
             "network_wifi_state",
@@ -917,11 +1128,12 @@ impl NetworkModule {
                 None,
             )?);
         }
-        if let Some(active) = ephemeral.get("wifi_active_ssid").and_then(Value::as_str)
-            && matches!(
-                wifi.state.as_str(),
-                "associating" | "authenticating" | "connected" | "failed"
-            )
+        if let Some(active) = current_label.as_deref()
+            && (wifi.current_ssid.is_some()
+                || matches!(
+                    wifi.state.as_str(),
+                    "associating" | "authenticating" | "connected" | "failed"
+                ))
         {
             status_children.push(read_only_node(
                 "network_wifi_network",
@@ -930,12 +1142,18 @@ impl NetworkModule {
                 None,
             )?);
         }
-        status_children.push(read_only_node(
-            "network_wifi_country",
-            "Country",
-            country.unwrap_or_else(|| "firmware default (not configured)".to_owned()),
-            None,
-        )?);
+        let mut country_node = view_node("network_wifi_country", ViewNodeKind::Text)?;
+        country_node.label = Some("Country".to_owned());
+        country_node.value = Some(json!(country_input));
+        country_node.help = Some(
+            "Uppercase ISO country code with optional firmware revision, e.g. US or US 0. Empty uses the firmware default. Saved below /etc/raven and applied at the next boot."
+                .to_owned(),
+        );
+        country_node.extensions.insert(
+            BINDING_EXTENSION.to_owned(),
+            json!({"capability": CAP_CONFIGURE, "argument": "country"}),
+        );
+        status_children.push(country_node);
         if let Some(interface) = live.interface(WIRELESS_INTERFACE) {
             status_children.push(read_only_node(
                 "network_wifi_interface",
@@ -965,7 +1183,7 @@ impl NetworkModule {
         } else if wifi.state == "failed" {
             let mut help = view_node("network_wifi_failed_help", ViewNodeKind::Help)?;
             help.help = Some(
-                "Authentication failed or the signal was lost. Use Forget network, then scan and connect again with a fresh passphrase, or Reconnect to retry with the retained key."
+                "Authentication failed or the signal was lost. Use Forget network to remove the saved profile for this network, then scan and connect again with a fresh passphrase, or Reconnect to retry with the retained key."
                     .to_owned(),
             );
             status_children.push(help);
@@ -981,30 +1199,97 @@ impl NetworkModule {
         let action_section = section_node("network_wifi_actions_section", "Actions", actions)?;
         nodes.push(action_section);
 
+        if !wifi.saved_networks.is_empty() {
+            let mut rows = vec![json!(["Network", "State"])];
+            for ssid in &wifi.saved_networks {
+                let label = wifi::display_ssid(ssid);
+                let state_label = if wifi.state == "connected"
+                    && wifi.current_ssid.as_ref() == Some(ssid)
+                {
+                    "Connected"
+                } else if wifi.state == "idle" && wifi.current_ssid.as_ref() == Some(ssid) {
+                    "Selected"
+                } else {
+                    "Saved"
+                };
+                rows.push(json!([label, state_label]));
+            }
+            let mut table = view_node("network_wifi_saved", ViewNodeKind::Table)?;
+            table.label = Some("Saved networks".to_owned());
+            table.value = Some(Value::Array(rows));
+            table.help = Some(
+                "Saved profiles reconnect automatically at boot to the strongest visible saved network. Press Del to forget the selected saved profile."
+                    .to_owned(),
+            );
+            table.extensions.insert(
+                SELECTION_EXTENSION.to_owned(),
+                json!({
+                    "argument": "network",
+                    "key_column": 0,
+                    "selected": "",
+                    "ephemeral": true
+                }),
+            );
+            table.extensions.insert(
+                DELETE_EXTENSION.to_owned(),
+                json!({"capability": CAP_WIFI_FORGET, "argument": "network"}),
+            );
+            nodes.push(section_node(
+                "network_wifi_saved_section",
+                "Saved networks",
+                vec![table],
+            )?);
+        }
+
         let mut scan_children = Vec::new();
         if wifi.state == "scanning" {
             let mut help = view_node("network_wifi_scanning", ViewNodeKind::Help)?;
             help.help = Some("Scanning for networks… Select Refresh to update the results.".to_owned());
             scan_children.push(help);
         } else if wifi.networks.is_empty() {
-            let mut help = view_node("network_wifi_no_networks", ViewNodeKind::Help)?;
-            help.help = Some("No networks found. Select Scan to search again.".to_owned());
-            scan_children.push(help);
+            if matches!(
+                wifi.state.as_str(),
+                "connected" | "associating" | "authenticating"
+            ) {
+                let mut help = view_node("network_wifi_connection_note", ViewNodeKind::Help)?;
+                let target = current_label.as_deref().unwrap_or("the current network");
+                help.help = Some(if wifi.state == "connected" {
+                    format!("Connected to {target}. Select Disconnect before scanning for other networks.")
+                } else {
+                    format!("Connecting to {target}. Select Disconnect to cancel before scanning for other networks.")
+                });
+                scan_children.push(help);
+            } else {
+                let mut help = view_node("network_wifi_no_networks", ViewNodeKind::Help)?;
+                help.help = Some("No networks found. Select Scan to search again.".to_owned());
+                scan_children.push(help);
+            }
         } else {
-            let mut rows = vec![json!(["Network", "Signal", "Channel", "Security"])];
+            let mut rows = vec![json!(["Network", "Signal", "Channel", "Security", "Profile"])];
             for network in &wifi.networks {
+                let saved = wifi.saved_networks.iter().any(|candidate| candidate == &network.ssid);
+                let profile = if !saved {
+                    ""
+                } else if wifi.state == "connected"
+                    && wifi.current_ssid.as_ref() == Some(&network.ssid)
+                {
+                    "Connected"
+                } else {
+                    "Saved"
+                };
                 rows.push(json!([
                     network.label,
                     format!("{} dBm", network.rssi_dbm),
                     network.channel,
                     network.security,
+                    profile,
                 ]));
             }
             let mut table = view_node("network_wifi_networks", ViewNodeKind::Table)?;
             table.label = Some("Available networks".to_owned());
             table.value = Some(Value::Array(rows));
             table.help = Some(
-                "Select a network to connect. The station supports WPA2-Personal with CCMP."
+                "Select a network to connect. Successful connections are remembered in a root-only profile file; the station supports WPA2-Personal with CCMP."
                     .to_owned(),
             );
             let selected = ephemeral
@@ -1073,7 +1358,7 @@ impl NetworkModule {
         password.label = Some("WPA2 password".to_owned());
         password.value = Some(json!(""));
         password.help = Some(
-            "8–63 printable ASCII characters. Sent directly to the radio and not stored after reboot."
+            "8–63 printable ASCII characters. Sent directly to the radio and saved only after a successful connection in a root-only 0600 profile file; stored credentials are not encrypted at rest."
                 .to_owned(),
         );
         password.extensions.insert(
@@ -1349,7 +1634,7 @@ impl NetworkModule {
         for key in args.keys() {
             if !matches!(
                 key.as_str(),
-                "hostname" | "mptcp" | "interface" | "mode" | "address" | "prefix" | "gateway" | "dns"
+                "hostname" | "mptcp" | "interface" | "mode" | "address" | "prefix" | "gateway" | "dns" | "country"
             ) {
                 return Err(ProtocolError::new(
                     ErrorCode::Validation,
@@ -1357,6 +1642,16 @@ impl NetworkModule {
                 ));
             }
         }
+        let country = match args.get("country") {
+            Some(Value::String(text)) => Some(normalize_wifi_country(text)?),
+            Some(_) => {
+                return Err(ProtocolError::new(
+                    ErrorCode::Validation,
+                    "Wi-Fi country must be a string",
+                ));
+            }
+            None => None,
+        };
         let current = json_to_config(draft).or_else(|_| self.backend.read_config())?;
         let mut canonical = config_to_json(&current);
         let root = canonical
@@ -1480,6 +1775,15 @@ impl NetworkModule {
         let config = json_to_config(&canonical)?;
         let mut normalized = config_to_json(&config);
         reattach_ephemeral(draft, &mut normalized);
+        if let Some(country) = country {
+            normalized
+                .as_object_mut()
+                .expect("network draft object")
+                .insert(
+                    "wifi_country_input".to_owned(),
+                    json!(country.unwrap_or_default()),
+                );
+        }
         *draft = normalized;
         Ok(())
     }
@@ -1595,10 +1899,93 @@ impl NetworkModule {
         }
     }
 
-    fn wifi_forget(&self, draft: &mut Value) {
+    fn wifi_forget(&self, draft: &mut Value, arguments: &Value) -> Result<(), ProtocolError> {
+        let args = arguments.as_object().ok_or_else(|| {
+            ProtocolError::new(ErrorCode::Validation, "arguments must be an object")
+        })?;
+        for key in args.keys() {
+            if key != "network" {
+                return Err(ProtocolError::new(
+                    ErrorCode::Validation,
+                    format!("unknown Wi-Fi forget argument `{key}`"),
+                ));
+            }
+        }
+        let target = match args.get("network") {
+            None => None,
+            Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+            Some(_) => {
+                return Err(ProtocolError::new(
+                    ErrorCode::Validation,
+                    "network must be a non-empty saved SSID label",
+                ));
+            }
+        };
+        let status = if target.is_some() {
+            Some(self.backend.wifi_status()?)
+        } else {
+            None
+        };
+        let ssid = match &target {
+            Some(label) => Some(
+                status
+                    .as_ref()
+                    .expect("status loaded for saved profile lookup")
+                    .saved_networks
+                    .iter()
+                    .find(|candidate| wifi::display_ssid(candidate) == *label)
+                    .cloned()
+                    .ok_or_else(|| {
+                        ProtocolError::new(
+                            ErrorCode::Validation,
+                            "The saved network is no longer present; refresh the page.",
+                        )
+                    })?,
+            ),
+            None => None,
+        };
+        let current = status
+            .as_ref()
+            .and_then(|status| status.current_ssid.as_deref());
+        let forgetting_current = ssid.is_none()
+            || current.is_some_and(|current| Some(current) == ssid.as_deref());
+        self.backend.wifi_forget(ssid.as_deref())?;
         self.clear_passphrase();
         let object = draft_object_mut(draft);
-        object.retain(|key, _| !key.starts_with("wifi_"));
+        if forgetting_current {
+            object.remove("wifi_active_ssid");
+        }
+        if let Some(ssid) = &ssid {
+            let selected = object
+                .get("wifi_selected_ssid")
+                .and_then(Value::as_str)
+                .and_then(wifi::hex_decode);
+            if selected.as_deref() == Some(ssid.as_slice()) {
+                for key in [
+                    "wifi_dialog",
+                    "wifi_selected",
+                    "wifi_selected_ssid",
+                    "wifi_selected_frequency",
+                    "wifi_selected_rssi",
+                    "wifi_selected_security",
+                ] {
+                    object.remove(key);
+                }
+            }
+        } else {
+            for key in [
+                "wifi_dialog",
+                "wifi_selected",
+                "wifi_selected_ssid",
+                "wifi_selected_frequency",
+                "wifi_selected_rssi",
+                "wifi_selected_security",
+                "wifi_active_ssid",
+            ] {
+                object.remove(key);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1630,6 +2017,11 @@ fn wifi_status_to_json(status: &WifiStatus) -> Value {
         "state": status.state,
         "channel": status.channel,
         "frequency_mhz": status.frequency_mhz,
+        "current_ssid": status.current_ssid.as_deref().map(wifi::display_ssid),
+        "saved_networks": status.saved_networks.iter().map(|ssid| {
+            let label = wifi::display_ssid(ssid);
+            json!({"ssid": label, "label": label})
+        }).collect::<Vec<_>>(),
         "networks": status.networks.iter().map(|network| json!({
             "ssid": wifi::display_ssid(&network.ssid),
             "label": network.label,
@@ -1894,8 +2286,17 @@ impl SetupModule for NetworkModule {
                 Ok(InvokeResult::mutation("draft"))
             }
             CAP_WIFI_FORGET => {
-                self.backend.wifi_forget()?;
-                self.wifi_forget(draft);
+                self.wifi_forget(draft, arguments)?;
+                Ok(InvokeResult::mutation("draft"))
+            }
+            CAP_WIFI_COUNTRY_SAVE => {
+                if !arguments.as_object().is_some_and(Map::is_empty) {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Validation,
+                        "Wi-Fi country save takes no arguments",
+                    ));
+                }
+                let _ = self.draft_country_target(draft)?;
                 Ok(InvokeResult::mutation("draft"))
             }
             CAP_WIFI_REFRESH => Ok(InvokeResult::mutation("draft")),
@@ -1907,6 +2308,22 @@ impl SetupModule for NetworkModule {
     }
 
     fn validate(&self, draft: &Value) -> Result<ValidationResult, ProtocolError> {
+        let country_change = match self.draft_country_target(draft) {
+            Ok(Some(target)) => self.backend.wifi_country().as_deref() != target.as_deref(),
+            Ok(None) => false,
+            Err(error) => {
+                return Ok(ValidationResult {
+                    valid: false,
+                    errors: vec![ValidationIssue {
+                        path: None,
+                        code: Some("invalid_wifi_country".to_owned()),
+                        message: error.message,
+                    }],
+                    warnings: Vec::new(),
+                    draft_revision: "draft".to_owned(),
+                });
+            }
+        };
         match json_to_config(draft) {
             Ok(config) => {
                 let after = config_to_json(&config);
@@ -1915,7 +2332,7 @@ impl SetupModule for NetworkModule {
                     .read_config()
                     .ok()
                     .map(|persistent| config_to_json(&persistent));
-                let warnings = if before.as_ref() == Some(&after) {
+                let warnings = if before.as_ref() == Some(&after) && !country_change {
                     Vec::new()
                 } else {
                     vec![ValidationIssue {
@@ -1948,7 +2365,19 @@ impl SetupModule for NetworkModule {
         let before = config_to_json(&json_to_config(&base.persistent)?);
         let config = json_to_config(draft)?;
         let after = config_to_json(&config);
-        if before == after {
+        let config_changed = before != after;
+        let country_change = match self.draft_country_target(draft)? {
+            Some(target) => {
+                let current = self.backend.wifi_country();
+                if current.as_deref() != target.as_deref() {
+                    Some((current, target))
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        if !config_changed && country_change.is_none() {
             return Ok(ModulePlan {
                 diff: Vec::new(),
                 steps: Vec::new(),
@@ -1958,31 +2387,32 @@ impl SetupModule for NetworkModule {
                 confirmation: None,
             });
         }
-        let before_fields = flatten_config(&before);
-        let after_fields = flatten_config(&after);
         let mut diff = Vec::new();
-        let keys: BTreeSet<String> = before_fields
-            .keys()
-            .chain(after_fields.keys())
-            .cloned()
-            .collect();
-        for key in keys {
-            let old = before_fields.get(&key).cloned();
-            let new = after_fields.get(&key).cloned();
-            if old != new {
-                diff.push(PlanDiffEntry {
-                    target: format!("network.{key}"),
-                    action: "set".to_owned(),
-                    field: Some(key),
-                    before: old,
-                    after: new,
-                    sensitive: false,
-                });
+        let mut steps = Vec::new();
+        let mut targets = Vec::new();
+        if config_changed {
+            let before_fields = flatten_config(&before);
+            let after_fields = flatten_config(&after);
+            let keys: BTreeSet<String> = before_fields
+                .keys()
+                .chain(after_fields.keys())
+                .cloned()
+                .collect();
+            for key in keys {
+                let old = before_fields.get(&key).cloned();
+                let new = after_fields.get(&key).cloned();
+                if old != new {
+                    diff.push(PlanDiffEntry {
+                        target: format!("network.{key}"),
+                        action: "set".to_owned(),
+                        field: Some(key),
+                        before: old,
+                        after: new,
+                        sensitive: false,
+                    });
+                }
             }
-        }
-        Ok(ModulePlan {
-            diff,
-            steps: vec![PlanStep {
+            steps.push(PlanStep {
                 step_id: "network.config".to_owned(),
                 owner: "raven-module-network".to_owned(),
                 target: "network.drop_in".to_owned(),
@@ -1994,8 +2424,41 @@ impl SetupModule for NetworkModule {
                 semantics: TransactionSemantics::Compensating,
                 resources: vec!["file:/etc/raven/conf.d/network.toml".to_owned()],
                 depends_on: Vec::new(),
-            }],
-            targets: vec!["network.config".to_owned()],
+            });
+            targets.push("network.config".to_owned());
+        }
+        if let Some((old, new)) = country_change {
+            diff.push(PlanDiffEntry {
+                target: "network.wifi_country".to_owned(),
+                action: if new.is_some() { "set" } else { "clear" }.to_owned(),
+                field: Some("wifi_country".to_owned()),
+                before: old.clone().map(Value::String),
+                after: new.clone().map(Value::String),
+                sensitive: false,
+            });
+            steps.push(PlanStep {
+                step_id: "network.wifi_country".to_owned(),
+                owner: "raven-module-network".to_owned(),
+                target: "network.wifi_country_file".to_owned(),
+                action: "write".to_owned(),
+                field: None,
+                before: Some(json!(old)),
+                after: Some(json!(new)),
+                sensitive: false,
+                semantics: TransactionSemantics::Compensating,
+                resources: vec!["file:/etc/raven/wifi-country".to_owned()],
+                depends_on: if config_changed {
+                    vec!["network.config".to_owned()]
+                } else {
+                    Vec::new()
+                },
+            });
+            targets.push("network.wifi_country".to_owned());
+        }
+        Ok(ModulePlan {
+            diff,
+            steps,
+            targets,
             warnings: vec![BOOT_APPLY_NOTE.to_owned()],
             semantics: TransactionSemantics::Compensating,
             confirmation: None,
@@ -2013,6 +2476,7 @@ impl SetupModule for NetworkModule {
         _prepared: &Value,
     ) -> Result<ModuleApplied, ProtocolError> {
         let config = json_to_config(draft)?;
+        let country_target = self.draft_country_target(draft)?;
         self.backend.write_config(&config)?;
         let after = config_to_json(&self.backend.read_config()?);
         if after != config_to_json(&config) {
@@ -2020,6 +2484,15 @@ impl SetupModule for NetworkModule {
                 ErrorCode::Apply,
                 "network configuration verification failed after apply",
             ));
+        }
+        if let Some(target) = country_target {
+            self.backend.wifi_set_country(target.as_deref())?;
+            if self.backend.wifi_country().as_deref() != target.as_deref() {
+                return Err(ProtocolError::new(
+                    ErrorCode::Apply,
+                    "Wi-Fi country verification failed after apply",
+                ));
+            }
         }
         self.clear_passphrase();
         Ok(ModuleApplied {

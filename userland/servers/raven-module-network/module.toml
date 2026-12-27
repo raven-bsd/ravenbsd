@@ -23,6 +23,7 @@ capabilities = [
     "network.wifi.reconnect",
     "network.wifi.forget",
     "network.wifi.refresh",
+    "network.wifi.country",
 ]
 
 [packaging]
@@ -114,3 +115,8 @@ summary = "Forget the current Wi-Fi profile"
 id = "network.wifi.refresh"
 kind = "mutation"
 summary = "Refresh the Wi-Fi page status and scan results"
+
+[[capability_meta]]
+id = "network.wifi.country"
+kind = "mutation"
+summary = "Save the Wi-Fi regulatory country for the next boot"

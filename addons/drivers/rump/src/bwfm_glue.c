@@ -25,6 +25,7 @@
 #include <dev/ic/bwfmreg.h>
 #include <dev/ic/bwfmvar.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -634,6 +635,138 @@ read_strict_file(const char *path, size_t max_bytes, bool allow_group_write_ro,
 	close(fd);
 	*out_buf = buf;
 	*out_len = off;
+	return 0;
+}
+
+#define BWFM_PROFILE_PATH "/etc/raven/wifi-profiles"
+#define BWFM_PROFILE_TMP "/etc/raven/wifi-profiles.tmp"
+#define BWFM_PROFILE_MAX 16384
+
+static int
+read_private_file(const char *path, size_t max_bytes, uint8_t **out_buf,
+    size_t *out_len)
+{
+	int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+	struct stat st;
+	uint8_t *buf;
+	size_t off = 0;
+
+	if (fd < 0)
+		return errno;
+	if (fstat(fd, &st) != 0) {
+		int e = errno;
+		close(fd);
+		return e;
+	}
+	if (!S_ISREG(st.st_mode) || st.st_uid != 0 || st.st_gid != 0 ||
+	    st.st_nlink != 1 || ((st.st_mode & 07777) != 0600) ||
+	    (size_t)st.st_size > max_bytes) {
+		close(fd);
+		return EACCES;
+	}
+	if (st.st_size == 0) {
+		close(fd);
+		*out_buf = NULL;
+		*out_len = 0;
+		return 0;
+	}
+	buf = kmem_alloc((size_t)st.st_size, KM_SLEEP);
+	if (buf == NULL) {
+		close(fd);
+		return ENOMEM;
+	}
+	while (off < (size_t)st.st_size) {
+		ssize_t n = read(fd, buf + off, (size_t)st.st_size - off);
+		if (n <= 0) {
+			int e = n < 0 ? errno : EIO;
+			kmem_free(buf, (size_t)st.st_size);
+			close(fd);
+			return e;
+		}
+		off += (size_t)n;
+	}
+	uint8_t extra;
+	if (read(fd, &extra, 1) != 0) {
+		kmem_free(buf, (size_t)st.st_size);
+		close(fd);
+		return EIO;
+	}
+	close(fd);
+	*out_buf = buf;
+	*out_len = off;
+	return 0;
+}
+
+int
+raven_bwfm_profile_read(uint8_t **out, size_t *out_len)
+{
+	if (out == NULL || out_len == NULL)
+		return EINVAL;
+	return read_private_file(BWFM_PROFILE_PATH, BWFM_PROFILE_MAX, out, out_len);
+}
+
+void
+raven_bwfm_profile_free(uint8_t *buf, size_t len)
+{
+	if (buf != NULL)
+		kmem_free(buf, len);
+}
+
+int
+raven_bwfm_profile_write(const uint8_t *data, size_t len)
+{
+	if (data == NULL && len != 0)
+		return EINVAL;
+	if (len > BWFM_PROFILE_MAX)
+		return E2BIG;
+	(void)unlink(BWFM_PROFILE_TMP);
+	int fd = open(BWFM_PROFILE_TMP, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
+	    0600);
+	if (fd < 0)
+		return errno;
+	if (fchmod(fd, 0600) != 0) {
+		int e = errno;
+		close(fd);
+		(void)unlink(BWFM_PROFILE_TMP);
+		return e;
+	}
+	size_t off = 0;
+	while (off < len) {
+		ssize_t n = write(fd, data + off, len - off);
+		if (n <= 0) {
+			int e = n < 0 ? errno : EIO;
+			close(fd);
+			(void)unlink(BWFM_PROFILE_TMP);
+			return e;
+		}
+		off += (size_t)n;
+	}
+	if (fsync(fd) != 0) {
+		int e = errno;
+		close(fd);
+		(void)unlink(BWFM_PROFILE_TMP);
+		return e;
+	}
+	if (close(fd) != 0) {
+		int e = errno;
+		(void)unlink(BWFM_PROFILE_TMP);
+		return e;
+	}
+	if (rename(BWFM_PROFILE_TMP, BWFM_PROFILE_PATH) != 0) {
+		int e = errno;
+		(void)unlink(BWFM_PROFILE_TMP);
+		return e;
+	}
+	int dir = open("/etc/raven", O_RDONLY | O_NOFOLLOW);
+	if (dir < 0)
+		return errno;
+	if (fsync(dir) != 0) {
+		int e = errno;
+		close(dir);
+		return e;
+	}
+	if (close(dir) != 0)
+		return errno;
 	return 0;
 }
 

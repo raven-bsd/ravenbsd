@@ -51,11 +51,12 @@ defaults unless a country is configured.
 An optional root-owned
 .Pa /etc/raven/wifi-country
 contains a two-letter uppercase ISO country code and optionally a space and
-firmware revision. Invalid settings prevent activation.
+firmware revision. Setup writes this file atomically and the driver applies it
+at the next boot. Invalid settings prevent activation.
 .Pp
 Use
 .Cm ifconfig wlan0 status
-to see progress and scan results.
+to see progress, the current/connected SSID, saved SSIDs and scan results.
 Run
 .Cm ifconfig wlan0 connect
 and enter the network name and password at the terminal prompts.
@@ -65,6 +66,14 @@ and the primary frequency in MHz from the scan results.
 Password echo is disabled.
 The station selects the strongest matching RSN advertisement and checks
 for WPA2-Personal with CCMP before joining.
+A successful connection saves or updates the SSID and passphrase in the
+root-owned, mode 0600 file
+.Pa /etc/raven/wifi-profiles .
+Failed attempts are not saved. The file is plaintext and is not protected by a
+TPM or encrypted storage layer.
+The station keeps multiple saved profiles and, at boot, scans and connects to
+the visible saved network with the strongest signal. It retries periodically
+when no saved access point is visible yet.
 Use
 .Cm status
 to confirm association and authentication, then
@@ -72,12 +81,12 @@ to confirm association and authentication, then
 to inspect the IP address after DHCP.
 .Pp
 .Cm disconnect
-retains the derived key in memory for
+stops the current connection temporarily while retaining the saved profile and
+the derived key in memory for
 .Cm reconnect .
-Use
 .Cm forget
-before choosing another network or replacing a password.
-The profile does not survive driver exit or reboot.
+disconnects if needed and deletes the current saved profile. Setup can forget
+any saved profile individually.
 .Sh EXIT STATUS
 .Ex -std
 .Sh SEE ALSO
