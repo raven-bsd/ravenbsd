@@ -988,7 +988,7 @@ fn a_disabled_service_needs_no_pin() {
 #[test]
 fn production_profiles_stage_the_public_raven_executable() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    for name in ["0.1.0-ufs", "pi4-rootfs", "pi4-radio"] {
+    for name in ["0.1.0-ufs", "pi4-rootfs", "rpi4-0.1-release"] {
         let profile = Profile::load_relaxed(root, name).unwrap();
         assert!(
             profile

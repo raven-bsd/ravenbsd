@@ -37,8 +37,8 @@ fn cypress_rejects_direct_spec_imports_outside_radio_profile() {
 fn cypress_ufs_contains_exact_read_only_package() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let tmp = temp_root("radio-ufs");
-    let path = spec_path(root, "pi4-radio").unwrap();
-    let spec = sd_root_spec(&path, Arch::Aarch64, "pi4-radio").unwrap();
+    let path = spec_path(root, "rpi4-0.1-release").unwrap();
+    let spec = sd_root_spec(&path, Arch::Aarch64, "rpi4-0.1-release").unwrap();
     let staging = tmp.join("staging");
     stage_trees(root, Arch::Aarch64, &path, &spec.trees, &staging).unwrap();
     let image = tmp.join("radio.ufs");
@@ -69,14 +69,14 @@ fn cypress_ufs_contains_exact_read_only_package() {
 fn cypress_only_in_pi4_radio_ufs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut radio = None;
-    for profile in ["pi4-rootfs", "pi4-radio"] {
+    for profile in ["pi4-rootfs", "rpi4-0.1-release"] {
         let path = spec_path(root, profile).unwrap();
         let spec = sd_root_spec(&path, Arch::Aarch64, profile).unwrap();
         let package = spec
             .trees
             .iter()
             .find(|t| t.src == "proprietary/firmware/cypress");
-        assert_eq!(package.is_some(), profile == "pi4-radio");
+        assert_eq!(package.is_some(), profile == "rpi4-0.1-release");
         let initfs = Profile::load_relaxed(root, profile).unwrap().initfs;
         assert!(
             initfs

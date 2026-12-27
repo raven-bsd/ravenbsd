@@ -149,7 +149,7 @@ again to reload firmware and negotiate fresh channel IDs. The physical
 profile still identifies the controller only.
 
 For the local AArch64 test, point `PI4_RADIO_STAGING` at the
-`build/aarch64/rootfs-staging` directory from a `pi4-radio` SD image
+`build/work-rpi4-0.1-release/src/build/aarch64/rootfs-staging` directory from a `rpi4-0.1-release` SD image
 build. The fixture copies its package onto a separate UFS test disk and
 starts a file-only probe after pivot. It supplies simulated identities
 and checks an expired deadline and both one-byte-short budgets before

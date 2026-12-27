@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+# Pi 4 release with radio workers and hosted BWFM. The verified Cypress
+# package is staged on UFS only. No credentials are embedded.
+name = "rpi4-0.1-release"
+extends = "base"
+
+[image]
+release = true
+
+[initfs]
+release = true
+dynamic = true
+
+[boot]
+cmdline = "console=ttyAMA0 loglevel=info pi4-bt=mini"
+log_level = "info"

@@ -30,7 +30,7 @@ if [ "${1:-}" = workers ]; then
         --example aux-owner --features firmware --target "$target" --target-dir "$out/probe"
     cargo xtask build user --arch aarch64 --release -p raven-init -p raven-devd -p raven-platd
     sed '/^needs = /d; s/^restart = .*/restart = "never"/; s/, "radio-wifi"//' \
-        profiles/pi4-radio.d/devd.manifest > "$out/devd.toml"
+        profiles/rpi4-0.1-release.d/devd.manifest > "$out/devd.toml"
     echo "exit_when_exits = devd" > "$out/svcd.conf"
     cat > "$out/drivers.toml" <<'EOF'
 [[driver]]

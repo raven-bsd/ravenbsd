@@ -19,7 +19,7 @@ The [Bluetooth patch](https://github.com/RPi-Distro/bluez-firmware/blob/924fde7d
 targets BCM4345C0. Both packages supply the same agreement. The local copy
 removes Debian copyright-file formatting. The four device files are unchanged.
 
-Only the AArch64 `pi4-radio` SD image stages this package, under
+Only the AArch64 `rpi4-0.1-release` SD image stages this package, under
 `/lib/firmware/cypress` on UFS. The build checks the pinned checksum list
 and verifies the source and staged files offline. The Ethernet recovery
 profile omits radio firmware. Pi boot firmware is a separate build input.

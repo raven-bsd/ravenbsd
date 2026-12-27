@@ -1,13 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-# Explicit local test only. Use the reviewed pi4-radio UFS staging tree
+# Explicit local test only. Use the reviewed rpi4-0.1-release UFS staging tree
 # from an SD image build. No firmware goes into an initfs or ESP.
 set -eu
 umask 077
 out=build/fixtures/pi4-radio-firmware
 stage=$out/root
-package=${PI4_RADIO_STAGING:?provide the pi4-radio rootfs-staging directory}/usr/lib/firmware/cypress
+package=${PI4_RADIO_STAGING:?provide the rpi4-0.1-release rootfs-staging directory}/usr/lib/firmware/cypress
 test -d "$package"
 rm -rf "$stage"
 mkdir -p "$stage/usr/lib/firmware" "$stage/etc/services.d" "$stage/usr/libexec"

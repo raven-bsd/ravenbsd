@@ -79,7 +79,7 @@ fn fake_firmware(dir: &Path) {
 fn pi4_radio_inherits_ufs_with_independent_nic_startup() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let baseline = Profile::load_relaxed(root, "pi4-rootfs").unwrap();
-    let mut radio = Profile::load_relaxed(root, "pi4-radio").unwrap();
+    let mut radio = Profile::load_relaxed(root, "rpi4-0.1-release").unwrap();
     assert!(radio.boot.cmdline.contains("pi4-bt=mini"));
     assert!(!baseline.boot.cmdline.contains("pi4-bt="));
     for service in ["devd", "netd", "resolvd", "getty", "sshd"] {
@@ -201,7 +201,7 @@ fn pi4_radio_inherits_ufs_with_independent_nic_startup() {
     assert_eq!(radio.initfs, baseline.initfs);
     assert_eq!(radio.image, baseline.image);
     assert_eq!(
-        fs::read(root.join("profiles/pi4-radio/rootfs.toml")).unwrap(),
+        fs::read(root.join("profiles/rpi4-0.1-release/rootfs.toml")).unwrap(),
         fs::read(root.join("profiles/pi4-rootfs/rootfs.toml")).unwrap()
     );
 }

@@ -63,7 +63,7 @@ if [ "$mode" = wlan ]; then
     sed -i 's/"serve"/"test"/;s/^cycles = 1/cycles = 2/' "$out/drivers.toml"
 fi
 sed 's/^needs = .*/needs = ["scheme:initfs"]/' \
-    profiles/pi4-radio.d/netd.manifest > "$out/netd.toml"
+    profiles/rpi4-0.1-release.d/netd.manifest > "$out/netd.toml"
 cat > "$out/probe.toml" <<EOF
 name = "radio-probe"
 exec = "/usr/libexec/radio-probe"

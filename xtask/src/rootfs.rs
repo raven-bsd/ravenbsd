@@ -416,12 +416,14 @@ pub fn build_for_profile(
 const RADIO_SOURCE: &str = raven_pi4::firmware::SOURCE_DIRECTORY;
 const RADIO_PATH: &str = raven_pi4::firmware::UFS_DIRECTORY;
 
-// pi4-radio shares its base spec with pi4-rootfs. Extend only the opt-in
+pub(crate) const RADIO_PROFILE: &str = "rpi4-0.1-release";
+
+// The radio release shares its base spec with pi4-rootfs. Extend only the opt-in
 // persistent root, keeping these files out of the FAT, kernel and initfs.
 fn sd_root_spec(path: &Path, arch: Arch, profile: &str) -> Result<RootSpec> {
     let mut spec = load_spec(path)?;
-    if profile == "pi4-radio" {
-        ensure!(arch == Arch::Aarch64, "pi4-radio requires aarch64");
+    if profile == RADIO_PROFILE {
+        ensure!(arch == Arch::Aarch64, "{profile} requires aarch64");
         spec.trees.push(RootTree {
             src: RADIO_SOURCE.into(),
             path: RADIO_PATH.into(),
