@@ -35,6 +35,23 @@ use alloc::vec::Vec;
 
 use login::{Profile, normalize_username};
 
+/// Root's shell is fixed by the service policy, never a mutable passwd field.
+/// Only the local recovery manifest requests the archive's diagnostic shell.
+#[must_use]
+pub fn session_accounts(passwd: &str, recovery: bool) -> Vec<login::PasswdEntry> {
+    let mut accounts = login::parse_passwd(passwd);
+    for entry in &mut accounts {
+        if entry.name == login::ROOT_USER {
+            entry.shell = String::from(if recovery {
+                "/usr/bin/rsh"
+            } else {
+                login::DEFAULT_SHELL
+            });
+        }
+    }
+    accounts
+}
+
 /// Printed once before the first prompt.
 ///
 /// The boot orchestrator now prints the styled title, rules, timed table and `Welcome` line;

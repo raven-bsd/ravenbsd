@@ -21,10 +21,7 @@ mod program {
     use core::sync::atomic::{AtomicBool, Ordering};
 
     use login::tty::{Console, PtyPair, forward_console_to_pty, set_forward_stop};
-    use login::{
-        Autologin, PasswdEntry, Profile, parse_autologin, parse_passwd, parse_profile,
-        parse_root_passwd,
-    };
+    use login::{Autologin, PasswdEntry, Profile, parse_autologin, parse_profile};
     use raven_abi::types::Handle;
     use raven_getty::{Account, LineRead, Session, SessionError, prompt_drawn, run_session};
     use raven_initfs::Initfs;
@@ -268,17 +265,15 @@ mod program {
         }
     }
 
-    fn main(_args: raven_rt::Args) -> i32 {
+    fn main(args: raven_rt::Args) -> i32 {
         let profile = read_profile();
-        let passwd = read_passwd();
-        let mut accounts = parse_passwd(&passwd);
-        for entry in &mut accounts {
-            if entry.name == login::ROOT_USER {
-                entry.shell = alloc::string::String::from(login::DEFAULT_SHELL);
-            }
-        }
-        let shell = root_shell(&passwd).unwrap_or_else(|| profile.shell.clone());
-        let autologin = read_autologin();
+        let recovery = args.env_get("RAVEN_RECOVERY") == Some("1");
+        let accounts = raven_getty::session_accounts(&read_passwd(), recovery);
+        let shell = accounts
+            .iter()
+            .find(|entry| entry.name == login::ROOT_USER)
+            .map_or_else(|| profile.shell.clone(), |entry| entry.shell.clone());
+        let autologin = if recovery { None } else { read_autologin() };
         let Ok(console) = Console::open() else {
             return 1;
         };
@@ -306,10 +301,6 @@ mod program {
                     .map(alloc::string::String::from)
             })
             .unwrap_or_default()
-    }
-
-    fn root_shell(passwd: &str) -> Option<alloc::string::String> {
-        parse_root_passwd(passwd).map(|entry| entry.shell)
     }
 
     fn read_autologin() -> Option<alloc::string::String> {

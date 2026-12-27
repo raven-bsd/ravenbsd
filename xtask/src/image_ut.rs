@@ -114,6 +114,12 @@ fn pi_bootstrap_recovery_is_authenticated_and_self_contained() {
             .all(|line| line.ends_with(":/usr/bin/rsh"))
     );
     assert!(text("/etc/raven/autologin.toml").contains("enabled = false"));
+    let getty: toml::Value = toml::from_str(&text("/etc/services.d/getty.toml")).unwrap();
+    assert_eq!(getty["env"]["RAVEN_RECOVERY"].as_str(), Some("1"));
+    assert!(
+        !include_str!("../../profiles/rpi4-0.1-release.d/getty.manifest")
+            .contains("RAVEN_RECOVERY")
+    );
     assert!(text("/etc/mounts").lines().any(|l| l == "/ initfs:"));
     assert_eq!(text("/etc/raven/root-mode").trim(), "pivot");
     let services = [

@@ -7,3 +7,6 @@ restart = "always"
 restart_delay_ms = 200
 max_restarts = 1000
 grants = ["initfs"]
+
+[env]
+RAVEN_RECOVERY = "1"

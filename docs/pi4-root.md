@@ -34,7 +34,9 @@ continue to use its trusted `ld-elf.so.1` and `libc.so.1` after pivot.
   framebuffer console and PTY without waiting for persistent syslog.
   Sign in with the **image's original** account credentials; UFS password
   changes are unavailable here. Autologin and the standalone root shell
-  service are disabled. `etc/passwd` selects `rsh` with built-in `cat`;
+  service are disabled. The recovery getty manifest fixes the root shell
+  to `rsh` (`RAVEN_RECOVERY=1`); the regular account also uses `rsh`.
+  The shell includes `cat` as a builtin;
   use `dmesg`, `svcctl list`, `ps`, `lsblk`, `mount` and `cat /etc/mounts`
   for diagnosis. `/tmp` is writable RAM. This console needs working
   bootstrap services and console hardware; it does not provide the UFS

@@ -8,6 +8,16 @@ use std::collections::VecDeque;
 use super::*;
 
 #[test]
+fn recovery_manifest_alone_selects_the_fixed_root_rescue_shell() {
+    let passwd = "root:x:0:0:root:/root:/usr/bin/untrusted\nraven:x:1000:1000:raven:/home/raven:/usr/bin/rsh\n";
+    let normal = session_accounts(passwd, false);
+    assert_eq!(normal[0].shell, "/usr/bin/brush");
+    let recovery = session_accounts(passwd, true);
+    assert_eq!(recovery[0].shell, "/usr/bin/rsh");
+    assert_eq!(normal[1], recovery[1]);
+}
+
+#[test]
 fn session_prompt_output_reaches_the_observed_controlling_terminal() {
     assert_eq!(
         session_terminal_fds(),
@@ -332,9 +342,15 @@ fn a_non_brush_shell_keeps_an_empty_argument_vector() {
 #[test]
 fn the_shell_status_and_a_spawn_failure_are_returned() {
     let mut session = MockSession::new(&["root"], &[Ok(0)], Ok(7));
-    assert_eq!(run_session(&mut session, &profile(), "/usr/bin/brush", None), 7);
+    assert_eq!(
+        run_session(&mut session, &profile(), "/usr/bin/brush", None),
+        7
+    );
 
     let mut session = MockSession::new(&["root"], &[Ok(0)], Err(SessionError));
-    assert_eq!(run_session(&mut session, &profile(), "/usr/bin/brush", None), 1);
+    assert_eq!(
+        run_session(&mut session, &profile(), "/usr/bin/brush", None),
+        1
+    );
     assert!(session.text().contains("unable to start the session shell"));
 }
