@@ -75,8 +75,13 @@ fn consd_orders_after_and_opens_the_framebuffer_console() {
 }
 
 #[test]
-fn the_provider_registers_the_fb_scheme_and_uses_the_debug_write_handoff() {
+fn the_provider_registers_the_fb_scheme_and_forwards_raw_bytes_to_debug_write() {
     let main = read("userland/servers/fbconsd/src/main.rs");
     require(&main, "Server::register(\"fb\")", "fbconsd main");
     require(&main, "raven_rt::debug_write", "fbconsd main");
+    require(&main, "forward(buffer", "fbconsd main");
+    assert!(
+        !main.contains("TextScreen") && !main.contains(".apply("),
+        "fbconsd must not parse or filter the terminal byte stream"
+    );
 }

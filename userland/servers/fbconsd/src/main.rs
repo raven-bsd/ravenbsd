@@ -3,42 +3,34 @@
 
 //! RavenBSD userspace framebuffer console server (`fb:` scheme).
 //!
-//! `fb:console` is the display sink for `consd`. The provider owns a bounded VT100 text model
-//! and emits the plain console stream through `raven_rt::debug_write`; on the Pi 4 that is the
-//! HDMI1 `DEBUG_WRITE` framebuffer handoff, which paints the text console and still writes the
-//! UART. The provider is an optional service: a missing or failed `fb:` scheme leaves `consd` on
-//! its UART sink, and the kernel mirror keeps the same login on HDMI.
+//! `fb:console` is the raw byte sink for `consd`. The provider forwards the console stream
+//! unchanged through `raven_rt::debug_write`; on the Pi 4 that is the HDMI1 `DEBUG_WRITE`
+//! framebuffer handoff, which paints the text console and still writes the UART. The kernel
+//! `raven-fb::TextConsole` is the single terminal emulator and renderer. The provider is an
+//! optional service: a missing or failed `fb:` scheme leaves `consd` on its UART sink, and the
+//! kernel mirror keeps the same login on HDMI.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "none")]
-extern crate alloc;
-
-#[cfg(target_os = "none")]
 mod program {
     use alloc::collections::BTreeMap;
-    use alloc::vec::Vec;
 
     use raven_abi::errno::Errno;
-    use raven_fbconsd::TextScreen;
+    use raven_fbconsd::forward;
     use raven_proto_fs::{S_IFCHR, Stat};
     use raven_rt::entry;
-    use raven_rt::sync::Mutex;
     use raven_scheme::{Ctx, Handler, HandlerError, HandlerResult, Opened, Server};
 
     entry!(main);
 
     /// Console path accepted by `OPEN`; the scheme root is the readiness probe.
     const CONSOLE_PATH: &str = "console";
-    /// `DEBUG_WRITE` accepts at most 4 KiB per call.
-    const DEBUG_WRITE_CHUNK: usize = 4096;
 
     const OPEN_READ: u32 = 1;
     const OPEN_WRITE: u32 = 2;
-
-    static SCREEN: Mutex<TextScreen> = Mutex::new(TextScreen::new());
 
     struct OpenFile {
         readable: bool,
@@ -96,13 +88,11 @@ mod program {
             if !self.file(file)?.writable {
                 return Err(Errno::EACCES.into());
             }
-            let mut emit = Vec::with_capacity(buffer.len());
-            SCREEN.lock().apply(buffer, &mut emit);
-            for chunk in emit.chunks(DEBUG_WRITE_CHUNK) {
-                if raven_rt::debug_write(chunk).is_err() {
-                    return Err(Errno::EIO.into());
-                }
-            }
+            forward(buffer, |chunk| {
+                raven_rt::debug_write(chunk)
+                    .map(|_| ())
+                    .map_err(|_| Errno::EIO)
+            })?;
             Ok(buffer.len())
         }
 
