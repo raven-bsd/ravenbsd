@@ -75,8 +75,6 @@ pub(super) fn build(root: &Path, work: &Path, p: &Profile, inputs: &[Input]) -> 
         output(root, tool, args)?;
     }
     let cache = root.join("build/sources");
-    directory(&cache)?;
-    fetch(&cache, inputs)?;
     directory(work)?;
     let checkout = work.join("src");
     // A private local checkout keeps all existing relative paths intact, including

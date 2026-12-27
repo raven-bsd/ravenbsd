@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Validate the bytes a raw writer will copy, without consulting build staging.
+use super::*;
+use crate::{build::Arch, image, rootfs};
+use raven_initfs::VerifiedInitfs;
+use std::io::{Cursor, Read};
+use ufs_inject as ufs;
+
+pub(super) fn archive(kernel: &[u8]) -> Result<(&[u8], VerifiedInitfs<'_>)> {
+    for pos in (4096..kernel.len()).step_by(4096) {
+        let bytes = &kernel[pos..];
+        if bytes.starts_with(b"RAVENFS1\x02\0\0\0")
+            && let Ok(fs) = VerifiedInitfs::parse(bytes)
+            && fs.as_initfs().total_len() == bytes.len() as u64
+        {
+            return Ok((&kernel[..pos], fs));
+        }
+    }
+    bail!("kernel8.img lacks a complete valid v2 initfs")
+}
+
+pub(super) fn native(path: &str) -> Result<()> {
+    rootfs::validate_native_destination(path)?;
+    ensure!(
+        path != "/etc/machine-id" && !path.starts_with("/etc/ssh/ssh_host_"),
+        "pre-generated machine identity: {path}"
+    );
+    Ok(())
+}
+
+fn data<'a>(fs: &VerifiedInitfs<'a>, path: &str) -> Result<&'a [u8]> {
+    Ok(fs
+        .get(path)
+        .with_context(|| format!("missing initfs {path}"))?
+        .data)
+}
+
+pub(super) fn storage(fs: &VerifiedInitfs<'_>) -> Result<()> {
+    let service: toml::Value = toml::from_str(std::str::from_utf8(data(
+        fs,
+        "/etc/services.d/fsd-ufs.toml",
+    )?)?)?;
+    for (field, expected) in [
+        ("FSD_UFS_PARTITION", "2"),
+        ("FSD_UFS_DEVICE", "block:0"),
+        ("FSD_UFS_READ_ONLY", "0"),
+    ] {
+        ensure!(
+            service
+                .get("env")
+                .and_then(|env| env.get(field))
+                .and_then(toml::Value::as_str)
+                == Some(expected),
+            "invalid embedded {field}"
+        );
+    }
+    ensure!(
+        data(fs, "/etc/raven/root-mode")?.trim_ascii() == b"pivot",
+        "not a UFS pivot bootstrap"
+    );
+    Ok(())
+}
+
+fn check_root(
+    root: &Path,
+    p: &Profile,
+    fs: &VerifiedInitfs<'_>,
+    disk: &ufs::Image,
+    inputs: &[Input],
+) -> Result<()> {
+    let report = ufs::fsck(disk).map_err(anyhow::Error::msg)?;
+    ensure!(report.is_clean(), "UFS fsck: {:?}", report.findings);
+    for name in ufs::list(disk, "/").map_err(anyhow::Error::msg)? {
+        native(&format!("/{name}"))?;
+    }
+    for dir in ["/etc", "/etc/ssh"] {
+        for name in ufs::list(disk, dir).map_err(anyhow::Error::msg)? {
+            native(&format!("{dir}/{name}"))?;
+        }
+    }
+    let arch = Arch::parse(&p.architecture).context("architecture")?;
+    let payload = crate::profiles::Profile::load_relaxed(root, &p.payload)?;
+    let spec = rootfs::load_spec(&rootfs::spec_path(root, &p.payload).context("root spec")?)?;
+    let mut required = BTreeMap::new();
+    for prog in &payload.initfs.programs {
+        required.insert(prog.path.as_str(), prog.mode);
+    }
+    for file in &payload.initfs.files {
+        required.insert(file.path.as_str(), file.mode);
+        if !file.generated && !file.src.starts_with("build/") {
+            let source = crate::initfs::source_path(root, arch, &file.src);
+            ensure!(
+                data(fs, &file.path)?
+                    == fs::read(&source).with_context(|| source.display().to_string())?,
+                "profile data mismatch: {}",
+                file.path
+            );
+        }
+    }
+    for (path, _) in crate::initfs::dynamic_stage_files(arch, true) {
+        required.insert(path, 0o755);
+    }
+    for entry in fs.entries() {
+        let path = std::str::from_utf8(entry.path)?;
+        native(path)?;
+        crate::initfs::require_dynamic_application(arch, path, entry.data)?;
+        ensure!(
+            required.get(path) == Some(&entry.mode),
+            "unexpected initfs entry or mode: {path}"
+        );
+    }
+    for (path, mode) in &required {
+        let bytes = data(fs, path)?;
+        if mode & 0o111 != 0 {
+            ensure!(!bytes.is_empty(), "empty executable: {path}");
+        }
+    }
+    for file in &spec.files {
+        required.insert(&file.path, file.mode);
+    }
+    for (path, mode) in required {
+        let attr = ufs::lstat(disk, path)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("UFS {path}"))?;
+        ensure!(
+            ufs::type_name(attr.kind) == "file" && u32::from(attr.mode) == mode,
+            "UFS mode/type mismatch for {path}: {:o} expected {mode:o}",
+            attr.mode
+        );
+        let actual = ufs::cat(disk, path).map_err(anyhow::Error::msg)?;
+        if let Some(overlay) = spec.files.iter().find(|f| f.path == path) {
+            if overlay.src == "build/brush" {
+                ensure!(actual == data(fs, "/usr/bin/brush")?, "invalid shell");
+            } else {
+                ensure!(
+                    !overlay.generated && actual == fs::read(root.join(&overlay.src))?,
+                    "invalid UFS overlay {path}"
+                );
+            }
+        } else {
+            ensure!(
+                actual == data(fs, path)?,
+                "bootstrap and UFS differ: {path}"
+            );
+        }
+    }
+    for dir in &spec.directories {
+        let a = ufs::lstat(disk, &dir.path).map_err(anyhow::Error::msg)?;
+        ensure!(
+            ufs::type_name(a.kind) == "directory"
+                && (u32::from(a.mode), a.uid, a.gid) == (dir.mode, dir.uid, dir.gid),
+            "bad UFS directory {}",
+            dir.path
+        );
+    }
+    let ca = data(fs, "/usr/share/ca-certificates/ca-bundle.pem")?;
+    ensure!(
+        digest(ca)
+            == inputs
+                .iter()
+                .find(|i| i.path.starts_with("ca/"))
+                .context("CA pin")?
+                .sha256,
+        "distribution CA bundle mismatch"
+    );
+    for path in [
+        "/init",
+        "/usr/lib/libc.so.1",
+        "/usr/libexec/ld-elf.so.1",
+        "/usr/lib/libssl.so.3",
+        "/usr/lib/libcrypto.so.3",
+        "/usr/libexec/genet",
+        "/usr/libexec/platd",
+        "/usr/libexec/blockd",
+        "/usr/libexec/fsd-ufs",
+        "/usr/bin/openrsync",
+        "/usr/bin/raven",
+    ] {
+        ensure!(
+            data(fs, path)?.starts_with(b"\x7fELF"),
+            "missing ELF: {path}"
+        );
+    }
+    let drivers: toml::Value =
+        toml::from_str(std::str::from_utf8(data(fs, "/etc/drivers.toml")?)?)?;
+    let rows = drivers
+        .get("driver")
+        .and_then(toml::Value::as_array)
+        .context("driver table")?;
+    for driver in ["genet", "platd", "emmc2"] {
+        let found: Vec<_> = rows
+            .iter()
+            .filter(|row| row.get("name").and_then(toml::Value::as_str) == Some(driver))
+            .collect();
+        ensure!(
+            found.len() == 1
+                && found[0]["exec"].as_str() == Some(&format!("/usr/libexec/{driver}")),
+            "expected one {driver} driver"
+        );
+        data(fs, &format!("/usr/libexec/{driver}"))?;
+    }
+    Ok(())
+}
+
+pub(super) fn inspect(
+    root: &Path,
+    path: &Path,
+    p: &Profile,
+    inputs: &[Input],
+    short: &str,
+    epoch: u64,
+) -> Result<serde_json::Value> {
+    ensure!(
+        p.platform == "pi4" && p.architecture == "aarch64",
+        "unsupported distribution layout"
+    );
+    let size = rootfs::incremental_root_size(root, &p.payload)?;
+    let start = image::ROOT_START_LBA;
+    let bytes = (start + image::GPT_ENTRY_SECTORS + 1) * 512 + size;
+    let attr = path.metadata()?;
+    ensure!(
+        attr.is_file() && attr.len() == bytes,
+        "expected a regular {bytes}-byte image"
+    );
+    let raw = fs::read(path)?;
+    let gpt = raven_proto_block::gpt::scan(&raw).map_err(|e| anyhow::anyhow!("GPT: {e:?}"))?;
+    ensure!(
+        gpt.noncanonical_backup_lba.is_none() && gpt.partitions.len() == 2,
+        "distribution GPT must span exactly the image"
+    );
+    let mut layout = Vec::new();
+    for (i, (name, lba, len, kind)) in [
+        (
+            "BOOT",
+            image::ESP_START_LBA,
+            image::ESP_SECTORS,
+            crate::gpt::TYPE_ESP,
+        ),
+        ("ROOT", start, size / 512, rootfs::TYPE_FREEBSD_UFS),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let part = &gpt.partitions[i];
+        let off = 1024 + 128 * i;
+        ensure!(
+            part.index as usize == i + 1
+                && part.name == name
+                && part.start_lba == lba
+                && part.sectors() == len
+                && raw[off..off + 16] == kind,
+            "wrong GPT partition {name}"
+        );
+        layout.push(serde_json::json!({"index":i+1,"name":name,"start_lba":lba,"sectors":len}));
+    }
+    let fat = &raw[(image::ESP_START_LBA * 512) as usize..(start * 512) as usize];
+    let volume = fatfs::FileSystem::new(
+        Cursor::new(fat.to_vec()),
+        fatfs::FsOptions::new().update_accessed_date(false),
+    )?;
+    let read = |name: &str| -> Result<Vec<u8>> {
+        let mut contents = vec![];
+        volume
+            .root_dir()
+            .open_file(name)?
+            .take(fat.len() as u64)
+            .read_to_end(&mut contents)?;
+        Ok(contents)
+    };
+    for input in inputs {
+        if let Some((_, file)) = input.path.split_once("/boot/") {
+            ensure!(
+                digest(&read(file)?) == input.sha256,
+                "firmware mismatch {file}"
+            );
+        }
+    }
+    let profile = crate::profiles::Profile::load_relaxed(root, &p.payload)?;
+    ensure!(
+        read("config.txt")? == crate::pi::CONFIG_TXT.as_bytes()
+            && read("cmdline.txt")? == format!("{}\n", profile.boot.cmdline).as_bytes(),
+        "boot configuration mismatch"
+    );
+    let kernel = read("kernel8.img")?;
+    let (flat, fs) = archive(&kernel)?;
+    crate::build::verify_release_build_id(flat, short, false)?;
+    ensure!(fs.image_epoch() == epoch, "initfs epoch mismatch");
+    storage(&fs)?;
+    println!(
+        "GPT, FAT, kernel {short} and {} initfs CRCs verified; checking UFS",
+        fs.len()
+    );
+    check_root(
+        root,
+        p,
+        &fs,
+        &ufs::Image::new(path, start * 512, size),
+        inputs,
+    )?;
+    Ok(
+        serde_json::json!({"size":bytes,"sha256":digest(&raw),"partitions":layout,"verification":"passed"}),
+    )
+}

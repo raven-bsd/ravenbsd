@@ -2,6 +2,61 @@
 use super::*;
 
 #[test]
+fn embedded_bootstrap_rejects_bad_crc_wrong_partition_and_trailing_data() {
+    let mut kernel = vec![0; 4096];
+    let mut b = raven_initfs::InitfsBuilder::new();
+    b.add_file(
+        "/etc/services.d/fsd-ufs.toml",
+        b"[env]\nFSD_UFS_PARTITION = \"1\"\n",
+        0o644,
+    )
+    .unwrap();
+    kernel.extend(b.build());
+    let (_, a) = verify::archive(&kernel).unwrap();
+    assert!(verify::storage(&a).is_err());
+    kernel.push(0);
+    assert!(verify::archive(&kernel).is_err());
+    kernel.pop();
+    kernel[8192] ^= 1;
+    assert!(verify::archive(&kernel).is_err());
+}
+
+#[test]
+fn distribution_rejects_identity_and_legacy_paths() {
+    for path in [
+        "/etc/machine-id",
+        "/etc/ssh/ssh_host_ed25519_key",
+        "/bin/sh",
+        "/lib",
+        "/sbin/init",
+    ] {
+        assert!(verify::native(path).is_err(), "{path}");
+    }
+    verify::native("/usr/bin/sh").unwrap();
+}
+
+#[test]
+fn aborted_publication_keeps_previous_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("ravenbsd-pi4.img");
+    publish::generation(dir.path(), "pi4", |stage| {
+        fs::write(stage.join("ravenbsd-pi4.img"), b"first")?;
+        fs::write(stage.join("ravenbsd-pi4.img.sha256"), b"first")?;
+        fs::write(stage.join("ravenbsd-pi4.manifest.json"), b"first")?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        publish::generation(dir.path(), "pi4", |stage| {
+            fs::write(stage.join("ravenbsd-pi4.img"), b"second")?;
+            bail!("interrupted")
+        })
+        .is_err()
+    );
+    assert_eq!(fs::read(output).unwrap(), b"first");
+}
+
+#[test]
 fn profile_lock_is_exclusive_and_released_after_failure() {
     let dir = tempfile::tempdir().unwrap();
     let first = pipeline::lock(dir.path(), "pi4").unwrap();

@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 mod pipeline;
+mod publish;
+mod verify;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -57,7 +59,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let inputs = sources(&root, p)?;
     match action.as_str() {
         "fetch" => fetch(&root.join("build/sources"), &inputs),
-        "image" => pipeline::build(&root, &work, p, &inputs),
+        "image" | "verify" => publish::run(&root, &work, name, p, &inputs, action == "image"),
         _ => bail!("unknown distribution operation `{action}`"),
     }
 }

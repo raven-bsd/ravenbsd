@@ -46,7 +46,7 @@ const FIRMWARE_FILES: [&str; 5] = [
 /// the kernel fallback. Console font scaling and safe margins do not change scanout.
 /// `enable_uart` stays on, so the UART boot/login gate is
 /// unchanged and remains the recovery console.
-const CONFIG_TXT: &str = "arm_64bit=1\n\
+pub(crate) const CONFIG_TXT: &str = "arm_64bit=1\n\
     kernel=kernel8.img\n\
     enable_uart=1\n\
     uart_2ndstage=1\n\
