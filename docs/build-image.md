@@ -56,9 +56,18 @@ is rejected. Use separate real checkouts for independent builds.
 
 `CLEAN=1` discards private profile state before rebuilding. Scoped `clean` keeps
 downloaded inputs, the host compiler and published artifacts. A matching build
-checks the source cache and verifies every published file again. When a new
-revision needs construction, native staging is discarded and Cargo can reuse
-valid fingerprints. A failed candidate never becomes the current image.
+checks the source cache and verifies every published file again. A kernel-only
+edit rebuilds the kernel with the current Git ID and reuses the SHA-256-checked
+initfs and UFS from the last successful build. Shared IPC and kstat sources
+also affect userspace. Cargo tracks Rust dependencies; native staging is
+checked against recipe inputs and output hashes. A failed candidate never
+becomes the current image.
+
+The default image timestamp comes from the last commit affecting filesystem
+inputs, so a kernel-only commit leaves filesystem bytes stable. An explicit
+`SOURCE_DATE_EPOCH` takes precedence. The manifest and kernel always identify
+the current clean checkout. After upgrading from a build without these cache
+records, the first build populates them automatically.
 
 ## Inputs and outputs
 

@@ -484,10 +484,12 @@ pub(crate) fn build_sd_root(
         spec_path.display()
     );
     let profile = Profile::load(root, profile_name)?;
-    let workspace = Workspace::load(root)?;
-
-    crate::initfs::build_profile_programs(&workspace, arch, &profile, release)?;
-    crate::addons::ensure_tls_ca_bundle(root, &profile)?;
+    // The distribution worker has just built this same profile for the initfs.
+    if !crate::distribution::incremental::worker(root) {
+        let workspace = Workspace::load(root)?;
+        crate::initfs::build_profile_programs(&workspace, arch, &profile, release)?;
+        crate::addons::ensure_tls_ca_bundle(root, &profile)?;
+    }
 
     let mut seen = BTreeSet::new();
     for program in &profile.initfs.programs {

@@ -2,6 +2,105 @@
 use super::*;
 
 #[test]
+fn payload_revision_ignores_private_kernel_edits_but_tracks_shared_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let git = |args: &[&str]| pipeline::output(root, "git", args).unwrap();
+    git(&["init", "-q"]);
+    let commit = |path: &str| {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "changed").unwrap();
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=xtask",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-qm",
+            path,
+        ]);
+        incremental::payload_revision(root).unwrap()
+    };
+    let initial = commit("userland/init/src/main.rs");
+    for path in [
+        "kernel/src/memory/heap.rs",
+        "crates/raven-kmem/src/lib.rs",
+        "docs/note.md",
+    ] {
+        assert_eq!(commit(path), initial, "{path}");
+    }
+    let mut previous = initial;
+    for path in [
+        "kernel/src/ipc/protocol.rs",
+        "kernel/src/ipc/model.rs",
+        "kernel/src/kstat/mod.rs",
+        "crates/raven-abi/src/lib.rs",
+        "profiles/pi4-rootfs.toml",
+        "libc/ravenlibc/src/lib.rs",
+        "userland/drivers/sd/src/main.rs",
+        "xtask/src/rootfs.rs",
+        "Cargo.lock",
+    ] {
+        let next = commit(path);
+        assert_ne!(next, previous, "{path}");
+        previous = next;
+    }
+}
+
+#[test]
+fn native_reuse_checks_all_profile_outputs_and_separates_drivers() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("build")).unwrap();
+    let bin = root.join("build/driver");
+    let manifest = root.join("build/manifest");
+    let group = incremental::Native::new(root, "genet", "key", vec![bin.clone(), manifest.clone()])
+        .unwrap();
+    fs::write(&bin, "executable").unwrap();
+    fs::write(&manifest, "provenance").unwrap();
+    group.record().unwrap();
+    assert!(group.current());
+    assert!(
+        !incremental::Native::new(root, "bwfm", "key", group.outputs.clone())
+            .unwrap()
+            .current()
+    );
+    fs::write(&manifest, "bad").unwrap();
+    assert!(!group.current());
+    group.discard().unwrap();
+    assert!(!bin.exists() && !manifest.exists());
+}
+
+#[test]
+fn reuse_requires_matching_inputs_and_intact_regular_outputs() {
+    use incremental::Stamp;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let initfs = path.join("initfs.img");
+    let ufs = path.join("rootfs.ufs");
+    fs::write(&initfs, "boot").unwrap();
+    fs::write(&ufs, "root").unwrap();
+    let files = [initfs.clone(), ufs.clone()];
+    let stamp = path.join("verified");
+    assert!(!Stamp::matches(&stamp, "epoch=1", &files));
+    Stamp::save(&stamp, "epoch=1", &files).unwrap();
+    assert!(Stamp::matches(&stamp, "epoch=1", &files));
+    assert!(!Stamp::matches(&stamp, "epoch=2", &files));
+    assert!(!Stamp::matches(&stamp, "epoch=1", &files[..1]));
+    fs::write(&ufs, "oops").unwrap();
+    assert!(!Stamp::matches(&stamp, "epoch=1", &files));
+    fs::remove_file(&ufs).unwrap();
+    assert!(!Stamp::matches(&stamp, "epoch=1", &files));
+    fs::write(path.join("other"), "root").unwrap();
+    std::os::unix::fs::symlink("other", &ufs).unwrap();
+    assert!(!Stamp::matches(&stamp, "epoch=1", &files));
+    fs::write(&stamp, "{").unwrap();
+    assert!(!Stamp::matches(&stamp, "epoch=1", &files));
+}
+
+#[test]
 fn reject_missing_and_malformed_elf_programs() {
     for data in [b"".as_slice(), b"broken", b"\x7fELF"] {
         assert!(verify::executable("/usr/bin/ls", data).is_err());
@@ -50,11 +149,16 @@ fn stale_staging_is_discarded_but_valid_cargo_state_survives() {
     let dir = tempfile::tempdir().unwrap();
     let build = dir.path().join("build");
     fs::create_dir_all(build.join("cargo")).unwrap();
+    fs::create_dir_all(build.join("aarch64/cargo")).unwrap();
+    fs::write(build.join("aarch64/cargo/fingerprint"), "valid").unwrap();
+    fs::write(build.join("aarch64/libc.a"), "partial").unwrap();
     fs::write(build.join("cargo/state"), "valid").unwrap();
     fs::write(build.join("stale"), "stale").unwrap();
     pipeline::invalidate(dir.path()).unwrap();
     assert!(!build.join("stale").exists());
     assert!(build.join("cargo/state").is_file());
+    assert!(build.join("aarch64/cargo/fingerprint").is_file());
+    assert!(!build.join("aarch64/libc.a").exists());
 }
 
 #[test]

@@ -498,6 +498,10 @@ debug = 2
 overflow-checks = true
 panic = "abort"
 
+# The host xtask hashes whole SD images even on an unchanged build.
+[profile.dev.package."sha2:0.10.9"]
+opt-level = 3
+
 # The 64 MiB ESP cannot hold the debug-sized shell initfs together with the ten file tools.
 # Drop debug info only for the userland runtime and its pure libraries; kernel debug info is
 # unchanged.

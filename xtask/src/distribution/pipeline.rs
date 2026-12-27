@@ -105,8 +105,8 @@ pub(super) fn output(root: &Path, program: &str, args: &[&str]) -> Result<String
     Ok(String::from_utf8(result.stdout)?.trim().to_owned())
 }
 
-// Native outputs may come from an interrupted link, an older toolchain or a
-// different epoch. Cargo tracks its own compiler, flags and input fingerprints.
+// Only used to migrate an older workspace with no native stamps. Cargo tracks
+// its own compiler, flags and input fingerprints, including the libc targets.
 pub(super) fn invalidate(checkout: &Path) -> Result<()> {
     let build = checkout.join("build");
     directory(&build)?;
@@ -114,6 +114,17 @@ pub(super) fn invalidate(checkout: &Path) -> Result<()> {
         let entry = entry?;
         if entry.file_name() == "cargo" {
             directory(&entry.path())?;
+        } else if entry.file_name() == "aarch64" && entry.file_type()?.is_dir() {
+            for child in fs::read_dir(entry.path())? {
+                let child = child?;
+                if child.file_name() == "cargo" {
+                    directory(&child.path())?;
+                } else if child.file_type()?.is_dir() {
+                    fs::remove_dir_all(child.path())?;
+                } else {
+                    fs::remove_file(child.path())?;
+                }
+            }
         } else if entry.file_type()?.is_dir() {
             fs::remove_dir_all(entry.path())?;
         } else {
@@ -123,13 +134,20 @@ pub(super) fn invalidate(checkout: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) struct BuildInputs<'a> {
+    pub epoch: u32,
+    pub key: &'a str,
+    pub tools: &'a str,
+}
+
 pub(super) fn build(
     root: &Path,
     work: &Path,
     p: &Profile,
     inputs: &[Input],
     lock: &File,
-) -> Result<()> {
+    state: &BuildInputs<'_>,
+) -> Result<bool> {
     let start = Instant::now();
     let head = crate::repo::head_info(root)?;
     ensure!(!head.dirty, "release images require a clean Git checkout");
@@ -143,8 +161,6 @@ pub(super) fn build(
         jobs.parse::<usize>().is_ok_and(|j| j > 0),
         "JOBS must be a positive integer"
     );
-    let epoch = std::env::var("SOURCE_DATE_EPOCH").unwrap_or_else(|_| head.epoch.to_string());
-    ensure!(epoch.parse::<u32>().is_ok(), "invalid SOURCE_DATE_EPOCH");
     println!(
         "[0s] {} {} at {} ({jobs} jobs)",
         p.platform, p.architecture, revision
@@ -200,7 +216,21 @@ pub(super) fn build(
             &["checkout", "--quiet", "--detach", &revision],
         )?;
     }
-    invalidate(&checkout)?;
+    let staging = checkout.join("build");
+    directory(&staging)?;
+    let reuse = incremental::Stamp::matches(
+        &work.join("filesystems.json"),
+        state.key,
+        &incremental::filesystems(work, p),
+    );
+    if !reuse && !staging.join(".native").is_dir() {
+        invalidate(&checkout)?;
+    }
+    let groups = if reuse {
+        Vec::new()
+    } else {
+        incremental::prepare(&checkout, p, inputs, state.tools)?
+    };
     let image = work.join("candidate.img");
     if image.try_exists()? {
         fs::remove_file(&image)?;
@@ -255,7 +285,8 @@ pub(super) fn build(
         .env("LC_ALL", "C")
         .env("LANG", "C")
         .env("TZ", "UTC")
-        .env("SOURCE_DATE_EPOCH", epoch)
+        .env("SOURCE_DATE_EPOCH", state.epoch.to_string())
+        .env("RAVEN_SD_REUSE", if reuse { "1" } else { "0" })
         .env("RAVEN_WORLD_TARBALLS", cache.join("world"))
         .env("CARGO_TARGET_DIR", checkout.join("target"))
         .env("VERBOSE", "1");
@@ -265,11 +296,14 @@ pub(super) fn build(
             cmd.env("RAVEN_NETBSD", cache.join("netbsd").join(&input.revision))
                 .env("RAVEN_NETBSD_REV", &input.revision);
             // Only expose pinned hostap files to the C include search.
-            if let Some((_, relative)) = input.path.split_once("/external/bsd/wpa/dist/") {
+            if !reuse && let Some((_, relative)) = input.path.split_once("/external/bsd/wpa/dist/")
+            {
                 let dist = checkout.join("build/wpa-dist");
                 let destination = dist.join(relative);
                 fs::create_dir_all(destination.parent().context("missing WPA directory")?)?;
-                fs::copy(path, destination)?;
+                if !destination.is_file() || digest(&fs::read(&destination)?) != input.sha256 {
+                    fs::copy(path, destination)?;
+                }
                 cmd.env("RAVEN_WPA_DIST", dist);
             }
         } else if input.path.starts_with("rpi-firmware/") {
@@ -323,10 +357,13 @@ pub(super) fn build(
         image.symlink_metadata()?.is_file(),
         "candidate is not a regular file"
     );
+    for group in groups {
+        group.record()?;
+    }
     println!(
         "[{}s] Candidate {}",
         start.elapsed().as_secs(),
         image.display()
     );
-    Ok(())
+    Ok(reuse)
 }

@@ -116,14 +116,19 @@ pub(super) fn run(
             );
         }
     }
-    if build && let Ok(epoch) = std::env::var("SOURCE_DATE_EPOCH") {
-        ensure!(epoch.parse::<u32>().is_ok(), "invalid SOURCE_DATE_EPOCH");
-    }
+    let (payload_revision, default_epoch) = incremental::payload_revision(root)?;
+    let epoch = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .filter(|_| build)
+        .map(|s| s.parse::<u32>())
+        .transpose()
+        .context("invalid SOURCE_DATE_EPOCH")?
+        .unwrap_or(default_epoch);
     let mut metadata = json!({
         "version":kernel["package"]["version"].as_str().context("missing kernel version")?,"revision":revision,"kernel_revision":head.short,
         "dirty":head.dirty,"profile":name,"architecture":p.architecture,"platform":p.platform,
         "dependencies":inputs,"cargo_locks_sha256":locks,"source_trees":trees,
-        "epoch":crate::initfs::image_epoch(root),
+        "epoch":epoch,
         "toolchain":{"rustc":pipeline::output(root,"rustc",&["--version"])?,
             "target_rustc":pipeline::output(root,"rustc",&["+ravenbsd","--version"])?,
             "cargo":pipeline::output(root,"cargo",&["--version"])?,
@@ -172,7 +177,27 @@ pub(super) fn run(
             "manifest does not match the selected source revision, profile or toolchain"
         );
     }
-    pipeline::build(root, work, p, inputs, lock)?;
+    let key = digest(&serde_json::to_vec(&(
+        &payload_revision,
+        epoch,
+        p,
+        inputs,
+        &metadata["toolchain"],
+    ))?);
+    let stamp = work.join("filesystems.json");
+    let filesystems = incremental::filesystems(work, p);
+    let reused = pipeline::build(
+        root,
+        work,
+        p,
+        inputs,
+        lock,
+        &pipeline::BuildInputs {
+            epoch,
+            key: &key,
+            tools: &digest(&serde_json::to_vec(&metadata["toolchain"])?),
+        },
+    )?;
     println!("[{}s] Verifying completed image", start.elapsed().as_secs());
     generation(&dir, name, |stage| {
         let image = stage.join(&file);
@@ -190,6 +215,9 @@ pub(super) fn run(
         );
         Ok(())
     })?;
+    if !reused {
+        incremental::Stamp::save(&stamp, &key, &filesystems)?;
+    }
     fs::write(work.join("published"), revision)?;
     println!(
         "[{}s] Published {}: {}",

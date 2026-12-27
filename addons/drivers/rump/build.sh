@@ -277,7 +277,7 @@ donor = os.environ["RUMP_HOST_DONOR"]
 revision = os.environ.get("RAVEN_NETBSD_REV") or subprocess.check_output(
     ["git", "-C", os.path.realpath(donor), "rev-parse", "HEAD"], text=True
 ).strip()
-host_revision = subprocess.check_output(
+host_revision = os.environ.get("RAVEN_RUMP_HOST_REV") or subprocess.check_output(
     ["git", "-C", root, "rev-parse", "HEAD"], text=True
 ).strip()
 

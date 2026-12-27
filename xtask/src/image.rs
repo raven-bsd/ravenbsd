@@ -540,12 +540,23 @@ fn build_pi4_sd(
     } else {
         None
     };
+    let reuse = release_image
+        && overrides.initfs.is_none()
+        && std::env::var("RAVEN_SD_REUSE").as_deref() == Ok("1")
+        && std::env::var_os("RAVEN_STD_ROOT").as_deref() == Some(root.as_os_str());
+    let stage = root.join("build").join(arch.as_str());
+    let initfs = stage.join("initfs.img");
+    if reuse {
+        println!("==> Reusing verified initfs and UFS");
+    }
     let fat = crate::pi::boot_partition(
         root,
         arch,
         profile_name,
         cmdline,
-        overrides.initfs,
+        overrides
+            .initfs
+            .or_else(|| reuse.then_some(initfs.as_path())),
         release_kernel.as_deref().or(overrides.kernel),
     )?;
     if release_image {
@@ -556,8 +567,12 @@ fn build_pi4_sd(
         build::verify_release_kernel(root, kernel, profile_name)?;
     }
 
-    println!("==> Building UFS root");
-    let ufs_path = crate::rootfs::build_sd_root(root, arch, profile_name, true)?;
+    let ufs_path = if reuse {
+        stage.join("rootfs.ufs")
+    } else {
+        println!("==> Building UFS root");
+        crate::rootfs::build_sd_root(root, arch, profile_name, true)?
+    };
     let ufs = fs::read(&ufs_path).with_context(|| format!("cannot read {}", ufs_path.display()))?;
     ensure!(
         !ufs.is_empty() && ufs.len().is_multiple_of(SECTOR_SIZE as usize),

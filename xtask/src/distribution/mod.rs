@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
+pub(crate) mod incremental;
 mod inventory;
 mod pipeline;
 pub(crate) use pipeline::compiler;

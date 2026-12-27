@@ -366,6 +366,14 @@ pub(crate) fn release_userspace_paths(root: &Path, arch: Arch) -> Vec<PathBuf> {
 
 fn purge_release_userspace(root: &Path, arch: Arch) -> Result<()> {
     for path in release_userspace_paths(root, arch) {
+        // The private distribution worker verified libc and the loader before
+        // staging. Refresh Cargo-managed programs through Cargo as usual.
+        if crate::distribution::incremental::worker(root)
+            && path != root.join(brush_path(arch))
+            && !path.ends_with("uutils")
+        {
+            continue;
+        }
         if path.is_dir() {
             fs::remove_dir_all(&path)
                 .with_context(|| format!("cannot remove {}", path.display()))?;
@@ -407,7 +415,14 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
         .any(|f| f.path == "/usr/bin/openrsync");
     if std::env::var_os("RAVEN_WORLD_TARBALLS").is_some() || transfer {
         crate::addons::ensure_current(root, arch, profile)?;
-        if transfer {
+        if transfer
+            && (!crate::distribution::incremental::worker(root)
+                || !root
+                    .join("build/filetransfer")
+                    .join(arch.as_str())
+                    .join("openrsync")
+                    .is_file())
+        {
             crate::addons::openrsync(root, arch)?;
         }
     }
@@ -477,8 +492,22 @@ fn ensure_rump_host(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
         if !enabled {
             continue;
         }
-        // Rebuild every time: donor and first-party sources are package inputs.
-        let status = std::process::Command::new("sh")
+        let mut command = std::process::Command::new("sh");
+        if crate::distribution::incremental::worker(root) {
+            if root
+                .join(format!(
+                    "build/rump-host-aarch64-{driver}-dynamic/bin/rump-host"
+                ))
+                .is_file()
+            {
+                continue;
+            }
+            command.env(
+                "RAVEN_RUMP_HOST_REV",
+                crate::distribution::incremental::driver_revision(root, driver)?,
+            );
+        }
+        let status = command
             .arg("addons/drivers/rump/build.sh")
             .env("RAVEN_QT_ARCH", arch.as_str())
             .env("RAVEN_RUMP_DRIVER", driver)
