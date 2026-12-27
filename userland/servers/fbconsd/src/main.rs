@@ -15,6 +15,9 @@
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "none")]
+extern crate alloc;
+
+#[cfg(target_os = "none")]
 mod program {
     use alloc::collections::BTreeMap;
 
