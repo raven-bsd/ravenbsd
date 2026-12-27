@@ -13,6 +13,11 @@
 //! the cursor follow the NetBSD `wsemul_vt100` and `rasops` behaviour: every CSI sequence
 //! finalises its last parameter before dispatch, a full row uses delayed wrap, backspace moves
 //! without erasing, and the cursor reverses the cell pixels so removing it restores the glyph.
+//!
+//! Scroll regions, line/character insertion and deletion, tab stops, origin/insert modes and
+//! their CSI aliases follow the permissive FreeBSD `sys/teken/teken_subr.h` and NetBSD
+//! `sys/dev/wscons/wsemul_vt100_subr.c` models (BSD-2-Clause/BSD-3-Clause). The pixel and cache
+//! integration remains native to this renderer.
 
 extern crate alloc;
 
@@ -35,6 +40,13 @@ const MAX_PARAMS: usize = 16;
 const MAX_TRACKED_ROWS: usize = 512;
 /// Number of `u64` words in the per-row ink bitmap.
 const INK_WORDS: usize = MAX_TRACKED_ROWS / 64;
+
+/// Default tab stop interval in columns.
+const TAB_INTERVAL: u32 = 8;
+/// Maximum columns represented by the tab-stop bitmap.
+const TAB_COLUMNS: usize = 512;
+/// Number of `u64` words in the tab-stop bitmap.
+const TAB_WORDS: usize = TAB_COLUMNS / 64;
 
 /// A caller-owned linear display buffer.
 #[derive(Debug)]
@@ -197,6 +209,11 @@ pub struct TextConsole {
     autowrap: bool,
     application_cursor: bool,
     application_keypad: bool,
+    origin_mode: bool,
+    insert_mode: bool,
+    scroll_top: u32,
+    scroll_bottom: u32,
+    tab_stops: [u64; TAB_WORDS],
     pending_wrap: bool,
     synchronized: bool,
     synchronized_bytes: usize,
@@ -267,6 +284,11 @@ struct PrimaryState {
     pending_wrap: bool,
     saved: SavedCursor,
     ink_rows: [u64; INK_WORDS],
+    scroll_top: u32,
+    scroll_bottom: u32,
+    origin_mode: bool,
+    insert_mode: bool,
+    tab_stops: [u64; TAB_WORDS],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -299,6 +321,11 @@ impl TextConsole {
             autowrap: true,
             application_cursor: false,
             application_keypad: false,
+            origin_mode: false,
+            insert_mode: false,
+            scroll_top: 0,
+            scroll_bottom: rows.saturating_sub(1),
+            tab_stops: default_tab_stops(columns),
             pending_wrap: false,
             synchronized: false,
             synchronized_bytes: 0,
@@ -384,12 +411,23 @@ impl TextConsole {
     /// Clear the whole screen, reset the cursor, attributes and parser.
     pub fn clear(&mut self, screen: &mut ScreenBuffer<'_>) -> Result<DirtyRows, TextError> {
         check_screen(screen)?;
+        let mut dirty = RowDamage::all(screen.height);
+        self.reset_terminal(screen, &mut dirty);
+        if self.cursor_visible {
+            toggle_cell(screen, self.column, self.row);
+            self.cursor_drawn = true;
+            dirty.include_range(self.cursor_top(), self.cursor_bottom());
+        }
+        Ok(dirty.bounds())
+    }
+
+    /// Reset terminal state and erase the screen without touching the cursor pixels.
+    ///
+    /// Shared by the public initial clear and `RIS` (`ESC c`); the caller redraws the cursor cell
+    /// once the byte stream has finished if needed.
+    fn reset_terminal(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut RowDamage) {
         let color = screen.format.encode(Color::Black);
         fill(screen, color);
-        let mut dirty = DirtyRows {
-            first: 0,
-            last: screen.height.saturating_sub(1),
-        };
         self.column = 0;
         self.row = 0;
         self.foreground = Color::White;
@@ -402,6 +440,11 @@ impl TextConsole {
         self.autowrap = true;
         self.application_cursor = false;
         self.application_keypad = false;
+        self.origin_mode = false;
+        self.insert_mode = false;
+        self.scroll_top = 0;
+        self.scroll_bottom = self.last_row();
+        self.tab_stops = default_tab_stops(self.columns);
         self.pending_wrap = false;
         self.synchronized = false;
         self.synchronized_bytes = 0;
@@ -413,12 +456,7 @@ impl TextConsole {
         self.primary = None;
         self.cells.fill(None);
         self.reset_params();
-        if self.cursor_visible {
-            toggle_cell(screen, self.column, self.row);
-            self.cursor_drawn = true;
-            dirty.include_range(self.cursor_top(), self.cursor_bottom());
-        }
-        Ok(dirty)
+        dirty.include_range(0, screen.height.saturating_sub(1));
     }
 
     /// Write bytes to the console; returns the pixel rows that changed.
@@ -507,10 +545,7 @@ impl TextConsole {
             b'8' => self.restore_cursor(),
             b'=' => self.application_keypad = true,
             b'>' => self.application_keypad = false,
-            b'c' => {
-                self.application_cursor = false;
-                self.application_keypad = false;
-            }
+            b'c' => self.reset_terminal(screen, dirty),
             b'D' => {
                 self.pending_wrap = false;
                 self.advance_row(screen, dirty);
@@ -520,12 +555,13 @@ impl TextConsole {
                 self.column = 0;
                 self.advance_row(screen, dirty);
             }
+            b'H' => self.set_tab_stop(),
             b'M' => {
                 self.pending_wrap = false;
-                if self.row > 0 {
+                if self.row == self.scroll_top {
+                    self.scroll_region_down(screen, self.scroll_top, self.scroll_bottom, 1, dirty);
+                } else if self.row > 0 {
                     self.row -= 1;
-                } else {
-                    self.scroll_down(screen, dirty);
                 }
             }
             0x1b => self.state = STATE_ESCAPE,
@@ -562,15 +598,14 @@ impl TextConsole {
                 self.column = 0;
                 self.pending_wrap = false;
             }
-            b'\n' => {
-                // VT LF is a pure index: preserve the column. CR and NEL reset it.
+            b'\n' | 0x0b | 0x0c => {
+                // VT LF/VT/FF are pure index operations: preserve the column.
                 self.pending_wrap = false;
                 self.advance_row(screen, dirty);
             }
             b'\t' => {
                 self.pending_wrap = false;
-                let next = ((self.column / 8) + 1).saturating_mul(8);
-                self.column = next.min(self.last_column());
+                self.column = self.next_tab_stop(self.column);
             }
             0x08 => {
                 if self.column > 0 {
@@ -625,17 +660,24 @@ impl TextConsole {
     ) {
         let private = self.private_mode;
         match final_byte {
+            b'@' => {
+                let count = self.count();
+                self.insert_columns(screen, self.row, self.column, count, dirty);
+                self.pending_wrap = false;
+            }
             b'A' => {
                 let count = self.count();
-                self.row = self.row.saturating_sub(count).min(self.last_row());
+                let in_region = self.row_in_scroll_region();
+                self.row = self.limit_row_up(self.row.saturating_sub(count), in_region);
                 self.pending_wrap = false;
             }
             b'B' => {
                 let count = self.count();
-                self.row = self.row.saturating_add(count).min(self.last_row());
+                let in_region = self.row_in_scroll_region();
+                self.row = self.limit_row_down(self.row.saturating_add(count), in_region);
                 self.pending_wrap = false;
             }
-            b'C' => {
+            b'C' | b'a' => {
                 let count = self.count();
                 self.column = self.column.saturating_add(count).min(self.last_column());
                 self.pending_wrap = false;
@@ -647,48 +689,107 @@ impl TextConsole {
             }
             b'E' => {
                 let count = self.count();
-                self.row = self.row.saturating_add(count).min(self.last_row());
+                let in_region = self.row_in_scroll_region();
+                self.row = self.limit_row_down(self.row.saturating_add(count), in_region);
                 self.column = 0;
                 self.pending_wrap = false;
             }
             b'F' => {
                 let count = self.count();
-                self.row = self.row.saturating_sub(count).min(self.last_row());
+                let in_region = self.row_in_scroll_region();
+                self.row = self.limit_row_up(self.row.saturating_sub(count), in_region);
                 self.column = 0;
                 self.pending_wrap = false;
             }
-            b'G' => {
+            b'G' | b'`' => {
                 let count = self.count();
                 self.column = count.saturating_sub(1).min(self.last_column());
                 self.pending_wrap = false;
             }
             b'd' => {
+                self.row = self.position_row(self.param(0));
+                self.pending_wrap = false;
+            }
+            b'e' => {
                 let count = self.count();
-                self.row = count.saturating_sub(1).min(self.last_row());
+                let in_region = self.row_in_scroll_region();
+                self.row = self.limit_row_down(self.row.saturating_add(count), in_region);
                 self.pending_wrap = false;
             }
             b'H' | b'f' => {
-                let row = usize::from(self.param(0)).max(1) - 1;
-                let column = usize::from(self.param(1)).max(1) - 1;
-                self.row = (row as u32).min(self.last_row());
-                self.column = (column as u32).min(self.last_column());
+                let row = self.position_row(self.param(0));
+                let column = u32::from(self.param(1).max(1) - 1).min(self.last_column());
+                self.row = row;
+                self.column = column;
                 self.pending_wrap = false;
             }
-            b'J' => self.erase_display(screen, self.param(0), dirty),
-            b'K' => self.erase_line(screen, self.param(0), dirty),
+            b'I' => {
+                let count = self.count();
+                self.tab_forward(count);
+            }
+            b'Z' => {
+                let count = self.count();
+                self.tab_backward(count);
+            }
+            b'J' => {
+                self.pending_wrap = false;
+                self.erase_display(screen, self.param(0), dirty);
+            }
+            b'K' => {
+                self.pending_wrap = false;
+                self.erase_line(screen, self.param(0), dirty);
+            }
+            b'L' => {
+                let count = self.count();
+                if self.row_in_scroll_region() {
+                    self.scroll_region_down(screen, self.row, self.scroll_bottom, count, dirty);
+                }
+                self.pending_wrap = false;
+            }
+            b'M' => {
+                let count = self.count();
+                if self.row_in_scroll_region() {
+                    self.scroll_region_up(screen, self.row, self.scroll_bottom, count, dirty);
+                }
+                self.pending_wrap = false;
+            }
+            b'P' => {
+                let count = self.count();
+                self.delete_columns(screen, self.row, self.column, count, dirty);
+                self.pending_wrap = false;
+            }
+            b'S' => {
+                let count = self.count();
+                self.scroll_region_up(screen, self.scroll_top, self.scroll_bottom, count, dirty);
+                self.pending_wrap = false;
+            }
+            b'T' => {
+                let count = self.count();
+                self.scroll_region_down(screen, self.scroll_top, self.scroll_bottom, count, dirty);
+                self.pending_wrap = false;
+            }
             b'X' => {
                 let count = self.count();
                 let end = self.column.saturating_add(count).min(self.columns);
                 self.erase_row(screen, self.row, self.column, end, dirty, false);
+                self.pending_wrap = false;
             }
             b'm' => self.apply_sgr(),
+            b'g' if !private => self.clear_tab_stops(self.param(0)),
+            b'r' if !private => self.set_scroll_region(self.param(0), self.param(1)),
             b'h' | b'l' => {
                 let enable = final_byte == b'h';
                 if private {
                     for index in 0..self.param_count {
                         match self.param(index) {
                             1 => self.application_cursor = enable,
-                            7 => self.autowrap = enable,
+                            6 => self.set_origin_mode(enable),
+                            7 => {
+                                self.autowrap = enable;
+                                if !enable {
+                                    self.pending_wrap = false;
+                                }
+                            }
                             25 => self.cursor_visible = enable,
                             1049 if enable => self.enter_alternate(screen, dirty),
                             1049 => self.leave_alternate(screen, dirty),
@@ -702,11 +803,294 @@ impl TextConsole {
                     if !self.cursor_visible {
                         self.cursor_drawn = false;
                     }
+                } else {
+                    for index in 0..self.param_count {
+                        if let 4 = self.param(index) {
+                            self.insert_mode = enable;
+                        }
+                    }
                 }
             }
             b's' if !private => self.save_cursor(),
             b'u' if !private => self.restore_cursor(),
             _ => {}
+        }
+    }
+
+    fn row_in_scroll_region(&self) -> bool {
+        self.row >= self.scroll_top && self.row <= self.scroll_bottom
+    }
+
+    fn limit_row_up(&self, row: u32, in_region: bool) -> u32 {
+        let floor = if self.origin_mode || in_region {
+            self.scroll_top
+        } else {
+            0
+        };
+        row.max(floor).min(self.last_row())
+    }
+
+    fn limit_row_down(&self, row: u32, in_region: bool) -> u32 {
+        let ceiling = if self.origin_mode || in_region {
+            self.scroll_bottom
+        } else {
+            self.last_row()
+        };
+        row.min(ceiling)
+    }
+
+    fn position_row(&self, row: u16) -> u32 {
+        let offset = u32::from(row.max(1)) - 1;
+        if self.origin_mode {
+            self.scroll_top
+                .saturating_add(offset)
+                .min(self.scroll_bottom)
+        } else {
+            offset.min(self.last_row())
+        }
+    }
+
+    fn home_cursor(&mut self) {
+        self.column = 0;
+        self.row = if self.origin_mode { self.scroll_top } else { 0 };
+        self.pending_wrap = false;
+    }
+
+    fn set_origin_mode(&mut self, enable: bool) {
+        self.origin_mode = enable;
+        self.home_cursor();
+    }
+
+    /// `DECSTBM` (`CSI top;bottom r`): set the scroll region and home the cursor.
+    ///
+    /// Follows the teken/wsemul VT100 rule that an invalid or one-row region is ignored; the
+    /// cursor moves to the home row, which is origin-relative when `DECOM` is set.
+    fn set_scroll_region(&mut self, top: u16, bottom: u16) {
+        let top = u32::from(top.max(1));
+        let bottom = if bottom == 0 {
+            self.rows
+        } else {
+            u32::from(bottom)
+        };
+        if top < bottom && bottom <= self.rows {
+            self.scroll_top = top - 1;
+            self.scroll_bottom = bottom - 1;
+            self.home_cursor();
+        }
+    }
+
+    fn set_tab_stop(&mut self) {
+        let column = self.column as usize;
+        if column < TAB_COLUMNS
+            && let Some(word) = self.tab_stops.get_mut(column / 64)
+        {
+            *word |= 1u64 << (column % 64);
+        }
+    }
+
+    fn clear_tab_stops(&mut self, mode: u16) {
+        match mode {
+            0 => {
+                let column = self.column as usize;
+                if column < TAB_COLUMNS
+                    && let Some(word) = self.tab_stops.get_mut(column / 64)
+                {
+                    *word &= !(1u64 << (column % 64));
+                }
+            }
+            3 => self.tab_stops = [0; TAB_WORDS],
+            _ => {}
+        }
+    }
+
+    fn is_tab_stop(&self, column: u32) -> bool {
+        let index = column as usize;
+        if index < TAB_COLUMNS {
+            self.tab_stops
+                .get(index / 64)
+                .is_some_and(|word| word & (1u64 << (index % 64)) != 0)
+        } else {
+            column.is_multiple_of(TAB_INTERVAL)
+        }
+    }
+
+    fn next_tab_stop(&self, from: u32) -> u32 {
+        if from >= self.last_column() {
+            return self.last_column();
+        }
+        for column in from.saturating_add(1)..self.columns {
+            if self.is_tab_stop(column) {
+                return column.min(self.last_column());
+            }
+        }
+        self.last_column()
+    }
+
+    fn previous_tab_stop(&self, from: u32) -> u32 {
+        for column in (0..from.min(self.columns)).rev() {
+            if self.is_tab_stop(column) {
+                return column;
+            }
+        }
+        0
+    }
+
+    fn tab_forward(&mut self, count: u32) {
+        for _ in 0..count {
+            let next = self.next_tab_stop(self.column);
+            if next == self.column {
+                break;
+            }
+            self.column = next;
+        }
+        self.pending_wrap = false;
+    }
+
+    fn tab_backward(&mut self, count: u32) {
+        for _ in 0..count {
+            let previous = self.previous_tab_stop(self.column);
+            if previous == self.column {
+                break;
+            }
+            self.column = previous;
+        }
+        self.pending_wrap = false;
+    }
+
+    fn insert_columns(
+        &mut self,
+        screen: &mut ScreenBuffer<'_>,
+        row: u32,
+        column: u32,
+        count: u32,
+        dirty: &mut RowDamage,
+    ) {
+        let max = self.columns.saturating_sub(column);
+        let count = count.min(max);
+        if row >= self.rows || count == 0 {
+            return;
+        }
+        let bg = self.colors().1;
+        let encoded = screen.format.encode(bg);
+        let blank = PaintCell {
+            character: ' ',
+            foreground: encoded,
+            background: encoded,
+            underline: false,
+        };
+        let height = FONT_HEIGHT as u32;
+        let bpp = screen.format.bytes_per_pixel();
+        let row_bytes = FONT_WIDTH * bpp;
+        let count_bytes = count as usize * row_bytes;
+        let shift_cells = usize::try_from(self.columns - column - count).unwrap_or(0);
+        let shift_bytes = shift_cells * row_bytes;
+        let left = column as usize * row_bytes;
+        let top = row.saturating_mul(height);
+        if let Ok(pitch) = usize::try_from(screen.pitch) {
+            for y in 0..height {
+                let base = (top + y) as usize * pitch;
+                if shift_bytes != 0 {
+                    let src = base.saturating_add(left);
+                    let dst = src.saturating_add(count_bytes);
+                    if dst.saturating_add(shift_bytes) <= screen.pixels.len() {
+                        screen.pixels.copy_within(src..src + shift_bytes, dst);
+                    }
+                }
+            }
+        }
+        self.shift_cell_cache(row, column, count, true);
+        for col in column..column + count {
+            self.raster_cell(screen, col, row, blank, dirty);
+        }
+        let had_ink = self.row_has_ink(row) || bg != Color::Black;
+        self.set_row_ink(row, had_ink);
+        dirty.include_range(top, top.saturating_add(height).saturating_sub(1));
+    }
+
+    fn delete_columns(
+        &mut self,
+        screen: &mut ScreenBuffer<'_>,
+        row: u32,
+        column: u32,
+        count: u32,
+        dirty: &mut RowDamage,
+    ) {
+        let max = self.columns.saturating_sub(column);
+        let count = count.min(max);
+        if row >= self.rows || count == 0 {
+            return;
+        }
+        let bg = self.colors().1;
+        let encoded = screen.format.encode(bg);
+        let blank = PaintCell {
+            character: ' ',
+            foreground: encoded,
+            background: encoded,
+            underline: false,
+        };
+        let height = FONT_HEIGHT as u32;
+        let bpp = screen.format.bytes_per_pixel();
+        let cell_bytes = FONT_WIDTH * bpp;
+        let count_bytes = count as usize * cell_bytes;
+        let shift_cells = usize::try_from(self.columns - column - count).unwrap_or(0);
+        let shift_bytes = shift_cells * cell_bytes;
+        let left = column as usize * cell_bytes;
+        let top = row.saturating_mul(height);
+        if let Ok(pitch) = usize::try_from(screen.pitch) {
+            for y in 0..height {
+                let base = (top + y) as usize * pitch;
+                if shift_bytes != 0 {
+                    let src = base.saturating_add(left).saturating_add(count_bytes);
+                    let dst = base.saturating_add(left);
+                    if src.saturating_add(shift_bytes) <= screen.pixels.len() {
+                        screen.pixels.copy_within(src..src + shift_bytes, dst);
+                    }
+                }
+            }
+        }
+        self.shift_cell_cache(row, column, count, false);
+        let blank_start = self.columns.saturating_sub(count);
+        for col in blank_start..self.columns {
+            self.raster_cell(screen, col, row, blank, dirty);
+        }
+        let had_ink = self.row_has_ink(row) || bg != Color::Black;
+        self.set_row_ink(row, had_ink);
+        dirty.include_range(top, top.saturating_add(height).saturating_sub(1));
+    }
+
+    fn shift_cell_cache(&mut self, row: u32, column: u32, count: u32, right: bool) {
+        let columns = usize::try_from(self.columns).unwrap_or(0);
+        let rows = usize::try_from(self.rows).unwrap_or(0);
+        if columns == 0 || self.cells.len() != columns.saturating_mul(rows) {
+            return;
+        }
+        let base = row as usize * columns;
+        let start = column as usize;
+        let count = count as usize;
+        if right {
+            for index in (start..columns.saturating_sub(count)).rev() {
+                let value = self.cells.get(base + index).copied().flatten();
+                if let Some(slot) = self.cells.get_mut(base + index + count) {
+                    *slot = value;
+                }
+            }
+            for index in start..start + count {
+                if let Some(slot) = self.cells.get_mut(base + index) {
+                    *slot = None;
+                }
+            }
+        } else {
+            for index in start..columns.saturating_sub(count) {
+                let value = self.cells.get(base + index + count).copied().flatten();
+                if let Some(slot) = self.cells.get_mut(base + index) {
+                    *slot = value;
+                }
+            }
+            for index in columns.saturating_sub(count)..columns {
+                if let Some(slot) = self.cells.get_mut(base + index) {
+                    *slot = None;
+                }
+            }
         }
     }
 
@@ -848,10 +1232,20 @@ impl TextConsole {
                 )),
             },
             ink_rows: self.ink_rows,
+            scroll_top: self.scroll_top,
+            scroll_bottom: self.scroll_bottom,
+            origin_mode: self.origin_mode,
+            insert_mode: self.insert_mode,
+            tab_stops: self.tab_stops,
         });
         self.column = 0;
         self.row = 0;
         self.pending_wrap = false;
+        self.scroll_top = 0;
+        self.scroll_bottom = self.last_row();
+        self.origin_mode = false;
+        self.insert_mode = false;
+        self.tab_stops = default_tab_stops(self.columns);
         self.saved_valid = false;
         self.ink_rows.fill(0);
         self.cells.fill(None);
@@ -887,6 +1281,11 @@ impl TextConsole {
             self.saved_underline = underline;
         }
         self.ink_rows = primary.ink_rows;
+        self.scroll_top = primary.scroll_top;
+        self.scroll_bottom = primary.scroll_bottom;
+        self.origin_mode = primary.origin_mode;
+        self.insert_mode = primary.insert_mode;
+        self.tab_stops = primary.tab_stops;
         self.cells.fill(None);
         dirty.include_range(0, screen.height - 1);
     }
@@ -996,6 +1395,9 @@ impl TextConsole {
             self.pending_wrap = false;
         }
         let (fg, bg) = self.colors();
+        if self.insert_mode {
+            self.insert_columns(screen, self.row, self.column, 1, dirty);
+        }
         if character != ' ' || bg != Color::Black || self.underline {
             self.set_row_ink(self.row, true);
         }
@@ -1025,38 +1427,148 @@ impl TextConsole {
     }
 
     fn advance_row(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut RowDamage) {
-        self.row += 1;
-        if self.row >= self.rows {
-            self.scroll(screen, dirty);
-            self.row = self.rows.saturating_sub(1);
+        if self.row == self.scroll_bottom {
+            self.scroll_region_up(screen, self.scroll_top, self.scroll_bottom, 1, dirty);
+            return;
+        }
+        self.row = self.row.saturating_add(1).min(self.last_row());
+    }
+
+    /// Scroll a bounded text-row region upward by `count` rows.
+    ///
+    /// Follows FreeBSD `sys/teken/teken_subr.h` (`teken_subr_do_scroll`) and NetBSD
+    /// `sys/dev/wscons/wsemul_vt100_subr.c` (`wsemul_vt100_scroll`): only rows inside the
+    /// region move; vacated rows are filled with the active background attribute.
+    fn scroll_region_up(
+        &mut self,
+        screen: &mut ScreenBuffer<'_>,
+        top: u32,
+        bottom: u32,
+        count: u32,
+        dirty: &mut RowDamage,
+    ) {
+        if top > bottom || bottom >= self.rows || count == 0 {
+            return;
+        }
+        let height = FONT_HEIGHT as u32;
+        let pitch = usize::try_from(screen.pitch).unwrap_or(0);
+        let bpp = screen.format.bytes_per_pixel();
+        let row_bytes = match pitch.checked_mul(usize::try_from(height).unwrap_or(0)) {
+            Some(bytes) if pitch != 0 && bpp != 0 => bytes,
+            _ => return,
+        };
+        let region_rows = bottom - top + 1;
+        let count = count.min(region_rows);
+        let moved_rows = region_rows - count;
+        let top_pixel = top.saturating_mul(height);
+        let bottom_pixel = bottom
+            .saturating_add(1)
+            .saturating_mul(height)
+            .min(screen.height);
+        let region_start = usize::try_from(top).unwrap_or(usize::MAX);
+        let region_start = region_start.saturating_mul(row_bytes);
+        let moved_bytes = usize::try_from(moved_rows)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(row_bytes);
+        if region_start.saturating_add(
+            usize::try_from(region_rows)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(row_bytes),
+        ) > screen.pixels.len()
+        {
+            return;
+        }
+        if moved_bytes != 0 {
+            screen.pixels.copy_within(
+                region_start.saturating_add(
+                    usize::try_from(count)
+                        .unwrap_or(0)
+                        .saturating_mul(row_bytes),
+                )
+                    ..region_start
+                        .saturating_add(
+                            usize::try_from(count)
+                                .unwrap_or(0)
+                                .saturating_mul(row_bytes),
+                        )
+                        .saturating_add(moved_bytes),
+                region_start,
+            );
+        }
+        let bg = self.colors().1;
+        let color = screen.format.encode(bg);
+        let fill_top = top + moved_rows;
+        let fill_first = fill_top.saturating_mul(height);
+        fill_rows(screen, fill_first, bottom_pixel, color);
+        for row in top..=bottom {
+            self.set_row_ink(row, row < fill_top || bg != Color::Black);
+        }
+        self.cells.fill(None);
+        if bottom_pixel > top_pixel {
+            dirty.include_range(top_pixel, bottom_pixel.saturating_sub(1));
         }
     }
 
-    fn scroll(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut RowDamage) {
-        let height = FONT_HEIGHT;
+    /// Scroll a bounded text-row region downward by `count` rows.
+    fn scroll_region_down(
+        &mut self,
+        screen: &mut ScreenBuffer<'_>,
+        top: u32,
+        bottom: u32,
+        count: u32,
+        dirty: &mut RowDamage,
+    ) {
+        if top > bottom || bottom >= self.rows || count == 0 {
+            return;
+        }
+        let height = FONT_HEIGHT as u32;
         let pitch = usize::try_from(screen.pitch).unwrap_or(0);
-        let rows = usize::try_from(self.rows).unwrap_or(0);
-        if height == 0 || pitch == 0 || rows == 0 {
-            return;
-        }
-        let src = height.saturating_mul(pitch);
-        let len = rows
-            .saturating_sub(1)
+        let bpp = screen.format.bytes_per_pixel();
+        let row_bytes = match pitch.checked_mul(usize::try_from(height).unwrap_or(0)) {
+            Some(bytes) if pitch != 0 && bpp != 0 => bytes,
+            _ => return,
+        };
+        let region_rows = bottom - top + 1;
+        let count = count.min(region_rows);
+        let moved_rows = region_rows - count;
+        let top_pixel = top.saturating_mul(height);
+        let bottom_pixel = bottom
+            .saturating_add(1)
             .saturating_mul(height)
-            .saturating_mul(pitch);
-        if src >= screen.pixels.len() || src.saturating_add(len) > screen.pixels.len() {
+            .min(screen.height);
+        let region_start = usize::try_from(top)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(row_bytes);
+        let region_bytes = usize::try_from(region_rows)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(row_bytes);
+        if region_start.saturating_add(region_bytes) > screen.pixels.len() {
             return;
         }
-        screen.pixels.copy_within(src..src + len, 0);
-        let color = screen.format.encode(self.colors().1);
-        let start = rows.saturating_sub(1).saturating_mul(height);
-        let y = u32::try_from(start).unwrap_or(screen.height);
-        fill_rows(screen, y, screen.height, color);
-        // Rows moved upward; conservatively mark every tracked row as having ink so a later
-        // black erase cannot skip a row whose bitmap came from below.
-        self.ink_rows = [u64::MAX; INK_WORDS];
+        let moved_bytes = usize::try_from(moved_rows)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(row_bytes);
+        if moved_bytes != 0 {
+            let shift = usize::try_from(count)
+                .unwrap_or(0)
+                .saturating_mul(row_bytes);
+            screen.pixels.copy_within(
+                region_start..region_start.saturating_add(moved_bytes),
+                region_start.saturating_add(shift),
+            );
+        }
+        let bg = self.colors().1;
+        let color = screen.format.encode(bg);
+        let fill_first = top.saturating_mul(height);
+        let fill_last = (top + count).saturating_mul(height).min(bottom_pixel);
+        fill_rows(screen, fill_first, fill_last, color);
+        for row in top..=bottom {
+            self.set_row_ink(row, row >= top + count || bg != Color::Black);
+        }
         self.cells.fill(None);
-        *dirty = RowDamage::all(screen.height);
+        if bottom_pixel > top_pixel {
+            dirty.include_range(top_pixel, bottom_pixel.saturating_sub(1));
+        }
     }
 
     fn raster_cell(
@@ -1107,31 +1619,6 @@ impl TextConsole {
         }
     }
 
-    fn scroll_down(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut RowDamage) {
-        let height = FONT_HEIGHT;
-        let pitch = usize::try_from(screen.pitch).unwrap_or(0);
-        let rows = usize::try_from(self.rows).unwrap_or(0);
-        if height == 0 || pitch == 0 || rows <= 1 {
-            return;
-        }
-        let src = 0usize;
-        let len = rows
-            .saturating_sub(1)
-            .saturating_mul(height)
-            .saturating_mul(pitch);
-        let dst = height.saturating_mul(pitch);
-        if dst.saturating_add(len) > screen.pixels.len() {
-            return;
-        }
-        screen.pixels.copy_within(src..src + len, dst);
-        let color = screen.format.encode(self.colors().1);
-        let y = u32::try_from(height).unwrap_or(0);
-        fill_rows(screen, 0, y, color);
-        self.ink_rows = [u64::MAX; INK_WORDS];
-        self.cells.fill(None);
-        *dirty = RowDamage::all(screen.height);
-    }
-
     fn row_has_ink(&self, row: u32) -> bool {
         let index = usize::try_from(row).unwrap_or(usize::MAX);
         if index >= MAX_TRACKED_ROWS {
@@ -1178,6 +1665,16 @@ impl TextConsole {
     fn last_row(&self) -> u32 {
         self.rows.saturating_sub(1)
     }
+}
+
+fn default_tab_stops(columns: u32) -> [u64; TAB_WORDS] {
+    let mut stops = [0u64; TAB_WORDS];
+    let mut column = 0u32;
+    while column < columns && (column as usize) < TAB_COLUMNS {
+        stops[column as usize / 64] |= 1u64 << (column % 64);
+        column = column.saturating_add(TAB_INTERVAL);
+    }
+    stops
 }
 
 fn extended_color(

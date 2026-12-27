@@ -269,7 +269,7 @@ fn check_source_invariants(root: &Path) -> Result<(), String> {
     }
 
     let text = read(&root.join("crates/raven-fb/src/text.rs"))?;
-    if !text.contains("fn scroll(") || !text.contains("copy_within(") {
+    if !text.contains("fn scroll_region_up(") || !text.contains("copy_within(") {
         return Err("raven-fb text.rs no longer scrolls the display buffer".to_string());
     }
     Ok(())

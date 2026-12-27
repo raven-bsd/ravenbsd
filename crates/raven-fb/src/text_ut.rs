@@ -3,6 +3,7 @@
 
 //! Host tests for the text blitter, scrolling and cursor.
 
+use std::format;
 use std::vec;
 use std::vec::Vec;
 
@@ -421,10 +422,7 @@ fn scrolling_fills_the_new_row_with_the_active_background() {
     console.clear(&mut screen).expect("clear");
     read(&mut console, &mut screen, b"\x1b[?25l\x1b[44m\x1b[3;1H\n");
     let blue = screen.format.encode(Color::Blue);
-    assert_eq!(
-        read_pixel(&screen, 0, 2 * FONT_HEIGHT as u32),
-        blue
-    );
+    assert_eq!(read_pixel(&screen, 0, 2 * FONT_HEIGHT as u32), blue);
 
     read(&mut console, &mut screen, b"\x1b[42m\x1b[1;1H\x1bM");
     let green = screen.format.encode(Color::Green);
@@ -579,6 +577,295 @@ fn private_mode_one_and_keypad_escapes_track_input_modes() {
     read(&mut console, &mut screen, b"\x1b[?25h\x1b[?1h\x1b=\x1bc");
     assert!(!console.application_cursor());
     assert!(!console.application_keypad());
+}
+
+fn write_rows(console: &mut TextConsole, screen: &mut ScreenBuffer<'_>, rows: &[u8]) {
+    for (index, byte) in rows.iter().copied().enumerate() {
+        let sequence = format!("\x1b[{};1H{}", index + 1, char::from(byte));
+        read(console, screen, sequence.as_bytes());
+    }
+}
+
+#[test]
+fn decstbm_scrolls_only_the_region_and_fills_the_active_background() {
+    let (mut pixels, width, pitch) = screen_for(10, 5);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 5 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(&mut console, &mut screen, b"\x1b[?25l");
+    write_rows(&mut console, &mut screen, b"01234");
+    read(&mut console, &mut screen, b"\x1b[2;4r\x1b[44m\x1b[4;1H\n");
+    assert!(cell_matches(&screen, 0, 0, b'0'));
+    assert!(cell_matches(&screen, 0, 1, b'2'));
+    assert!(cell_matches(&screen, 0, 2, b'3'));
+    assert!(cell_matches(&screen, 0, 4, b'4'));
+    let blue = screen.format.encode(Color::Blue);
+    assert_eq!(read_pixel(&screen, 0, 3 * FONT_HEIGHT as u32), blue);
+
+    read(&mut console, &mut screen, b"\x1b[2;1H\x1bM");
+    let blue = screen.format.encode(Color::Blue);
+    assert_eq!(read_pixel(&screen, 0, FONT_HEIGHT as u32), blue);
+    assert!(cell_matches(&screen, 0, 2, b'2'));
+    assert!(cell_matches(&screen, 0, 3, b'3'));
+    assert!(cell_matches(&screen, 0, 0, b'0'));
+    assert!(cell_matches(&screen, 0, 4, b'4'));
+}
+
+#[test]
+fn origin_mode_clamps_cursor_motion_and_addressing_to_the_region() {
+    let (mut pixels, width, pitch) = screen_for(10, 6);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 6 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(&mut console, &mut screen, b"\x1b[2;4r\x1b[?6h");
+    assert_eq!(console.cursor(), (0, 1));
+    read(&mut console, &mut screen, b"\x1b[1;1H");
+    assert_eq!(console.cursor(), (0, 1));
+    read(&mut console, &mut screen, b"\x1b[9;10H");
+    assert_eq!(console.cursor(), (9, 3));
+    read(&mut console, &mut screen, b"\x1b[1B");
+    assert_eq!(console.cursor(), (9, 3));
+    read(&mut console, &mut screen, b"\x1b[9A");
+    assert_eq!(console.cursor(), (9, 1));
+    read(&mut console, &mut screen, b"\x1b[?6l");
+    assert_eq!(console.cursor(), (0, 0));
+    read(&mut console, &mut screen, b"\x1b[6;1H");
+    assert_eq!(console.cursor(), (0, 5));
+}
+
+#[test]
+fn insert_mode_and_ich_dch_shift_cells_and_blanks() {
+    let (mut pixels, width, pitch) = screen_for(10, 2);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 2 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(
+        &mut console,
+        &mut screen,
+        b"\x1b[?25lABCDEF\x1b[1;3H\x1b[4hX",
+    );
+    assert_eq!(console.cursor(), (3, 0));
+    for (column, byte) in b"ABXCDEF".iter().copied().enumerate() {
+        assert!(
+            cell_matches(&screen, column as u32, 0, byte),
+            "cell {column}"
+        );
+    }
+    read(&mut console, &mut screen, b"\x1b[4l\x1b[1;2HZ");
+    assert!(cell_matches(&screen, 0, 0, b'A'));
+    assert!(cell_matches(&screen, 1, 0, b'Z'));
+    assert!(cell_matches(&screen, 2, 0, b'X'));
+
+    let (mut pixels, width, pitch) = screen_for(8, 2);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 2 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.enable_cell_tracking(
+        CellStorage::allocate(width, screen.height, screen.pixels.len()).unwrap(),
+    );
+    console.clear(&mut screen).expect("clear");
+    read(
+        &mut console,
+        &mut screen,
+        b"\x1b[?25lABCDEFGH\x1b[1;2H\x1b[2@",
+    );
+    for (column, byte) in b"A  BCDEF".iter().copied().enumerate() {
+        if byte == b' ' {
+            assert_eq!(read_pixel(&screen, column as u32 * FONT_WIDTH as u32, 0), 0);
+        } else {
+            assert!(
+                cell_matches(&screen, column as u32, 0, byte),
+                "cell {column}"
+            );
+        }
+    }
+    assert_eq!(console.cursor(), (1, 0));
+    read(&mut console, &mut screen, b"\x1b[2P");
+    for (column, byte) in b"ABCDEF  ".iter().copied().enumerate() {
+        if byte == b' ' {
+            assert_eq!(read_pixel(&screen, column as u32 * FONT_WIDTH as u32, 0), 0);
+        } else {
+            assert!(
+                cell_matches(&screen, column as u32, 0, byte),
+                "cell {column}"
+            );
+        }
+    }
+}
+
+#[test]
+fn insert_delete_lines_and_scroll_up_down_operate_within_the_region() {
+    let (mut pixels, width, pitch) = screen_for(10, 6);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 6 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(&mut console, &mut screen, b"\x1b[?25l");
+    write_rows(&mut console, &mut screen, b"012345");
+    read(&mut console, &mut screen, b"\x1b[2;5r\x1b[3;1H\x1b[L");
+    assert!(cell_matches(&screen, 0, 0, b'0'));
+    assert!(cell_matches(&screen, 0, 1, b'1'));
+    assert!(cell_matches(&screen, 0, 3, b'2'));
+    assert!(cell_matches(&screen, 0, 4, b'3'));
+    assert!(cell_matches(&screen, 0, 5, b'5'));
+
+    read(&mut console, &mut screen, b"\x1b[M");
+    assert!(cell_matches(&screen, 0, 2, b'2'));
+    assert!(cell_matches(&screen, 0, 3, b'3'));
+    assert_eq!(read_pixel(&screen, 0, 4 * FONT_HEIGHT as u32), 0);
+
+    // A fresh region verifies explicit scroll up and down commands.
+    let (mut pixels, width, pitch) = screen_for(10, 6);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 6 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(&mut console, &mut screen, b"\x1b[?25l");
+    write_rows(&mut console, &mut screen, b"012345");
+    read(&mut console, &mut screen, b"\x1b[2;5r\x1b[2S");
+    assert!(cell_matches(&screen, 0, 0, b'0'));
+    assert!(cell_matches(&screen, 0, 1, b'3'));
+    assert!(cell_matches(&screen, 0, 2, b'4'));
+    assert_eq!(read_pixel(&screen, 0, 3 * FONT_HEIGHT as u32), 0);
+    assert_eq!(read_pixel(&screen, 0, 4 * FONT_HEIGHT as u32), 0);
+    assert!(cell_matches(&screen, 0, 5, b'5'));
+    read(&mut console, &mut screen, b"\x1b[2T");
+    assert_eq!(read_pixel(&screen, 0, FONT_HEIGHT as u32), 0);
+    assert_eq!(read_pixel(&screen, 0, 2 * FONT_HEIGHT as u32), 0);
+    assert!(cell_matches(&screen, 0, 3, b'3'));
+    assert!(cell_matches(&screen, 0, 4, b'4'));
+}
+
+#[test]
+fn tab_stops_support_hts_tbc_cht_and_cbt() {
+    let (mut pixels, width, pitch) = screen_for(24, 2);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 2 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(&mut console, &mut screen, b"\x1b[?25lA\tB");
+    assert!(cell_matches(&screen, 0, 0, b'A'));
+    assert!(cell_matches(&screen, 8, 0, b'B'));
+
+    read(
+        &mut console,
+        &mut screen,
+        b"\x1b[3g\x1b[1;5H\x1bH\x1b[1;11H\x1bH\x1b[1;1H\x1b[?25l",
+    );
+    read(&mut console, &mut screen, b"\x1b[1;1HX\tY\tZ");
+    assert!(cell_matches(&screen, 4, 0, b'Y'));
+    assert!(cell_matches(&screen, 10, 0, b'Z'));
+    assert_eq!(console.cursor(), (11, 0));
+    read(&mut console, &mut screen, b"\x1b[2Z");
+    assert_eq!(console.cursor(), (4, 0));
+    read(&mut console, &mut screen, b"\x1b[1;1H\x1b[2I");
+    assert_eq!(console.cursor(), (10, 0));
+    read(
+        &mut console,
+        &mut screen,
+        b"\x1b[1;11H\x1b[0g\x1b[1;6H\x1b[Z",
+    );
+    assert_eq!(console.cursor(), (4, 0));
+}
+
+#[test]
+fn csi_position_aliases_and_invalid_scroll_region_keep_vt_semantics() {
+    let (mut pixels, width, pitch) = screen_for(10, 4);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 4 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(&mut console, &mut screen, b"\x1b[5`");
+    assert_eq!(console.cursor(), (4, 0));
+    read(&mut console, &mut screen, b"\x1b[2a");
+    assert_eq!(console.cursor(), (6, 0));
+    read(&mut console, &mut screen, b"\x1b[3d");
+    assert_eq!(console.cursor(), (6, 2));
+    read(&mut console, &mut screen, b"\x1b[1e");
+    assert_eq!(console.cursor(), (6, 3));
+    read(&mut console, &mut screen, b"\x1b[4;2r");
+    assert!(console.scroll_top == 0 && console.scroll_bottom == 3);
+}
+
+#[test]
+fn hard_reset_restores_default_modes_and_full_screen_scrolling() {
+    let (mut pixels, width, pitch) = screen_for(12, 4);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 4 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(
+        &mut console,
+        &mut screen,
+        b"\x1b[41m\x1b[2;3r\x1b[?6h\x1b[4h\x1b[3gA\x1bc",
+    );
+    assert_eq!(console.cursor(), (0, 0));
+    assert_eq!(console.foreground(), Color::White);
+    assert_eq!(console.background(), Color::Black);
+    assert!(!console.application_cursor());
+    assert!(!console.application_keypad());
+    let black = screen.format.encode(Color::Black);
+    assert_eq!(read_pixel(&screen, 0, 0), 0x00ff_ffff);
+    read(&mut console, &mut screen, b"\x1b[?25l");
+    assert_eq!(read_pixel(&screen, 0, 0), black);
+
+    // Default tab stops and overwrite mode are restored; scrolling uses the full screen again.
+    read(&mut console, &mut screen, b"A\tB");
+    assert!(cell_matches(&screen, 8, 0, b'B'));
+    read(&mut console, &mut screen, b"\x1b[2;1HD\x1b[1;1HC");
+    assert!(cell_matches(&screen, 0, 0, b'C'));
+    assert!(cell_matches(&screen, 0, 1, b'D'));
+    read(&mut console, &mut screen, b"\x1b[4;1H\n");
+    assert!(cell_matches(&screen, 0, 0, b'D'));
+    assert_eq!(read_pixel(&screen, 0, FONT_HEIGHT as u32), 0);
 }
 
 #[test]
