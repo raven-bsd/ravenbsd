@@ -2004,6 +2004,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-flash"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "raven-proto-block",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "raven-fmd"
 version = "0.1.0"
 dependencies = [
