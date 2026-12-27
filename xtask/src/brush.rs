@@ -153,6 +153,15 @@ fn run_build(args: &[String]) -> Result<u8> {
     build(&root, options)
 }
 
+fn brush_command(root: &Path, cargo_args: Vec<String>, flags: String) -> CommandSpec {
+    // Brush only uses uucore's printf formatter. Its default multicall build
+    // embeds locales from every adjacent uu_* package in the Cargo registry.
+    CommandSpec::new("cargo", cargo_args, root)
+        .env("UUCORE_TARGET_UTIL", "brush")
+        .env("RUSTFLAGS", flags)
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+}
+
 fn build(root: &Path, options: BuildOptions) -> Result<u8> {
     if options.check {
         let staged = root.join(staged_for(options.arch));
@@ -209,11 +218,7 @@ fn build(root: &Path, options: BuildOptions) -> Result<u8> {
     if options.release {
         cargo_args.push("--release".to_string());
     }
-    let code = run_command(
-        &CommandSpec::new("cargo", cargo_args, root)
-            .env("RUSTFLAGS", flags)
-            .env_remove("CARGO_ENCODED_RUSTFLAGS"),
-    )?;
+    let code = run_command(&brush_command(root, cargo_args, flags))?;
     if code != 0 {
         return Ok(u8::from(code != 0));
     }

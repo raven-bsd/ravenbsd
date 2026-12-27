@@ -3,6 +3,21 @@
 
 use super::*;
 
+#[test]
+fn brush_build_does_not_discover_unrelated_registry_locales() {
+    let cmd = brush_command(Path::new("/repo"), vec!["build".into()], "flags".into());
+    assert!(
+        cmd.env
+            .contains(&("UUCORE_TARGET_UTIL".into(), "brush".into()))
+    );
+    assert!(cmd.env.contains(&("RUSTFLAGS".into(), "flags".into())));
+    assert!(
+        cmd.env_remove
+            .iter()
+            .any(|key| key == "CARGO_ENCODED_RUSTFLAGS")
+    );
+}
+
 fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_string()).collect()
 }

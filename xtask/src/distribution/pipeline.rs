@@ -233,6 +233,7 @@ pub(super) fn build(
         "MAKEFLAGS",
         "MFLAGS",
         "RAVEN_LIBC_DIR",
+        "UUCORE_TARGET_UTIL",
     ] {
         cmd.env_remove(key);
     }
@@ -248,6 +249,7 @@ pub(super) fn build(
         .env("RAVEN_STD_ROOT", &checkout)
         .env("RAVEN_REMAP_CARGO", cargo.canonicalize()?)
         .env("LC_ALL", "C")
+        .env("LANG", "C")
         .env("TZ", "UTC")
         .env("SOURCE_DATE_EPOCH", epoch)
         .env("RAVEN_WORLD_TARBALLS", cache.join("world"))

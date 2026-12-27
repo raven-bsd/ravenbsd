@@ -26,5 +26,9 @@ each image and use `cmp` on both image paths. A difference requires inspecting
 the first differing sector, partition and file before making a reproducibility
 claim. Matching results cover that revision and environment only.
 
+For a cold Cargo comparison set `CARGO_HOME` to a new, empty absolute directory
+in one checkout. Brush uses the `uucore` formatter with `UUCORE_TARGET_UTIL=brush`
+so other utilities unpacked in a warm registry cannot change its embedded text.
+
 The x86_64 emulation workflow uses `cargo xtask image --arch x86_64 --profile
 release`. Keep all test modifications on [private copies](ufs-inject.md).
