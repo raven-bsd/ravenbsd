@@ -194,12 +194,15 @@ per-CPU magazines; the old bitmap path is gone from the kernel.
 * **Range and reservations**: the planner builds a runtime-sized sorted collection of buddy
   instances over usable and reclaimable RAM within the active direct map; there is no global
   frame-count cap. Each buddy keeps its local order limit (`ORDERS = 18`, so at most 512 MiB per
-  instance). Descriptor, hold-counter and header storage is carved only from the tails of usable
-  runs and removed before the pool is published; reclaimable loader and ACPI regions are managed
-  as reserved frames and never supply metadata backing. Kernel, firmware, MMIO, bad-memory and
-  reserved gaps are excluded. A frame above the former 512 MiB managed span is reported by
-  `frames: high-probe ...` when the boot memory map provides one. Metadata costs about 12 bytes
-  per managed frame (0.293%), plus the dynamic buddy/hold headers.
+  instance). Descriptor, hold-counter and header storage is carved per buddy instance from the
+  tails of usable runs with best-fit packing and removed before the pool is published; buddy
+  subdivisions are sized down when necessary so fragmented usable runs need no whole-run
+  contiguous arrays. Reclaimable loader and ACPI regions are managed as reserved frames and never
+  supply metadata backing. Kernel, firmware, MMIO, bad-memory and reserved gaps are excluded. Boot
+  diagnostics distinguish map-eligible, accessible (inside the active direct map) and managed RAM.
+  A frame above the former 512 MiB managed span is reported by `frames: high-probe ...` when the
+  boot memory map provides one. Metadata costs about 12 bytes per managed frame (0.293%), plus the
+  dynamic buddy/hold headers.
 * **Per-CPU path**: `FrameCache<MAX_CPUS, 64, 32>` is indexed by `smp::percpu::this_cpu()`; one
   global spin mutex guards the buddy and the cache together, so a refill/drain and a foreign free
   cannot race. `frames_percpu=off` (or `0`/`false`/`no`) drains the caches and routes allocations
@@ -216,8 +219,8 @@ per-CPU magazines; the old bitmap path is gone from the kernel.
   keeps an allocation cursor so exhausted buddies are skipped until a frame is freed into them.
   Hold counters use the same sorted-segment lookup with bounded logarithmic comparisons.
   `stats()` reports `total_bytes`, `free_bytes` (pool free + cached), `cached_bytes`,
-  `reserved_bytes`, `allocated_bytes`, `eligible_bytes`, `metadata_bytes`, `zones`, `regions` and
-  `highest_managed_frame`; `cpu_stats(cpu)` exposes the per-CPU counters.
+  `reserved_bytes`, `allocated_bytes`, `eligible_bytes`, `accessible_bytes`, `metadata_bytes`,
+  `zones`, `regions` and `highest_managed_frame`; `cpu_stats(cpu)` exposes the per-CPU counters.
 * **Soak**: `frame::selftest` (`frames_selftest=1`) runs a 256-frame alloc/free probe with the
   caches on and off, a 32-frame contiguous run freed frame by frame, an OOM/conservation probe and,
   when the map reaches above the former span, a real high-frame write/read/pin/share/unpin probe.

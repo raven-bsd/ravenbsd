@@ -8,6 +8,8 @@ use super::hold::HoldSegment;
 
 /// Physical page size used by the frame planning calculations.
 pub const PAGE_SIZE: u64 = 4096;
+/// Maximum normalized runs accepted by the planner and metadata cursor.
+pub const MAX_BACKING_RUNS: usize = 512;
 
 /// One contiguous physical run eligible for frame management.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +106,8 @@ pub struct Plan {
     pub reserved_frames: u64,
     /// Number of dynamically sized buddy instances.
     pub zone_count: u64,
+    /// Largest permitted frame count for one buddy instance.
+    pub zone_max_frames: u64,
     /// Exact header bytes reserved for buddy objects and hold segments.
     pub header_bytes: u64,
     /// Lowest managed physical frame, if any.
@@ -141,14 +145,21 @@ pub fn chunk_count(frames: u64, max_frames: u64) -> u64 {
     frames / max_frames + (frames % max_frames).count_ones() as u64
 }
 
-/// Largest permitted power-of-two chunk no larger than `remaining`.
-pub fn chunk_frames<const ORDERS: usize>(remaining: u64) -> u64 {
-    let max = max_zone_frames::<ORDERS>();
-    if remaining >= max {
-        max
+/// Largest permitted power-of-two chunk no larger than `remaining` for `max_frames`.
+pub fn chunk_frames_with_limit(remaining: u64, max_frames: u64) -> u64 {
+    if remaining == 0 || max_frames == 0 {
+        return 0;
+    }
+    if remaining >= max_frames {
+        max_frames
     } else {
         1u64 << (63 - remaining.leading_zeros())
     }
+}
+
+/// Largest permitted power-of-two chunk no larger than `remaining`.
+pub fn chunk_frames<const ORDERS: usize>(remaining: u64) -> u64 {
+    chunk_frames_with_limit(remaining, max_zone_frames::<ORDERS>())
 }
 
 /// Header bytes reserved per buddy instance, including alignment between arrays.
@@ -247,60 +258,44 @@ pub fn managed_run(plan: &Plan, runs: &[Run], index: usize) -> Option<ManagedRun
     })
 }
 
-/// Bump allocator over usable run tails reserved for allocator metadata.
+/// Best-fit allocator over usable run tails reserved for allocator metadata.
 ///
 /// Every returned physical range lies inside the reserved tail of a usable run, never inside a
-/// managed prefix or a reserved reclaim region. Callers use the same deterministic order as the
-/// planner: header first, then per-run descriptors and hold counters.
+/// managed prefix or a reserved reclaim region. Allocations are per buddy instance; remaining
+/// space in every usable tail stays available to later allocations.
 pub struct MetadataCursor<'a> {
     runs: &'a [Run],
-    total_pages: u64,
-    next_run: usize,
-    arena_base: u64,
-    arena_len: u64,
-    arena_used: u64,
-    loaded: bool,
+    pages: [u64; MAX_BACKING_RUNS],
+    used: [u64; MAX_BACKING_RUNS],
 }
 
 impl<'a> MetadataCursor<'a> {
     /// Start allocating from the plan's usable metadata tails.
-    pub const fn new(runs: &'a [Run], total_pages: u64) -> Self {
+    pub fn new(runs: &'a [Run], total_pages: u64) -> Self {
+        let mut pages = [0u64; MAX_BACKING_RUNS];
+        if runs.len() <= MAX_BACKING_RUNS {
+            for (index, slot) in pages.iter_mut().enumerate().take(runs.len()) {
+                *slot = backing_pages_for_run(runs, total_pages, index).unwrap_or(0);
+            }
+        }
         Self {
             runs,
-            total_pages,
-            next_run: 0,
-            arena_base: 0,
-            arena_len: 0,
-            arena_used: 0,
-            loaded: false,
+            pages,
+            used: [0; MAX_BACKING_RUNS],
         }
     }
 
-    /// Allocate one contiguous, aligned byte range from the metadata tails.
+    /// Allocate one contiguous, aligned byte range from the best-fitting metadata tail.
     pub fn allocate(&mut self, bytes: u64, alignment: u64) -> Option<u64> {
         if bytes == 0 {
             return Some(0);
         }
-        if alignment == 0 || !alignment.is_power_of_two() {
+        if alignment == 0 || !alignment.is_power_of_two() || self.runs.len() > MAX_BACKING_RUNS {
             return None;
         }
-        loop {
-            if self.loaded && self.arena_used <= self.arena_len {
-                let base = self.arena_base.checked_add(self.arena_used)?;
-                let start = align_up(base, alignment)?;
-                let end = start.checked_add(bytes)?;
-                let limit = self.arena_base.checked_add(self.arena_len)?;
-                if end <= limit {
-                    self.arena_used = end - self.arena_base;
-                    return Some(start);
-                }
-            }
-            if self.next_run >= self.runs.len() {
-                return None;
-            }
-            let index = self.next_run;
-            self.next_run += 1;
-            let pages = backing_pages_for_run(self.runs, self.total_pages, index)?;
+        let mut best: Option<(u64, usize, u64, u64, u64)> = None;
+        for index in 0..self.runs.len() {
+            let pages = *self.pages.get(index)?;
             if pages == 0 {
                 continue;
             }
@@ -309,11 +304,25 @@ impl<'a> MetadataCursor<'a> {
                 .base_frame
                 .checked_add(run.frame_count)?
                 .checked_sub(pages)?;
-            self.arena_base = tail_frames.checked_mul(PAGE_SIZE)?;
-            self.arena_len = pages.checked_mul(PAGE_SIZE)?;
-            self.arena_used = 0;
-            self.loaded = true;
+            let arena_base = tail_frames.checked_mul(PAGE_SIZE)?;
+            let arena_len = pages.checked_mul(PAGE_SIZE)?;
+            let arena_limit = arena_base.checked_add(arena_len)?;
+            let used = *self.used.get(index)?;
+            let base = arena_base.checked_add(used)?;
+            let start = align_up(base, alignment)?;
+            let end = start.checked_add(bytes)?;
+            if end > arena_limit {
+                continue;
+            }
+            let leftover = arena_limit.checked_sub(end)?;
+            if best.is_none_or(|(best_left, _, _, _, _)| leftover < best_left) {
+                best = Some((leftover, index, arena_base, start, end));
+            }
         }
+        let (_, index, arena_base, start, end) = best?;
+        let used = self.used.get_mut(index)?;
+        *used = end.checked_sub(arena_base)?;
+        Some(start)
     }
 }
 
@@ -326,8 +335,16 @@ struct LayoutSummary {
     highest: Option<u64>,
 }
 
-fn simulate_layout<const ORDERS: usize>(runs: &[Run], total_pages: u64) -> Option<LayoutSummary> {
-    let max_zone = max_zone_frames::<ORDERS>();
+fn zone_upper_bound(frames: u64, zone_max_frames: u64) -> Option<u64> {
+    let extra = u64::from(zone_max_frames.trailing_zeros());
+    (frames / zone_max_frames).checked_add(extra)
+}
+
+fn simulate_layout<const ORDERS: usize>(
+    runs: &[Run],
+    total_pages: u64,
+    zone_max_frames: u64,
+) -> Option<LayoutSummary> {
     let mut managed = 0u64;
     let mut reserved = 0u64;
     let mut zones = 0u64;
@@ -346,7 +363,7 @@ fn simulate_layout<const ORDERS: usize>(runs: &[Run], total_pages: u64) -> Optio
         if run.reserved {
             reserved = reserved.checked_add(remaining)?;
         }
-        zones = zones.checked_add(chunk_count(remaining, max_zone))?;
+        zones = zones.checked_add(chunk_count(remaining, zone_max_frames))?;
         lowest.get_or_insert(run.base_frame);
         let last = run.base_frame.checked_add(remaining - 1)?;
         highest = Some(highest.map_or(last, |current: u64| current.max(last)));
@@ -357,19 +374,23 @@ fn simulate_layout<const ORDERS: usize>(runs: &[Run], total_pages: u64) -> Optio
     cursor.allocate(u64::try_from(header_bytes).ok()?, 16)?;
     for (index, run) in runs.iter().enumerate() {
         let pages = backing_pages_for_run(runs, total_pages, index)?;
-        let remaining = run.frame_count - pages;
-        if remaining == 0 {
-            continue;
+        let mut remaining = run.frame_count.checked_sub(pages)?;
+        while remaining > 0 {
+            let chunk = chunk_frames_with_limit(remaining, zone_max_frames);
+            if chunk == 0 {
+                return None;
+            }
+            let descriptors = chunk.checked_mul(core::mem::size_of::<Block>() as u64)?;
+            cursor.allocate(
+                descriptors,
+                u64::try_from(core::mem::align_of::<Block>()).ok()?,
+            )?;
+            let holds = chunk
+                .checked_mul(2)?
+                .checked_mul(core::mem::size_of::<u16>() as u64)?;
+            cursor.allocate(holds, u64::try_from(core::mem::align_of::<u16>()).ok()?)?;
+            remaining = remaining.checked_sub(chunk)?;
         }
-        let descriptors = remaining.checked_mul(core::mem::size_of::<Block>() as u64)?;
-        cursor.allocate(
-            descriptors,
-            u64::try_from(core::mem::align_of::<Block>()).ok()?,
-        )?;
-        let holds = remaining
-            .checked_mul(2)?
-            .checked_mul(core::mem::size_of::<u16>() as u64)?;
-        cursor.allocate(holds, u64::try_from(core::mem::align_of::<u16>()).ok()?)?;
     }
     Some(LayoutSummary {
         managed,
@@ -381,10 +402,54 @@ fn simulate_layout<const ORDERS: usize>(runs: &[Run], total_pages: u64) -> Optio
     })
 }
 
+fn plan_with_division<const ORDERS: usize>(
+    runs: &[Run],
+    eligible: u64,
+    capacity: u64,
+    zone_max_frames: u64,
+) -> Option<Plan> {
+    let record = record_bytes::<ORDERS>();
+    let mut max_zones = 0u64;
+    for run in runs {
+        let bound = if run.reserved {
+            chunk_count(run.frame_count, zone_max_frames)
+        } else {
+            zone_upper_bound(run.frame_count, zone_max_frames)?
+        };
+        max_zones = max_zones.checked_add(bound)?;
+    }
+    let header_bound = max_zones.checked_mul(record)?;
+    let payload = eligible
+        .checked_mul(metadata_bytes_per_frame())?
+        .checked_add(header_bound)?;
+    let total_pages = payload.div_ceil(PAGE_SIZE).max(1);
+    if total_pages > capacity {
+        return None;
+    }
+    let summary = simulate_layout::<ORDERS>(runs, total_pages, zone_max_frames)?;
+    if summary.reserved > summary.managed {
+        return None;
+    }
+    Some(Plan {
+        eligible_frames: eligible,
+        managed_frames: summary.managed,
+        metadata_frames: total_pages,
+        reserved_frames: summary.reserved,
+        zone_count: summary.zones,
+        zone_max_frames,
+        header_bytes: summary.header_bytes,
+        lowest_managed_frame: summary.lowest,
+        highest_managed_frame: summary.highest,
+    })
+}
+
 /// Plan usable metadata tails and buddy instances without a global frame-count ceiling.
 pub fn plan<const ORDERS: usize>(runs: &[Run]) -> Result<Plan, PlanError> {
     if runs.is_empty() {
         return Err(PlanError::Empty);
+    }
+    if runs.len() > MAX_BACKING_RUNS {
+        return Err(PlanError::TooManyRuns);
     }
     let Some(shift) = ORDERS
         .checked_sub(1)
@@ -393,8 +458,6 @@ pub fn plan<const ORDERS: usize>(runs: &[Run]) -> Result<Plan, PlanError> {
         return Err(PlanError::Overflow);
     };
     let max_zone = 1u64.checked_shl(shift).ok_or(PlanError::Overflow)?;
-    let zone_bound_extra =
-        u64::try_from(ORDERS.saturating_sub(1)).map_err(|_| PlanError::Overflow)?;
 
     let mut eligible = 0u64;
     let mut previous_end = None;
@@ -414,46 +477,16 @@ pub fn plan<const ORDERS: usize>(runs: &[Run]) -> Result<Plan, PlanError> {
             .ok_or(PlanError::Overflow)?;
     }
 
-    let mut max_zones = 0u64;
-    for run in runs {
-        let bound = if run.reserved {
-            chunk_count(run.frame_count, max_zone)
-        } else {
-            (run.frame_count / max_zone)
-                .checked_add(zone_bound_extra)
-                .ok_or(PlanError::Overflow)?
-        };
-        max_zones = max_zones.checked_add(bound).ok_or(PlanError::Overflow)?;
-    }
-    let record = record_bytes::<ORDERS>();
-    let header_bound = max_zones.checked_mul(record).ok_or(PlanError::Overflow)?;
-    let payload = eligible
-        .checked_mul(metadata_bytes_per_frame())
-        .and_then(|bytes| bytes.checked_add(header_bound))
-        .ok_or(PlanError::Overflow)?;
-    let mut total_pages = payload.div_ceil(PAGE_SIZE).max(1);
     let capacity = free_backing_capacity(runs)?;
-    if total_pages > capacity {
-        return Err(PlanError::NoMetadataSpace);
-    }
-
-    while total_pages <= capacity {
-        if let Some(summary) = simulate_layout::<ORDERS>(runs, total_pages) {
-            if summary.reserved > summary.managed {
-                return Err(PlanError::Overflow);
-            }
-            return Ok(Plan {
-                eligible_frames: eligible,
-                managed_frames: summary.managed,
-                metadata_frames: total_pages,
-                reserved_frames: summary.reserved,
-                zone_count: summary.zones,
-                header_bytes: summary.header_bytes,
-                lowest_managed_frame: summary.lowest,
-                highest_managed_frame: summary.highest,
-            });
+    let mut candidate = max_zone;
+    loop {
+        if let Some(planned) = plan_with_division::<ORDERS>(runs, eligible, capacity, candidate) {
+            return Ok(planned);
         }
-        total_pages = total_pages.checked_add(1).ok_or(PlanError::Overflow)?;
+        if candidate == 1 {
+            break;
+        }
+        candidate >>= 1;
     }
     Err(PlanError::NoMetadataSpace)
 }

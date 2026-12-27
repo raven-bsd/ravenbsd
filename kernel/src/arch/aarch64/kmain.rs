@@ -71,14 +71,18 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
     stages.mark("entry");
 
     #[cfg(raven_pi4)]
-    const EARLY_DIRECT_MAP_END: u64 = 0x8000_0000;
+    let direct_map = match crate::arch::aarch64::pi4::early_direct_map() {
+        Some((base, end)) => memory::frame::DirectMap::new(base, end),
+        None => {
+            kprintln!("kernel: error: missing early direct-map window");
+            boot::exit_qemu(0x11);
+        }
+    };
     #[cfg(not(raven_pi4))]
-    const EARLY_DIRECT_MAP_END: u64 = memory::frame::DIRECT_MAP_PHYSICAL_LIMIT;
-    if let Err(error) = memory::frame::init_in_direct_map(
-        data.info.hhdm_offset,
-        data.memory_map,
-        memory::frame::DirectMap::new(0, EARLY_DIRECT_MAP_END),
-    ) {
+    let direct_map = memory::frame::DirectMap::new(0, memory::frame::DIRECT_MAP_PHYSICAL_LIMIT);
+    if let Err(error) =
+        memory::frame::init_in_direct_map(data.info.hhdm_offset, data.memory_map, direct_map)
+    {
         kprintln!("kernel: error: {error}");
         boot::exit_qemu(0x11);
     }

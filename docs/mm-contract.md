@@ -144,8 +144,10 @@ free_bytes = pool.free + sum(cpu.cache.len) + sum(cpu.cache.remote_len)   [in fr
 The runtime pool manages usable and reclaimable RAM within the active direct map through as many
 locally capped buddy instances as the map requires; there is no 512 MiB system-wide ceiling.
 Allocator metadata is reserved only from usable run tails before publication, so metadata is
-excluded from the managed total; `metadata_bytes`, `eligible_bytes`, `zones` and
-`highest_managed_frame` are reported separately. The per-CPU magazine type is sized for
+excluded from the managed total; `metadata_bytes`, `eligible_bytes`, `accessible_bytes`, `zones`
+and `highest_managed_frame` are reported separately. `eligible_bytes` covers the full boot map,
+while `accessible_bytes` covers only eligible RAM inside the active direct-map window before
+metadata exclusion. The per-CPU magazine type is sized for
 `NCPUS = MAX_CPUS = 64`; each CPU holds at most
 `CACHE_CAP = 64` frames and each remote-free queue at most `REMOTE_CAP = 32`, so the full storage
 bound is `64 * (64 + 32) = 6,144` frames = **25,165,824 bytes**. Those frames still count as free.

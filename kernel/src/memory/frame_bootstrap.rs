@@ -110,58 +110,45 @@ pub(super) fn build_pool_and_holds(
         let Some(managed) = plan::managed_run(planned, runs, index) else {
             continue;
         };
-        let run_frames =
-            usize::try_from(managed.frame_count).map_err(|_| FrameInitError::Overflow)?;
-        let descriptor_bytes = managed
-            .frame_count
-            .checked_mul(core::mem::size_of::<Block>() as u64)
-            .ok_or(FrameInitError::Overflow)?;
-        let descriptor_physical = cursor
-            .allocate(descriptor_bytes, core::mem::align_of::<Block>() as u64)
-            .ok_or(FrameInitError::NoMetadataSpace)?;
-        let holds_bytes = managed
-            .frame_count
-            .checked_mul(2)
-            .and_then(|count| count.checked_mul(core::mem::size_of::<u16>() as u64))
-            .ok_or(FrameInitError::Overflow)?;
-        let holds_physical = cursor
-            .allocate(holds_bytes, core::mem::align_of::<u16>() as u64)
-            .ok_or(FrameInitError::NoMetadataSpace)?;
-        let block_ptr = hhdm_pointer(hhdm, descriptor_physical)?.cast::<Block>();
-        let holds_ptr_u16 = hhdm_pointer(hhdm, holds_physical)?.cast::<u16>();
-        // SAFETY: both backing ranges are reserved usable-RAM tails mapped through the active
-        // direct map, and every descriptor and hold counter is initialized exactly once before
-        // typed slices are exposed.
-        unsafe {
-            for descriptor in 0..run_frames {
-                block_ptr.add(descriptor).write(Block::zeroed());
-            }
-            core::ptr::write_bytes(holds_ptr_u16, 0, run_frames * 2);
-        }
-
         let mut remaining = managed.frame_count;
         let mut base = managed.base_frame;
-        let mut block_offset = 0usize;
-        let mut hold_offset_frames = 0usize;
         while remaining > 0 {
-            let chunk = plan::chunk_frames::<ORDERS>(remaining);
+            let chunk = plan::chunk_frames_with_limit(remaining, planned.zone_max_frames);
             let chunk_len = usize::try_from(chunk).map_err(|_| FrameInitError::Overflow)?;
-            if zones_written >= zone_count || holds_written >= zone_count {
+            if zones_written >= zone_count || holds_written >= zone_count || chunk == 0 {
                 return Err(FrameInitError::Overflow);
             }
-            // SAFETY: each chunk covers a disjoint, initialized portion of this run's reserved
-            // descriptor and hold-counter backing; offsets were checked against `run_frames`.
+            let descriptor_bytes = chunk
+                .checked_mul(core::mem::size_of::<Block>() as u64)
+                .ok_or(FrameInitError::Overflow)?;
+            let descriptor_physical = cursor
+                .allocate(descriptor_bytes, core::mem::align_of::<Block>() as u64)
+                .ok_or(FrameInitError::NoMetadataSpace)?;
+            let holds_bytes = chunk
+                .checked_mul(2)
+                .and_then(|count| count.checked_mul(core::mem::size_of::<u16>() as u64))
+                .ok_or(FrameInitError::Overflow)?;
+            let holds_physical = cursor
+                .allocate(holds_bytes, core::mem::align_of::<u16>() as u64)
+                .ok_or(FrameInitError::NoMetadataSpace)?;
+            let block_ptr = hhdm_pointer(hhdm, descriptor_physical)?.cast::<Block>();
+            let holds_ptr_u16 = hhdm_pointer(hhdm, holds_physical)?.cast::<u16>();
+            // SAFETY: both backing ranges are reserved usable-RAM tails mapped through the active
+            // direct map, and every descriptor and hold counter is initialized exactly once before
+            // typed slices are exposed.
+            unsafe {
+                for descriptor in 0..chunk_len {
+                    block_ptr.add(descriptor).write(Block::zeroed());
+                }
+                core::ptr::write_bytes(holds_ptr_u16, 0, chunk_len * 2);
+            }
+            // SAFETY: the two hold-counter halves and descriptor range are disjoint, initialized
+            // allocations within this zone's reserved metadata backing.
             let (block_chunk, pin_chunk, share_chunk) = unsafe {
                 (
-                    core::slice::from_raw_parts_mut(block_ptr.add(block_offset), chunk_len),
-                    core::slice::from_raw_parts_mut(
-                        holds_ptr_u16.add(hold_offset_frames),
-                        chunk_len,
-                    ),
-                    core::slice::from_raw_parts_mut(
-                        holds_ptr_u16.add(run_frames + hold_offset_frames),
-                        chunk_len,
-                    ),
+                    core::slice::from_raw_parts_mut(block_ptr, chunk_len),
+                    core::slice::from_raw_parts_mut(holds_ptr_u16, chunk_len),
+                    core::slice::from_raw_parts_mut(holds_ptr_u16.add(chunk_len), chunk_len),
                 )
             };
             let buddy = Buddy::with_pager(block_chunk, base, chunk, NoPager)
@@ -183,12 +170,6 @@ pub(super) fn build_pool_and_holds(
                 .ok_or(FrameInitError::Overflow)?;
             holds_written = holds_written
                 .checked_add(1)
-                .ok_or(FrameInitError::Overflow)?;
-            block_offset = block_offset
-                .checked_add(chunk_len)
-                .ok_or(FrameInitError::Overflow)?;
-            hold_offset_frames = hold_offset_frames
-                .checked_add(chunk_len)
                 .ok_or(FrameInitError::Overflow)?;
             base = base.checked_add(chunk).ok_or(FrameInitError::Overflow)?;
             remaining = remaining

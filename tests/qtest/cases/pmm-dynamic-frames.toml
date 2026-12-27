@@ -13,7 +13,7 @@ qemu_extra = ["-m", "1024M", "-smp", "4", "-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^frames: eligible=\d+ MiB managed=[6-9]\d\d MiB reserved=\d+ MiB metadata=\d+ KiB zones=\d+ free=\d+ MiB highest=0x[0-9a-f]+$'
+regex = '^frames: eligible=\d+ MiB accessible=\d+ MiB managed=[6-9]\d\d MiB reserved=\d+ MiB metadata=\d+ KiB zones=\d+ free=\d+ MiB highest=0x[0-9a-f]+$'
 
 [[expect]]
 regex = '^frames: high-probe frame=0x[0-9a-f]+ rw=true pin=true share=true freed=true ok=true$'

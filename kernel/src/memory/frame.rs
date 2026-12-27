@@ -199,6 +199,8 @@ pub struct FrameStats {
     pub percpu: bool,
     /// Eligible physical bytes described by the boot map (usable and reclaimable RAM).
     pub eligible_bytes: u64,
+    /// Eligible physical bytes inside the active direct-map window before metadata exclusion.
+    pub accessible_bytes: u64,
     /// Physical bytes permanently reserved for allocator metadata.
     pub metadata_bytes: u64,
     /// Number of dynamically sized buddy instances.
@@ -259,6 +261,7 @@ struct State {
     percpu: bool,
     usable_regions: u64,
     eligible_bytes: u64,
+    accessible_bytes: u64,
     metadata_bytes: u64,
 }
 
@@ -389,6 +392,10 @@ pub fn init_in_direct_map(
         .checked_mul(PAGE_SIZE)
         .ok_or(FrameInitError::Overflow)?;
     let planned = plan::plan::<ORDERS>(&runs[..run_count]).map_err(bootstrap::plan_error)?;
+    let accessible_bytes = planned
+        .eligible_frames
+        .checked_mul(PAGE_SIZE)
+        .ok_or(FrameInitError::Overflow)?;
     let metadata_bytes = planned
         .metadata_frames
         .checked_mul(PAGE_SIZE)
@@ -396,8 +403,9 @@ pub fn init_in_direct_map(
     let (pool, holds) = bootstrap::build_pool_and_holds(&planned, &runs[..run_count], hhdm_offset)?;
     let initial = pool.stats();
     kprintln!(
-        "frames: eligible={} MiB managed={} MiB reserved={} MiB metadata={} KiB zones={} free={} MiB highest=0x{:x}",
+        "frames: eligible={} MiB accessible={} MiB managed={} MiB reserved={} MiB metadata={} KiB zones={} free={} MiB highest=0x{:x}",
         eligible_bytes >> 20,
+        accessible_bytes >> 20,
         initial.total.saturating_mul(PAGE_SIZE) >> 20,
         initial.reserved.saturating_mul(PAGE_SIZE) >> 20,
         metadata_bytes >> 10,
@@ -426,6 +434,7 @@ pub fn init_in_direct_map(
         percpu,
         usable_regions,
         eligible_bytes,
+        accessible_bytes,
         metadata_bytes,
     });
     Ok(stats())
@@ -995,11 +1004,20 @@ pub fn stats() -> FrameStats {
                 state.usable_regions,
                 state.percpu,
                 state.eligible_bytes,
+                state.accessible_bytes,
                 state.metadata_bytes,
             )
         })
     };
-    let Some((pool, cache_cached, regions, percpu, eligible_bytes, metadata_bytes)) = snapshot
+    let Some((
+        pool,
+        cache_cached,
+        regions,
+        percpu,
+        eligible_bytes,
+        accessible_bytes,
+        metadata_bytes,
+    )) = snapshot
     else {
         return FrameStats::default();
     };
@@ -1021,6 +1039,7 @@ pub fn stats() -> FrameStats {
         regions,
         percpu,
         eligible_bytes,
+        accessible_bytes,
         metadata_bytes,
         zones: u64::try_from(pool.zones).unwrap_or(u64::MAX),
         highest_managed_frame: pool.highest_frame,

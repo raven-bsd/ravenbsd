@@ -42,11 +42,14 @@ fn check_metadata_range(runs: &[Run], start: u64, bytes: u64) -> (u64, u64) {
 }
 
 fn verify_layout(runs: &[Run], planned: &Plan) {
-    let max_zone = max_zone_frames::<ORDERS>();
+    let max_zone = planned.zone_max_frames;
+    assert!(max_zone.is_power_of_two());
+    assert!(max_zone <= max_zone_frames::<ORDERS>());
     let mut zones = 0u64;
     let mut managed = 0u64;
     let mut reserved = 0u64;
     let mut managed_ranges = Vec::new();
+    let mut managed_byte_ranges = Vec::new();
     let mut metadata_ranges = Vec::new();
     let mut cursor = MetadataCursor::new(runs, planned.metadata_frames);
     let header_start = cursor
@@ -72,23 +75,26 @@ fn verify_layout(runs: &[Run], planned: &Plan) {
             managed_run.base_frame,
             managed_run.base_frame + managed_run.frame_count,
         ));
-
-        let descriptors = managed_run.frame_count * core::mem::size_of::<Block>() as u64;
-        let descriptor_start = cursor
-            .allocate(descriptors, core::mem::align_of::<Block>() as u64)
-            .expect("descriptor backing");
-        metadata_ranges.push(check_metadata_range(runs, descriptor_start, descriptors));
-        let holds = managed_run.frame_count * 2 * core::mem::size_of::<u16>() as u64;
-        let holds_start = cursor
-            .allocate(holds, core::mem::align_of::<u16>() as u64)
-            .expect("hold backing");
-        metadata_ranges.push(check_metadata_range(runs, holds_start, holds));
+        managed_byte_ranges.push((
+            managed_run.base_frame * PAGE_SIZE,
+            (managed_run.base_frame + managed_run.frame_count) * PAGE_SIZE,
+        ));
 
         let mut remaining = managed_run.frame_count;
         while remaining > 0 {
-            let frames = chunk_frames::<ORDERS>(remaining);
+            let frames = chunk_frames_with_limit(remaining, planned.zone_max_frames);
             assert!(frames.is_power_of_two());
             assert!(frames <= max_zone);
+            let descriptors = frames * core::mem::size_of::<Block>() as u64;
+            let descriptor_start = cursor
+                .allocate(descriptors, core::mem::align_of::<Block>() as u64)
+                .expect("descriptor backing");
+            metadata_ranges.push(check_metadata_range(runs, descriptor_start, descriptors));
+            let holds = frames * 2 * core::mem::size_of::<u16>() as u64;
+            let holds_start = cursor
+                .allocate(holds, core::mem::align_of::<u16>() as u64)
+                .expect("hold backing");
+            metadata_ranges.push(check_metadata_range(runs, holds_start, holds));
             remaining -= frames;
             zones += 1;
         }
@@ -113,10 +119,10 @@ fn verify_layout(runs: &[Run], planned: &Plan) {
         assert!(window[0].1 <= window[1].0);
     }
     for (metadata_start, metadata_end) in metadata_ranges {
-        for (managed_start, managed_end) in &managed_ranges {
+        for (managed_start, managed_end) in &managed_byte_ranges {
             assert!(
                 metadata_end <= *managed_start || *managed_end <= metadata_start,
-                "allocator metadata overlaps managed frames"
+                "allocator metadata {metadata_start:#x}..{metadata_end:#x} overlaps managed memory {managed_start:#x}..{managed_end:#x}"
             );
         }
     }
@@ -372,16 +378,21 @@ fn interleaved_usable_reclaimable_acpi_and_reserved_regions_preserve_protection(
         let Some(managed) = managed_run(&planned, runs, index) else {
             continue;
         };
-        let descriptors = managed.frame_count * core::mem::size_of::<Block>() as u64;
-        let descriptor = cursor
-            .allocate(descriptors, core::mem::align_of::<Block>() as u64)
-            .expect("descriptor");
-        metadata_ranges.push(check_metadata_range(runs, descriptor, descriptors));
-        let holds = managed.frame_count * 2 * core::mem::size_of::<u16>() as u64;
-        let hold = cursor
-            .allocate(holds, core::mem::align_of::<u16>() as u64)
-            .expect("holds");
-        metadata_ranges.push(check_metadata_range(runs, hold, holds));
+        let mut remaining = managed.frame_count;
+        while remaining > 0 {
+            let frames = chunk_frames_with_limit(remaining, planned.zone_max_frames);
+            let descriptors = frames * core::mem::size_of::<Block>() as u64;
+            let descriptor = cursor
+                .allocate(descriptors, core::mem::align_of::<Block>() as u64)
+                .expect("descriptor");
+            metadata_ranges.push(check_metadata_range(runs, descriptor, descriptors));
+            let holds = frames * 2 * core::mem::size_of::<u16>() as u64;
+            let hold = cursor
+                .allocate(holds, core::mem::align_of::<u16>() as u64)
+                .expect("holds");
+            metadata_ranges.push(check_metadata_range(runs, hold, holds));
+            remaining -= frames;
+        }
     }
     let protected_prefix = loader.base_frame * PAGE_SIZE;
     let protected_end = usable_b.base_frame * PAGE_SIZE;
@@ -401,6 +412,36 @@ fn interleaved_usable_reclaimable_acpi_and_reserved_regions_preserve_protection(
         backing_pages_for_run(runs, planned.metadata_frames, 1),
         Some(0)
     );
+}
+
+#[test]
+fn fragmented_usable_memory_supports_a_large_reclaimable_run() {
+    let mut runs = Vec::new();
+    for index in 0..100u64 {
+        runs.push(run(0x100 + index * 0x20, 16, false));
+    }
+    let reclaim = run(1 << 20, 512 * MIB / PAGE_SIZE, true);
+    runs.push(reclaim);
+
+    let planned = plan::<ORDERS>(&runs).expect("fragmented usable memory must host metadata");
+    assert_eq!(planned.eligible_frames, 100 * 16 + reclaim.frame_count);
+    assert_eq!(planned.reserved_frames, reclaim.frame_count);
+    assert_eq!(
+        planned.managed_frames + planned.metadata_frames,
+        planned.eligible_frames
+    );
+    assert!(planned.metadata_frames <= 100 * 15);
+    assert!(planned.zone_count > 100);
+    assert!(planned.zone_max_frames < max_zone_frames::<ORDERS>());
+
+    let reclaim_storage = managed_run(&planned, &runs, 100).expect("reclaim run");
+    assert_eq!(reclaim_storage.frame_count, reclaim.frame_count);
+    assert!(reclaim_storage.reserved);
+    assert_eq!(
+        backing_pages_for_run(&runs, planned.metadata_frames, 100),
+        Some(0)
+    );
+    verify_layout(&runs, &planned);
 }
 
 #[test]
@@ -486,6 +527,9 @@ fn chunk_helpers_cover_exact_power_boundaries() {
     assert_eq!(chunk_frames::<ORDERS>(max), max);
     assert_eq!(chunk_frames::<ORDERS>(max - 1), 0x10000);
     assert_eq!(chunk_frames::<ORDERS>(1), 1);
+    assert_eq!(chunk_frames_with_limit(100, 16), 16);
+    assert_eq!(chunk_frames_with_limit(15, 16), 8);
+    assert_eq!(chunk_frames_with_limit(0, 16), 0);
     assert_eq!(align_up(1, 1), Some(1));
     assert_eq!(align_up(1, 4), Some(4));
     assert_eq!(align_up(u64::MAX, 4), None);

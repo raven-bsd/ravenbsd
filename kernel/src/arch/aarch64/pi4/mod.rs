@@ -15,6 +15,7 @@ pub mod entry;
 pub mod paging;
 
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use raven_bootinfo::{BootInfo, PhysRange};
 
@@ -60,6 +61,17 @@ unsafe impl Sync for CmdlineCell {}
 
 static CMDLINE: CmdlineCell = CmdlineCell(UnsafeCell::new([0; fdt::CMDLINE_MAX]));
 
+/// Physical RAM window mapped into the HHDM by the Pi entry stub.
+static EARLY_DIRECT_MAP_BASE: AtomicU64 = AtomicU64::new(0);
+static EARLY_DIRECT_MAP_END: AtomicU64 = AtomicU64::new(0);
+
+/// Actual half-open physical direct-map window installed by the Pi entry stub.
+pub fn early_direct_map() -> Option<(u64, u64)> {
+    let base = EARLY_DIRECT_MAP_BASE.load(Ordering::Acquire);
+    let end = EARLY_DIRECT_MAP_END.load(Ordering::Acquire);
+    (end > base).then_some((base, end))
+}
+
 unsafe extern "C" {
     static __pi_image_start: u8;
     static __kernel_lma: u8;
@@ -74,7 +86,17 @@ unsafe extern "C" {
 ///
 /// Called once by the Pi entry stub with the TTBR1 tables active, the kernel image mapped at its
 /// VMA, and `bias` equal to the actual load address minus the linked `0x80000`.
-pub extern "C" fn pi4_main(dtb_phys: u64, bias: u64) -> ! {
+pub extern "C" fn pi4_main(dtb_phys: u64, bias: u64, ram_base: u64, ram_len: u64) -> ! {
+    let Some(direct_map_end) = ram_base.checked_add(ram_len) else {
+        kprintln!("kernel: error: early direct-map window overflow");
+        crate::arch::halt();
+    };
+    if ram_len == 0 {
+        kprintln!("kernel: error: empty early direct-map window");
+        crate::arch::halt();
+    }
+    EARLY_DIRECT_MAP_BASE.store(ram_base, Ordering::Release);
+    EARLY_DIRECT_MAP_END.store(direct_map_end, Ordering::Release);
     let dtb_len = match read_be_u32_phys(dtb_phys, 4) {
         Some(length) if u64::from(length) >= 40 && u64::from(length) <= MAX_DTB => {
             u64::from(length)

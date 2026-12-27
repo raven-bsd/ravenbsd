@@ -281,7 +281,7 @@ pub extern "C" fn pi4_early(dtb_phys: u64, bias: u64) -> ! {
             options(nostack),
         );
     }
-    super::pi4_main(dtb_phys, bias)
+    super::pi4_main(dtb_phys, bias, ram_base, ram_len)
 }
 
 #[inline(always)]
