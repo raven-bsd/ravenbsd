@@ -1,5 +1,20 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::*;
+
+#[test]
+fn exact_confirmation_only() {
+    let token = "ERASE /dev/sdb 1001 23";
+    assert!(confirmed("ERASE /dev/sdb 1001 23\n", token));
+    for line in [
+        "",
+        "yes\n",
+        "ERASE /dev/sdc 1001 23\n",
+        "ERASE /dev/sdb 1001 23 \n",
+        "ERASE /dev/sdb 1001 23",
+    ] {
+        assert!(!confirmed(line, token));
+    }
+}
 use std::io::{Cursor, Read, Seek, Write};
 
 #[test]

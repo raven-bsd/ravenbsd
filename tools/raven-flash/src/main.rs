@@ -156,7 +156,19 @@ fn transfer<D: Read + Write + Seek>(
     Ok(())
 }
 
+fn confirmed(line: &str, token: &str) -> bool {
+    line.strip_suffix('\n') == Some(token)
+}
+
 fn prompt(text: &str) -> Result<String> {
+    // SAFETY: these queries take only process and terminal descriptors.
+    let foreground = unsafe {
+        let group = libc::getpgrp();
+        libc::tcgetpgrp(0) == group
+            && libc::tcgetpgrp(1) == group
+            && libc::tcgetsid(0) == libc::getsid(0)
+    };
+    ensure!(foreground, "foreground controlling terminal required");
     print!("{text}");
     io::stdout().flush()?;
     let mut line = String::new();
@@ -191,7 +203,7 @@ fn flash(image: &[u8]) -> Result<()> {
     );
     println!("WARNING: existing data on this card will be destroyed.");
     ensure!(
-        prompt(&format!("Type {token:?} to proceed: "))?.trim_end() == token,
+        confirmed(&prompt(&format!("Type {token:?} to proceed: "))?, &token),
         "confirmation did not match; cancelled"
     );
     let mut disk = selected.exclusive()?;

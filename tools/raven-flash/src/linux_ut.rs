@@ -2,6 +2,50 @@
 use super::*;
 
 #[test]
+fn protected_parents_include_recursive_backing_storage() {
+    let mut ids = BTreeSet::new();
+    protect("253:0", &mut ids, &|id| {
+        Ok(match id {
+            "253:0" => vec!["9:0".into()],
+            "9:0" => vec!["179:9".into(), "8:1".into()],
+            _ => vec![],
+        })
+    })
+    .unwrap();
+    assert!(eligible(&card(), &ids).is_err());
+    assert!(protect("8:99", &mut ids, &|_| bail!("missing sysfs")).is_err());
+}
+
+#[test]
+fn reject_ambiguous_usb_storage_even_with_sd_udev_label() {
+    let known = "E:ID_BUS=usb\nE:ID_DRIVE_FLASH_SD=1\nE:ID_SERIAL_SHORT=12345";
+    assert!(reader(known, "0bda", "0129", "12345").is_ok());
+    assert!(reader(known, "ffff", "0000", "12345").is_err());
+    assert!(reader(known, "0bda", "0129", "12346").is_err());
+    for extra in ["E:ID_ATA=1", "E:ID_DRIVE_EXTERNAL=1", "E:ID_DRIVE_THUMB=1"] {
+        assert!(reader(&format!("{known}\n{extra}"), "0bda", "0129", "12345").is_err());
+    }
+}
+
+#[test]
+fn compare_kernel_partitions_with_regular_file_and_reject_efi() {
+    use std::os::unix::fs::FileExt;
+    let file = tempfile::tempfile().unwrap();
+    file.set_len(16 << 20).unwrap();
+    let mut sector = [0u8; 512];
+    sector[510..].copy_from_slice(&[0x55, 0xaa]);
+    sector[450] = 0x0c;
+    sector[454..458].copy_from_slice(&2048u32.to_le_bytes());
+    sector[458..462].copy_from_slice(&8192u32.to_le_bytes());
+    file.write_all_at(&sector, 0).unwrap();
+    assert!(partitions(&file, &[]).is_err());
+    assert!(partitions(&file, &card().children).is_ok());
+    sector[450] = 0xef;
+    file.write_all_at(&sector, 0).unwrap();
+    assert!(partitions(&file, &card().children).is_err());
+}
+
+#[test]
 fn empty_regular_file_has_no_signature() {
     let f = tempfile::tempfile().unwrap();
     f.set_len(8 * 1024 * 1024).unwrap();
