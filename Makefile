@@ -128,6 +128,9 @@ profiles:
 	@cargo run --locked -q -p xtask -- distribution profiles
 
 image verify clean: export PROFILE := $(PROFILE)
+ifneq ($(strip $(JOBS)),)
+image verify clean: export CARGO_BUILD_JOBS := $(JOBS)
+endif
 image verify:
 	@cargo run --locked -q -p xtask -- distribution $@ "$$PROFILE"
 

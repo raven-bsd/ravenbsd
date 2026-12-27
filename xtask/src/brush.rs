@@ -191,6 +191,7 @@ fn build(root: &Path, options: BuildOptions) -> Result<u8> {
     let mut cargo_args = vec![
         "+ravenbsd".to_string(),
         "build".to_string(),
+        "--locked".to_string(),
         "--manifest-path".to_string(),
         manifest.display().to_string(),
         "-p".to_string(),

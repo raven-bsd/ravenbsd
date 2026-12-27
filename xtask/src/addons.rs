@@ -519,6 +519,10 @@ pub(crate) fn ensure_current(root: &Path, arch: Arch, profile: &Profile) -> Resu
 }
 
 pub(crate) fn openrsync(root: &Path, arch: Arch) -> Result<()> {
+    let cache = match std::env::var_os("RAVEN_WORLD_TARBALLS") {
+        Some(dir) => PathBuf::from(dir),
+        None => crate::distribution::world_cache(root)?,
+    };
     let arch = arch.as_str();
     let dir = root.join("build/filetransfer");
     let mut cmd = std::process::Command::new("cargo");
@@ -543,7 +547,7 @@ pub(crate) fn openrsync(root: &Path, arch: Arch) -> Result<()> {
             "--keep",
             "--tarballs",
         ])
-        .arg(std::env::var_os("RAVEN_WORLD_TARBALLS").context("missing verified tarball cache")?)
+        .arg(cache)
         .arg("--out")
         .arg(dir.join("work"))
         .arg("--results")

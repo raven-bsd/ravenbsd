@@ -30,6 +30,7 @@ pub(super) fn generation(
             symlink(target, dest)?;
         }
     }
+    fs::File::open(temp.path())?.sync_all()?;
     let new = temp.keep();
     let next = new.join(".next");
     symlink(new.file_name().context("missing generation")?, &next)?;
@@ -71,6 +72,7 @@ pub(super) fn run(
     p: &Profile,
     inputs: &[Input],
     build: bool,
+    lock: &fs::File,
 ) -> Result<()> {
     let start = Instant::now();
     let head = crate::repo::head_info(root)?;
@@ -81,13 +83,41 @@ pub(super) fn run(
     let sum = format!("{file}.sha256");
     let json_file = format!("ravenbsd-{name}.manifest.json");
     let revision = pipeline::output(root, "git", &["rev-parse", "HEAD"])?;
+    let kernel: toml::Value = toml::from_str(&fs::read_to_string(root.join("kernel/Cargo.toml"))?)?;
+    let mut locks = BTreeMap::new();
+    for path in [
+        "Cargo.lock",
+        "userland/brush/Cargo.lock",
+        "userland/uutils/Cargo.lock",
+        "addons/raven-setup-tui/Cargo.lock",
+        "addons/rtop/Cargo.lock",
+    ] {
+        locks.insert(path, digest(&fs::read(root.join(path))?));
+    }
+    let mut trees = BTreeMap::new();
+    for path in [
+        "addons/tls/openssl",
+        "addons/ssh/openssh",
+        "tools/libc-world/patches/openrsync",
+        "addons/drivers/rump",
+    ] {
+        trees.insert(
+            path,
+            pipeline::output(root, "git", &["rev-parse", &format!("HEAD:{path}")])?,
+        );
+    }
+    if build && let Ok(epoch) = std::env::var("SOURCE_DATE_EPOCH") {
+        ensure!(epoch.parse::<u32>().is_ok(), "invalid SOURCE_DATE_EPOCH");
+    }
     let mut metadata = json!({
-        "version":env!("CARGO_PKG_VERSION"),"revision":revision,"kernel_revision":head.short,
+        "version":kernel["package"]["version"].as_str().context("missing kernel version")?,"revision":revision,"kernel_revision":head.short,
         "dirty":head.dirty,"profile":name,"architecture":p.architecture,"platform":p.platform,
-        "dependencies":inputs,"cargo_lock_sha256":digest(&fs::read(root.join("Cargo.lock"))?),
+        "dependencies":inputs,"cargo_locks_sha256":locks,"source_trees":trees,
         "epoch":crate::initfs::image_epoch(root),
         "toolchain":{"rustc":pipeline::output(root,"rustc",&["--version"])?,
             "target_rustc":pipeline::output(root,"rustc",&["+ravenbsd","--version"])?,
+            "cargo":pipeline::output(root,"cargo",&["--version"])?,
+            "linker":pipeline::output(root,"ld.lld",&["--version"])?,
             "clang":pipeline::output(root,"clang",&["--version"])?.lines().next()},
     });
     let clean = std::env::var("CLEAN").as_deref() == Ok("1");
@@ -98,6 +128,12 @@ pub(super) fn run(
         fetch(&cache, inputs)?;
     }
     if !build || (!clean && work.join("published").is_file() && dir.join(&json_file).is_file()) {
+        for item in [&file, &json_file, &sum] {
+            ensure!(
+                dir.join(item).is_file(),
+                "missing regular release file {item}; run make image PROFILE={name} CLEAN=1"
+            );
+        }
         let saved: Value = serde_json::from_slice(&fs::read(dir.join(&json_file))?)?;
         if !build {
             metadata["epoch"] = saved["epoch"].clone();
@@ -126,7 +162,7 @@ pub(super) fn run(
             "manifest does not match the selected source revision, profile or toolchain"
         );
     }
-    pipeline::build(root, work, p, inputs)?;
+    pipeline::build(root, work, p, inputs, lock)?;
     println!("[{}s] Verifying completed image", start.elapsed().as_secs());
     generation(&dir, name, |stage| {
         let image = stage.join(&file);

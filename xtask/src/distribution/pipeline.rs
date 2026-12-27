@@ -43,7 +43,31 @@ pub(super) fn output(root: &Path, program: &str, args: &[&str]) -> Result<String
     Ok(String::from_utf8(result.stdout)?.trim().to_owned())
 }
 
-pub(super) fn build(root: &Path, work: &Path, p: &Profile, inputs: &[Input]) -> Result<()> {
+// Native outputs may come from an interrupted link, an older toolchain or a
+// different epoch. Cargo tracks its own compiler, flags and input fingerprints.
+pub(super) fn invalidate(checkout: &Path) -> Result<()> {
+    let build = checkout.join("build");
+    directory(&build)?;
+    for entry in fs::read_dir(build)? {
+        let entry = entry?;
+        if entry.file_name() == "cargo" {
+            directory(&entry.path())?;
+        } else if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn build(
+    root: &Path,
+    work: &Path,
+    p: &Profile,
+    inputs: &[Input],
+    lock: &File,
+) -> Result<()> {
     let start = Instant::now();
     let head = crate::repo::head_info(root)?;
     ensure!(!head.dirty, "release images require a clean Git checkout");
@@ -81,11 +105,14 @@ pub(super) fn build(root: &Path, work: &Path, p: &Profile, inputs: &[Input]) -> 
     // native makefiles. Reuse Cargo fingerprints only in the same source tree.
     if checkout.exists() {
         directory(&checkout)?;
-        if !checkout.join(".git").is_dir()
-            || output(&checkout, "git", &["rev-parse", "HEAD"])? != revision
-            || crate::repo::head_info(&checkout)?.dirty
-        {
+        if !checkout.join(".git").is_dir() || crate::repo::head_info(&checkout)?.dirty {
             fs::remove_dir_all(&checkout)?;
+        } else if output(&checkout, "git", &["rev-parse", "HEAD"])? != revision {
+            output(
+                &checkout,
+                "git",
+                &["checkout", "--quiet", "--detach", &revision],
+            )?;
         }
     }
     if !checkout.exists() {
@@ -111,12 +138,15 @@ pub(super) fn build(root: &Path, work: &Path, p: &Profile, inputs: &[Input]) -> 
             &["checkout", "--quiet", "--detach", &revision],
         )?;
     }
+    invalidate(&checkout)?;
     let image = work.join("candidate.img");
     if image.try_exists()? {
         fs::remove_file(&image)?;
     }
     let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.current_dir(&checkout)
+    // Keep the lock in the worker if the frontend is interrupted.
+    cmd.stdin(lock.try_clone()?)
+        .current_dir(&checkout)
         .args([
             "image",
             "--arch",

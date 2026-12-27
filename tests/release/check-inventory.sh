@@ -39,17 +39,17 @@ mkinitfs() {
 
 good=$work/good.img
 mkinitfs "$good" \
-    "/bin/rsh=$work/empty:0755" \
-    "/bin/login=$work/empty:0755" \
-    "/bin/getty=$work/empty:0755" \
-    "/bin/ls=$work/empty:0755" \
-    "/bin/ping=$work/empty:0755" \
-    "/bin/brush=$work/empty:0755" \
+    "/usr/bin/rsh=$work/empty:0755" \
+    "/usr/bin/login=$work/empty:0755" \
+    "/usr/libexec/getty=$work/empty:0755" \
+    "/usr/bin/ls=$work/empty:0755" \
+    "/usr/bin/ping=$work/empty:0755" \
+    "/usr/bin/brush=$work/empty:0755" \
     "/etc/passwd=$work/empty:0644" \
     "/etc/shadow=$work/empty:0600" \
-    "/sbin/virtio-net=$work/empty:0755" \
-    "/sbin/netd=$work/empty:0755" \
-    "/sbin/resolvd=$work/empty:0755" \
+    "/usr/libexec/virtio-net=$work/empty:0755" \
+    "/usr/libexec/netd=$work/empty:0755" \
+    "/usr/libexec/resolvd=$work/empty:0755" \
     "/etc/services.d/netd.toml=$work/netd.toml:0644" \
     "/etc/services.d/resolvd.toml=$work/resolvd.toml:0644" \
     "/etc/drivers.toml=$work/drivers.toml:0644"
@@ -69,11 +69,11 @@ bad=$work/bad.img
 mkinitfs "$bad" \
     "/bin/login=$work/empty:0755" \
     "/bin/getty=$work/empty:0755" \
-    "/bin/ls=$work/empty:0755" \
-    "/sbin/ls=$work/empty:0755" \
+    "/usr/bin/ls=$work/empty:0755" \
+    "/usr/libexec/ls=$work/empty:0755" \
     "/bin/ping=$work/empty:0755" \
     "/bin/brush=$work/empty:0755" \
-    "/bin/tool=$work/empty:0644" \
+    "/usr/bin/tool=$work/empty:0644" \
     "/etc/passwd=$work/empty:0644" \
     "/etc/shadow=$work/empty:0600" \
     "/sbin/virtio-net=$work/empty:0755" \
@@ -89,9 +89,9 @@ if scripts/release-inventory.sh --initfs "$bad" --kind uefi >"$work/bad.out" 2>&
     exit 1
 fi
 for expected in \
-    'flag=missing-critical path=/bin/rsh' \
+    'flag=missing-critical path=/usr/bin/rsh' \
     'flag=duplicate-launcher name=ls' \
-    'flag=non-executable path=/bin/tool'
+    'flag=non-executable path=/usr/bin/tool'
 do
     grep -Fq -- "$expected" "$work/bad.out" || {
         echo "release-inventory-test: missing expected flag: $expected" >&2

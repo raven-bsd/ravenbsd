@@ -3,7 +3,7 @@
 #
 # S870: stage the ISC openrsync file-transfer tool in the persistent UFS root.
 # The binary is built from the frozen K600-196 package input by
-# scripts/filetransfer-build.sh; no package source is edited and the GPL rsync
+# xtask via libc-world; no package source is edited and the GPL rsync
 # is never staged. openrsync is a dynamic PIE and resolves libc through the
 # dynamic UFS root staged by the image builder.
 

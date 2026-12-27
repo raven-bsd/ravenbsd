@@ -2,6 +2,28 @@
 use super::*;
 
 #[test]
+fn check_platform_grants_and_single_genet_launcher() {
+    let drivers = include_str!("../../../userland/init/pi4-rootfs-drivers.conf");
+    let genet = include_str!("../../../profiles/pi4-release.d/genet.manifest");
+    verify::drivers(drivers, genet).unwrap();
+    assert!(verify::drivers(&drivers.replace("dma=5:256", "dma=6:256"), genet).is_err());
+    assert!(verify::drivers(&drivers.repeat(2), genet).is_err());
+    assert!(verify::drivers(drivers, &genet.replace("enable = false", "enable = true")).is_err());
+}
+
+#[test]
+fn stale_staging_is_discarded_but_valid_cargo_state_survives() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = dir.path().join("build");
+    fs::create_dir_all(build.join("cargo")).unwrap();
+    fs::write(build.join("cargo/state"), "valid").unwrap();
+    fs::write(build.join("stale"), "stale").unwrap();
+    pipeline::invalidate(dir.path()).unwrap();
+    assert!(!build.join("stale").exists());
+    assert!(build.join("cargo/state").is_file());
+}
+
+#[test]
 fn cache_refuses_symlinked_subdirectories() {
     let temp = tempfile::tempdir().unwrap();
     let cache = temp.path().join("cache");

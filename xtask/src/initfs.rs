@@ -400,14 +400,14 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
     if !plan.libc.is_empty() || manifest_stale || sources_stale || dso_stale {
         ensure_libc(root, arch, dynamic)?;
     }
-    if std::env::var_os("RAVEN_WORLD_TARBALLS").is_some() {
+    let transfer = profile
+        .initfs
+        .files
+        .iter()
+        .any(|f| f.path == "/usr/bin/openrsync");
+    if std::env::var_os("RAVEN_WORLD_TARBALLS").is_some() || transfer {
         crate::addons::ensure_current(root, arch, profile)?;
-        if profile
-            .initfs
-            .files
-            .iter()
-            .any(|f| f.path == "/usr/bin/openrsync")
-        {
+        if transfer {
             crate::addons::openrsync(root, arch)?;
         }
     }

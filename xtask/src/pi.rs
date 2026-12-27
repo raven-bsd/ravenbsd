@@ -471,20 +471,7 @@ fn firmware_dir(root: &Path) -> Result<PathBuf> {
             directory.display()
         );
     }
-    // The clone lives beside `ravenbsd-resources` in the workspace, or under `minions/<name>/`
-    // in a minion checkout; search the nearest ancestors rather than baking a host path in.
-    let mut last = root.to_path_buf();
-    for ancestor in root.ancestors().skip(1).take(4) {
-        let directory = ancestor.join("ravenbsd-resources/rpi-firmware/boot");
-        if directory.is_dir() {
-            return Ok(directory);
-        }
-        last = directory;
-    }
-    bail!(
-        "Raspberry Pi firmware not found (last checked {}); run `make setup` or set RAVEN_RPI_FIRMWARE to the firmware boot directory",
-        last.display()
-    )
+    crate::distribution::firmware(root)
 }
 
 fn resolve_override(root: &Path, path: &Path) -> PathBuf {

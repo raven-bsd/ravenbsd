@@ -3,7 +3,7 @@
 #
 # S870: stage the ISC openrsync file-transfer tool in the release initfs. The
 # binary is built from the frozen K600-196 package input by
-# scripts/filetransfer-build.sh; no package source is edited and the GPL rsync
+# xtask via libc-world; no package source is edited and the GPL rsync
 # is never staged. openrsync is a dynamic PIE: the loader and libc are staged by
 # 85-ssh.toml, which owns the dynamic add-on pair for the static rescue userland.
 

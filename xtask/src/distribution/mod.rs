@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
+mod inventory;
 mod pipeline;
 mod publish;
 mod verify;
@@ -26,6 +27,11 @@ fn catalog(root: &Path) -> Result<BTreeMap<String, Profile>> {
 }
 
 pub(super) fn run(args: &[String]) -> Result<()> {
+    if let [op, rest @ ..] = args
+        && op == "inventory"
+    {
+        return inventory::run(rest);
+    }
     let root = crate::repo::find_root(&std::env::current_dir()?)?;
     let profiles = catalog(&root)?;
     if args == ["profiles"] {
@@ -45,7 +51,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         .with_context(|| format!("unknown public profile `{name}`; see make profiles"))?;
     let build = root.join("build");
     pipeline::directory(&build)?;
-    let _lock = pipeline::lock(&build, name)?;
+    let lock = pipeline::lock(&build, name)?;
     let work = build.join(format!("work-{name}"));
     if action == "clean" || (action == "image" && std::env::var("CLEAN").as_deref() == Ok("1")) {
         if work.try_exists()? {
@@ -59,7 +65,9 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let inputs = sources(&root, p)?;
     match action.as_str() {
         "fetch" => fetch(&root.join("build/sources"), &inputs),
-        "image" | "verify" => publish::run(&root, &work, name, p, &inputs, action == "image"),
+        "image" | "verify" => {
+            publish::run(&root, &work, name, p, &inputs, action == "image", &lock)
+        }
         _ => bail!("unknown distribution operation `{action}`"),
     }
 }
@@ -96,6 +104,17 @@ fn sources(root: &Path, p: &Profile) -> Result<Vec<Input>> {
             });
         }
     }
+    list.push(openrsync(root)?);
+    list.push(Input {
+        path: "ca/cacert-2025-12-02.pem".into(),
+        url: "https://curl.se/ca/cacert-2025-12-02.pem".into(),
+        revision: "2025-12-02".into(),
+        sha256: "f1407d974c5ed87d544bd931a278232e13925177e239fca370619aba63c757b4".into(),
+    });
+    Ok(list)
+}
+
+fn openrsync(root: &Path) -> Result<Input> {
     let world: toml::Value =
         toml::from_str(&fs::read_to_string(root.join("libc/ravenlibc/world.toml"))?)?;
     let pkg = world["package"]
@@ -109,7 +128,7 @@ fn sources(root: &Path, p: &Profile) -> Result<Vec<Input>> {
             .as_str()
             .with_context(|| format!("openrsync lacks {key}"))
     };
-    list.push(Input {
+    Ok(Input {
         path: format!("world/{}", field("tarball")?),
         url: field("url")?
             .replace("https://github.com/", "https://codeload.github.com/")
@@ -118,14 +137,26 @@ fn sources(root: &Path, p: &Profile) -> Result<Vec<Input>> {
             .into(),
         revision: field("version")?.into(),
         sha256: field("sha256")?.into(),
-    });
-    list.push(Input {
-        path: "ca/cacert-2025-12-02.pem".into(),
-        url: "https://curl.se/ca/cacert-2025-12-02.pem".into(),
-        revision: "2025-12-02".into(),
-        sha256: "f1407d974c5ed87d544bd931a278232e13925177e239fca370619aba63c757b4".into(),
-    });
-    Ok(list)
+    })
+}
+
+pub(crate) fn world_cache(root: &Path) -> Result<std::path::PathBuf> {
+    let cache = root.join("build/sources");
+    fetch(&cache, &[openrsync(root)?])?;
+    Ok(cache.join("world"))
+}
+
+pub(crate) fn firmware(root: &Path) -> Result<std::path::PathBuf> {
+    let cache = root.join("build/sources");
+    let pins: Vec<_> = sources(root, &catalog(root)?["pi4"])?
+        .into_iter()
+        .filter(|i| i.path.starts_with("rpi-firmware/"))
+        .collect();
+    fetch(&cache, &pins)?;
+    Ok(cache
+        .join("rpi-firmware")
+        .join(&pins.first().context("missing firmware pin")?.revision)
+        .join("boot"))
 }
 
 fn acquire(

@@ -197,8 +197,65 @@ fn check_root(
             "missing ELF: {path}"
         );
     }
-    let drivers: toml::Value =
-        toml::from_str(std::str::from_utf8(data(fs, "/etc/drivers.toml")?)?)?;
+    let fallback = fs::read_to_string(root.join("tests/fixtures/pi4-platd/pi4-platd.dtb.hex"))?;
+    let hex: String = fallback
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .flat_map(str::split_whitespace)
+        .collect();
+    let dtb = data(fs, "/etc/pi4.dtb")?;
+    ensure!(
+        dtb.starts_with(b"\xd0\x0d\xfe\xed")
+            && hex.len() == 2 * dtb.len()
+            && hex
+                .as_bytes()
+                .chunks_exact(2)
+                .zip(dtb)
+                .all(|(pair, byte)| std::str::from_utf8(pair)
+                    .ok()
+                    .and_then(|s| u8::from_str_radix(s, 16).ok())
+                    == Some(*byte)),
+        "invalid devd fallback DTB"
+    );
+    let console: toml::Value =
+        toml::from_str(std::str::from_utf8(data(fs, "/etc/raven/autologin.toml")?)?)?;
+    ensure!(
+        console["console"]["enabled"].as_bool() == Some(false)
+            && fs.get("/etc/shadow").is_some_and(|e| e.mode == 0o600)
+            && std::str::from_utf8(data(fs, "/etc/passwd")?)?
+                .lines()
+                .any(|l| l.starts_with("root:x:0:0:") && l.ends_with(":/usr/bin/brush"))
+            && std::str::from_utf8(&ufs::cat(disk, "/etc/mounts").map_err(anyhow::Error::msg)?)?
+                .lines()
+                .any(|l| l == "/ ufs:"),
+        "invalid login or root mount policy"
+    );
+    for path in [
+        "/etc/services.d/getty.toml",
+        "/etc/ssh/sshd_config",
+        "/usr/libexec/sshd",
+        "/usr/bin/ssh",
+        "/usr/bin/scp",
+        "/usr/bin/sftp",
+    ] {
+        ensure!(
+            !data(fs, path)?.is_empty(),
+            "missing login or transfer dependency {path}"
+        );
+    }
+    drivers(
+        std::str::from_utf8(data(fs, "/etc/drivers.toml")?)?,
+        std::str::from_utf8(data(fs, "/etc/services.d/genet.toml")?)?,
+    )
+}
+
+pub(super) fn drivers(config: &str, genet: &str) -> Result<()> {
+    let service: toml::Value = toml::from_str(genet)?;
+    ensure!(
+        service.get("enable").and_then(toml::Value::as_bool) == Some(false),
+        "only devd may launch genet"
+    );
+    let drivers: toml::Value = toml::from_str(config)?;
     let rows = drivers
         .get("driver")
         .and_then(toml::Value::as_array)
@@ -213,7 +270,35 @@ fn check_root(
                 && found[0]["exec"].as_str() == Some(&format!("/usr/libexec/{driver}")),
             "expected one {driver} driver"
         );
-        data(fs, &format!("/usr/libexec/{driver}"))?;
+        let args = found[0]
+            .get("args")
+            .and_then(toml::Value::as_array)
+            .context("driver arguments")?;
+        let expected: &[&str] = match driver {
+            "platd" => &[
+                "bar=0",
+                "bar=1",
+                "resources=dma",
+                "dma_size=256",
+                "mailbox=3:64",
+                "gpio=4:180",
+                "dma=5:256",
+            ],
+            "genet" => &[
+                "bar=0",
+                "resources=dma+irq",
+                "dma_size=1048576",
+                "serve",
+                "slots=platform",
+            ],
+            _ => &["bar=0", "resources=dma+irq"],
+        };
+        ensure!(
+            args.iter()
+                .map(toml::Value::as_str)
+                .eq(expected.iter().copied().map(Some)),
+            "invalid {driver} grants"
+        );
     }
     Ok(())
 }
