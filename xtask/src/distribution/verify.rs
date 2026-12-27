@@ -3,6 +3,7 @@
 use super::*;
 use crate::{build::Arch, image, rootfs};
 use raven_initfs::VerifiedInitfs;
+use std::collections::BTreeSet;
 use std::io::{Cursor, Read};
 use ufs_inject as ufs;
 
@@ -70,7 +71,7 @@ pub(super) fn storage(fs: &VerifiedInitfs<'_>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn executable(path: &str, bytes: &[u8]) -> Result<()> {
+pub(super) fn executable(path: &str, bytes: &[u8], libraries: &BTreeSet<String>) -> Result<()> {
     if matches!(path, "/etc/brush-compat.sh" | "/usr/bin/uutils-inventory") {
         ensure!(
             bytes.starts_with(b"#!/usr/bin/"),
@@ -119,7 +120,8 @@ pub(super) fn executable(path: &str, bytes: &[u8]) -> Result<()> {
             soname = Some(name);
         } else {
             ensure!(
-                matches!(name, "libc.so.1" | "libssl.so.3" | "libcrypto.so.3"),
+                matches!(name, "libc.so.1" | "libssl.so.3" | "libcrypto.so.3")
+                    && libraries.contains(name),
                 "{path}: unresolved dependency {name}"
             );
             libc |= name == "libc.so.1";
@@ -186,14 +188,29 @@ fn modes(profile: &crate::profiles::Profile, arch: Arch) -> BTreeMap<&str, u32> 
     result
 }
 
-fn check_file(arch: Arch, path: &str, mode: u32, bytes: &[u8]) -> Result<()> {
+// A dependency present only on UFS cannot satisfy an early executable.
+// Both inventories are independently checked for missing files and SONAMEs.
+pub(super) fn libraries(profile: &crate::profiles::Profile, arch: Arch) -> BTreeSet<String> {
+    modes(profile, arch)
+        .into_keys()
+        .filter_map(|path| path.strip_prefix("/usr/lib/").map(str::to_owned))
+        .collect()
+}
+
+fn check_file(
+    arch: Arch,
+    path: &str,
+    mode: u32,
+    bytes: &[u8],
+    libraries: &BTreeSet<String>,
+) -> Result<()> {
     native(path)?;
     if bytes.starts_with(b"\x7fELF") {
         portable(bytes).with_context(|| path.to_string())?;
     }
     crate::initfs::require_dynamic_application(arch, path, bytes)?;
     if mode & 0o111 != 0 {
-        executable(path, bytes)?;
+        executable(path, bytes, libraries)?;
     }
     Ok(())
 }
@@ -209,7 +226,10 @@ fn check_root(
     ensure!(report.is_clean(), "UFS fsck: {:?}", report.findings);
     if p.payload == rootfs::RADIO_PROFILE {
         radio_package(disk)?;
-        executable("/usr/libexec/bwfm", data(fs, "/usr/libexec/bwfm")?)?;
+        ensure!(
+            data(fs, "/usr/libexec/bwfm")?.starts_with(b"\x7fELF"),
+            "missing BWFM executable"
+        );
     } else {
         ensure!(
             fs.get("/usr/libexec/bwfm").is_none()
@@ -232,6 +252,7 @@ fn check_root(
         crate::profiles::Profile::load_relaxed(root, boot_name.as_ref().unwrap_or(&p.payload))?;
     let spec = rootfs::load_spec(&rootfs::spec_path(root, &p.payload).context("root spec")?)?;
     let mut expected = modes(&boot, arch);
+    let boot_libraries = libraries(&boot, arch);
     for file in &boot.initfs.files {
         if !file.generated && !file.src.starts_with("build/") {
             let source = crate::initfs::source_path(root, arch, &file.src);
@@ -249,11 +270,12 @@ fn check_root(
             expected.remove(path) == Some(entry.mode),
             "unexpected initfs entry or mode: {path}"
         );
-        check_file(arch, path, entry.mode, entry.data)?;
+        check_file(arch, path, entry.mode, entry.data, &boot_libraries)?;
     }
     ensure!(expected.is_empty(), "missing bootstrap files: {expected:?}");
     let read = |path: &str| ufs::cat(disk, path).map_err(anyhow::Error::msg);
     let mut required = modes(&payload, arch);
+    let root_libraries = libraries(&payload, arch);
     let mut owners = BTreeMap::new();
     for file in &payload.initfs.files {
         owners.insert(file.path.as_str(), (file.uid, file.gid));
@@ -276,7 +298,7 @@ fn check_root(
             attr.mode
         );
         let actual = read(path)?;
-        check_file(arch, path, mode, &actual)?;
+        check_file(arch, path, mode, &actual, &root_libraries)?;
         if let Some(overlay) = spec.files.iter().find(|f| f.path == path) {
             if overlay.src == "build/brush" {
                 ensure!(actual == read("/usr/bin/brush")?, "invalid shell");

@@ -3,6 +3,22 @@
 use super::*;
 
 #[test]
+fn pi_bootstrap_needs_must_be_satisfied_before_pivot() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dependencies = |name| {
+        let profile = crate::profiles::Profile::load_relaxed(root, name).unwrap();
+        verify::libraries(&profile, crate::build::Arch::Aarch64)
+    };
+    let boot = dependencies("rpi4-0.1-release-boot");
+    let full = dependencies("rpi4-0.1-release");
+    assert!(boot.contains("libc.so.1"));
+    for late in ["libcrypto.so.3", "libssl.so.3"] {
+        assert!(full.contains(late));
+        assert!(!boot.contains(late));
+    }
+}
+
+#[test]
 fn pi_bootstrap_key_tracks_staged_inputs_independently_of_ufs() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -150,8 +166,8 @@ fn reuse_requires_matching_inputs_and_intact_regular_outputs() {
 #[test]
 fn reject_missing_and_malformed_elf_programs() {
     for data in [b"".as_slice(), b"broken", b"\x7fELF"] {
-        assert!(verify::executable("/usr/bin/ls", data).is_err());
-        assert!(verify::executable("/usr/lib/libc.so.1", data).is_err());
+        assert!(verify::executable("/usr/bin/ls", data, &Default::default()).is_err());
+        assert!(verify::executable("/usr/lib/libc.so.1", data, &Default::default()).is_err());
     }
 }
 
