@@ -348,6 +348,24 @@ impl Multiplexer {
         fed
     }
 
+    /// Apply the console's output flags and enqueue one client write.
+    ///
+    /// Direct `tty:console` writers pass through `OPOST`/`ONLCR` here, matching the line
+    /// discipline used by the session PTY. Line-discipline echo is already formatted and uses
+    /// [`Self::write_all`] directly so it is not translated twice.
+    ///
+    /// Returns the number of original client bytes consumed.
+    ///
+    /// # Errors
+    ///
+    /// The sink admission errors from [`Self::write_all`].
+    pub fn write_output(&mut self, bytes: &[u8]) -> Result<usize, OutputError> {
+        let mut processed = Vec::new();
+        self.discipline.process_output(bytes, &mut processed);
+        self.write_all(&processed)?;
+        Ok(bytes.len())
+    }
+
     /// Enqueue one write and drain it before returning.
     ///
     /// The caller holds the console lock for the whole call, so a complete scheme `WRITE`

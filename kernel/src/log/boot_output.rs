@@ -258,7 +258,10 @@ fn worker(sink: Sink, early: bool) {
         if closing {
             let dropped = OUTPUT.lock().queue.dropped();
             if dropped != 0 {
-                let _ = writeln!(out, "boot console: {dropped} diagnostics omitted; see klog");
+                let _ = write!(
+                    out,
+                    "boot console: {dropped} diagnostics omitted; see klog\r\n"
+                );
             }
             let _ = console.finish(&mut out);
         }

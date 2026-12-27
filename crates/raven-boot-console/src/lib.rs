@@ -69,7 +69,7 @@ impl Console {
 
     /// Print the title and opening rule at this sink's width.
     pub fn heading(&self, out: &mut impl Write) -> fmt::Result {
-        out.write_str("\x1b[1;36mR A V E N   B S D\x1b[0m\n")?;
+        out.write_str("\x1b[1;36mR A V E N   B S D\x1b[0m\r\n")?;
         rule(out, self.ascii, self.columns)
     }
 
@@ -137,7 +137,7 @@ impl Console {
                 if !color.is_empty() {
                     out.write_str("\x1b[0m")?;
                 }
-                out.write_char('\n')?;
+                out.write_str("\r\n")?;
                 if chunks.peek().is_none() {
                     break;
                 }
@@ -177,7 +177,7 @@ fn rule(out: &mut impl Write, ascii: bool, columns: usize) -> fmt::Result {
     for _ in 0..columns {
         out.write_str(if ascii { "-" } else { "─" })?;
     }
-    out.write_str("\x1b[0m\n")
+    out.write_str("\x1b[0m\r\n")
 }
 
 fn printable(byte: u8) -> char {

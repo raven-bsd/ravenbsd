@@ -274,6 +274,28 @@ fn output_is_fanned_out_once_per_sink() {
 }
 
 #[test]
+fn direct_console_writes_honour_opost_while_echo_is_translated_once() {
+    let mut console = Multiplexer::new();
+    let (output, state) = MockOutput::new(64);
+    console.add_output(output);
+
+    assert_eq!(console.write_output(b"line\n"), Ok(5));
+    console.flush_outputs().unwrap();
+    assert_eq!(state.lock().unwrap().log, b"line\r\n");
+
+    console.feed(b"hi\n");
+    console.flush_outputs().unwrap();
+    assert_eq!(state.lock().unwrap().log, b"line\r\nhi\r\n");
+
+    let mut raw = raven_tty_core::Termios::sane();
+    raw.make_raw();
+    let _ = console.set_termios(raw);
+    assert_eq!(console.write_output(b"raw\n"), Ok(4));
+    console.flush_outputs().unwrap();
+    assert_eq!(state.lock().unwrap().log, b"line\r\nhi\r\nraw\n");
+}
+
+#[test]
 fn repeated_prompts_are_not_duplicated_by_fanout() {
     let mut console = Multiplexer::new();
     let (uart, uart_state) = MockOutput::new(64);

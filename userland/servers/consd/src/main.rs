@@ -390,7 +390,7 @@ mod program {
             if !self.file(file)?.writable {
                 return Err(Errno::EACCES.into());
             }
-            match with_output(|console| console.write_all(buffer)) {
+            match with_output(|console| console.write_output(buffer)) {
                 Ok(count) => Ok(count),
                 Err(OutputError::Full) => Err(Errno::EAGAIN.into()),
                 Err(OutputError::Closed | OutputError::Io) => Err(Errno::EIO.into()),

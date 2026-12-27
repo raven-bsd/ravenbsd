@@ -91,21 +91,26 @@ fn writing_advances_the_cursor_and_draws_the_glyph() {
 }
 
 #[test]
-fn newline_moves_to_the_next_row() {
-    let mut pixels = screen32(80, 64);
+fn line_feed_keeps_the_column_while_cr_and_nel_reset_it() {
+    let (mut pixels, width, pitch) = screen_for(20, 4);
     let mut screen = ScreenBuffer {
         pixels: &mut pixels,
-        width: 80,
-        height: 64,
-        pitch: 320,
+        width,
+        height: 4 * FONT_HEIGHT as u32,
+        pitch,
         format: PixelFormat::Rgb888,
     };
     let mut console = TextConsole::new(&screen).expect("console");
     console.clear(&mut screen).expect("clear");
-    console.write(&mut screen, b"A\nB").expect("write");
-    assert_eq!(console.cursor(), (1, 1));
+    console
+        .write(&mut screen, b"AB\nX\rY\x1bEZ")
+        .expect("write");
+    assert_eq!(console.cursor(), (1, 2));
     assert!(cell_matches(&screen, 0, 0, b'A'));
-    assert!(cell_matches(&screen, 0, 1, b'B'));
+    assert!(cell_matches(&screen, 1, 0, b'B'));
+    assert!(cell_matches(&screen, 2, 1, b'X'));
+    assert!(cell_matches(&screen, 0, 1, b'Y'));
+    assert!(cell_matches(&screen, 0, 2, b'Z'));
 }
 
 #[test]
@@ -120,7 +125,7 @@ fn a_full_console_scrolls_and_keeps_the_last_line() {
     };
     let mut console = TextConsole::new(&screen).expect("console");
     console.clear(&mut screen).expect("clear");
-    let dirty = console.write(&mut screen, b"A\nB\nC").expect("write");
+    let dirty = console.write(&mut screen, b"A\r\nB\r\nC").expect("write");
     assert_eq!(console.cursor(), (1, 1));
     assert_eq!(dirty.first, 0);
     assert_eq!(dirty.last, 31);
@@ -376,6 +381,54 @@ fn erase_display_clears_from_the_cursor_without_touching_rows_above() {
             assert_eq!(read_pixel(&screen, x, y), black);
         }
     }
+}
+
+#[test]
+fn non_black_erase_marks_ink_so_a_later_black_erase_repaints_the_row() {
+    let (mut pixels, width, pitch) = screen_for(20, 2);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 2 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(&mut console, &mut screen, b"\x1b[?25l\x1b[41m\x1b[2J");
+    let red = screen.format.encode(Color::Red);
+    assert_eq!(read_pixel(&screen, 0, 0), red);
+    assert!(console.row_has_ink(0));
+
+    read(&mut console, &mut screen, b"\x1b[0m\x1b[2J");
+    let black = screen.format.encode(Color::Black);
+    assert_eq!(read_pixel(&screen, 0, 0), black);
+    assert_eq!(read_pixel(&screen, width - 1, FONT_HEIGHT as u32), black);
+    assert!(!console.row_has_ink(0));
+}
+
+#[test]
+fn scrolling_fills_the_new_row_with_the_active_background() {
+    let (mut pixels, width, pitch) = screen_for(20, 3);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 3 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(&mut console, &mut screen, b"\x1b[?25l\x1b[44m\x1b[3;1H\n");
+    let blue = screen.format.encode(Color::Blue);
+    assert_eq!(
+        read_pixel(&screen, 0, 2 * FONT_HEIGHT as u32),
+        blue
+    );
+
+    read(&mut console, &mut screen, b"\x1b[42m\x1b[1;1H\x1bM");
+    let green = screen.format.encode(Color::Green);
+    assert_eq!(read_pixel(&screen, 0, 0), green);
 }
 
 #[test]

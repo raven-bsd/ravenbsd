@@ -120,7 +120,7 @@ fn render_scaled_artifact(width: u32, height: u32) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     boot.finish(&mut transcript).map_err(|e| e.to_string())?;
-    transcript.push_str("\nWelcome to RavenBSD 0.1 aarch64\n\nlogin: ");
+    transcript.push_str("\r\nWelcome to RavenBSD 0.1 aarch64\r\n\r\nlogin: ");
     use std::fmt::Write as _;
     write!(
         transcript,
@@ -342,8 +342,8 @@ fn render_artifacts(width: u32, height: u32) -> Result<String, String> {
         .clear(&mut screen)
         .map_err(|error| format!("clear: {error:?}"))?;
     let screen_text = format!(
-        "{TITLE}\n{RULE}\n000.00  svcd                ok\n000.00  consd               ok\n\
-         000.00  getty               ok\n{RULE}\n\n{WELCOME}\n{LOGIN}"
+        "{TITLE}\r\n{RULE}\r\n000.00  svcd                ok\r\n000.00  consd               ok\r\n\
+         000.00  getty               ok\r\n{RULE}\r\n\r\n{WELCOME}\r\n{LOGIN}"
     );
     console
         .write(&mut screen, screen_text.as_bytes())
@@ -384,7 +384,7 @@ fn render_artifacts(width: u32, height: u32) -> Result<String, String> {
         .clear(&mut scroll_screen)
         .map_err(|error| format!("scroll clear: {error:?}"))?;
     for index in 0..50 {
-        let line = format!("line-{index:02}\n");
+        let line = format!("line-{index:02}\r\n");
         scroll_console
             .write(&mut scroll_screen, line.as_bytes())
             .map_err(|error| format!("scroll line {index}: {error:?}"))?;

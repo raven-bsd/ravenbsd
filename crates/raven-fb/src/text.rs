@@ -563,7 +563,7 @@ impl TextConsole {
                 self.pending_wrap = false;
             }
             b'\n' => {
-                self.column = 0;
+                // VT LF is a pure index: preserve the column. CR and NEL reset it.
                 self.pending_wrap = false;
                 self.advance_row(screen, dirty);
             }
@@ -952,15 +952,16 @@ impl TextConsole {
         dirty: &mut RowDamage,
         whole_row: bool,
     ) {
-        if row >= self.rows {
+        let end = end.min(self.columns);
+        if row >= self.rows || start >= end {
             return;
         }
         let (_, bg) = self.colors();
-        let full = start == 0 && end >= self.columns;
+        let full = start == 0 && end == self.columns;
         if full && bg == Color::Black && !self.row_has_ink(row) {
             return;
         }
-        for column in start..end.min(self.columns) {
+        for column in start..end {
             self.raster_cell(
                 screen,
                 column,
@@ -974,7 +975,11 @@ impl TextConsole {
                 dirty,
             );
         }
-        if whole_row && full && bg == Color::Black {
+        if bg != Color::Black {
+            // Non-black erase paints visible background pixels; a later black erase must not
+            // skip this row on the assumption that it is still blank.
+            self.set_row_ink(row, true);
+        } else if whole_row && full {
             self.set_row_ink(row, false);
         }
     }
@@ -1043,7 +1048,7 @@ impl TextConsole {
             return;
         }
         screen.pixels.copy_within(src..src + len, 0);
-        let color = screen.format.encode(Color::Black);
+        let color = screen.format.encode(self.colors().1);
         let start = rows.saturating_sub(1).saturating_mul(height);
         let y = u32::try_from(start).unwrap_or(screen.height);
         fill_rows(screen, y, screen.height, color);
@@ -1119,7 +1124,7 @@ impl TextConsole {
             return;
         }
         screen.pixels.copy_within(src..src + len, dst);
-        let color = screen.format.encode(Color::Black);
+        let color = screen.format.encode(self.colors().1);
         let y = u32::try_from(height).unwrap_or(0);
         fill_rows(screen, 0, y, color);
         self.ink_rows = [u64::MAX; INK_WORDS];

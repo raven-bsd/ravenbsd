@@ -29,7 +29,7 @@ fn heading_starts_with_title_and_exactly_eighty_unicode_columns() {
     heading(&mut out, false).unwrap();
     assert_eq!(
         plain(&out),
-        std::format!("R A V E N   B S D\n{}\n", "─".repeat(80))
+        std::format!("R A V E N   B S D\r\n{}\r\n", "─".repeat(80))
     );
 }
 
@@ -50,7 +50,7 @@ fn serial_preserves_records_and_sanitizes_without_inserting_prefixes() {
     let text = plain(&out);
     assert_eq!(text.lines().count(), 2);
     assert!(text.contains(&"a".repeat(220)));
-    assert!(!text.contains('\r'));
+    assert!(!text.replace("\r\n", "\n").contains('\r'));
     assert!(!text.contains('\x1b'));
     console.finish(&mut out).unwrap();
     let finished = out.clone();
@@ -66,7 +66,7 @@ fn diagnostic_rows_have_elapsed_component_and_message() {
         .unwrap();
     assert_eq!(
         plain(&out),
-        "001.23  netd                interface eth0 10.0.2.15/24\n"
+        "001.23  netd                interface eth0 10.0.2.15/24\r\n"
     );
     assert!(out.contains("\x1b["));
 }
@@ -127,7 +127,7 @@ fn unknown_or_unusable_width_retains_the_eighty_column_fallback() {
         let mut console = Console::with_columns(columns);
         let mut output = String::new();
         console.finish(&mut output).unwrap();
-        assert_eq!(plain(&output), std::format!("{}\n", "─".repeat(80)));
+        assert_eq!(plain(&output), std::format!("{}\r\n", "─".repeat(80)));
     }
 }
 
@@ -137,7 +137,7 @@ fn control_sequences_cannot_escape_the_enclosure() {
     Console::new()
         .diagnostic(&mut out, 0, b"netd: \x1b[2J\rboom\tend")
         .unwrap();
-    assert!(!plain(&out).contains('\r'));
+    assert!(!plain(&out).replace("\r\n", "\n").contains('\r'));
     assert!(!out.contains("\x1b[2J"));
     assert!(out.is_ascii());
 }
@@ -151,7 +151,7 @@ fn handoff_is_idempotent_and_silences_all_routine_diagnostics() {
     console.finish(&mut out).unwrap();
     console.diagnostic(&mut out, 999, b"netd: ready\n").unwrap();
     assert_eq!(out, finished);
-    assert_eq!(plain(&out), std::format!("{}\n", "─".repeat(80)));
+    assert_eq!(plain(&out), std::format!("{}\r\n", "─".repeat(80)));
 }
 
 #[test]
@@ -174,19 +174,19 @@ fn diagnostic_color_uses_only_the_level_and_does_not_print_it() {
                 LogLevel::Info,
                 b"genet0: idle-errors=0".as_slice(),
                 None,
-                "002.50  genet0              idle-errors=0\n",
+                "002.50  genet0              idle-errors=0\r\n",
             ),
             (
                 LogLevel::Warn,
                 b"genet0: link is down".as_slice(),
                 Some("\x1b[33m"),
-                "002.50  genet0              link is down\n",
+                "002.50  genet0              link is down\r\n",
             ),
             (
                 LogLevel::Error,
                 b"genet0: device removed".as_slice(),
                 Some("\x1b[31m"),
-                "002.50  genet0              device removed\n",
+                "002.50  genet0              device removed\r\n",
             ),
         ] {
             let mut output = String::new();

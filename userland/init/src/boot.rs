@@ -545,7 +545,7 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
             raven_rt::console_eprintln!("svcd: console handoff: {}", error.description());
             return Some(1);
         }
-        let welcome = alloc::format!("\nWelcome to RavenBSD 0.1 {}\n", boot_arch());
+        let welcome = alloc::format!("\r\nWelcome to RavenBSD 0.1 {}\r\n", boot_arch());
         let _ = raven_rt::debug_write(welcome.as_bytes());
         core.lock().all_up_printed = true;
         let generation = { core.lock().supervisor.start(index, now_ms()) };
