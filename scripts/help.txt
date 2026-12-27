@@ -11,6 +11,7 @@ brush|Build the brush shell (ARCH, RELEASE=1)
 profiles|List public distribution profiles
 image|Build and verify a distribution (PROFILE=pi4 [JOBS=4] [CLEAN=1])
 verify|Verify a published distribution (PROFILE=pi4)
+flash|Write an existing SD image interactively (IMAGE=path.img or PROFILE=rpi4-0.1-release)
 run|Boot the selected profile in QEMU
 group:Test
 check|Full gate: stable guard, fmt, clippy, tests, provenance
@@ -44,7 +45,7 @@ ARCH|Target architecture: x86_64, aarch64 or riscv64
 PLATFORM|Board platform: generic or pi4
 PROFILE|Public distribution from make profiles; run uses internal QEMU profiles
 RELEASE|Set to 1 for an optimised component build
-VERBOSE|Set to 1 to print the commands xtask runs
+VERBOSE|Set to 1 for xtask commands or flash device diagnostics
 SOAK_SECONDS|Smoke workload seconds (default 120)
 SOAK_INTERVAL|Smoke workload cycle seconds (default 5)
 SOAK_PROFILE|Soak image profile (default release)

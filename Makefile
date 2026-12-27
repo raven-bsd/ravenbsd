@@ -35,7 +35,7 @@ XTASK = cargo run -q -p xtask --
 -include .raven-env.mk
 
 .DEFAULT_GOAL := help
-.PHONY: profiles verify
+.PHONY: profiles verify flash
 .PHONY: help help-xtask setup doctor check check-full check-full-if-needed guard kernel loader brush dev release image run test world provenance \
 	posix-gaps posix-check toolchain toolchain-dist toolchain-dist-test clean distclean check-fast check-build ufs-selftest qemu-ufs soak-smoke soak-24h \
 	tcp-soak-smoke tcp-soak-24h info space prune rc1-image
@@ -133,6 +133,34 @@ image verify clean: export CARGO_BUILD_JOBS := $(JOBS)
 endif
 image verify:
 	@cargo run --locked -q -p xtask -- distribution $@ "$$PROFILE"
+
+# Explicit foreground operation. Only raven-flash may select or write a device.
+# An existing image set is independent of the current checkout's revision.
+flash: export PROFILE := $(PROFILE)
+flash:
+	@set -eu; \
+	if [ -n "$${DEVICE:-}" ] || [ -n "$${FORCE:-}" ]; then \
+		echo 'Select the card interactively; DEVICE and FORCE are unsupported.' >&2; exit 2; \
+	fi; \
+	image=$${IMAGE:-}; \
+	if [ -z "$$image" ]; then \
+		case "$$PROFILE" in \
+			pi4|rpi4-0.1-release) image="build/images/ravenbsd-$$PROFILE.img" ;; \
+			*) echo 'Usage: make flash IMAGE=/path/to/ravenbsd.img or make flash PROFILE=rpi4-0.1-release' >&2; exit 2 ;; \
+		esac; \
+	fi; \
+	for file in "$$image" "$$image.sha256" "$${image%.img}.manifest.json"; do \
+		if [ ! -f "$$file" ]; then echo "Missing image file: $$file" >&2; exit 1; fi; \
+	done; \
+	if [ ! -t 0 ] || [ ! -t 1 ]; then echo 'Run make flash in an interactive terminal.' >&2; exit 1; fi; \
+	flasher=./target/release/raven-flash; \
+	if [ ! -x "$$flasher" ]; then \
+		if command -v raven-flash >/dev/null 2>&1; then flasher=$$(command -v raven-flash); \
+		else cargo build --locked --release -p raven-flash --target-dir target; fi; \
+	fi; \
+	set -- "$$flasher" $(if $(filter 1,$(VERBOSE)),--verbose) "$$image"; \
+	if [ "$$(id -u)" != 0 ]; then set -- sudo -- "$$@"; fi; \
+	exec "$$@"
 
 # K176: QEMU UFS-root preflight (ESP bootstrap + a real UFS2 root disk).
 qemu-ufs:

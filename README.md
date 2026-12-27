@@ -115,8 +115,20 @@ make image PROFILE=pi4
 make verify PROFILE=pi4
 ```
 
-Use `build/images/ravenbsd-pi4.img` for the [separate SD card installation](docs/pi4-sd.md).
-The build never deploys to hardware.
+## Flash an existing SD image
+
+Keep the `.img`, `.img.sha256` and `.manifest.json` files together. From a
+Linux terminal in the repository, run:
+
+```sh
+make flash IMAGE="$HOME/Downloads/ravenbsd-rpi4-0.1-release.img"
+```
+
+For an image already in `build/images/`, use `make flash PROFILE=pi4` or
+`make flash PROFILE=rpi4-0.1-release`. **Writing erases the selected card.**
+Check the model and size, then type the exact device path once. Enter cancels.
+The flasher unmounts the confirmed card's desktop mounts automatically.
+Wait for successful read-back before removal. See [SD installation](docs/pi4-sd.md).
 
 Hands-on demos live in the companion `ravenbsd-demos` repository:
 

@@ -120,6 +120,10 @@ build/images/ravenbsd-pi4.img.sha256
 build/images/ravenbsd-pi4.manifest.json
 ```
 
+To [flash an existing image](pi4-sd.md), run `make flash PROFILE=rpi4-0.1-release`
+or `make flash PROFILE=pi4` in a foreground terminal. Only `make flash` prompts
+for a physical destination. The image build never writes to a card.
+
 These are relative links through one atomic generation switch. Copy all three
 with `cp -L` when distributing, with no build in progress. Do not edit them.
 See [verification and reproducibility](release-images.md) and

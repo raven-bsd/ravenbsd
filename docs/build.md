@@ -23,6 +23,7 @@ reports what is installed or missing.
 | `make dev` / `make release` | debug / smallest build of every component that exists |
 | `make profiles` | list public distributions |
 | `make image PROFILE=pi4` | [build and verify a Pi 4 SD image](build-image.md) |
+| `make flash IMAGE=path/to/ravenbsd-pi4.img` | [write an existing image to an SD card and verify read-back](pi4-sd.md) |
 | `make run PROFILE=shell` | interactive serial QEMU boot; use `Ctrl-A x` to quit |
 | `make test` | `make check` plus the QEMU integration tests |
 | `make provenance` | SPDX headers, `PROVENANCE.toml` and dependency licences |
