@@ -70,6 +70,72 @@ pub(super) fn storage(fs: &VerifiedInitfs<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn executable(path: &str, bytes: &[u8]) -> Result<()> {
+    if matches!(path, "/etc/brush-compat.sh" | "/usr/bin/uutils-inventory") {
+        ensure!(
+            bytes.starts_with(b"#!/usr/bin/"),
+            "bad interpreter for {path}"
+        );
+        return Ok(());
+    }
+    // Shared libraries need no executable entry point. Check their SONAME
+    // and dependencies via the existing ELF section reader instead.
+    let library = path.strip_prefix("/usr/lib/");
+    if library.is_none() {
+        let elf =
+            raven_elf::Elf::parse(bytes, raven_elf::Machine::Aarch64, 0..0x0000_7fff_ffff_f000)
+                .map_err(|err| anyhow::anyhow!("{path}: invalid AArch64 ELF: {err:?}"))?;
+        ensure!(elf.entry() != 0, "{path}: missing entry point");
+        if matches!(path, "/init" | "/usr/libexec/ld-elf.so.1") {
+            ensure!(elf.interp().is_none(), "{path}: unexpected interpreter");
+            return Ok(());
+        }
+    }
+    use raven_elf::inspect::{Class, Object};
+    let obj = Object::parse(bytes).map_err(|err| anyhow::anyhow!("{path}: ELF: {err:?}"))?;
+    ensure!(
+        obj.class() == Class::Elf64 && obj.machine() == 183 && obj.object_type() == 3,
+        "{path}: expected AArch64 ET_DYN"
+    );
+    let section = obj
+        .sections()
+        .find(|s| s.section_type() == 6)
+        .with_context(|| format!("{path}: missing dynamic section"))?;
+    let mut libc = false;
+    let mut soname = None;
+    for entry in section.data().chunks_exact(16) {
+        let tag = u64::from_le_bytes(entry[..8].try_into()?);
+        if tag == 0 {
+            break;
+        }
+        if !matches!(tag, 1 | 14) {
+            continue;
+        }
+        let offset = u32::try_from(u64::from_le_bytes(entry[8..].try_into()?))?;
+        let name = obj
+            .string(section.link() as usize, offset)
+            .context("invalid dynamic library name")?;
+        if tag == 14 {
+            soname = Some(name);
+        } else {
+            ensure!(
+                matches!(name, "libc.so.1" | "libssl.so.3" | "libcrypto.so.3"),
+                "{path}: unresolved dependency {name}"
+            );
+            libc |= name == "libc.so.1";
+        }
+    }
+    ensure!(
+        library.is_none() || soname == library,
+        "{path}: wrong SONAME"
+    );
+    ensure!(
+        libc || library == Some("libc.so.1"),
+        "{path}: missing NEEDED libc.so.1"
+    );
+    Ok(())
+}
+
 fn check_root(
     root: &Path,
     p: &Profile,
@@ -82,7 +148,7 @@ fn check_root(
     for name in ufs::list(disk, "/").map_err(anyhow::Error::msg)? {
         native(&format!("/{name}"))?;
     }
-    for dir in ["/etc", "/etc/ssh"] {
+    for dir in ["/usr", "/etc", "/etc/ssh"] {
         for name in ufs::list(disk, dir).map_err(anyhow::Error::msg)? {
             native(&format!("{dir}/{name}"))?;
         }
@@ -91,11 +157,13 @@ fn check_root(
     let payload = crate::profiles::Profile::load_relaxed(root, &p.payload)?;
     let spec = rootfs::load_spec(&rootfs::spec_path(root, &p.payload).context("root spec")?)?;
     let mut required = BTreeMap::new();
+    let mut owners = BTreeMap::new();
     for prog in &payload.initfs.programs {
         required.insert(prog.path.as_str(), prog.mode);
     }
     for file in &payload.initfs.files {
         required.insert(file.path.as_str(), file.mode);
+        owners.insert(file.path.as_str(), (file.uid, file.gid));
         if !file.generated && !file.src.starts_with("build/") {
             let source = crate::initfs::source_path(root, arch, &file.src);
             ensure!(
@@ -124,16 +192,21 @@ fn check_root(
     for (path, mode) in &required {
         let bytes = data(fs, path)?;
         if mode & 0o111 != 0 {
-            ensure!(!bytes.is_empty(), "empty executable: {path}");
+            executable(path, bytes)?;
         }
     }
     for file in &spec.files {
         required.insert(&file.path, file.mode);
+        owners.insert(file.path.as_str(), (file.uid, file.gid));
     }
     for (path, mode) in required {
         let attr = ufs::lstat(disk, path)
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("UFS {path}"))?;
+        ensure!(
+            (attr.uid, attr.gid) == owners.get(path).copied().unwrap_or_default(),
+            "unexpected UFS ownership: {path}"
+        );
         ensure!(
             ufs::type_name(attr.kind) == "file" && u32::from(attr.mode) == mode,
             "UFS mode/type mismatch for {path}: {:o} expected {mode:o}",
@@ -187,6 +260,9 @@ fn check_root(
         "/usr/lib/libcrypto.so.3",
         "/usr/libexec/genet",
         "/usr/libexec/platd",
+        "/usr/libexec/fbconsd",
+        "/usr/libexec/consd",
+        "/usr/libexec/usb-hid",
         "/usr/libexec/blockd",
         "/usr/libexec/fsd-ufs",
         "/usr/bin/openrsync",
@@ -232,6 +308,9 @@ fn check_root(
     );
     for path in [
         "/etc/services.d/getty.toml",
+        "/etc/services.d/fbconsd.toml",
+        "/etc/services.d/consd.toml",
+        "/etc/services.d/usb-hid.toml",
         "/etc/ssh/sshd_config",
         "/usr/libexec/sshd",
         "/usr/bin/ssh",
@@ -326,7 +405,9 @@ pub(super) fn inspect(
     let raw = fs::read(path)?;
     let gpt = raven_proto_block::gpt::scan(&raw).map_err(|e| anyhow::anyhow!("GPT: {e:?}"))?;
     ensure!(
-        gpt.noncanonical_backup_lba.is_none() && gpt.partitions.len() == 2,
+        gpt.noncanonical_backup_lba.is_none()
+            && gpt.partitions.len() == 2
+            && raw[584..592] == 2_u64.to_le_bytes(),
         "distribution GPT must span exactly the image"
     );
     let mut layout = Vec::new();

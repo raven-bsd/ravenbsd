@@ -2,6 +2,14 @@
 use super::*;
 
 #[test]
+fn reject_missing_and_malformed_elf_programs() {
+    for data in [b"".as_slice(), b"broken", b"\x7fELF"] {
+        assert!(verify::executable("/usr/bin/ls", data).is_err());
+        assert!(verify::executable("/usr/lib/libc.so.1", data).is_err());
+    }
+}
+
+#[test]
 fn nested_cargo_metadata_tracks_package_and_features_without_checkout_location() {
     let normalize = |root: &str, hash: &str, feature: &str, package: &str| {
         let mut args = vec![

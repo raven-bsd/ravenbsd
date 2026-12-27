@@ -195,7 +195,7 @@ pub(crate) fn require_dynamic_application(arch: Arch, path: &str, data: &[u8]) -
 ///
 /// `RAVEN_USER_RELEASE=1` forces the release profile and `=0` forces debug; any other value (or
 /// absence) leaves the profile's decision. This keeps the environment override used by
-/// `release-gate` and the K63 matrix while `make image PROFILE=release` is self-contained.
+/// `release-gate` and the K63 matrix while `cargo xtask image --profile release` is self-contained.
 fn release_user_programs(profile_release: bool, value: Option<&str>) -> bool {
     match value {
         Some("1") => true,

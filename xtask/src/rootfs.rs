@@ -35,7 +35,7 @@
 //!
 //! A rootfs profile is a TOML file `rootfs/<profile>.toml`. Its `[[program]]` entries name
 //! workspace packages and their `/sbin` or `/bin` install path; `[[file]]` entries copy repository
-//! files. `make image PROFILE=hw` stages that tree, formats a UFS2 image and wraps it in the
+//! files. `cargo xtask image --profile hw` stages that tree, formats a UFS2 image and wraps it in the
 //! one-partition GPT disk `blockd` expects. Until the virtio-blk driver lands, the disk is embedded
 //! in the initfs as `/etc/blockd.img` and served by the RAM block device.
 
