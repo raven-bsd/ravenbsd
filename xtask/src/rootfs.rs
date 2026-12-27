@@ -578,6 +578,23 @@ pub(crate) fn build_sd_root(
     metadata.extend(stage_directories(&spec_path, &spec.directories, &staging)?);
     stage_trees(root, arch, &spec_path, &spec.trees, &staging)?;
 
+    // Populate the runtime before mkfs so it uses the same deterministic epoch
+    // as all other files and cannot inherit an injected host mtime.
+    if profile.initfs.dynamic && build::dynamic_supported(arch) {
+        for (destination, source) in crate::initfs::dynamic_stage_files(arch, true) {
+            stage_root_file(
+                root,
+                arch,
+                &staging,
+                &spec_path,
+                &source,
+                destination,
+                0o755,
+                true,
+            )?;
+        }
+    }
+
     if let Some(directory) = std::env::var_os("RAVEN_DTRACE_CLI_DIR") {
         stage_dtrace_cli(root, arch, &staging, &spec_path, Path::new(&directory))?;
     }

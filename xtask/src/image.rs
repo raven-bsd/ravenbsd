@@ -3,13 +3,11 @@
 
 //! Raw GPT image assembly: loader, kernel and initfs into a FAT32 ESP.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::fs::{self, File};
+use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-use fatfs::{FileSystem, FsOptions};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -71,43 +69,6 @@ fn ufs_boot_profile(root: &Path, profile_name: &str) -> Option<String> {
     boot.is_file().then(|| format!("{profile_name}-boot"))
 }
 
-/// Install the dynamic loader and libc into a UFS root whose profile links `/bin` dynamically.
-///
-/// The bootstrap initfs carries the same pair for the kernel `execve` interpreter lookup, but the
-/// post-pivot file namespace is the UFS root: a spawned shared application reads
-/// `/usr/libexec/ld-elf.so.1` and `/usr/lib/libc.so.1` through `file:`. A dynamic release without them in
-/// the root cannot start any shared program.
-fn stage_dynamic_root(root: &Path, arch: Arch, profile: &Profile, ufs: &Path) -> Result<()> {
-    if !profile.initfs.dynamic || !build::dynamic_supported(arch) {
-        return Ok(());
-    }
-    let image = ufs_inject::Image::new(ufs, 0, 0);
-    for (destination, source) in crate::initfs::dynamic_stage_files(arch, true) {
-        let host = root.join(&source);
-        ensure!(
-            host.is_file(),
-            "dynamic runtime {} is missing; libc-link must stage it",
-            host.display()
-        );
-        ufs_inject::put(
-            &image,
-            &host,
-            destination,
-            &ufs_inject::PutOptions {
-                mode: Some(0o755),
-                uid: Some(0),
-                gid: Some(0),
-                parents: true,
-                ..ufs_inject::PutOptions::default()
-            },
-        )
-        .map_err(|error| {
-            anyhow::anyhow!("cannot stage {destination} in {}: {error}", ufs.display())
-        })?;
-    }
-    Ok(())
-}
-
 pub(crate) fn run(
     root: &Path,
     arch: Arch,
@@ -158,7 +119,7 @@ pub(crate) fn run_with_overrides(
             );
         }
     }
-    if overrides.initfs.is_none() {
+    if overrides.initfs.is_none() && platform != Platform::Pi4 {
         crate::addons::ensure_current(root, arch, &profile)?;
     }
 
@@ -285,7 +246,6 @@ pub(crate) fn run_with_overrides(
         crate::initfs::ensure_prerequisites(root, arch, &profile)?;
         // The two-disk preflight keeps a real one-partition GPT/UFS2 root disk.
         let ufs_path = crate::rootfs::build_sd_root(root, arch, profile_name, true)?;
-        stage_dynamic_root(root, arch, &profile, &ufs_path)?;
         let disk = root
             .join("build")
             .join(arch.as_str())
@@ -575,33 +535,19 @@ fn build_pi4_sd(
         arch == Arch::Aarch64,
         "the pi4 platform requires --arch aarch64"
     );
-    let profile = Profile::load(root, profile_name)?;
     let release_kernel = if release_image {
         Some(build::run_pi4_kernel(root, true)?)
     } else {
         None
     };
-    let temp = root
-        .join("build")
-        .join(arch.as_str())
-        .join("pi4-rootfs-boot.img");
-    if let Some(parent) = temp.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
-    }
-
-    let code = crate::pi::build(
+    let fat = crate::pi::boot_partition(
         root,
         arch,
         profile_name,
         cmdline,
         overrides.initfs,
         release_kernel.as_deref().or(overrides.kernel),
-        Some(&temp),
     )?;
-    if code != 0 {
-        bail!("Pi 4 boot-partition build failed with exit code {code}");
-    }
     if release_image {
         let kernel = release_kernel
             .as_deref()
@@ -610,14 +556,8 @@ fn build_pi4_sd(
         build::verify_release_kernel(root, kernel, profile_name)?;
     }
 
-    let fat_offset = ESP_START_LBA * SECTOR_SIZE;
-    let fat_length = ESP_SECTORS * SECTOR_SIZE;
-    let fat = read_at(&temp, fat_offset, fat_length)?;
-    let cmdline = cmdline.unwrap_or(&profile.boot.cmdline);
-    let fat = fat_with_cmdline(&fat, cmdline, source_date_epoch())?;
-
+    println!("==> Building UFS root");
     let ufs_path = crate::rootfs::build_sd_root(root, arch, profile_name, true)?;
-    stage_dynamic_root(root, arch, &profile, &ufs_path)?;
     let ufs = fs::read(&ufs_path).with_context(|| format!("cannot read {}", ufs_path.display()))?;
     ensure!(
         !ufs.is_empty() && ufs.len().is_multiple_of(SECTOR_SIZE as usize),
@@ -653,80 +593,16 @@ fn build_pi4_sd(
     let output = overrides.output.map(Path::to_path_buf).unwrap_or_else(|| {
         root.join("build")
             .join(arch.as_str())
-            .join("ravenbsd-pi4-sd.img")
+            .join("fixtures/pi4-rootfs.img")
     });
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
+    println!("==> Composing GPT image");
     write_sd_image(&output, &gpt, &fat, ufs_start, &ufs)?;
-    let _ = fs::remove_file(&temp);
     println!("{}", output.display());
     Ok(0)
-}
-
-fn read_at(path: &Path, offset: u64, length: u64) -> Result<Vec<u8>> {
-    let mut file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-    file.seek(SeekFrom::Start(offset))?;
-    let length = usize::try_from(length).map_err(|_| anyhow::anyhow!("read is too large"))?;
-    let mut data = vec![0u8; length];
-    file.read_exact(&mut data)
-        .with_context(|| format!("cannot read {}", path.display()))?;
-    Ok(data)
-}
-
-fn fat_with_cmdline(esp: &[u8], cmdline: &str, epoch: Option<i64>) -> Result<Vec<u8>> {
-    let mut buffer = esp.to_vec();
-    let mut dirs = Vec::new();
-    let mut files = Vec::new();
-    {
-        let cursor = Cursor::new(buffer.as_mut_slice());
-        let filesystem = FileSystem::new(cursor, FsOptions::new().update_accessed_date(false))?;
-        let root = filesystem.root_dir();
-        collect_fat_dir(&root, "", &mut dirs, &mut files)?;
-        drop(root);
-        drop(filesystem);
-    }
-    let mut builder = FatImageBuilder::new(esp.len())?.with_epoch(epoch);
-    for dir in dirs {
-        builder.add_dir(&dir)?;
-    }
-    for (path, data) in files {
-        builder.add_file(&path, &data)?;
-    }
-    builder.add_file("cmdline.txt", format!("{cmdline}\n").as_bytes())?;
-    builder.finish()
-}
-
-fn collect_fat_dir(
-    dir: &fatfs::Dir<'_, Cursor<&mut [u8]>>,
-    prefix: &str,
-    dirs: &mut Vec<String>,
-    files: &mut Vec<(String, Vec<u8>)>,
-) -> Result<()> {
-    for entry in dir.iter() {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == "." || name == ".." {
-            continue;
-        }
-        let path = if prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{prefix}/{name}")
-        };
-        if entry.is_dir() {
-            dirs.push(path.clone());
-            let child = entry.to_dir();
-            collect_fat_dir(&child, &path, dirs, files)?;
-        } else if entry.is_file() {
-            let mut file = entry.to_file();
-            let mut data = Vec::new();
-            file.read_to_end(&mut data)?;
-            files.push((path, data));
-        }
-    }
-    Ok(())
 }
 
 fn write_sd_image(
@@ -737,28 +613,28 @@ fn write_sd_image(
     ufs: &[u8],
 ) -> Result<()> {
     let total = gpt.total_sectors();
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(path)
-        .with_context(|| format!("cannot create {}", path.display()))?;
+    if path.try_exists()? {
+        ensure!(
+            path.symlink_metadata()?.is_file(),
+            "refusing non-regular image output {}",
+            path.display()
+        );
+    }
+    let mut temp =
+        tempfile::NamedTempFile::new_in(path.parent().context("missing output parent")?)?;
+    let file = temp.as_file_mut();
     file.set_len(total * SECTOR_SIZE)
         .with_context(|| format!("cannot size {}", path.display()))?;
-    write_at(&mut file, 0, &gpt.protective_mbr())?;
-    write_at(&mut file, SECTOR_SIZE, &gpt.primary_header())?;
-    write_at(&mut file, 2 * SECTOR_SIZE, &gpt.entry_array())?;
+    write_at(file, 0, &gpt.protective_mbr())?;
+    write_at(file, SECTOR_SIZE, &gpt.primary_header())?;
+    write_at(file, 2 * SECTOR_SIZE, &gpt.entry_array())?;
     let backup_entries_lba = total - 1 - GPT_ENTRY_SECTORS;
-    write_at(
-        &mut file,
-        backup_entries_lba * SECTOR_SIZE,
-        &gpt.entry_array(),
-    )?;
-    write_at(&mut file, (total - 1) * SECTOR_SIZE, &gpt.backup_header())?;
-    write_at(&mut file, ESP_START_LBA * SECTOR_SIZE, fat)?;
-    write_at(&mut file, ufs_start * SECTOR_SIZE, ufs)?;
-    file.flush()
-        .with_context(|| format!("cannot flush {}", path.display()))?;
+    write_at(file, backup_entries_lba * SECTOR_SIZE, &gpt.entry_array())?;
+    write_at(file, (total - 1) * SECTOR_SIZE, &gpt.backup_header())?;
+    write_at(file, ESP_START_LBA * SECTOR_SIZE, fat)?;
+    write_at(file, ufs_start * SECTOR_SIZE, ufs)?;
+    file.sync_all()?;
+    temp.persist(path)?;
     Ok(())
 }
 
@@ -778,33 +654,7 @@ fn resolve_override(root: &Path, path: &Path) -> PathBuf {
 }
 
 pub(crate) fn write_image(path: &Path, gpt: &GptLayout, esp: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(path)
-        .with_context(|| format!("cannot create {}", path.display()))?;
-    file.set_len(IMAGE_BYTES)
-        .with_context(|| format!("cannot size {}", path.display()))?;
-
-    write_at(&mut file, 0, &gpt.protective_mbr())?;
-    write_at(&mut file, SECTOR_SIZE, &gpt.primary_header())?;
-    write_at(&mut file, SECTOR_SIZE * 2, &gpt.entry_array())?;
-    let backup_entries_lba = gpt.total_sectors() - 1 - GPT_ENTRY_SECTORS;
-    write_at(
-        &mut file,
-        backup_entries_lba * SECTOR_SIZE,
-        &gpt.entry_array(),
-    )?;
-    write_at(
-        &mut file,
-        (gpt.total_sectors() - 1) * SECTOR_SIZE,
-        &gpt.backup_header(),
-    )?;
-    write_at(&mut file, ESP_START_LBA * SECTOR_SIZE, esp)?;
-    file.flush()
-        .with_context(|| format!("cannot flush {}", path.display()))?;
-    Ok(())
+    write_sd_image(path, gpt, esp, ROOT_START_LBA, &[])
 }
 
 fn write_at(file: &mut File, offset: u64, bytes: &[u8]) -> Result<()> {

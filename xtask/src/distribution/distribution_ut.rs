@@ -2,6 +2,23 @@
 use super::*;
 
 #[test]
+fn profile_lock_is_exclusive_and_released_after_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = pipeline::lock(dir.path(), "pi4").unwrap();
+    assert!(pipeline::lock(dir.path(), "pi4").is_err());
+    assert!(pipeline::lock(dir.path(), "other").is_ok());
+    drop(first);
+    assert!(pipeline::lock(dir.path(), "pi4").is_ok());
+}
+
+#[test]
+fn refuse_shared_worktree_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(dir.path(), dir.path().join("build")).unwrap();
+    assert!(pipeline::directory(&dir.path().join("build")).is_err());
+}
+
+#[test]
 fn only_declared_distributions_are_public() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let profiles = catalog(root).unwrap();

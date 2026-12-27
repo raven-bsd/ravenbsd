@@ -31,7 +31,8 @@ case "$arch" in
     *) echo "rump-host: unsupported architecture: $arch" >&2; exit 2 ;;
 esac
 
-donor=
+donor=${RAVEN_NETBSD:-}
+if [ -z "$donor" ]; then
 for candidate in \
     "$root/../../../ravenbsd-resources/netbsd" \
     "$root/../../ravenbsd-resources/netbsd" \
@@ -41,6 +42,7 @@ for candidate in \
         break
     fi
 done
+fi
 if [ -z "$donor" ]; then
     echo "rump-host: ravenbsd-resources/netbsd not found" >&2
     exit 2
@@ -251,7 +253,7 @@ extra_libs=""
 ld.lld $ldflags "$obj"/*.o $extra_libs -L"$sysroot/usr/lib" $libc_link \
     -lclang_rt.builtins "$sysroot/usr/lib/crtn.o" -o "$bin"
 
-echo "rump-host: donor revision $(git -C "$(readlink -f "$donor")" rev-parse HEAD 2>/dev/null || true)"
+echo "rump-host: donor revision ${RAVEN_NETBSD_REV:-$(git -C "$(readlink -f "$donor")" rev-parse HEAD)}"
 sha256sum "$bin"
 
 RUMP_HOST_ROOT=$root RUMP_HOST_OUT=$out RUMP_HOST_DONOR=$donor \
@@ -268,7 +270,7 @@ import subprocess
 root = os.environ["RUMP_HOST_ROOT"]
 out = os.environ["RUMP_HOST_OUT"]
 donor = os.environ["RUMP_HOST_DONOR"]
-revision = subprocess.check_output(
+revision = os.environ.get("RAVEN_NETBSD_REV") or subprocess.check_output(
     ["git", "-C", os.path.realpath(donor), "rev-parse", "HEAD"], text=True
 ).strip()
 host_revision = subprocess.check_output(
@@ -477,7 +479,7 @@ manifest = {
     "dynamic": os.environ["RUMP_HOST_DYNAMIC"] == "1",
     "host_revision": host_revision,
     "donor": {"project": "netbsd", "revision": revision,
-              "path": rel(donor)},
+              "path": "netbsd" if os.environ.get("RAVEN_NETBSD_REV") else rel(donor)},
     "inputs": inputs,
     "files": files,
 }

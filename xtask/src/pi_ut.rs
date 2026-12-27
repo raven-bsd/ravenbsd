@@ -296,10 +296,10 @@ fn required_firmware_and_dtb_are_in_the_list() {
 }
 
 #[test]
-fn default_output_is_the_pi4_image() {
+fn boot_only_output_is_an_internal_fixture() {
     assert_eq!(
         resolve_output(Path::new("/repo"), None),
-        Path::new("/repo/build/aarch64/ravenbsd-pi4.img")
+        Path::new("/repo/build/aarch64/fixtures/pi4-boot.img")
     );
     assert_eq!(
         resolve_output(Path::new("/repo"), Some(Path::new("/tmp/pi.img"))),
@@ -422,7 +422,7 @@ fn boot_partition_carries_the_kernel_command_line() {
 }
 
 #[test]
-fn sd_layout_leaves_cmdline_injection_to_the_sd_builder() {
+fn firmware_fixture_may_omit_cmdline() {
     let dir = temporary_dir("cmdline-sd");
     let firmware = dir.join("firmware");
     fs::create_dir_all(&firmware).expect("firmware dir");

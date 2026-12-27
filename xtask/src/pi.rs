@@ -72,6 +72,50 @@ pub(crate) fn build(
     kernel_override: Option<&Path>,
     output: Option<&Path>,
 ) -> Result<u8> {
+    let esp = boot_partition(
+        root,
+        arch,
+        profile_name,
+        cmdline,
+        initfs_override,
+        kernel_override,
+    )?;
+    let output = resolve_output(root, output);
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let gpt = GptLayout::new(
+        IMAGE_BYTES / SECTOR_SIZE,
+        vec![
+            Partition::new(
+                TYPE_ESP,
+                0,
+                ESP_START_LBA,
+                ESP_START_LBA + ESP_SECTORS - 1,
+                "ESP",
+            ),
+            Partition::new(
+                TYPE_LINUX_DATA,
+                1,
+                ROOT_START_LBA,
+                ROOT_START_LBA + ROOT_SECTORS - 1,
+                "ROOT",
+            ),
+        ],
+    )?;
+    write_image(&output, &gpt, &esp)?;
+    println!("{}", output.display());
+    Ok(0)
+}
+
+pub(crate) fn boot_partition(
+    root: &Path,
+    arch: Arch,
+    profile_name: &str,
+    cmdline: Option<&str>,
+    initfs_override: Option<&Path>,
+    kernel_override: Option<&Path>,
+) -> Result<Vec<u8>> {
     ensure!(
         arch == Arch::Aarch64,
         "the pi4 platform requires --arch aarch64"
@@ -99,43 +143,15 @@ pub(crate) fn build(
     };
     let kernel8 = kernel8_image(&kernel_elf, &initfs)?;
     let firmware = firmware_dir(root)?;
-    let output = resolve_output(root, output);
-    if let Some(parent) = output.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
-    }
-    // The SD layout (`image::build_pi4_sd`) rebuilds this FAT and appends `cmdline.txt` itself;
-    // the boot-only image writes it here.
-    let write_cmdline = !crate::rootfs::profile_exists(root, profile_name);
-    let mut esp = build_boot_fat(&kernel8, &firmware, Some(cmdline), write_cmdline)?;
+    println!("==> Building Pi firmware FAT");
+    let mut esp = build_esp(&kernel8, &firmware, Some(cmdline))?;
     if cmdline
         .split_ascii_whitespace()
         .any(|word| word == "pi4-bt=mini")
     {
         verify_radio_fat(&mut esp)?;
     }
-    let gpt = GptLayout::new(
-        IMAGE_BYTES / SECTOR_SIZE,
-        vec![
-            Partition::new(
-                TYPE_ESP,
-                0,
-                ESP_START_LBA,
-                ESP_START_LBA + ESP_SECTORS - 1,
-                "ESP",
-            ),
-            Partition::new(
-                TYPE_LINUX_DATA,
-                1,
-                ROOT_START_LBA,
-                ROOT_START_LBA + ROOT_SECTORS - 1,
-                "ROOT",
-            ),
-        ],
-    )?;
-    write_image(&output, &gpt, &esp)?;
-    println!("{}", output.display());
-    Ok(0)
+    Ok(esp)
 }
 
 /// Build the Pi kernel with `RAVEN_PI4=1` and return its ELF bytes.
@@ -351,15 +367,6 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64> {
     Ok(u64::from_le_bytes(value))
 }
 
-/// Build the FAT boot partition.
-///
-/// `cmdline` is written as `cmdline.txt`, the file the Pi firmware publishes as the kernel
-/// `/chosen/bootargs`; `None` leaves the file to the SD layout, which rebuilds the FAT.
-#[cfg(test)]
-fn build_esp(kernel8: &[u8], firmware: &Path, cmdline: Option<&str>) -> Result<Vec<u8>> {
-    build_boot_fat(kernel8, firmware, cmdline, true)
-}
-
 // Pin the wiring reviewed for rpi-firmware ab5c7f86283c. Check the packed
 // bytes so changing the firmware directory can't switch the console pins.
 fn check_radio_wiring(name: &str, data: &[u8]) -> Result<()> {
@@ -393,12 +400,7 @@ fn verify_radio_fat(bytes: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
-fn build_boot_fat(
-    kernel8: &[u8],
-    firmware: &Path,
-    cmdline: Option<&str>,
-    write_cmdline: bool,
-) -> Result<Vec<u8>> {
+fn build_esp(kernel8: &[u8], firmware: &Path, cmdline: Option<&str>) -> Result<Vec<u8>> {
     let size = usize::try_from(ESP_SECTORS * SECTOR_SIZE)?;
     let mut fat = FatImageBuilder::new(size)?.with_epoch(source_date_epoch());
     let mut overlays = OVERLAY_FILES;
@@ -419,7 +421,7 @@ fn build_boot_fat(
     }
     fat.add_file("config.txt", config.as_bytes())?;
     fat.add_file("kernel8.img", kernel8)?;
-    if write_cmdline && let Some(cmdline) = cmdline {
+    if let Some(cmdline) = cmdline {
         fat.add_file("cmdline.txt", format!("{cmdline}\n").as_bytes())?;
     }
     for name in FIRMWARE_FILES {
@@ -499,7 +501,7 @@ fn resolve_output(root: &Path, output: Option<&Path>) -> PathBuf {
         None => root
             .join("build")
             .join(Arch::Aarch64.as_str())
-            .join("ravenbsd-pi4.img"),
+            .join("fixtures/pi4-boot.img"),
     }
 }
 

@@ -4,7 +4,7 @@
 //! Host tests for image assembly helpers.
 
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
 use crate::fat::FatImageBuilder;
@@ -166,13 +166,15 @@ fn platform_parses_generic_pi4_and_rejects_unknown() {
 }
 
 #[test]
-fn fat_with_cmdline_preserves_files_and_adds_the_cmdline() {
+fn one_pass_fat_contains_config_and_cmdline() {
     let mut builder = FatImageBuilder::new(64 * 1024 * 1024).unwrap();
     builder
         .add_file("config.txt", b"arm_64bit=1\nkernel=kernel8.img\n")
         .unwrap();
+    builder
+        .add_file("cmdline.txt", b"console=ttyAMA0 loglevel=info\n")
+        .unwrap();
     let fat = builder.finish().unwrap();
-    let fat = fat_with_cmdline(&fat, "console=ttyAMA0 loglevel=info", Some(0)).unwrap();
 
     let mut buffer = fat.clone();
     let filesystem = fatfs::FileSystem::new(

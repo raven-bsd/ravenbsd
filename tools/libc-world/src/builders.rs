@@ -177,7 +177,11 @@ pub fn plan(
         ctx.host_alias = alias;
     }
     let ctx = &ctx;
-    let jobs = package.jobs_make;
+    let jobs = std::env::var("CARGO_BUILD_JOBS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|n| *n > 0)
+        .map_or(package.jobs_make, |limit| limit.min(package.jobs_make));
     match kind {
         "ac" => Ok(autotools(package, ctx, src, dest, jobs)),
         "cf" => Ok(custom_configure(package, ctx, src, dest, jobs)),

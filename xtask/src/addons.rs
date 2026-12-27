@@ -87,11 +87,8 @@ pub(crate) fn build_setup_tui(root: &Path, arch: Arch, release: bool) -> Result<
     }
     let profile = if release { "release" } else { "debug" };
     let staged = root.join("build").join(arch.as_str()).join("raven");
-    fs::copy(
-        target_dir.join(target).join(profile).join("raven"),
-        &staged,
-    )
-    .with_context(|| format!("stage raven at {}", staged.display()))?;
+    fs::copy(target_dir.join(target).join(profile).join("raven"), &staged)
+        .with_context(|| format!("stage raven at {}", staged.display()))?;
     if arch == Arch::Aarch64 {
         crate::build::patch_aarch64_textrel(&staged)?;
     }
@@ -476,8 +473,22 @@ pub(crate) fn ensure_current(root: &Path, arch: Arch, profile: &Profile) -> Resu
             pending.insert(addon.to_string());
         }
     }
+    if pending.contains("tls")
+        && profile
+            .initfs
+            .files
+            .iter()
+            .any(|f| f.src.starts_with("build/ssh/"))
+    {
+        pending.insert("ssh".to_string());
+    }
+    if pending.contains("tls") {
+        rebuild_addon(root, "tls", arch_name)?;
+    }
     for addon in &pending {
-        rebuild_addon(root, addon, arch_name)?;
+        if addon != "tls" {
+            rebuild_addon(root, addon, arch_name)?;
+        }
     }
     if pending.is_empty() {
         return Ok(());
@@ -499,6 +510,61 @@ pub(crate) fn ensure_current(root: &Path, arch: Arch, profile: &Profile) -> Resu
                 addon
             );
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn openrsync(root: &Path, arch: Arch) -> Result<()> {
+    let arch = arch.as_str();
+    let dir = root.join("build/filetransfer");
+    let mut cmd = std::process::Command::new("cargo");
+    cmd.current_dir(root)
+        .args([
+            "run",
+            "--locked",
+            "-q",
+            "-p",
+            "libc-world",
+            "--",
+            "build",
+            "openrsync",
+            "--arch",
+            arch,
+            "--host-alias",
+            "linux",
+            "--jobs",
+            "1",
+            "--timeout-secs",
+            "0",
+            "--keep",
+            "--tarballs",
+        ])
+        .arg(std::env::var_os("RAVEN_WORLD_TARBALLS").context("missing verified tarball cache")?)
+        .arg("--out")
+        .arg(dir.join("work"))
+        .arg("--results")
+        .arg(dir.join("results"));
+    println!("==> Building openrsync: {cmd:?}");
+    if !cmd.status()?.success() {
+        bail!("openrsync failed: {cmd:?}");
+    }
+    let result: serde_json::Value = serde_json::from_slice(&fs::read(
+        dir.join("results").join(arch).join("openrsync.json"),
+    )?)?;
+    if result["status"] != "built" || result["platform_patches"] != 1 {
+        bail!("openrsync missing K600-196 platform patch or unsuccessful: {result}");
+    }
+    let out = dir.join(arch);
+    fs::create_dir_all(&out)?;
+    let binary = out.join("openrsync");
+    fs::copy(
+        dir.join("work").join(arch).join("openrsync/src/openrsync"),
+        &binary,
+    )?;
+    let mut strip = std::process::Command::new("llvm-strip");
+    strip.arg("--strip-debug").arg(&binary);
+    if !strip.status()?.success() {
+        bail!("failed: {strip:?}");
     }
     Ok(())
 }

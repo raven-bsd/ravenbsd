@@ -102,7 +102,7 @@ pub fn run(spec: &RunSpec) -> Result<RunOutput> {
         if let Some(status) = child.try_wait()? {
             break (status.code(), false);
         }
-        if start.elapsed() >= timeout {
+        if spec.timeout_secs != 0 && start.elapsed() >= timeout {
             terminate(&mut child);
             let status = child.wait()?;
             break (status.code(), true);

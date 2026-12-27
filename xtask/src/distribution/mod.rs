@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
+mod pipeline;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -40,9 +41,23 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let p = profiles
         .get(name)
         .with_context(|| format!("unknown public profile `{name}`; see make profiles"))?;
+    let build = root.join("build");
+    pipeline::directory(&build)?;
+    let _lock = pipeline::lock(&build, name)?;
+    let work = build.join(format!("work-{name}"));
+    if action == "clean" || (action == "image" && std::env::var("CLEAN").as_deref() == Ok("1")) {
+        if work.try_exists()? {
+            pipeline::directory(&work)?;
+            fs::remove_dir_all(&work)?;
+        }
+        if action == "clean" {
+            return Ok(());
+        }
+    }
     let inputs = sources(&root, p)?;
     match action.as_str() {
         "fetch" => fetch(&root.join("build/sources"), &inputs),
+        "image" => pipeline::build(&root, &work, p, &inputs),
         _ => bail!("unknown distribution operation `{action}`"),
     }
 }
