@@ -743,6 +743,41 @@ mod hid {
     }
 
     #[test]
+    fn application_modes_change_bluetooth_key_encoding() {
+        let mut k = secure();
+        negotiate(&mut k, 0x40, 1);
+        let mut arrow = report(0x41);
+        arrow[13] = 0x52; // Up arrow
+        let mut release = report(0x41);
+        release[13] = 0;
+        let mut out = [0u8; 8];
+        assert_eq!(k.packet(&arrow).unwrap().count, 1);
+        assert_eq!(k.read(&mut out), 3);
+        assert_eq!(&out[..3], b"\x1b[A");
+        k.packet(&release).unwrap();
+
+        assert_eq!(k.apply_terminal_modes(&[1]), Some(1));
+        assert!(k.terminal_modes().application_cursor);
+        k.packet(&arrow).unwrap();
+        assert_eq!(k.read(&mut out), 3);
+        assert_eq!(&out[..3], b"\x1bOA");
+        k.packet(&release).unwrap();
+
+        assert_eq!(k.apply_terminal_modes(&[2]), Some(1));
+        let mut keypad = report(0x41);
+        keypad[13] = 0x59; // keypad 1
+        k.packet(&keypad).unwrap();
+        assert_eq!(k.read(&mut out), 3);
+        assert_eq!(&out[..3], b"\x1bOq");
+
+        assert_eq!(k.apply_terminal_modes(&[]), None);
+        assert_eq!(k.apply_terminal_modes(&[4]), None);
+        assert!(k.terminal_modes().application_keypad);
+        assert!(!k.terminal_modes().application_cursor);
+        k.packet(&CLOSE).unwrap();
+    }
+
+    #[test]
     fn reject_malformed_signalling_stale_ids_and_invalid_channel_pairs() {
         let mut k = secure();
         k.start_hid().unwrap();

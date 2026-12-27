@@ -143,6 +143,66 @@ fn keyboard_only_is_the_same_line_source() {
 }
 
 #[test]
+fn output_tracks_application_cursor_and_keypad_modes() {
+    let mut console = Multiplexer::new();
+    let (output, _state) = MockOutput::new(1024);
+    console.add_output(output);
+
+    assert_eq!(console.terminal_modes(), TerminalModes::NORMAL);
+    assert_eq!(console.take_terminal_modes_changed(), None);
+    assert_eq!(console.write_all(b"\x1b[?1h"), Ok(5));
+    assert!(console.terminal_modes().application_cursor);
+    assert_eq!(
+        console.take_terminal_modes_changed(),
+        Some(TerminalModes {
+            application_cursor: true,
+            application_keypad: false,
+        })
+    );
+    assert_eq!(console.take_terminal_modes_changed(), None);
+
+    // Split output preserves parser state, and duplicate mode bytes are not reported again.
+    assert_eq!(console.write_all(b"\x1b"), Ok(1));
+    assert_eq!(console.write_all(b"="), Ok(1));
+    assert_eq!(
+        console.take_terminal_modes_changed(),
+        Some(TerminalModes {
+            application_cursor: true,
+            application_keypad: true,
+        })
+    );
+    assert_eq!(console.write_all(b"\x1b="), Ok(2));
+    assert_eq!(console.take_terminal_modes_changed(), None);
+    assert_eq!(console.write_all(b"\x1b[?1l\x1b>"), Ok(7));
+    assert_eq!(console.terminal_modes(), TerminalModes::NORMAL);
+    assert_eq!(
+        console.take_terminal_modes_changed(),
+        Some(TerminalModes::NORMAL)
+    );
+}
+
+#[test]
+fn failed_output_writes_do_not_change_terminal_modes() {
+    let mut console = Multiplexer::new();
+    assert_eq!(
+        console.write_all(b"\x1b[?1h"),
+        Err(OutputError::Closed)
+    );
+    assert_eq!(console.terminal_modes(), TerminalModes::NORMAL);
+    assert_eq!(console.take_terminal_modes_changed(), None);
+}
+
+#[test]
+fn echo_bytes_are_parsed_as_output() {
+    let mut console = Multiplexer::new();
+    let (output, _state) = MockOutput::new(1024);
+    console.add_output(output);
+    console.feed(b"\x1b=");
+    assert!(console.terminal_modes().application_keypad);
+    assert!(console.take_terminal_modes_changed().is_some());
+}
+
+#[test]
 fn both_inputs_feed_one_discipline_in_source_order() {
     let mut console = Multiplexer::new();
     let (uart, _uart_state) = MockInput::new(b"a\n");

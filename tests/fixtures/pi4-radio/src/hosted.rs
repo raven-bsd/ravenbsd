@@ -430,6 +430,7 @@ pub fn ungranted() -> Option<()> {
         ("wlan:info", 1),
         ("btkbd:console", 1),
         ("btkbd:/console", 1),
+        ("btkbd:modes", 2),
         ("air:ring", 1),
         ("air:start", 2),
     ] {

@@ -211,6 +211,8 @@ fn application_cursor_mode_uses_ss3_for_default_cursor_keys() {
     );
     assert_eq!(APPLICATION.encode(), 3);
     assert_eq!(TerminalModes::decode(APPLICATION.encode()), APPLICATION);
+    assert_eq!(TerminalModes::from_wire(3), Some(APPLICATION));
+    assert_eq!(TerminalModes::from_wire(4), None);
 }
 
 #[test]

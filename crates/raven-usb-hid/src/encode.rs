@@ -7,6 +7,8 @@
 //! (`teken_get_sequence`) and NetBSD `sys/dev/wscons/wsemul_vt100_keys.c`. Key usages are kept
 //! separate from transport reports so every keyboard path encodes the same terminal sequences.
 
+pub use raven_tty_core::TerminalModes;
+
 use crate::keymap::{
     CAPS_LOCK, LEFT_ALT, Layout, NUM_LOCK, SCROLL_LOCK, char_for_usage, control, is_modifier, shift,
 };
@@ -32,32 +34,6 @@ impl KeyLocks {
     #[must_use]
     pub const fn leds(self) -> u8 {
         (self.num_lock as u8) | ((self.caps as u8) << 1) | ((self.scroll_lock as u8) << 2)
-    }
-}
-
-/// Terminal input modes that change key encoding.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TerminalModes {
-    /// DECCKM: cursor keys send `ESC O A` instead of `ESC [ A`.
-    pub application_cursor: bool,
-    /// DECPAM/DECKPAM: numeric keypad sends `ESC O p`-style sequences.
-    pub application_keypad: bool,
-}
-
-impl TerminalModes {
-    /// Encode the mode bits for the `kbd:modes` console notification.
-    #[must_use]
-    pub const fn encode(self) -> u8 {
-        (self.application_cursor as u8) | ((self.application_keypad as u8) << 1)
-    }
-
-    /// Decode the mode bits from the `kbd:modes` console notification.
-    #[must_use]
-    pub const fn decode(byte: u8) -> Self {
-        Self {
-            application_cursor: byte & 1 != 0,
-            application_keypad: byte & 2 != 0,
-        }
     }
 }
 

@@ -215,7 +215,11 @@ mod program {
     fn serve_console(service: &mut KeyboardService<HidTransport>) -> Result<(), String> {
         console_println!("usb-keyboard: serving");
         let mut first = true;
+        let mut mode_file = usb_hid::modes::open();
+        let mut terminal_modes = usb_hid::TerminalModes::default();
         loop {
+            usb_hid::modes::refresh(&mut mode_file, &mut terminal_modes);
+            service.set_terminal_modes(terminal_modes);
             service
                 .poll_and_tick(usb_hid::clock::monotonic_ns())
                 .map_err(hid_text)?;

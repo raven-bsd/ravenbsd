@@ -502,6 +502,33 @@ fn csi_without_digits_still_produces_one_default_parameter() {
 }
 
 #[test]
+fn private_mode_one_and_keypad_escapes_track_input_modes() {
+    let (mut pixels, width, pitch) = screen_for(20, 4);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 4 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    assert!(!console.application_cursor());
+    assert!(!console.application_keypad());
+    read(&mut console, &mut screen, b"\x1b[?1h");
+    assert!(console.application_cursor());
+    assert!(!console.application_keypad());
+    read(&mut console, &mut screen, b"\x1b=");
+    assert!(console.application_keypad());
+    read(&mut console, &mut screen, b"\x1b[?1;25l\x1b>");
+    assert!(!console.application_cursor());
+    assert!(!console.application_keypad());
+    read(&mut console, &mut screen, b"\x1b[?25h\x1b[?1h\x1b=\x1bc");
+    assert!(!console.application_cursor());
+    assert!(!console.application_keypad());
+}
+
+#[test]
 fn a_short_screen_is_rejected() {
     let mut pixels = vec![0u8; 10];
     let screen = ScreenBuffer {

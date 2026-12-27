@@ -195,6 +195,8 @@ pub struct TextConsole {
     cursor_visible: bool,
     cursor_drawn: bool,
     autowrap: bool,
+    application_cursor: bool,
+    application_keypad: bool,
     pending_wrap: bool,
     synchronized: bool,
     synchronized_bytes: usize,
@@ -295,6 +297,8 @@ impl TextConsole {
             cursor_visible: true,
             cursor_drawn: false,
             autowrap: true,
+            application_cursor: false,
+            application_keypad: false,
             pending_wrap: false,
             synchronized: false,
             synchronized_bytes: 0,
@@ -365,6 +369,18 @@ impl TextConsole {
         self.background
     }
 
+    /// Whether `DECCKM` application cursor-key mode is active.
+    #[must_use]
+    pub const fn application_cursor(&self) -> bool {
+        self.application_cursor
+    }
+
+    /// Whether `DECKPAM` application keypad mode is active.
+    #[must_use]
+    pub const fn application_keypad(&self) -> bool {
+        self.application_keypad
+    }
+
     /// Clear the whole screen, reset the cursor, attributes and parser.
     pub fn clear(&mut self, screen: &mut ScreenBuffer<'_>) -> Result<DirtyRows, TextError> {
         check_screen(screen)?;
@@ -384,6 +400,8 @@ impl TextConsole {
         self.cursor_visible = true;
         self.cursor_drawn = false;
         self.autowrap = true;
+        self.application_cursor = false;
+        self.application_keypad = false;
         self.pending_wrap = false;
         self.synchronized = false;
         self.synchronized_bytes = 0;
@@ -487,6 +505,12 @@ impl TextConsole {
             b'(' | b')' | b'*' | b'+' | b'-' | b'.' | b'/' => self.state = STATE_CHARSET,
             b'7' => self.save_cursor(),
             b'8' => self.restore_cursor(),
+            b'=' => self.application_keypad = true,
+            b'>' => self.application_keypad = false,
+            b'c' => {
+                self.application_cursor = false;
+                self.application_keypad = false;
+            }
             b'D' => {
                 self.pending_wrap = false;
                 self.advance_row(screen, dirty);
@@ -663,6 +687,7 @@ impl TextConsole {
                 if private {
                     for index in 0..self.param_count {
                         match self.param(index) {
+                            1 => self.application_cursor = enable,
                             7 => self.autowrap = enable,
                             25 => self.cursor_visible = enable,
                             1049 if enable => self.enter_alternate(screen, dirty),

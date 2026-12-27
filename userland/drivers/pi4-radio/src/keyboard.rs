@@ -571,6 +571,17 @@ impl Security {
     }
 }
 
+/// One open `btkbd:console` or `btkbd:modes` file kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConsoleFile {
+    /// Readiness probe.
+    Root,
+    /// Queued terminal input bytes.
+    Console,
+    /// Console terminal cursor/keypad mode byte.
+    Modes,
+}
+
 /// Connection state and a bounded queue of pressed keys.
 pub struct KeyboardService<B> {
     bonds: B,
@@ -581,8 +592,8 @@ pub struct KeyboardService<B> {
     security: Security,
     channels: Channels,
     console: ConsoleInput,
-    /// True for a console file, false for a readiness probe.
-    pub(crate) files: raven_scheme::OpenTable<bool>,
+    modes: TerminalModes,
+    pub(crate) files: raven_scheme::OpenTable<ConsoleFile>,
     #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
     pub(crate) readers: raven_rt::input::InputEvents,
 }
@@ -599,6 +610,7 @@ impl<B: Bonds> KeyboardService<B> {
             security: Security::default(),
             channels: Channels::new(0x40, 1),
             console: ConsoleInput::new(),
+            modes: TerminalModes::NORMAL,
             files: raven_scheme::OpenTable::new(),
             #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
             readers: raven_rt::input::InputEvents::empty(),
@@ -683,6 +695,21 @@ impl<B: Bonds> KeyboardService<B> {
         self.console.read(buf)
     }
 
+    /// Current application cursor/keypad mode state.
+    #[must_use]
+    pub const fn terminal_modes(&self) -> TerminalModes {
+        self.modes
+    }
+
+    /// Apply a one-byte wire mode update from `btkbd:modes`.
+    pub(crate) fn apply_terminal_modes(&mut self, bytes: &[u8]) -> Option<usize> {
+        if bytes.len() != 1 {
+            return None;
+        }
+        self.modes = TerminalModes::from_wire(bytes[0])?;
+        Some(1)
+    }
+
     fn key_reply(&mut self, peer: &[u8]) -> Result<Zeroizing<[u8; 26]>, Error> {
         let address = self
             .approved
@@ -757,7 +784,7 @@ impl<B: Bonds> KeyboardService<B> {
                 let empty = self.console.is_empty();
                 for event in events.iter() {
                     if event.pressed
-                        && let Some(encoded) = encode_event(event, TerminalModes::default())
+                        && let Some(encoded) = encode_event(event, self.modes)
                     {
                         for &byte in encoded.as_slice() {
                             self.console.push(byte);

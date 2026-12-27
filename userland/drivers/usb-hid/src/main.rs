@@ -6,9 +6,10 @@
 //! The S60/S62 decoder and the bounded [`ConsoleInput`] queue live in this crate's library. This
 //! target binary owns the queue and serves it as `kbd:`:
 //!
-//! * `READ` drains queued ASCII bytes; an empty queue returns `EAGAIN`.
-//! * `WRITE` appends bytes for the xHCI driver; a full queue returns `ENOSPC`.
-//! * `OPEN` is the scheme root only.
+//! * `READ` drains queued terminal bytes from `kbd:console`, or returns the current mode byte
+//!   from `kbd:modes`; an empty queue returns `EAGAIN`.
+//! * `WRITE` appends bytes for the xHCI driver to `kbd:console` (a full queue returns `ENOSPC`),
+//!   publishes `kbd:status`, or stores the one-byte cursor/keypad mode state in `kbd:modes`.
 //!
 //! The xHCI driver pushes decoded boot-keyboard bytes through this scheme, and CON1 can consume
 //! them without a shared-memory side channel. A missing keyboard leaves the queue empty and never
@@ -24,6 +25,7 @@ extern crate alloc;
 #[cfg(target_os = "none")]
 mod program {
     use alloc::collections::BTreeMap;
+    use core::sync::atomic::{AtomicU8, Ordering};
 
     use raven_abi::errno::Errno;
     use raven_rt::entry;
@@ -31,7 +33,7 @@ mod program {
     use raven_rt::sync::Mutex;
     use raven_scheme::{CallReply, Ctx, Handler, HandlerResult, Opened, Server};
     use usb_hid::startup::{KeyboardStatus, STATUS_LEN};
-    use usb_hid::{ConsoleInput, accepts_console_path};
+    use usb_hid::{ConsoleInput, TerminalModes, accepts_console_path, accepts_modes_path};
 
     entry!(main);
 
@@ -40,11 +42,13 @@ mod program {
 
     static QUEUE: Mutex<ConsoleInput> = Mutex::new(ConsoleInput::new());
     static READERS: InputEvents = InputEvents::empty();
+    static MODES: AtomicU8 = AtomicU8::new(TerminalModes::NORMAL.encode());
 
     struct OpenFile {
         readable: bool,
         writable: bool,
         status: bool,
+        modes: bool,
     }
 
     struct KbdHandler {
@@ -71,12 +75,13 @@ mod program {
         fn open(&mut self, path: &str, flags: u32, _mode: u32, ctx: &Ctx) -> HandlerResult<Opened> {
             let path = path.strip_prefix('/').unwrap_or(path);
             let status = path == "status";
-            if !status && !accepts_console_path(path) {
+            let modes = accepts_modes_path(path);
+            if !status && !modes && !accepts_console_path(path) {
                 return Err(Errno::ENOENT.into());
             }
             let readable = flags & OPEN_READ != 0;
             let writable = flags & OPEN_WRITE != 0;
-            if status && writable && ctx.credentials.uid != 0 {
+            if (status || modes) && writable && ctx.credentials.uid != 0 {
                 return Err(Errno::EACCES.into());
             }
             if !readable && !writable {
@@ -90,22 +95,31 @@ mod program {
                     readable,
                     writable,
                     status,
+                    modes,
                 },
             );
             Ok(Opened::File(file))
         }
 
         fn read(&mut self, file: u64, offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
-            if !self.file(file)?.readable {
+            let open = self.file(file)?;
+            if !open.readable {
                 return Err(Errno::EACCES.into());
             }
-            if self.file(file)?.status {
+            if open.status {
                 let bytes = self.status.encode();
                 let start = usize::try_from(offset)
                     .unwrap_or(STATUS_LEN)
                     .min(STATUS_LEN);
                 let count = buffer.len().min(STATUS_LEN - start);
                 buffer[..count].copy_from_slice(&bytes[start..start + count]);
+                return Ok(count);
+            }
+            if open.modes {
+                let count = buffer.len().min(1);
+                if let Some(slot) = buffer.first_mut() {
+                    *slot = MODES.load(Ordering::Acquire);
+                }
                 return Ok(count);
             }
             let count = QUEUE.lock().read(buffer);
@@ -117,12 +131,21 @@ mod program {
         }
 
         fn write(&mut self, file: u64, _offset: u64, buffer: &[u8]) -> HandlerResult<usize> {
-            if !self.file(file)?.writable {
+            let open = self.file(file)?;
+            if !open.writable {
                 return Err(Errno::EACCES.into());
             }
-            if self.file(file)?.status {
+            if open.status {
                 self.status = KeyboardStatus::decode(buffer).ok_or(Errno::EINVAL)?;
                 return Ok(buffer.len());
+            }
+            if open.modes {
+                if buffer.len() != 1 {
+                    return Err(Errno::EINVAL.into());
+                }
+                let modes = TerminalModes::from_wire(buffer[0]).ok_or(Errno::EINVAL)?;
+                MODES.store(modes.encode(), Ordering::Release);
+                return Ok(1);
             }
             let accepted = {
                 let mut queue = QUEUE.lock();
@@ -144,7 +167,7 @@ mod program {
             response: &mut [u8],
         ) -> HandlerResult<CallReply> {
             let open = self.file(file)?;
-            if request != INPUT_EVENT || open.status {
+            if request != INPUT_EVENT || open.status || open.modes {
                 return Err(Errno::ENOSYS.into());
             }
             READERS.subscribe(file, open.readable, response.len())
@@ -159,9 +182,9 @@ mod program {
         }
 
         fn dup(&mut self, file: u64) -> HandlerResult<u64> {
-            let (readable, writable, status) = {
+            let (readable, writable, status, modes) = {
                 let open = self.file(file)?;
-                (open.readable, open.writable, open.status)
+                (open.readable, open.writable, open.status, open.modes)
             };
             let duplicate = self.next;
             self.next = self.next.wrapping_add(1);
@@ -171,6 +194,7 @@ mod program {
                     readable,
                     writable,
                     status,
+                    modes,
                 },
             );
             Ok(duplicate)

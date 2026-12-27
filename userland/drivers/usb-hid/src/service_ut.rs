@@ -281,6 +281,45 @@ fn poll_and_tick_uses_one_timestamp_for_input_and_repeat() {
 }
 
 #[test]
+fn terminal_modes_reach_encoder_and_repeat() {
+    let fake = Fake::default();
+    fake.reports.borrow_mut()[0] = [0x00, 0, 0x52, 0, 0, 0, 0, 0]; // Up arrow
+    fake.count.set(1);
+    let mut service = KeyboardService::new(fake);
+    assert_eq!(service.init(&BOOT_KEYBOARD_DESCRIPTOR), Ok(()));
+    let modes = TerminalModes {
+        application_cursor: true,
+        application_keypad: true,
+    };
+    service.set_terminal_modes(modes);
+    assert_eq!(service.terminal_modes(), modes);
+    assert_eq!(service.poll_at(0), Ok(3));
+    let mut out = [0u8; 8];
+    assert_eq!(service.read_console(&mut out), 3);
+    assert_eq!(&out[..3], b"\x1bOA");
+    assert_eq!(service.tick(500_000_000), 3);
+    assert_eq!(service.read_console(&mut out), 3);
+    assert_eq!(&out[..3], b"\x1bOA");
+}
+
+#[test]
+fn application_keypad_encodes_keypad_digits_without_num_lock() {
+    let fake = Fake::default();
+    fake.reports.borrow_mut()[0] = [0x00, 0, 0x59, 0, 0, 0, 0, 0]; // keypad 1
+    fake.count.set(1);
+    let mut service = KeyboardService::new(fake);
+    assert_eq!(service.init(&BOOT_KEYBOARD_DESCRIPTOR), Ok(()));
+    service.set_terminal_modes(TerminalModes {
+        application_cursor: false,
+        application_keypad: true,
+    });
+    assert_eq!(service.poll_at(0), Ok(3));
+    let mut out = [0u8; 8];
+    assert_eq!(service.read_console(&mut out), 3);
+    assert_eq!(&out[..3], b"\x1bOq");
+}
+
+#[test]
 fn detach_releases_stuck_keys_and_stops_repeat() {
     let fake = Fake::default();
     fake.reports.borrow_mut()[0] = [0x02, 0, 0x04, 0, 0, 0, 0, 0]; // shift+a

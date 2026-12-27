@@ -4,13 +4,14 @@
 //! Pi keyboard service with injectable attachment check, console and clock.
 
 use alloc::string::{String, ToString};
-use usb_hid::{Error as HidError, KeyboardService, TransferRing};
+use usb_hid::{Error as HidError, KeyboardService, TerminalModes, TransferRing};
 
 /// Retain the polling fallback until VL805 interrupt delivery is verified.
 pub(crate) fn serve_console<R: TransferRing>(
     service: &mut KeyboardService<R>,
     mut connected: impl FnMut(&mut R) -> Result<bool, String>,
     mut push: impl FnMut(&[u8]),
+    mut read_modes: impl FnMut() -> TerminalModes,
     mut now_ns: impl FnMut() -> u64,
     mut sleep: impl FnMut(u64),
 ) -> Result<(), String> {
@@ -21,6 +22,7 @@ pub(crate) fn serve_console<R: TransferRing>(
             return Ok(());
         }
         ticks = ticks.wrapping_add(1);
+        service.set_terminal_modes(read_modes());
         if let Err(error) = service.poll_and_tick(now) {
             if matches!(error, HidError::NoDevice | HidError::NotInitialized) {
                 return Ok(());

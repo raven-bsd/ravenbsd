@@ -36,7 +36,8 @@ mod program {
     use raven_rt::fs;
     use raven_rt::input::{INPUT_EVENT, InputEvents};
     use raven_rt::sync::Mutex;
-    use raven_scheme::{CallReply, Ctx, Handler, HandlerError, HandlerResult, Opened, Server};
+    use raven_scheme::{CallReply, Client, Ctx, Handler, HandlerError, HandlerResult, Opened, Server};
+    use raven_tty_core::TerminalModes;
 
     entry!(main);
 
@@ -79,13 +80,36 @@ mod program {
         attach_uart_fallback(console.output_count(), UART_OUTPUT.load(Ordering::Acquire))
     }
 
+    /// Publish the terminal's cursor/keypad mode state to the keyboard providers.
+    ///
+    /// The `usb-hid` console provider keeps the latest byte for the USB key encoders, and the
+    /// optional Bluetooth keyboard service stores the same byte for its encoder. A provider that
+    /// is absent is ignored; the next mode change retries the write.
+    fn write_terminal_modes(path: &str, modes: TerminalModes) {
+        let client = Client::new();
+        let Ok(handle) = client.open(path, OPEN_WRITE) else {
+            return;
+        };
+        let _ = client.write(handle, 0, &[modes.encode()]);
+        let _ = client.close(handle);
+    }
+
+    fn publish_terminal_modes(modes: TerminalModes) {
+        write_terminal_modes("kbd:modes", modes);
+        write_terminal_modes("btkbd:modes", modes);
+    }
+
     fn with_output<R>(action: impl FnOnce(&mut Multiplexer) -> R) -> R {
-        let (result, needs_flush) = {
+        let (result, needs_flush, modes_changed) = {
             let mut console = CONSOLE.lock();
             let result = action(&mut console);
+            let modes_changed = console.take_terminal_modes_changed();
             let needs_flush = console.pending_len() != 0 || needs_uart_fallback(&console);
-            (result, needs_flush)
+            (result, needs_flush, modes_changed)
         };
+        if let Some(modes) = modes_changed {
+            publish_terminal_modes(modes);
+        }
         if needs_flush {
             OUTPUT_SEQ.fetch_add(1, Ordering::Release);
             let _ = raven_rt::futex_wake(&OUTPUT_SEQ, 1);
@@ -215,6 +239,15 @@ mod program {
             match fs::open(path, O_RDONLY) {
                 Ok(file) => {
                     attached = true;
+                    let modes = CONSOLE.lock().terminal_modes();
+                    write_terminal_modes(
+                        if bluetooth == 0 {
+                            "kbd:modes"
+                        } else {
+                            "btkbd:modes"
+                        },
+                        modes,
+                    );
                     if read_keyboard(SchemeInput { file }) {
                         continue;
                     }
@@ -522,6 +555,8 @@ mod program {
                 UART_OUTPUT.store(true, Ordering::Release);
             }
         }
+        let initial_modes = CONSOLE.lock().terminal_modes();
+        publish_terminal_modes(initial_modes);
         if let Err(error) = raven_rt::thread::spawn(output_flusher, 0, READER_STACK) {
             raven_rt::console_eprintln!("consd: output flusher thread: {}", error.description());
             return 1;

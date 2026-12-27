@@ -16,6 +16,8 @@
 #[cfg(target_os = "none")]
 pub mod clock;
 pub mod console;
+#[cfg(target_os = "none")]
+pub mod modes;
 pub mod mouse_service;
 pub mod pointer;
 pub mod repeat;
@@ -37,6 +39,8 @@ pub use raven_usb_hid::{
 
 /// The `kbd:` instance path the console server opens for keyboard input.
 pub const KBD_CONSOLE_PATH: &str = "console";
+/// The `kbd:` state path carrying the console's application cursor/keypad mode byte.
+pub const KBD_MODES_PATH: &str = "kbd:modes";
 
 /// True when an `OPEN` path names the console keyboard instance.
 ///
@@ -45,6 +49,11 @@ pub const KBD_CONSOLE_PATH: &str = "console";
 pub fn accepts_console_path(path: &str) -> bool {
     let path = path.strip_prefix('/').unwrap_or(path);
     path.is_empty() || path == KBD_CONSOLE_PATH
+}
+
+/// True when an `OPEN` path names the terminal input-mode state file.
+pub fn accepts_modes_path(path: &str) -> bool {
+    path.strip_prefix('/').unwrap_or(path) == "modes"
 }
 
 #[cfg(test)]

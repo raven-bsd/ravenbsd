@@ -29,6 +29,10 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+pub mod modes;
+
+pub use modes::{TerminalModeParser, TerminalModes};
+
 /// Longest accepted input line, in bytes (without the terminator).
 pub const MAX_LINE: usize = 1024;
 

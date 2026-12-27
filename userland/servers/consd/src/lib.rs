@@ -17,7 +17,9 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-use raven_tty_core::{Discipline, Event, Mode, Output, Settings, Termios};
+use raven_tty_core::{
+    Discipline, Event, Mode, Output, Settings, TerminalModeParser, TerminalModes, Termios,
+};
 
 /// Largest amount of backpressured output retained per sink.
 pub const MAX_PENDING: usize = 64 * 1024;
@@ -124,6 +126,8 @@ pub struct Multiplexer {
     write_allowed: bool,
     inputs: Vec<Box<dyn ConsoleInput>>,
     outputs: Vec<OutputChannel>,
+    terminal_modes: TerminalModeParser,
+    terminal_modes_changed: bool,
 }
 
 impl Default for Multiplexer {
@@ -143,6 +147,8 @@ impl Multiplexer {
             write_allowed: true,
             inputs: Vec::new(),
             outputs: Vec::new(),
+            terminal_modes: TerminalModeParser::new(),
+            terminal_modes_changed: false,
         }
     }
 
@@ -215,6 +221,21 @@ impl Multiplexer {
         self.interrupt = false;
         self.eof = false;
         u32::try_from(pending).unwrap_or(u32::MAX)
+    }
+
+    /// Current application cursor/keypad modes selected by terminal output.
+    #[must_use]
+    pub const fn terminal_modes(&self) -> TerminalModes {
+        self.terminal_modes.modes()
+    }
+
+    /// Take a pending terminal-mode change for propagation to keyboard owners.
+    pub fn take_terminal_modes_changed(&mut self) -> Option<TerminalModes> {
+        if !self.terminal_modes_changed {
+            return None;
+        }
+        self.terminal_modes_changed = false;
+        Some(self.terminal_modes.modes())
     }
 
     /// Whether a reader can write to the console.
@@ -347,6 +368,9 @@ impl Multiplexer {
                 .any(|channel| !channel.closed && channel.pending.len() + bytes.len() > MAX_PENDING)
         {
             return Err(OutputError::Full);
+        }
+        if self.terminal_modes.feed(bytes) {
+            self.terminal_modes_changed = true;
         }
         for channel in &mut self.outputs {
             if !channel.closed {

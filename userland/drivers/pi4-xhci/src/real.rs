@@ -243,10 +243,16 @@ fn run_bound_keyboard(
     })
     .map_err(|e| format!("publish keyboard readiness: {}", e.description()))?;
     xlog!("pi4-xhci: keyboard serving");
+    let mut mode_file = usb_hid::modes::open();
+    let mut terminal_modes = usb_hid::TerminalModes::default();
     let result = serve_console(
         &mut service,
         |transport| transport.binding.connected(transport.controller),
         crate::kbd::push,
+        || {
+            usb_hid::modes::refresh(&mut mode_file, &mut terminal_modes);
+            terminal_modes
+        },
         usb_hid::clock::monotonic_ns,
         |ns| {
             let _ = raven_rt::nanosleep(ns);

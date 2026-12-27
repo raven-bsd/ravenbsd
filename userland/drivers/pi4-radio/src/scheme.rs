@@ -2,7 +2,7 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Readiness roots are public. Data operations require a direct grant from
 //! the service manager, even if the caller inherited an already-open file.
-use crate::keyboard::{Bonds, KeyboardService};
+use crate::keyboard::{Bonds, ConsoleFile, KeyboardService};
 use crate::wlan::{Supplicant, Wlan};
 use raven_abi::{
     errno::Errno,
@@ -124,8 +124,9 @@ impl<S: Supplicant> Handler for WlanScheme<'_, S> {
     }
 }
 
-/// Independent read-only HID console endpoint. It never accepts raw reports
-/// or pairing commands from the console consumer.
+/// Independent HID console endpoint. It never accepts raw reports
+/// or pairing commands from the console consumer; `modes` is write-only
+/// terminal state published by `consd`.
 impl<B: Bonds> Handler for KeyboardService<B> {
     fn open_with(
         &mut self,
@@ -134,18 +135,35 @@ impl<B: Bonds> Handler for KeyboardService<B> {
         _: u32,
         ctx: &Ctx,
     ) -> HandlerResult<Opened> {
-        if !usb_hid::accepts_console_path(path) || flags != OpenFlags::READ {
-            return Err(Errno::EACCES.into());
-        }
-        let console = path.ends_with("console");
-        if console {
-            require_exact(ctx.request, "btkbd")?;
-        }
-        Ok(Opened::File(self.files.insert(console, flags)?))
+        let path = path.strip_prefix('/').unwrap_or(path);
+        let node = match path {
+            "" => {
+                if flags != OpenFlags::READ {
+                    return Err(Errno::EACCES.into());
+                }
+                ConsoleFile::Root
+            }
+            "console" => {
+                if flags != OpenFlags::READ {
+                    return Err(Errno::EACCES.into());
+                }
+                require_exact(ctx.request, "btkbd")?;
+                ConsoleFile::Console
+            }
+            "modes" => {
+                if flags != OpenFlags::WRITE {
+                    return Err(Errno::EACCES.into());
+                }
+                require_exact(ctx.request, "btkbd")?;
+                ConsoleFile::Modes
+            }
+            _ => return Err(Errno::ENOENT.into()),
+        };
+        Ok(Opened::File(self.files.insert(node, flags)?))
     }
     fn read_with(&mut self, id: u64, _: u64, buf: &mut [u8], ctx: &Ctx) -> HandlerResult<usize> {
         require_exact(ctx.request, "btkbd")?;
-        if !self.files.get(id).is_some_and(|open| open.file) {
+        if self.files.get(id).map(|open| open.file) != Some(ConsoleFile::Console) {
             return Err(Errno::EBADF.into());
         }
         let n = KeyboardService::read(self, buf);
@@ -153,6 +171,23 @@ impl<B: Bonds> Handler for KeyboardService<B> {
             return Err(Errno::EAGAIN.into());
         }
         Ok(n)
+    }
+    fn write(&mut self, id: u64, _: u64, buf: &[u8]) -> HandlerResult<usize> {
+        if self.files.get(id).map(|open| open.file) != Some(ConsoleFile::Modes) {
+            return Err(Errno::EBADF.into());
+        }
+        self.apply_terminal_modes(buf)
+            .ok_or_else(|| Errno::EINVAL.into())
+    }
+    fn write_with(
+        &mut self,
+        id: u64,
+        offset: u64,
+        buf: &[u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<usize> {
+        require_exact(ctx.request, "btkbd")?;
+        self.write(id, offset, buf)
     }
     fn call_with(
         &mut self,
@@ -162,10 +197,10 @@ impl<B: Bonds> Handler for KeyboardService<B> {
         ctx: &Ctx,
     ) -> HandlerResult<raven_scheme::CallReply> {
         require_exact(ctx.request, "btkbd")?;
-        let console = self.files.get(id).ok_or(Errno::EBADF)?.file;
+        let console = self.files.get(id).map(|open| open.file) == Some(ConsoleFile::Console);
         #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-        if request == raven_rt::input::INPUT_EVENT {
-            return self.readers.subscribe(id, console, reply.len());
+        if console && request == raven_rt::input::INPUT_EVENT {
+            return self.readers.subscribe(id, true, reply.len());
         }
         #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
         let _ = (console, request, reply);
