@@ -11,6 +11,17 @@ use ufs_core::mkfs::MkfsOptions;
 
 use super::*;
 
+#[test]
+fn refuse_non_regular_or_symlinked_mutation_targets() {
+    let temp = TempDir::new("regular");
+    let file = temp.join("disk");
+    fs::write(&file, [0; 512]).unwrap();
+    let link = temp.join("link");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    assert!(SliceDisk::open(&link, 0, 512, true).is_err());
+    assert!(SliceDisk::open(&temp.0, 0, 512, false).is_err());
+}
+
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 struct TempDir(PathBuf);

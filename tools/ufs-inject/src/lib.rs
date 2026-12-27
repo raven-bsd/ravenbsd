@@ -3,7 +3,7 @@
 
 //! Host-side in-place UFS1/UFS2 image and partition writing.
 //!
-//! The tool opens an existing image (or a slice of a GPT image/block device), mounts it
+//! The tool opens an existing regular image (or a slice of a GPT image), mounts it
 //! read-write through [`ufs_core::Ufs`], replaces or creates a regular file or directory, syncs,
 //! unmounts, runs the read-only fsck and reads the object back. It never mounts UFS through the
 //! Linux kernel and never creates a fresh filesystem unless the caller already did.
@@ -137,6 +137,9 @@ struct SliceDisk {
 
 impl SliceDisk {
     fn open(path: &Path, offset: u64, size: u64, writable: bool) -> Result<Self, String> {
+        if !path.is_file() || (writable && path.is_symlink()) {
+            return Err(format!("expected a regular image: {}", path.display()));
+        }
         let mut options = OpenOptions::new();
         options.read(true);
         if writable {
@@ -145,10 +148,13 @@ impl SliceDisk {
         let file = options
             .open(path)
             .map_err(|error| format!("open {}: {error}", path.display()))?;
-        let file_len = file
+        let metadata = file
             .metadata()
-            .map_err(|error| format!("stat {}: {error}", path.display()))?
-            .len();
+            .map_err(|error| format!("stat {}: {error}", path.display()))?;
+        if !metadata.is_file() {
+            return Err("expected regular image handle".into());
+        }
+        let file_len = metadata.len();
         let size = if size == 0 {
             file_len
                 .checked_sub(offset)
@@ -162,7 +168,7 @@ impl SliceDisk {
                 path.display()
             ));
         }
-        if file_len != 0 {
+        {
             let end = offset
                 .checked_add(size)
                 .ok_or_else(|| "UFS slice overflows".to_string())?;

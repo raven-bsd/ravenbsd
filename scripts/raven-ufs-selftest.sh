@@ -194,25 +194,9 @@ if "$raven" check "$work/bad.img" >"$work/bad.log" 2>&1; then
 fi
 echo "raven-ufs-selftest: corrupt-GPT refusal PASS"
 
-loop=$(losetup -f 2>/dev/null || true)
-if [ -n "$loop" ] && [ -b "$loop" ]; then
-    if "$raven" put "$work/put.txt" /probe "$loop" >"$work/unconfirmed.log" 2>&1; then
-        fail "unconfirmed block device was accepted"
-    fi
-    grep -q 'requires --yes' "$work/unconfirmed.log" ||
-        fail "unconfirmed block device failed for the wrong reason"
-    echo "raven-ufs-selftest: unconfirmed block-device refusal PASS"
-fi
-
-mounted=$(lsblk -rno NAME,MOUNTPOINT 2>/dev/null |
-    awk '$2 != "" && $1 ~ /^loop/ {print "/dev/" $1; exit}')
-if [ -n "$mounted" ]; then
-    if "$raven" --yes put "$work/put.txt" /probe "$mounted" >"$work/mounted.log" 2>&1; then
-        fail "mounted block device was accepted"
-    fi
-    grep -Eq 'mounted|running root' "$work/mounted.log" ||
-        fail "mounted block device failed for the wrong reason"
-    echo "raven-ufs-selftest: mounted block-device refusal PASS"
+ln -s "$work/pi4.img" "$work/link"
+if "$raven" put "$work/put.txt" /probe "$work/link"; then
+    fail "symlink accepted as a writable target"
 fi
 
 echo "raven-ufs-selftest: ESP sha256 $sha_before (unchanged)"

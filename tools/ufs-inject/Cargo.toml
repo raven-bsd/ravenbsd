@@ -11,6 +11,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+raven-proto-block = { path = "../../crates/raven-proto-block" }
 ufs-core = { path = "../../crates/ufs-core" }
 ufs-mkfs = { path = "../ufs-mkfs" }
 

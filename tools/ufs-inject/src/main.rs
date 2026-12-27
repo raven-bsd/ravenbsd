@@ -4,12 +4,14 @@
 //! `ufs-inject` command line.
 //!
 //! The image path is followed by a command; global `--offset`/`--size` select a UFS partition
-//! inside a whole-disk image or block device.
+//! inside a regular whole-disk image.
 
 #![forbid(unsafe_code)]
 
+use raven_proto_block::gpt::{self, GptError, SectorSource};
 use std::env;
 use std::io::Write;
+use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -31,6 +33,7 @@ usage: ufs-inject [--offset BYTES] [--size BYTES] IMAGE COMMAND ...
   stat [--no-follow] PATH
   check
   repair
+  layout  print the byte offset and size of the GPT UFS slice or raw filesystem
 
   --offset BYTES  UFS partition byte offset inside IMAGE (default 0)
   --size BYTES    UFS partition length (default: to the end of the file)
@@ -44,6 +47,62 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+struct Disk(std::fs::File, u64);
+
+impl SectorSource for Disk {
+    fn total_sectors(&self) -> u64 {
+        self.1 / 512
+    }
+    fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), GptError> {
+        self.0
+            .read_exact_at(buffer, lba.checked_mul(512).ok_or(GptError::Io)?)
+            .map_err(|_| GptError::Io)
+    }
+}
+
+fn layout(path: &str) -> Result<u8, String> {
+    if !std::path::Path::new(path).is_file() {
+        return Err("expected regular file".into());
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() % 512 != 0 {
+        return Err("invalid image".into());
+    }
+    let mut disk = Disk(file, meta.len());
+    let mut prefix = [0; 1536];
+    disk.read_sectors(0, &mut prefix)
+        .map_err(|_| "short image")?;
+    if &prefix[512..520] != b"EFI PART" && prefix[450] != 0xee {
+        println!("0 {}", meta.len());
+        return Ok(0);
+    }
+    let table = gpt::scan_device(&mut disk).map_err(|e| format!("GPT: {e:?}"))?;
+    let root = table.partitions.last().ok_or("missing UFS partition")?;
+    let count = table.partitions.len();
+    if !(1..=2).contains(&count)
+        || table.noncanonical_backup_lba.is_some()
+        || root.index as usize != count
+        || prefix[584..592] != 2_u64.to_le_bytes()
+        || prefix[596..600] != 128_u32.to_le_bytes()
+        || (count == 2
+            && prefix[1024..1040]
+                != [
+                    0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0, 0xa0, 0xc9,
+                    0x3e, 0xc9, 0x3b,
+                ])
+        || prefix[1024 + 128 * (count - 1)..1040 + 128 * (count - 1)]
+            != [
+                0xb6, 0x7c, 0x6e, 0x51, 0xcf, 0x6e, 0xd6, 0x11, 0x8f, 0xf8, 0, 2, 0x2d, 9, 0x71,
+                0x2b,
+            ]
+    {
+        return Err("unsupported UFS layout".into());
+    }
+    println!("{} {}", root.start_lba * 512, root.sectors() * 512);
+    Ok(0)
 }
 
 fn run(args: Vec<String>) -> Result<u8, String> {
@@ -76,6 +135,7 @@ fn run(args: Vec<String>) -> Result<u8, String> {
     let rest = &args[index..];
     let image = Image::new(PathBuf::from(image_path), offset, size);
     match command.as_str() {
+        "layout" if rest.is_empty() => layout(image_path),
         "put" => command_put(&image, rest),
         "mkdir" => command_mkdir(&image, rest),
         "setattr" => command_setattr(&image, rest),
