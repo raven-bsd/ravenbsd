@@ -195,6 +195,7 @@ fn card() -> Card {
         removable: true,
         read_only: false,
         children: vec![Node {
+            name: "mmcblk1p1".into(),
             dev: "179:9".into(),
             start: 2048,
             len: 8192,
@@ -203,6 +204,139 @@ fn card() -> Card {
         }],
         ..Card::default()
     }
+}
+
+const HOST: &str = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n";
+const DESKTOP: &str = "2 1 179:9 / /media/bo/Raven\\040BSD rw shared:3 - ufs /dev/mmcblk1p1 rw\n";
+
+fn mounted(extra: &str, busy: &[&str]) -> Result<Vec<Mount>> {
+    let protected = busy.iter().map(|dev| dev.to_string()).collect();
+    mount_plan(&card(), &format!("{HOST}{extra}"), protected, &|dev| {
+        Ok(match dev {
+            "179:9" => vec!["179:8".into()],
+            "253:0" => vec!["179:9".into()],
+            _ => vec![],
+        })
+    })
+}
+
+#[test]
+fn desktop_mount_is_planned_only_for_the_identified_card() {
+    let other = "3 1 8:17 / /media/bo/Other rw - vfat /dev/sdb1 rw\n";
+    assert!(mounted(other, &[]).unwrap().is_empty());
+    for base in ["/media", "/run/media"] {
+        let line = DESKTOP.replace("/media", base);
+        let plan = mounted(&format!("{line}{other}"), &[]).unwrap();
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].dev, "179:9");
+        assert_eq!(plan[0].path, format!("{base}/bo/Raven BSD"));
+    }
+}
+
+#[test]
+fn protect_host_swap_layered_and_ambiguous_mounts() {
+    for path in [
+        "/",
+        "/boot",
+        "/boot/efi",
+        "/efi",
+        "/home",
+        "/var",
+        "/media",
+        "/media-old/usb",
+    ] {
+        assert!(
+            mounted(&DESKTOP.replace("/media/bo/Raven\\040BSD", path), &[]).is_err(),
+            "{path}"
+        );
+    }
+    for dev in ["179:8", "179:9"] {
+        assert!(mounted(DESKTOP, &[dev]).is_err());
+    }
+    for line in [
+        DESKTOP.replace(" / /media", " /subdir /media"),
+        DESKTOP.replace("/dev/mmcblk1p1", "/dev/other"),
+        DESKTOP.repeat(2),
+        format!("{DESKTOP}3 1 253:0 / /home rw - ext4 /dev/dm-0 rw\n"),
+        format!("{DESKTOP}3 2 0:44 / /media/bo/Raven\\040BSD/tmp rw - tmpfs tmpfs rw\n"),
+        format!("{DESKTOP}3 1 8:17 / /media/bo/Raven\\040BSD rw - ext4 /dev/sdb1 rw\n"),
+    ] {
+        assert!(mounted(&line, &[]).is_err(), "{line}");
+    }
+}
+
+#[test]
+fn both_card_partitions_are_rechecked_before_each_unmount() {
+    let mut selected = card();
+    selected.children.push(Node {
+        name: "mmcblk1p2".into(),
+        dev: "179:10".into(),
+        ..Node::default()
+    });
+    let second = "3 1 179:10 / /media/bo/ROOT rw - ufs /dev/mmcblk1p2 rw\n";
+    selected.mounts = mount_plan(
+        &selected,
+        &format!("{HOST}{DESKTOP}{second}"),
+        BTreeSet::new(),
+        &|_| Ok(vec![]),
+    )
+    .unwrap();
+    let mut after_first = selected.clone();
+    after_first.mounts.pop();
+    let mut snapshots = [selected.clone(), after_first].into_iter();
+    let mut removed = Vec::new();
+    let ready = selected
+        .prepare(
+            || snapshots.next().context("unexpected probe"),
+            |mount| {
+                removed.push(mount.dev.clone());
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(removed, ["179:10", "179:9"]);
+    assert!(ready.mounts.is_empty());
+}
+
+#[test]
+fn preparation_stops_on_replacement_remount_or_busy_filesystem() {
+    let mut selected = card();
+    selected.mounts = mounted(DESKTOP, &[]).unwrap();
+    let mut changed = selected.clone();
+    changed.seq += 1;
+    assert!(
+        selected
+            .prepare(|| Ok(changed.clone()), |_| panic!("replacement"))
+            .is_err()
+    );
+    changed = selected.clone();
+    changed.mounts[0].id += 1;
+    assert!(
+        selected
+            .prepare(|| Ok(changed.clone()), |_| panic!("remount"))
+            .is_err()
+    );
+    assert!(
+        selected
+            .prepare(|| Ok(selected.clone()), |_| bail!("busy"))
+            .is_err()
+    );
+    let mut unmounted = Vec::new();
+    let ready = selected
+        .prepare(
+            || Ok(selected.clone()),
+            |mount| {
+                unmounted.push(mount.clone());
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(unmounted, selected.mounts);
+    assert!(ready.mounts.is_empty());
+    assert!(same(&ready, Some(&selected)).is_err());
+    ready
+        .prepare(|| panic!("no mounts"), |_| panic!("no unmount"))
+        .unwrap();
 }
 
 #[test]

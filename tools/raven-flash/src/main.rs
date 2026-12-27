@@ -203,7 +203,7 @@ fn flash(image: &[u8], verbose: bool) -> Result<()> {
     );
     let cards = linux::discover(verbose, image.len() as u64)?;
     ensure!(!cards.is_empty(), "no eligible SD cards for this image");
-    println!("Warning: writing the image will erase the selected card.");
+    println!("Warning: the selected card will be unmounted and erased.");
     let input = prompt("Type the exact device path to write, or press Enter to cancel: ")?;
     let Some(selected) = linux::destination(&input, &cards)? else {
         println!("Cancelled.");

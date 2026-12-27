@@ -57,6 +57,14 @@ pub(super) struct Card {
     whole: Node,
     table: String,
     children: Vec<Node>,
+    mounts: Vec<Mount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Mount {
+    id: u64,
+    dev: String,
+    path: String,
 }
 
 fn unused(node: &Node, active: &BTreeSet<String>) -> Result<()> {
@@ -168,12 +176,26 @@ fn backing(dev: &str) -> Result<Vec<String>> {
         .collect()
 }
 
-fn active() -> Result<BTreeSet<String>> {
-    let mut ids = BTreeSet::new();
+// Only direct, unambiguous desktop mounts of this particular SD card may
+// be prepared. All other mounts still protect their entire backing chain.
+fn mount_plan(
+    card: &Card,
+    inventory: &str,
+    mut ids: BTreeSet<String>,
+    slaves: &impl Fn(&str) -> Result<Vec<String>>,
+) -> Result<Vec<Mount>> {
     let mut root = false;
-    for line in fs::read_to_string("/proc/self/mountinfo")?.lines() {
+    let mut mounts = Vec::new();
+    let mut parents = BTreeSet::new();
+    let mut points = BTreeSet::new();
+    let mut covered = BTreeSet::new();
+    for line in inventory.lines() {
         let fields: Vec<_> = line.split_whitespace().collect();
         ensure!(fields.len() >= 10, "bad mount inventory");
+        parents.insert(fields[1].parse::<u64>()?);
+        if !points.insert(fields[4]) {
+            covered.insert(fields[4]);
+        }
         let critical = matches!(fields[4], "/" | "/boot" | "/boot/efi" | "/efi");
         root |= fields[4] == "/";
         if fields[2].starts_with("0:") {
@@ -182,11 +204,55 @@ fn active() -> Result<BTreeSet<String>> {
                 "cannot establish host backing disk for {}",
                 fields[4]
             );
+        } else if let Some(node) = card
+            .children
+            .iter()
+            .chain(card.children.is_empty().then_some(&card.whole))
+            .find(|node| node.dev == fields[2])
+        {
+            let sep = fields
+                .iter()
+                .position(|f| *f == "-")
+                .context("invalid mount record")?;
+            ensure!(
+                fields[3] == "/"
+                    && (fields[4].starts_with("/media/") || fields[4].starts_with("/run/media/"))
+                    && fields.get(sep + 2).and_then(|s| s.strip_prefix("/dev/"))
+                        == Some(node.name.as_str())
+                    && !mounts.iter().any(|m: &Mount| m.dev == node.dev),
+                "protected or ambiguous mount on /dev/{}",
+                node.name
+            );
+            mounts.push(Mount {
+                id: fields[0].parse()?,
+                dev: node.dev.clone(),
+                path: fields[4].to_owned(),
+            });
         } else {
-            protect(fields[2], &mut ids, &backing)?;
+            protect(fields[2], &mut ids, slaves)?;
         }
     }
     ensure!(root, "missing host root mount");
+    eligible(card, &ids)?;
+    for mount in &mut mounts {
+        ensure!(
+            !parents.contains(&mount.id) && !covered.contains(mount.path.as_str()),
+            "nested or covered card mount"
+        );
+        // mountinfo escapes whitespace and literal backslashes in path fields.
+        mount.path = mount
+            .path
+            .replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\012", "\n")
+            .replace("\\134", "\\");
+    }
+    mounts.sort_by_key(|m| m.id);
+    Ok(mounts)
+}
+
+fn active(card: &Card) -> Result<Vec<Mount>> {
+    let mut ids = BTreeSet::new();
     let swaps = fs::read_to_string("/proc/swaps")?;
     ensure!(swaps.starts_with("Filename"), "unresolved swap inventory");
     for line in swaps.lines().skip(1) {
@@ -202,7 +268,48 @@ fn active() -> Result<BTreeSet<String>> {
             &backing,
         )?;
     }
-    Ok(ids)
+    mount_plan(
+        card,
+        &fs::read_to_string("/proc/self/mountinfo")?,
+        ids,
+        &backing,
+    )
+}
+
+fn unmount(mount: &Mount) -> Result<()> {
+    let path = std::ffi::CString::new(mount.path.as_bytes())?;
+    let mut stat = std::mem::MaybeUninit::<libc::statx>::uninit();
+    // SAFETY: path is NUL-terminated and stat points to writable statx storage.
+    let result = unsafe {
+        libc::statx(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+            libc::STATX_MNT_ID,
+            stat.as_mut_ptr(),
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    // SAFETY: statx wrote the structure on success.
+    let stat = unsafe { stat.assume_init() };
+    ensure!(
+        stat.stx_mask & libc::STATX_MNT_ID != 0
+            && stat.stx_mnt_id == mount.id
+            && format!("{}:{}", stat.stx_dev_major, stat.stx_dev_minor) == mount.dev,
+        "card mount changed before unmount"
+    );
+    // SAFETY: the path remains live. Never force or lazily detach a busy mount.
+    if unsafe { libc::umount2(path.as_ptr(), libc::UMOUNT_NOFOLLOW) } != 0 {
+        return Err(io::Error::last_os_error()).with_context(|| {
+            format!(
+                "cannot unmount {:?}; close files on the card and retry",
+                mount.path
+            )
+        });
+    }
+    Ok(())
 }
 
 fn udev(dev: &str) -> Result<String> {
@@ -452,7 +559,7 @@ fn inspect(name: &str) -> Result<Card> {
         }
     }
     children.sort_by_key(|n| n.start);
-    let card = Card {
+    let mut card = Card {
         table: String::new(),
         name: name.into(),
         dev: whole.dev.clone(),
@@ -469,12 +576,13 @@ fn inspect(name: &str) -> Result<Card> {
         read_only: attr(&sys, "ro")? != "0",
         whole,
         children,
+        mounts: Vec::new(),
     };
     ensure!(
         number(&sys, "queue/logical_block_size")? == 512 && number(&sys, "diskseq")? == seq,
         "sector size or disk sequence changed"
     );
-    eligible(&card, &active()?)?;
+    card.mounts = active(&card)?;
     Ok(card)
 }
 
@@ -615,6 +723,9 @@ impl Card {
     }
 
     fn details(&self) {
+        for mount in &self.mounts {
+            println!("   Will unmount {:?} after confirmation", mount.path);
+        }
         println!(
             "   serial={} · {} bytes · {:?} removable · diskseq {} · {}",
             self.serial, self.capacity, self.medium, self.seq, self.dev
@@ -647,12 +758,24 @@ impl Card {
     }
 
     fn open(&self, write: bool) -> Result<File> {
+        ensure!(!write || self.mounts.is_empty(), "card still mounted");
+        // A mounted card can only be probed read-only. Exclusive access is
+        // mandatory for every write, including after automatic unmount.
+        let exclusive = if self.mounts.is_empty() {
+            libc::O_EXCL
+        } else {
+            0
+        };
         let file = OpenOptions::new()
             .read(true)
             .write(write)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_EXCL | libc::O_CLOEXEC)
+            .custom_flags(libc::O_NOFOLLOW | exclusive | libc::O_CLOEXEC)
             .open(format!("/dev/{}", self.name))
-            .context("exclusive access unavailable")?;
+            .context(if exclusive != 0 {
+                "exclusive access unavailable"
+            } else {
+                "read-only probe unavailable"
+            })?;
         let meta = file.metadata()?;
         ensure!(
             meta.file_type().is_block_device() && devnum(meta.rdev()) == self.dev,
@@ -684,14 +807,37 @@ impl Card {
             }
         }
         self.check(file)?;
-        eligible(self, &active()?)
+        ensure!(active(self)? == self.mounts, "card mounts changed");
+        Ok(())
+    }
+
+    fn prepare(
+        &self,
+        mut refresh: impl FnMut() -> Result<Card>,
+        mut detach: impl FnMut(&Mount) -> Result<()>,
+    ) -> Result<Card> {
+        let mut expected = self.clone();
+        while let Some(mount) = expected.mounts.last() {
+            same(&expected, Some(&refresh()?))?;
+            detach(mount)?;
+            expected.mounts.pop();
+        }
+        Ok(expected)
     }
 
     pub fn exclusive(&self) -> Result<File> {
-        let file = self.open(true)?;
+        let ready = self.prepare(
+            || {
+                let mut current = inspect(&self.name)?;
+                current.probe()?;
+                Ok(current)
+            },
+            unmount,
+        )?;
+        let file = ready.open(true)?;
         let mut current = inspect(&self.name)?;
         current.signatures(&file)?;
-        same(self, Some(&current))?;
+        same(&ready, Some(&current))?;
         self.check(&file)?;
         Ok(file)
     }
