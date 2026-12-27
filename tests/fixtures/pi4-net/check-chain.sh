@@ -2,27 +2,28 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Host-side check of the resolved Pi 4 release network launch/readiness chain.
+# Source preflight for the Pi 4 SD network launch/readiness chain.
 # It reads the repository profile and driver table, never a board log.
 #
 # Usage: tests/fixtures/pi4-net/check-chain.sh
 #
 # Exit 0 only when devd owns the single GENET launch, the driver selects the
 # platform handle slots, netd waits for scheme:nic, and the DTB/driver tables are
-# staged in the resolved pi4-release profile.
+# declared in the SD profile. make verify checks the actual image bytes.
 
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 cd "$root"
 
-profile=profiles/pi4-release.toml
-fragments=profiles/pi4-release.d
-drivers=userland/servers/devd/drivers.toml
+profile=profiles/pi4-rootfs.toml
+fragments=profiles/pi4-rootfs.d
+drivers=userland/init/pi4-rootfs-drivers.conf
 devd_manifest="$fragments/devd.manifest"
-genet_manifest="$fragments/genet.manifest"
-netd_manifest="$fragments/netd.manifest"
+genet_manifest=profiles/pi4-release.d/genet.manifest
+netd_manifest=profiles/pi4-release.d/netd.manifest
 userspace="$fragments/20-userspace.toml"
+storage="$fragments/20-storage.toml"
 dtb="$fragments/50-dtb.toml"
 
 fail=0
@@ -33,6 +34,10 @@ say() { printf 'PI4-NET-CHAIN: %s\n' "$1"; }
 [ -f "$genet_manifest" ] || { say "FAIL missing $genet_manifest"; exit 1; }
 [ -f "$netd_manifest" ] || { say "FAIL missing $netd_manifest"; exit 1; }
 [ -f "$drivers" ] || { say "FAIL missing $drivers"; exit 1; }
+for source in "$devd_manifest" "$netd_manifest" "$genet_manifest" \
+    build/rump-host-aarch64-genet-dynamic/bin/rump-host; do
+    grep -Fxq "src = \"$source\"" "$userspace" || { say "FAIL missing $source"; exit 1; }
+done
 
 devd_ok=0
 devd_args=$(grep '^args = ' "$devd_manifest" || true)
@@ -56,7 +61,9 @@ fi
 
 genet_exec=$(printf '%s\n' "$genet_block" | grep -F 'exec = "/usr/libexec/genet"' || true)
 devd_launch=0
-if [ "$devd_ok" -eq 1 ] && [ -n "$genet_exec" ]; then
+if [ "$devd_ok" -eq 1 ] && [ -n "$genet_exec" ] &&
+    [ "$(grep -Fxc 'name = "genet"' "$drivers")" -eq 1 ] &&
+    [ "$(grep -Fxc 'path = "/usr/libexec/genet"' "$userspace")" -eq 1 ]; then
     devd_launch=1
 fi
 
@@ -68,13 +75,14 @@ if grep -Fq 'src = "profiles/pi4-release.d/genet.manifest"' "$userspace" \
 fi
 genet_launchers=$((devd_launch + svcd_launch))
 say "genet_launchers=$genet_launchers"
-if [ "$genet_launchers" -ne 1 ]; then
-    say "FAIL duplicate genet launcher (devd=$devd_launch svcd=$svcd_launch)"
+if [ "$devd_launch" -ne 1 ] || [ "$svcd_launch" -ne 0 ]; then
+    say "FAIL incorrect genet launch (devd=$devd_launch svcd=$svcd_launch)"
     fail=1
 fi
 
 netd_needs=$(grep '^needs = ' "$netd_manifest" || true)
-if printf '%s\n' "$netd_needs" | grep -Fq '"scheme:nic"'; then
+if printf '%s\n' "$netd_needs" | grep -Fq '"scheme:nic"' &&
+    grep -Fxq 'args = ["netd", "nic", "dhcp-first"]' "$netd_manifest"; then
     say "netd_needs=scheme:nic"
 else
     say "netd_needs=missing-scheme:nic"
@@ -88,8 +96,8 @@ else
     fail=1
 fi
 
-if grep -Fq 'src = "userland/servers/devd/drivers.toml"' "$userspace" \
-    && grep -Fq 'path = "/etc/drivers.toml"' "$userspace"; then
+if grep -Fxq "src = \"$drivers\"" "$storage" &&
+    grep -Fxq 'path = "/etc/drivers.toml"' "$storage"; then
     say "drivers_staged=yes"
 else
     say "drivers_staged=no"
