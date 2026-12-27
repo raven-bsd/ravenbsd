@@ -20,17 +20,19 @@ The current path differs from the original HDMI1 design described below:
   archive SHA-256, provenance and `OFL.TXT` are kept in `crates/raven-fb/terminus/`, and the
   release archive is pinned in the verified source cache.
 * `raven_fb::present::ConsoleLayout` selects a native strike from the physical geometry with
-  no runtime configuration and uses **native 1:1 pixels** (`scale = 1`) inside a 5% safe area:
-  1920x1080 selects 12x24 (144x40 cells), 1280x720 selects 10x20 (115x32 cells), 1024x768
-  selects 10x20, 800x600 selects 8x16, 640x480 selects 6x12, and UHD selects 16x32 (capped to
-  the 1920x1080 software-buffer bound, 120x33 cells). Every glyph bitmap pixel maps directly
-  to one framebuffer pixel: no anti-aliasing, blending, bilinear/bicubic resampling, synthetic
-  stretching or fractional placement is used. The kernel and getty share this layout, so the
-  PTY, boot formatter and TUI dimensions all agree with the cells actually shown on HDMI.
-  The generic presenter still supports explicit integer-replication layouts for callers that
-  request them, but normal layouts are native 1:1. The early software buffer is bounded to
-  1920x1080x32 (about 8 MiB); larger displays show a centered native grid rather than a
-  stretched or 4K-sized early shadow buffer.
+  no runtime configuration and uses **native 1:1 pixels** (`scale = 1`) in the maximum whole-cell
+  grid. There is no mandatory 5% margin: only the unavoidable sub-cell remainder is centered.
+  1024x600 selects 8x16 (128x37 cells, 1024x592 at origin 0,4), 1920x1080 selects 12x24
+  (160x45 cells, full screen), 1280x720 selects 10x20 (128x36 cells), 1024x768 selects 10x20
+  (102x38), 800x600 selects 8x16 (100x37), 640x480 selects 6x12 (106x40), and 3840x2160
+  selects 16x32 (240x67). Every glyph bitmap pixel maps directly to one framebuffer pixel: no
+  anti-aliasing, blending, bilinear/bicubic resampling, synthetic stretching or fractional
+  placement is used. The kernel and getty share this layout, so the PTY, boot formatter and TUI
+  dimensions all agree with the cells actually shown on HDMI. Optional overscan compensation can
+  still be expressed with an explicit inset `ConsoleLayout` (`x`/`y`), and the generic pixel
+  presenter still supports explicit integer replication for callers that request it. The old
+  1920x1080 software-pixel cap is replaced by a bounded native cell grid (up to 3840x2160 layout
+  and 32,768 cells per screen); larger physical displays get a centered bounded native grid.
 * The font interface is font-agnostic (`ConsoleFont`/`BitmapFont`, chosen per layout and passed
   into `TextConsole::with_font`); regular and bold faces are selected by SGR bold. The renderer
   uses native Terminus pixels for Latin extended, Greek, Cyrillic, box drawing, block elements,
@@ -45,20 +47,26 @@ The current path differs from the original HDMI1 design described below:
   The framebuffer parser retains this state and partial UTF-8 across arbitrary writes.
   The native Terminus map and procedural fallbacks cover the dashboard's fixed-width box
   drawing, blocks, braille, arrows, icons and Powerline separators. The alternate screen
-  preserves the shell pixels and cursor.
-* After early boot, the text cache compares glyphs and attributes before rasterization, as in
-  FreeBSD `vtbuf_putchar` and `vt_fb_bitblt_text`. The deferred worker snapshots only dirty row
-  bands; it writes and cleans changed spans with one barrier per completed presentation.
-  Only after the end marker does the presenter compare/copy completed pixels to scanout.
-  This removes exposed erase/repaint states, but is **not a vsync/page-flip guarantee**.
-  A 64-KiB update limit prevents an unterminated writer from holding presentation forever.
+  preserves the primary cell grid and cursor by swapping logical grids, not pixel copies.
+* Logical terminal cells are authoritative. The console retains primary and alternate cell
+  grids, tracks dirty cells selectively, and uses bounded static early cell storage before the
+  heap exists. The deferred worker snapshots only the bounded dirty-cell change set, compares it
+  with a compact last-presented logical cell grid to discard transient changes, then rasterizes
+  changed cells directly into the physical framebuffer outside the terminal lock, coalescing
+  contiguous cells into cleaned spans with one barrier per completed presentation. There is no
+  `SHADOW`, pixel `snapshot`, pixel `previous`, or `primary_pixels` full-screen software buffer.
+  Synchronized output still exposes only the completed image; this is **not** a vsync/page-flip
+  guarantee. A 64-KiB update limit prevents an unterminated writer from holding presentation
+  forever.
 * The mailbox property buffer owns complete 64-byte cache lines; invalidating a response must
   not discard dirty neighboring kernel state.
 
-Regression checks include native pixel-exact glyph rows, intact margins/pitch padding/last
-cell, 1:1 presentation for normal layouts, safe-area geometry selection, the real boot
-timestamp formatter and complete greeting, and no intermediate erased frame for 1-, 7-,
-256- and 4096-byte transport splits. Font tests cover BDF conversion, lookup, regular/bold
+Regression checks include native pixel-exact glyph rows, intact remainder/pitch padding/last
+cell, 1:1 presentation for normal layouts, full-cell geometry selection, golden pixel agreement
+with the previous renderer at identical geometry, dirty-cell snapshots and scrolling/cursor/
+alternate-screen restoration, the real boot timestamp formatter and complete greeting, and no
+intermediate erased frame for 1-, 7-, 256- and 4096-byte transport splits. Font tests
+cover BDF conversion, lookup, regular/bold
 selection, complete box/block/braille coverage, procedural fallbacks and pixel joins between
 adjacent/mixed box cells. Brush's actual renderer is replayed through `raven-fb` and compared
 pixel-by-pixel and cursor-by-cursor against its VT100 reference, including typing, movement,
@@ -67,10 +75,10 @@ replayed through Crossterm and `raven-fb` to verify all Unicode hints use suppor
 that incremental footer redraws leave no stale cells (the old 8x16 table rendered missing
 `↑ ↓ •` and gear hints as `?`; the footer renderer also explicitly clears reused footer rows).
 
-The host checker emits synthetic 720p, 1080p and UHD PPMs using the same presentation code.
+The host checker emits synthetic 720p, 1080p and UHD PPMs.
 The preview generator (`tests/fixtures/fb-previews`) emits lossless unscaled PNGs and exact
 integer nearest-neighbour 3x crops of actual boot/login, Raven Setup, rtop and Unicode coverage
-frames under `docs/previews/fb-console/`. These are host-rendered software previews, not
+frames at 1920x1080, 1024x600 and 1280x720 under `docs/previews/fb-console/`. These are host-rendered software previews, not
 monitor captures. Physical readability, HDMI/display scaling, cropping and UART integrity still
 require board acceptance. Keep previous images and failed-board reports as evidence.
 

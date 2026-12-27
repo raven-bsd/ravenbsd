@@ -17,7 +17,7 @@ fn buffer(pixels: &mut [u8], width: u32, height: u32, pitch: u32) -> ScreenBuffe
 }
 
 #[test]
-fn readable_cells_and_complete_safe_area_at_hd_and_uhd() {
+fn readable_native_cells_and_complete_remainder_at_common_modes() {
     for (width, height, font_width, font_height) in [
         (1280u32, 720u32, 10usize, 20usize),
         (1920, 1080, 12, 24),
@@ -37,11 +37,10 @@ fn readable_cells_and_complete_safe_area_at_hd_and_uhd() {
         assert_eq!(layout.rows(), layout.height / font_height as u32);
         assert!(layout.columns() >= 80, "{width}x{height} columns");
         assert!(layout.rows() >= 25, "{width}x{height} rows");
-        assert!(layout.x >= width.div_ceil(20));
-        assert!(layout.y >= height.div_ceil(20));
-        assert!(layout.x + layout.width <= width - width.div_ceil(20));
-        assert!(layout.y + layout.height <= height - height.div_ceil(20));
-        assert!((layout.width * layout.height * 4) as usize <= BUFFER_BYTES);
+        assert_eq!(layout.x, (width - layout.width) / 2);
+        assert_eq!(layout.y, (height - layout.height) / 2);
+        assert!(layout.x * 2 + layout.width <= width);
+        assert!(layout.y * 2 + layout.height <= height);
         assert!(
             layout.width.is_multiple_of(font_width as u32),
             "{width}x{height} columns multiple"
@@ -57,8 +56,39 @@ fn readable_cells_and_complete_safe_area_at_hd_and_uhd() {
 }
 
 #[test]
+fn native_full_cell_geometry_has_no_mandatory_safe_area() {
+    for (width, height, font_width, font_height, columns, rows, x, y) in [
+        (1024u32, 600u32, 8u32, 16u32, 128u32, 37u32, 0u32, 4u32),
+        (1920, 1080, 12, 24, 160, 45, 0, 0),
+        (1280, 720, 10, 20, 128, 36, 0, 0),
+        (1024, 768, 10, 20, 102, 38, 2, 4),
+        (800, 600, 8, 16, 100, 37, 0, 4),
+        (640, 480, 6, 12, 106, 40, 2, 0),
+        (3840, 2160, 16, 32, 240, 67, 0, 8),
+    ] {
+        let layout = ConsoleLayout::new(width, height).expect("layout");
+        assert_eq!(
+            (layout.font.width(), layout.font.height()),
+            (font_width as usize, font_height as usize),
+            "{width}x{height} font"
+        );
+        assert_eq!(
+            (layout.columns(), layout.rows()),
+            (columns, rows),
+            "{width}x{height} grid"
+        );
+        assert_eq!((layout.x, layout.y), (x, y), "{width}x{height} remainder");
+        assert_eq!(layout.width, columns * font_width);
+        assert_eq!(layout.height, rows * font_height);
+        assert_eq!(layout.scale, 1);
+        assert!(layout.x * 2 + layout.width <= width);
+        assert!(layout.y * 2 + layout.height <= height);
+    }
+}
+
+#[test]
 fn boot_enclosure_uses_the_usable_grid_without_extra_autowrap_rows() {
-    for (width, height, columns) in [(1280, 720, 115), (1920, 1080, 144), (3840, 2160, 120)] {
+    for (width, height, columns) in [(1280, 720, 128), (1920, 1080, 160), (3840, 2160, 240)] {
         let layout = ConsoleLayout::new(width, height).unwrap();
         assert_eq!(layout.columns(), columns);
         let mut pixels = vec![0; (layout.width * layout.height * 4) as usize];
@@ -187,7 +217,7 @@ fn synchronized_redraw_never_presents_the_erased_prompt_across_any_split() {
 }
 
 #[test]
-fn boot_timestamps_and_welcome_are_rendered_inside_the_safe_area() {
+fn boot_timestamps_and_welcome_are_rendered_inside_the_full_cell_area() {
     let layout = ConsoleLayout::new(3840, 2160).expect("layout");
     let mut pixels = vec![0; (layout.width * layout.height * 4) as usize];
     let mut source = buffer(&mut pixels, layout.width, layout.height, layout.width * 4);
@@ -244,173 +274,6 @@ fn oversize_or_incompatible_present_is_rejected() {
             &mut target,
             layout,
             DirtyRows { first: 0, last: 31 }
-        ),
-        Err(TextError::ScreenTooSmall)
-    );
-}
-
-#[test]
-fn cached_present_reads_logical_history_and_writes_only_the_changed_rectangle() {
-    let layout = ConsoleLayout::new(1920, 1080).unwrap();
-    let mut shadow = vec![0; (layout.width * layout.height * 4) as usize];
-    let mut previous = shadow.clone();
-    let mut scanout = vec![0x42; 1920 * 1080 * 4];
-    let mut source = buffer(&mut shadow, layout.width, layout.height, layout.width * 4);
-    let mut text = TextConsole::with_font(&source, layout.font).unwrap();
-    text.clear(&mut source).unwrap();
-    text.write(&mut source, b"\x1b[?25l").unwrap();
-    let mut target = buffer(&mut scanout, 1920, 1080, 1920 * 4);
-    let all = DirtyRows {
-        first: 0,
-        last: layout.height - 1,
-    };
-    present_cached(&source, &mut previous, &mut target, layout, all, false).unwrap();
-    let before = target.pixels.to_vec();
-    let dirty = text.write(&mut source, b"\x1b[15;50HA").unwrap();
-    let rect = present_cached(&source, &mut previous, &mut target, layout, dirty, true)
-        .unwrap()
-        .unwrap();
-    assert!(
-        rect.width <= layout.font.width() as u32 && rect.height <= layout.font.height() as u32,
-        "{rect:?}"
-    );
-    for y in 0..1080 {
-        for x in 0..1920 {
-            if x < rect.x || x >= rect.x + rect.width || y < rect.y || y >= rect.y + rect.height {
-                let off = (y * 1920 + x) as usize * 4;
-                assert_eq!(&target.pixels[off..off + 4], &before[off..off + 4]);
-            }
-        }
-    }
-    assert_eq!(
-        present_cached(&source, &mut previous, &mut target, layout, all, true).unwrap(),
-        None
-    );
-    assert_eq!(previous, source.pixels);
-}
-
-#[test]
-fn cached_present_matches_direct_scaling_for_all_formats_scales_and_padded_rows() {
-    for format in [
-        PixelFormat::Rgb888,
-        PixelFormat::Rgb565,
-        PixelFormat::Indexed8,
-    ] {
-        for scale in [1, 2, 4] {
-            let layout = ConsoleLayout {
-                width: 24,
-                height: 32,
-                x: 7,
-                y: 5,
-                scale,
-                font: crate::font::default_font(),
-            };
-            let width = 24 * scale + 20;
-            let height = 32 * scale + 15;
-            let bpp = format.bytes_per_pixel();
-            let source_pitch = 24 * bpp as u32 + 16;
-            let pitch = width * bpp as u32 + 24;
-            let mut pixels = vec![0x31; (source_pitch * 32) as usize];
-            let mut previous = vec![0; pixels.len()];
-            let mut direct = vec![0x42; (pitch * height) as usize];
-            let mut cached = direct.clone();
-            for pass in 0..5 {
-                for (i, byte) in pixels.iter_mut().enumerate() {
-                    if (i + pass) % 17 == 0 {
-                        *byte = (i.wrapping_mul(13) + pass) as u8;
-                    }
-                }
-                let source = ScreenBuffer {
-                    pixels: &mut pixels,
-                    width: 24,
-                    height: 32,
-                    pitch: source_pitch,
-                    format,
-                };
-                let mut target = ScreenBuffer {
-                    pixels: &mut direct,
-                    width,
-                    height,
-                    pitch,
-                    format,
-                };
-                let dirty = DirtyRows { first: 0, last: 31 };
-                present(&source, &mut target, layout, dirty).unwrap();
-                let mut target = ScreenBuffer {
-                    pixels: &mut cached,
-                    width,
-                    height,
-                    pitch,
-                    format,
-                };
-                present_cached(
-                    &source,
-                    &mut previous,
-                    &mut target,
-                    layout,
-                    dirty,
-                    pass != 0,
-                )
-                .unwrap();
-                assert_eq!(
-                    cached, direct,
-                    "format={format:?} scale={scale} pass={pass}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn cached_present_rejects_bad_history_and_never_uses_scanout_as_history() {
-    let layout = ConsoleLayout {
-        width: 8,
-        height: 16,
-        scale: 2,
-        x: 0,
-        y: 0,
-        font: crate::font::default_font(),
-    };
-    let mut pixels = vec![0; 8 * 16 * 4];
-    let mut previous = pixels.clone();
-    let mut display = vec![0; 16 * 32 * 4];
-    let source = buffer(&mut pixels, 8, 16, 8 * 4);
-    let mut target = buffer(&mut display, 16, 32, 16 * 4);
-    let dirty = DirtyRows { first: 0, last: 15 };
-    assert_eq!(
-        present_cached(&source, &mut [], &mut target, layout, dirty, true),
-        Err(TextError::ScreenTooSmall)
-    );
-    target.pixels.fill(0x55);
-    assert_eq!(
-        present_cached(&source, &mut previous, &mut target, layout, dirty, true).unwrap(),
-        None
-    );
-    assert!(target.pixels.iter().all(|byte| *byte == 0x55));
-}
-
-#[test]
-fn cached_present_rejects_empty_logical_geometry() {
-    let mut empty = [];
-    let source = buffer(&mut empty, 8, 0, 32);
-    let mut pixels = vec![0; 16 * 32 * 4];
-    let mut target = buffer(&mut pixels, 16, 32, 64);
-    let layout = ConsoleLayout {
-        width: 8,
-        height: 0,
-        scale: 2,
-        x: 0,
-        y: 0,
-        font: crate::font::default_font(),
-    };
-    assert_eq!(
-        present_cached(
-            &source,
-            &mut [],
-            &mut target,
-            layout,
-            DirtyRows { first: 0, last: 0 },
-            false
         ),
         Err(TextError::ScreenTooSmall)
     );

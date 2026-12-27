@@ -7,7 +7,7 @@
 //! * boot/login: `raven-boot-console` text -> `raven-fb::TextConsole` -> `present`;
 //! * Raven Setup: `raven_setup_tui::render::draw` -> Crossterm ANSI -> `raven-fb::TextConsole`;
 //! * rtop: `rtop::preview_ansi_frame` (production `ui::render`) -> `raven-fb::TextConsole`;
-//! * Unicode coverage: `TextConsole` with the native Terminus 12x24 / 10x20 strikes.
+//! * Unicode coverage: `TextConsole` with the native Terminus 12x24 / 8x16 / 10x20 strikes.
 //!
 //! The PNGs are lossless framebuffer pixels. Enlarged files are exact integer
 //! nearest-neighbour crops of the same pixels. They are host artifacts, not monitor captures.
@@ -42,7 +42,7 @@ fn main() -> Result<(), String> {
         .unwrap_or_else(|| PathBuf::from("docs/previews/fb-console"));
     std::fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
 
-    for (width, height) in [(1920u32, 1080u32), (1280, 720)] {
+    for (width, height) in [(1920u32, 1080u32), (1024, 600), (1280, 720)] {
         let layout = ConsoleLayout::new(width, height).ok_or("console layout")?;
         let suffix = format!("{width}x{height}");
 
@@ -140,10 +140,10 @@ fn main() -> Result<(), String> {
          <!-- Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors -->\n\n\
          # RavenBSD framebuffer previews\n\n\
          Host-rendered framebuffer artifacts from the production `raven-fb` text renderer\n\
-         and native Terminus 4.49.1 strikes (12x24 at 1920x1080 and 10x20 at 1280x720,\n\
-         both native 1:1 pixels). Each unscaled PNG is a lossless copy of the framebuffer\n\
-         layout pixels; `*-3x.png` files are exact integer nearest-neighbour crops of those\n\
-         same pixels. They are software previews, not physical HDMI monitor captures.\n\n\
+         and native Terminus 4.49.1 strikes (12x24 at 1920x1080, 8x16 at 1024x600,\n\
+         and 10x20 at 1280x720, all native 1:1 pixels). Each unscaled PNG is a lossless copy\n\
+         of the framebuffer layout pixels; `*-3x.png` files are exact integer nearest-neighbour\n\
+         crops of those same pixels. They are software previews, not physical HDMI monitor captures.\n\n\
          Regenerate with:\n\n\
          `cargo run --manifest-path tests/fixtures/fb-previews/Cargo.toml -- docs/previews/fb-console`\n",
     )

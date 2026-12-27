@@ -5,9 +5,9 @@
 //!
 //! The record lets a console session size its PTY to the text grid of the display the kernel
 //! actually drives. `raven_fb::present::ConsoleLayout` selects the native Terminus strike and
-//! inset 1:1 text grid from these physical dimensions; dividing the raw scanout dimensions by
-//! a fixed 8x16 cell is incorrect. It is a read-only query; non-display platforms return
-//! `EOPNOTSUPP`.
+//! maximum whole-cell 1:1 text grid from these physical dimensions, centering only the remainder;
+//! dividing the raw scanout dimensions by a fixed 8x16 cell is incorrect. It is a read-only query;
+//! non-display platforms return `EOPNOTSUPP`.
 
 /// Linear framebuffer geometry.
 #[repr(C)]

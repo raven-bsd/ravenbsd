@@ -270,8 +270,9 @@ fn check_source_invariants(root: &Path) -> Result<(), String> {
     }
 
     let text = read(&root.join("crates/raven-fb/src/text.rs"))?;
-    if !text.contains("fn scroll_region_up(") || !text.contains("copy_within(") {
-        return Err("raven-fb text.rs no longer scrolls the display buffer".to_string());
+    let cell = read(&root.join("crates/raven-fb/src/cell.rs"))?;
+    if !text.contains("fn scroll_region_up(") || !cell.contains("copy_within(") {
+        return Err("raven-fb no longer scrolls the cell display buffer".to_string());
     }
     Ok(())
 }
@@ -406,9 +407,10 @@ fn render_artifacts(width: u32, height: u32) -> Result<String, String> {
     write_ppm(Path::new("build/qtest/hdmi-console.ppm"), &screen)?;
     fs::write("build/qtest/hdmi-console.fb.txt", &screen_text)
         .map_err(|error| format!("cannot write fb.txt: {error}"))?;
-    Ok(format!(
+    Ok(
         "blitter=ok scroll=ok cursor=ok rule_columns=80 artifact=build/qtest/hdmi-console.ppm\n"
-    ))
+            .to_string(),
+    )
 }
 
 fn cell_matches(screen: &ScreenBuffer<'_>, column: u32, row: u32, byte: u8, rows: usize) -> bool {
@@ -436,7 +438,7 @@ fn cell_matches(screen: &ScreenBuffer<'_>, column: u32, row: u32, byte: u8, rows
 }
 
 fn pixel_at(screen: &ScreenBuffer<'_>, x: u32, y: u32) -> Option<Color> {
-    let bytes = usize::try_from(screen.format.bytes_per_pixel()).ok()?;
+    let bytes = screen.format.bytes_per_pixel();
     let offset = usize::try_from(y)
         .ok()?
         .checked_mul(usize::try_from(screen.pitch).ok()?)?

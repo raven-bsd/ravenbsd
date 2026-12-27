@@ -437,3 +437,69 @@ fn runtime_uart_irq_wakes_blocked_writer_and_preserves_rx() {
     assert_eq!(&tx::counters()[..6], &[16389, 16390, 16384, 1, 8, 256]);
     assert_eq!(tx::submit(b"late"), Err(Errno::EIO));
 }
+
+fn expected_full_screen(layout: &present::ConsoleLayout, bytes: &[u8]) -> Vec<u8> {
+    let mut pixels = vec![0u8; 1920 * 1080 * 4];
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width: 1920,
+        height: 1080,
+        pitch: 1920 * 4,
+        format: PixelFormat::Rgb888,
+    };
+    let mut text = TextConsole::with_font(&screen, layout.font).unwrap();
+    text.clear(&mut screen).unwrap();
+    text.write(&mut screen, bytes).unwrap();
+    pixels
+}
+
+fn wait_until_completed(bytes: u64) {
+    until(|| output::stats().completed_bytes == bytes);
+    until(|| sched::BLOCKS.load(Ordering::SeqCst) >= 2);
+}
+
+#[test]
+fn deferred_incremental_redraw_cleans_only_the_changed_cell() {
+    let (scanout, layout) = setup();
+    start();
+    output::write_text(b"\x1b[?25lhello\x1b[10;20H");
+    wait_until_completed(b"\x1b[?25lhello\x1b[10;20H".len() as u64);
+    let before = CLEANED.load(Ordering::SeqCst);
+    output::write_text(b"X");
+    wait_until_completed(b"\x1b[?25lhello\x1b[10;20HX".len() as u64);
+    let cleaned = CLEANED.load(Ordering::SeqCst) - before;
+    let cell_bytes = layout.font.width() * layout.font.height() * 4;
+    assert_eq!(cleaned, cell_bytes);
+    assert_eq!(
+        scanout.image(),
+        expected_full_screen(&layout, b"\x1b[?25lhello\x1b[10;20HX")
+    );
+}
+
+#[test]
+fn deferred_scrolling_and_alternate_screen_match_direct_cell_rendering() {
+    let (scanout, layout) = setup();
+    start();
+    let mut transcript = b"\x1b[?25lprimary shell\r\n".to_vec();
+    for i in 0..70 {
+        transcript.extend_from_slice(format!("line-{i:02} scrolling text\r\n").as_bytes());
+    }
+    output::write_text(&transcript);
+    wait_until_completed(transcript.len() as u64);
+    let primary = scanout.image();
+    assert_eq!(primary, expected_full_screen(&layout, &transcript));
+    let primary_bytes = transcript.len() as u64;
+
+    let alternate =
+        b"\x1b[?1049h\x1b[2J\x1b[4;5Halternate \xe2\x96\x88\xe2\xa0\x81\x1b[1;31mred\x1b[0m";
+    output::write_text(alternate);
+    let total = primary_bytes + alternate.len() as u64;
+    wait_until_completed(total);
+    assert_ne!(scanout.image(), primary);
+
+    output::write_text(b"\x1b[?1049l");
+    let total = total + b"\x1b[?1049l".len() as u64;
+    wait_until_completed(total);
+    assert_eq!(scanout.image(), primary);
+    assert_eq!(output::stats().presents, 3);
+}

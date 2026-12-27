@@ -210,7 +210,7 @@ fn ravenbsd_palette_resolves_to_exact_dashboard_tokens() {
 fn crossterm_dashboard_replays_through_the_hdmi_framebuffer_and_restores_shell() {
     use crossterm::{execute, terminal};
     use ratatui::{TerminalOptions, Viewport, backend::CrosstermBackend, layout::Rect};
-    use raven_fb::{PixelFormat, ScreenBuffer, TextConsole, text::CellStorage};
+    use raven_fb::{PixelFormat, ScreenBuffer, TextConsole};
 
     let (columns, rows) = (108, 30);
     let area = Rect::new(0, 0, columns, rows);
@@ -264,8 +264,6 @@ fn crossterm_dashboard_replays_through_the_hdmi_framebuffer_and_restores_shell()
         format: PixelFormat::Rgb888,
     };
     let mut console = TextConsole::new(&screen).unwrap();
-    console
-        .enable_cell_tracking(CellStorage::allocate(width, height, screen.pixels.len()).unwrap());
     console.clear(&mut screen).unwrap();
     console
         .write(&mut screen, b"\x1b[?25lRavenBSD shell")

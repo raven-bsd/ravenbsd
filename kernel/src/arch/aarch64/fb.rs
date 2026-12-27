@@ -15,12 +15,13 @@
 //! The message buffer and the display buffer are normal cacheable SDRAM. The CPU owns the buffer
 //! before the mailbox write and the firmware owns the display buffer after it is handed over, so
 //! the glue cleans the property buffer before the doorbell, invalidates it after the response, and
-//! renders into a reserved software buffer with native Terminus bitmap pixels copied 1:1 inside
-//! an inset console area. Synchronized updates survive arbitrary transport splits.
-//! Changed scanout rows are cleaned before VideoCore reads them. This is a text
-//! console; there is no GPU command stream, DRM or mode-set beyond the firmware property call.
-//! After the boot enclosure drains, `fb_output` keeps parsing ordered while a sleeping worker
-//! snapshots completed updates and paints outside the terminal/IRQ lock, as in FreeBSD VT.
+//! keeps authoritative logical cells whose native Terminus bitmap pixels are rasterised 1:1 into
+//! the maximum whole-cell grid, centering only the unavoidable remainder. Synchronized updates
+//! survive arbitrary transport splits. Changed scanout runs are cleaned before VideoCore reads
+//! them. This is a text console; there is no GPU command stream, DRM or mode-set beyond the
+//! firmware property call. After the boot enclosure drains, `fb_output` keeps parsing ordered
+//! while a sleeping worker snapshots bounded dirty cells and paints directly into scanout outside
+//! the terminal/IRQ lock, as in FreeBSD VT.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -29,6 +30,9 @@ use crate::arch::HHDM_BASE;
 
 // The crate source is shared with `crates/raven-fb`, where host tests exercise the full screen
 // that the early console does not use yet.
+#[path = "../../../../crates/raven-fb/src/cell.rs"]
+#[allow(dead_code, clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+mod cell;
 #[path = "../../../../crates/raven-fb/src/font.rs"]
 #[allow(dead_code, clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 mod font;
@@ -126,7 +130,7 @@ pub fn geometry() -> Option<Geometry> {
     })
 }
 
-/// Usable text columns for the native Terminus strike and inset margins.
+/// Usable text columns for the native Terminus strike and native full-cell grid.
 pub fn columns() -> Option<u32> {
     let mode = geometry()?;
     Some(ConsoleLayout::new(mode.width, mode.height)?.columns())
@@ -336,12 +340,6 @@ fn send_mailbox(offset: u64, length: usize) -> Result<(), &'static str> {
     }
     invalidate_dcache(buffer.as_ptr() as usize, length);
     Ok(())
-}
-
-/// Clean only the horizontal span touched by the presenter, aligned by clean_dcache.
-fn clean_region(base: usize, pitch: u32, bpp: usize, region: present::DirtyRect) {
-    clean_region_lines(base, pitch, bpp, region);
-    barrier();
 }
 
 fn clean_region_lines(base: usize, pitch: u32, bpp: usize, region: present::DirtyRect) {

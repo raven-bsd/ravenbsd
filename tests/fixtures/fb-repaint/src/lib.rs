@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 extern crate alloc;
 
-pub use raven_fb::{pixel, present, text};
+pub use raven_fb::{cell, pixel, present, text};
 
 #[path = "../../../../kernel/src/arch/aarch64/fb_output.rs"]
 mod output;

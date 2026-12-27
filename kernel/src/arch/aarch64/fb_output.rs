@@ -4,18 +4,22 @@
 //! Ordered terminal updates and deferred physical painting.
 //!
 //! Donor: FreeBSD sys/dev/vt/vt_core.c, vtterm_post_input, vt_flush, vt_timer (BSD-2-Clause).
-//! Like VT's snapshot-before-bitblt path, copy a stable dirty image while holding the terminal
-//! lock, then drop it before painting. Raven's parser owns pixels rather than VT cells, so its
-//! snapshot is logical pixels. Both worker images are runtime allocations, not loaded BSS.
-//! The 25-Hz active cadence and sleeping idle worker follow VT's flush timer lifecycle.
+//! Like VT's snapshot-before-bitblt path, the parser owns cells rather than pixels and copies a
+//! bounded dirty-cell snapshot while holding the terminal lock, then drops the lock before
+//! rasterising changed cells directly into the physical framebuffer. Early boot uses bounded
+//! static cell grids before the heap exists. The 25-Hz active cadence and sleeping idle worker
+//! follow VT's flush timer lifecycle.
+
+extern crate alloc;
 
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 use raven_abi::errno::Errno;
 
+use super::cell::{CellChange, CellSurface, PaintCell};
 use super::pixel::PixelFormat;
-use super::present::{self, ConsoleLayout, DirtyRect};
+use super::present::{self, ConsoleLayout};
 use super::text::{RowDamage, ScreenBuffer, TextConsole, TextError};
 use crate::sched::{self, wait::WaitQueue};
 use crate::sync::IrqSpinLock;
@@ -28,8 +32,6 @@ struct Console {
     height: u32,
     pitch: u32,
     scanout_len: usize,
-    shadow_pitch: u32,
-    shadow_len: usize,
     format: PixelFormat,
     layout: ConsoleLayout,
     text: TextConsole,
@@ -49,18 +51,19 @@ pub struct Stats {
     pub completed_bytes: u64,
     /// Physical presentations that changed scanout.
     pub presents: u64,
-    /// Time spent parsing into the software screen.
+    /// Time spent parsing into cells.
     pub parse_ns: u64,
-    /// Time spent copying stable logical snapshots.
+    /// Time spent copying a stable dirty-cell snapshot.
     pub snapshot_ns: u64,
-    /// Time spent painting and cleaning scanout.
+    /// Time spent rasterising cells and cleaning scanout.
     pub paint_ns: u64,
 }
 
-struct Shadow(UnsafeCell<[u8; present::BUFFER_BYTES]>);
-// SAFETY: STATE's lock serializes every access, including the worker's snapshot.
-unsafe impl Sync for Shadow {}
-static SHADOW: Shadow = Shadow(UnsafeCell::new([0; present::BUFFER_BYTES]));
+struct EarlyCells(UnsafeCell<[PaintCell; present::MAX_CELLS * 2]>);
+// SAFETY: STATE serializes every access, including the repaint worker's snapshot.
+unsafe impl Sync for EarlyCells {}
+static EARLY_CELLS: EarlyCells =
+    EarlyCells(UnsafeCell::new([PaintCell::EMPTY; present::MAX_CELLS * 2]));
 static STATE: IrqSpinLock<Option<Console>> = IrqSpinLock::new(None);
 static BATCHING: AtomicBool = AtomicBool::new(false);
 static DEFERRED: AtomicBool = AtomicBool::new(false);
@@ -68,8 +71,10 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static READY: AtomicBool = AtomicBool::new(false);
 static WAIT: WaitQueue = WaitQueue::new();
 struct Images {
-    snapshot: Vec<u8>,
-    previous: Vec<u8>,
+    changes: Vec<CellChange>,
+    presented: Vec<PaintCell>,
+    presented_cursor: Option<(u32, u32)>,
+    baseline_valid: bool,
 }
 static IMAGES: IrqSpinLock<Option<Images>> = IrqSpinLock::new(None);
 
@@ -89,28 +94,45 @@ pub unsafe fn init(
     layout: ConsoleLayout,
 ) -> Result<(), TextError> {
     let mut state = STATE.lock();
-    let shadow_pitch = layout
-        .width
-        .checked_mul(4)
-        .ok_or(TextError::ScreenTooSmall)?;
-    let length = (shadow_pitch as usize)
-        .checked_mul(layout.height as usize)
-        .ok_or(TextError::ScreenTooSmall)?;
     let scanout_len = (pitch as usize)
         .checked_mul(height as usize)
         .ok_or(TextError::ScreenTooSmall)?;
-    // SAFETY: STATE serializes access; no console has been published yet.
-    let shadow = unsafe { &mut *SHADOW.0.get() };
-    let pixels = shadow.get_mut(..length).ok_or(TextError::ScreenTooSmall)?;
-    let mut screen = ScreenBuffer {
-        pixels,
-        width: layout.width,
-        height: layout.height,
-        pitch: shadow_pitch,
-        format,
+    let bytes_per_pixel = format.bytes_per_pixel();
+    let logical_row_bytes = (layout.width as usize)
+        .checked_mul(bytes_per_pixel)
+        .ok_or(TextError::ScreenTooSmall)?;
+    let logical_len = logical_row_bytes
+        .checked_mul(layout.height as usize)
+        .ok_or(TextError::ScreenTooSmall)?;
+    let logical_pitch = u32::try_from(logical_row_bytes).map_err(|_| TextError::ScreenTooSmall)?;
+    if logical_len > scanout_len {
+        return Err(TextError::ScreenTooSmall);
+    }
+    // SAFETY: single-threaded init owns the early cell backing for the kernel lifetime.
+    let storage = EARLY_CELLS.0.get() as *mut PaintCell;
+    // SAFETY: the two slices cover disjoint halves of the static backing and live for the
+    // kernel lifetime; `init` is the only owner before the console is published.
+    let (active, saved) = unsafe {
+        (
+            core::slice::from_raw_parts_mut(storage, present::MAX_CELLS),
+            core::slice::from_raw_parts_mut(storage.add(present::MAX_CELLS), present::MAX_CELLS),
+        )
     };
-    let mut text = TextConsole::with_font(&screen, layout.font)?;
-    let dirty = text.clear(&mut screen)?;
+    let mut text = {
+        // SAFETY: caller supplies the validated firmware allocation; the logical view is only
+        // read for geometry validation during construction and is dropped before scanout use.
+        let logical_pixels =
+            unsafe { core::slice::from_raw_parts_mut(base as *mut u8, logical_len) };
+        let view = ScreenBuffer {
+            pixels: logical_pixels,
+            width: layout.width,
+            height: layout.height,
+            pitch: logical_pitch,
+            format,
+        };
+        TextConsole::with_font_static(&view, layout.font, active, saved)?
+    };
+    let _ = text.clear_cells();
     // SAFETY: caller supplies the validated firmware allocation, exclusively owned here.
     let pixels = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, scanout_len) };
     let mut target = ScreenBuffer {
@@ -120,18 +142,11 @@ pub unsafe fn init(
         pitch,
         format,
     };
-    if let Some(rows) = present::present(&screen, &mut target, layout, dirty)? {
-        super::clean_region(
-            base,
-            pitch,
-            format.bytes_per_pixel(),
-            DirtyRect {
-                x: 0,
-                y: rows.first,
-                width,
-                height: rows.last.saturating_sub(rows.first).saturating_add(1),
-            },
-        );
+    let changed = text.render_dirty(&mut target, layout, |rect| {
+        super::clean_region_lines(base, pitch, bytes_per_pixel, rect);
+    })?;
+    if changed {
+        super::barrier();
     }
     *state = Some(Console {
         base,
@@ -139,8 +154,6 @@ pub unsafe fn init(
         height,
         pitch,
         scanout_len,
-        shadow_pitch,
-        shadow_len: length,
         format,
         layout,
         text,
@@ -171,24 +184,9 @@ pub fn write_text(bytes: &[u8]) {
     if bytes.is_empty() && console.pending.is_none() {
         return;
     }
-    // SAFETY: STATE serializes parsing and snapshots of the software image.
-    let shadow = unsafe { &mut *SHADOW.0.get() };
-    let length = console.shadow_len;
-    let Some(pixels) = shadow.get_mut(..length) else {
-        return;
-    };
-    let mut screen = ScreenBuffer {
-        pixels,
-        width: console.layout.width,
-        height: console.layout.height,
-        pitch: console.shadow_pitch,
-        format: console.format,
-    };
     if !bytes.is_empty() {
         let start = crate::time::now_ns();
-        let Ok(dirty) = console.text.write_damage(&mut screen, bytes) else {
-            return;
-        };
+        let dirty = console.text.write_cells(bytes);
         console.stats.parse_ns = console
             .stats
             .parse_ns
@@ -199,7 +197,7 @@ pub fn write_text(bytes: &[u8]) {
             console
                 .pending
                 .get_or_insert(RowDamage::empty_for(
-                    screen.height,
+                    console.layout.height,
                     console.layout.font.height() as u32,
                 ))
                 .merge(dirty);
@@ -220,48 +218,46 @@ pub fn write_text(bytes: &[u8]) {
         return;
     }
     if ready {
+        let layout = console.layout;
+        let base = console.base;
+        let pitch = console.pitch;
+        let scanout_len = console.scanout_len;
+        let format = console.format;
         // SAFETY: no repaint worker owns scanout until DEFERRED is set under STATE.
-        let pixels = unsafe {
-            core::slice::from_raw_parts_mut(console.base as *mut u8, console.scanout_len)
-        };
+        let pixels = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, scanout_len) };
         let mut target = ScreenBuffer {
             pixels,
             width: console.width,
             height: console.height,
-            pitch: console.pitch,
-            format: console.format,
+            pitch,
+            format,
         };
-        if let Some(dirty) = console.pending {
-            match present::present(&screen, &mut target, console.layout, dirty.bounds()) {
-                Ok(Some(rows)) => {
-                    super::clean_region(
-                        console.base,
-                        console.pitch,
-                        console.format.bytes_per_pixel(),
-                        DirtyRect {
-                            x: 0,
-                            y: rows.first,
-                            width: console.width,
-                            height: rows.last.saturating_sub(rows.first).saturating_add(1),
-                        },
-                    );
-                    console.pending = None;
-                }
-                Ok(None) => console.pending = None,
-                Err(_) => {}
+        if let Ok(changed) = console.text.render_dirty(&mut target, layout, |rect| {
+            super::clean_region_lines(base, pitch, format.bytes_per_pixel(), rect);
+        }) {
+            if changed {
+                super::barrier();
             }
+            console.pending = None;
         }
     }
 }
 
 /// Start once after the boot consumers have flushed the closing separator.
 pub fn start_deferred() -> Result<(), Errno> {
-    let length = {
+    let cells = {
         let state = STATE.lock();
         let Some(console) = state.as_ref() else {
             return Ok(());
         };
-        console.shadow_len
+        usize::try_from(console.layout.columns())
+            .ok()
+            .and_then(|columns| {
+                usize::try_from(console.layout.rows())
+                    .ok()
+                    .and_then(|rows| columns.checked_mul(rows))
+            })
+            .ok_or(Errno::ENOMEM)?
     };
     if STARTED
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -270,37 +266,21 @@ pub fn start_deferred() -> Result<(), Errno> {
         return Ok(());
     }
     let result = (|| {
-        let mut snapshot = Vec::new();
-        let mut previous = Vec::new();
-        snapshot
-            .try_reserve_exact(length)
+        let mut changes = Vec::new();
+        changes
+            .try_reserve_exact(cells)
             .map_err(|_| Errno::ENOMEM)?;
-        previous
-            .try_reserve_exact(length)
+        let mut presented = Vec::new();
+        presented
+            .try_reserve_exact(cells)
             .map_err(|_| Errno::ENOMEM)?;
-        snapshot.resize(length, 0);
-        previous.resize(length, 0);
-        // Allocate console cells and alternate-screen storage outside the IRQ lock.
-        let (width, height, font) = {
-            let state = STATE.lock();
-            let console = state.as_ref().ok_or(Errno::ENODEV)?;
-            (
-                console.layout.width,
-                console.layout.height,
-                console.layout.font,
-            )
-        };
-        let buffers = super::text::CellStorage::allocate_with_font(font, width, height, length)
-            .map_err(|_| Errno::ENOMEM)?;
-        {
-            let mut state = STATE.lock();
-            state
-                .as_mut()
-                .ok_or(Errno::ENODEV)?
-                .text
-                .enable_cell_tracking(buffers);
-        }
-        *IMAGES.lock() = Some(Images { snapshot, previous });
+        presented.resize(cells, PaintCell::BLANK);
+        *IMAGES.lock() = Some(Images {
+            changes,
+            presented,
+            presented_cursor: None,
+            baseline_valid: false,
+        });
         sched::spawn_kernel("fb-repaint", repaint_worker)?;
         Ok(())
     })();
@@ -318,14 +298,13 @@ struct Frame {
     height: u32,
     pitch: u32,
     scanout_len: usize,
-    shadow_pitch: u32,
     format: PixelFormat,
     layout: ConsoleLayout,
-    dirty: RowDamage,
+    cursor: Option<(u32, u32)>,
     bytes: u64,
 }
 
-fn snapshot(out: &mut [u8]) -> Option<Frame> {
+fn snapshot(out: &mut Vec<CellChange>) -> Option<Frame> {
     let mut state = STATE.lock();
     let console = state.as_mut()?;
     if !console.text.presentation_ready() || BATCHING.load(Ordering::Acquire) {
@@ -334,15 +313,15 @@ fn snapshot(out: &mut [u8]) -> Option<Frame> {
     }
     let dirty = console.pending?;
     let start = crate::time::now_ns();
-    let stride = console.shadow_pitch as usize;
-    // SAFETY: the snapshot holds STATE; writers cannot change SHADOW during the copy.
-    let shadow = unsafe { &*SHADOW.0.get() };
-    for band in dirty.ranges() {
-        let first = (band.first as usize).checked_mul(stride)?;
-        let end = (band.last as usize).checked_add(1)?.checked_mul(stride)?;
-        out.get_mut(first..end)?
-            .copy_from_slice(shadow.get(first..end)?);
-    }
+    out.clear();
+    let cursor = match console.text.snapshot_dirty(out) {
+        Ok(cursor) => cursor,
+        Err(_) => {
+            console.pending = Some(dirty);
+            READY.store(true, Ordering::Release);
+            return None;
+        }
+    };
     console.pending = None;
     console.painting = true;
     READY.store(false, Ordering::Release);
@@ -356,10 +335,9 @@ fn snapshot(out: &mut [u8]) -> Option<Frame> {
         height: console.height,
         pitch: console.pitch,
         scanout_len: console.scanout_len,
-        shadow_pitch: console.shadow_pitch,
         format: console.format,
         layout: console.layout,
-        dirty,
+        cursor,
         bytes: console.stats.bytes,
     })
 }
@@ -368,30 +346,25 @@ fn repaint_worker() {
     let Some(mut images) = IMAGES.lock().take() else {
         return;
     };
-    let mut valid = {
+    {
         let mut state = STATE.lock();
         let Some(console) = state.as_mut() else {
             return;
         };
         console.stats = Stats::default();
-        let valid = console.pending.is_none();
-        if valid {
-            // No pending update: the synchronous path has already presented this exact image.
-            // SAFETY: STATE excludes all software image writers.
-            let shadow = unsafe { &*SHADOW.0.get() };
-            if let Some(pixels) = shadow.get(..images.previous.len()) {
-                images.previous.copy_from_slice(pixels);
-                images.snapshot.copy_from_slice(pixels);
-            } else {
+        if console.pending.is_none() && !console.text.has_dirty_cells() {
+            if !console.text.copy_cells(&mut images.presented) {
                 return;
             }
+            images.presented_cursor = console.text.cursor_overlay();
+            images.baseline_valid = true;
         } else {
-            // An open synchronized update has not yet reached scanout. Wait for its close,
-            // then initialize the complete displayed history from a stable snapshot.
+            console.text.mark_all_dirty();
             console.pending = Some(RowDamage::all_for(
                 console.layout.height,
                 console.layout.font.height() as u32,
             ));
+            images.baseline_valid = false;
         }
         DEFERRED.store(true, Ordering::Release);
         READY.store(
@@ -400,24 +373,16 @@ fn repaint_worker() {
                 && !BATCHING.load(Ordering::Acquire),
             Ordering::Release,
         );
-        valid
-    };
+    }
     loop {
         wait_for_update().unwrap_or_else(|error| panic!("fb repaint: wait failed: {error:?}"));
         let _ = sched::sleep::sleep_ns(FRAME_NS);
-        let Some(frame) = snapshot(&mut images.snapshot) else {
+        let Some(frame) = snapshot(&mut images.changes) else {
             continue;
         };
         let start = crate::time::now_ns();
-        let source = ScreenBuffer {
-            pixels: &mut images.snapshot,
-            width: frame.layout.width,
-            height: frame.layout.height,
-            pitch: frame.shadow_pitch,
-            format: frame.format,
-        };
         // SAFETY: after DEFERRED the repaint worker is the sole scanout owner. Parsing only
-        // accesses SHADOW; the immutable local Frame and snapshot remain stable while painting.
+        // updates cells; the immutable snapshot and Frame remain stable while painting.
         let pixels =
             unsafe { core::slice::from_raw_parts_mut(frame.base as *mut u8, frame.scanout_len) };
         let mut target = ScreenBuffer {
@@ -427,27 +392,38 @@ fn repaint_worker() {
             pitch: frame.pitch,
             format: frame.format,
         };
-        let mut changed = false;
-        let result = frame.dirty.ranges().try_for_each(|band| {
-            present::present_cached_spans(
-                &source,
-                &mut images.previous,
-                &mut target,
-                frame.layout,
-                band,
-                valid,
-                |region| {
-                    changed = true;
-                    super::clean_region_lines(
-                        frame.base,
-                        frame.pitch,
-                        frame.format.bytes_per_pixel(),
-                        region,
-                    );
-                },
-            )
-        });
-        if changed {
+        let mut clean_changed = false;
+        let result = super::cell::render_cell_changes_filtered(
+            images.changes.iter().copied(),
+            CellSurface {
+                columns: frame.layout.columns(),
+                rows: frame.layout.rows(),
+                cursor: frame.cursor,
+                layout: frame.layout,
+            },
+            images.baseline_valid.then_some(images.presented.as_slice()),
+            images.presented_cursor,
+            &mut target,
+            |region| {
+                clean_changed = true;
+                super::clean_region_lines(
+                    frame.base,
+                    frame.pitch,
+                    frame.format.bytes_per_pixel(),
+                    region,
+                );
+            },
+        );
+        if result.is_ok() {
+            for change in &images.changes {
+                if let Some(slot) = images.presented.get_mut(change.index as usize) {
+                    *slot = change.cell;
+                }
+            }
+            images.presented_cursor = frame.cursor;
+            images.baseline_valid = true;
+        }
+        if result.is_ok() && clean_changed {
             super::barrier();
         }
         let elapsed = crate::time::now_ns().saturating_sub(start);
@@ -455,11 +431,13 @@ fn repaint_worker() {
         if let Some(console) = state.as_mut() {
             console.painting = false;
             console.stats.paint_ns = console.stats.paint_ns.saturating_add(elapsed);
-            if changed {
+            if result.is_ok() && clean_changed {
                 console.stats.presents = console.stats.presents.saturating_add(1);
             }
             if result.is_err() {
                 // Retry a full snapshot, including any terminal changes since this frame.
+                images.baseline_valid = false;
+                console.text.mark_all_dirty();
                 console.pending = Some(RowDamage::all_for(
                     console.layout.height,
                     console.layout.font.height() as u32,
@@ -468,9 +446,7 @@ fn repaint_worker() {
                     console.text.presentation_ready() && !BATCHING.load(Ordering::Acquire),
                     Ordering::Release,
                 );
-                valid = false;
             } else {
-                valid = true;
                 console.stats.completed_bytes =
                     if console.pending.is_none() && console.text.presentation_ready() {
                         console.stats.bytes

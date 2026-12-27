@@ -4,6 +4,7 @@
 //! Host tests for the text blitter, scrolling and cursor.
 
 use std::format;
+use std::string::String;
 use std::vec;
 use std::vec::Vec;
 
@@ -683,9 +684,6 @@ fn insert_mode_and_ich_dch_shift_cells_and_blanks() {
         format: PixelFormat::Rgb888,
     };
     let mut console = TextConsole::new(&screen).expect("console");
-    console.enable_cell_tracking(
-        CellStorage::allocate(width, screen.height, screen.pixels.len()).unwrap(),
-    );
     console.clear(&mut screen).expect("clear");
     read(
         &mut console,
@@ -878,8 +876,223 @@ fn a_short_screen_is_rejected() {
         pitch: 320,
         format: PixelFormat::Rgb888,
     };
-    assert_eq!(TextConsole::new(&screen), Err(TextError::ScreenTooSmall));
+    assert_eq!(
+        TextConsole::new(&screen).err(),
+        Some(TextError::ScreenTooSmall)
+    );
 }
+#[test]
+fn alternate_screen_restores_primary_cells_without_optional_pixel_storage() {
+    let mut pixels = [0; 32 * 32 * 4];
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width: 32,
+        height: 32,
+        pitch: 32 * 4,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).unwrap();
+    console.clear(&mut screen).unwrap();
+    console.write(&mut screen, b"\x1b[?25lA").unwrap();
+    let primary = screen.pixels.to_vec();
+    console.write(&mut screen, b"\x1b[?1049h").unwrap();
+    console.write(&mut screen, b"B").unwrap();
+    assert_ne!(screen.pixels, primary);
+    console.write(&mut screen, b"\x1b[?1049l").unwrap();
+    assert_eq!(console.cursor(), (1, 0));
+    assert_eq!(screen.pixels, primary);
+}
+
+fn golden_hash(bytes: &[u8]) -> (u64, u64) {
+    let mut fnv = 0xcbf29ce484222325u64;
+    let mut djb = 5381u64;
+    for &byte in bytes {
+        fnv ^= u64::from(byte);
+        fnv = fnv.wrapping_mul(0x100000001b3);
+        djb = djb.wrapping_mul(33) ^ u64::from(byte);
+    }
+    (fnv, djb)
+}
+
+fn golden_styled_sequence(rows: u32) -> Vec<u8> {
+    let mut s = String::new();
+    s.push_str("\x1b[?25h\x1b[H\x1b[2J");
+    s.push_str("\x1b[1;1H\x1b[1;38;2;80;250;123;48;5;16mRaven\x1b[0m \x1b[4mUnderline\x1b[0m \x1b[7mReverse\x1b[0m \x1b[38;5;183m256-colour\x1b[0m");
+    s.push_str("\r\n\x1b[38;5;45m\u{250c}\u{2500}\u{252c}\u{2500}\u{2510} \u{2588}\u{2591}\u{2592}\u{2593} \u{2801}\u{28ff} \u{2699} \u{25b8} \u{25be} \u{2610}\u{2611}\x1b[0m");
+    s.push_str("\r\narrow: \u{2191}\u{2193}\u{2022} powerline \u{e0b0}\u{e0b2} latin \u{00e9}\u{00fc}\u{00f1} greek \u{03a9}\u{03b1}\u{03c0} cyrillic \u{0416}\u{042e}");
+    s.push_str("\r\n");
+    for i in 0..rows.saturating_sub(4) {
+        s.push_str(&format!(
+            "\x1b[0mline {i:02}: \x1b[32mabcdefghij\x1b[0m \x1b[33m0123456789\x1b[0m\r\n"
+        ));
+    }
+    s.push_str("\x1b[4;3r\x1b[10;1H\n\n\x1b[r");
+    s.push_str("\x1b[?25h");
+    s.into_bytes()
+}
+
+#[test]
+fn pixel_output_matches_recorded_pre_refactor_reference_at_identical_geometry() {
+    let font8 = &crate::fonts()[1];
+    let font12 = &crate::fonts()[3];
+    for (label, font, width, height, format, fnv, djb) in [
+        (
+            "920x528-rgb888",
+            font8,
+            920u32,
+            528u32,
+            PixelFormat::Rgb888,
+            0xa522e5cc47ba925cu64,
+            0x27dff0a3a60dfa82u64,
+        ),
+        (
+            "1728x960-rgb888",
+            font12,
+            1728,
+            960,
+            PixelFormat::Rgb888,
+            0xf98108b200091544,
+            0xad9146ce6cb6233a,
+        ),
+        (
+            "920x528-rgb565",
+            font8,
+            920,
+            528,
+            PixelFormat::Rgb565,
+            0x41b1739a947bbed2,
+            0x2e074caa767b0308,
+        ),
+        (
+            "920x528-indexed8",
+            font8,
+            920,
+            528,
+            PixelFormat::Indexed8,
+            0x757a98dcbc413a3f,
+            0xfde7710646736a07,
+        ),
+    ] {
+        let bpp = format.bytes_per_pixel() as u32;
+        let mut pixels = vec![0u8; (width * height * bpp) as usize];
+        let mut console;
+        {
+            let mut screen = ScreenBuffer {
+                pixels: &mut pixels,
+                width,
+                height,
+                pitch: width * bpp,
+                format,
+            };
+            console = TextConsole::with_font(&screen, font).unwrap();
+            console.clear(&mut screen).unwrap();
+            console
+                .write(
+                    &mut screen,
+                    &golden_styled_sequence(height / font.height() as u32),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            golden_hash(&pixels),
+            (fnv, djb),
+            "{label} styled pixels changed"
+        );
+        {
+            let mut screen = ScreenBuffer {
+                pixels: &mut pixels,
+                width,
+                height,
+                pitch: width * bpp,
+                format,
+            };
+            console.write(&mut screen, b"\x1b[?25h").unwrap();
+            for i in 0..45 {
+                let line = format!("line-{i:04} abcdefghijklmnopqrstuvwxyz 0123456789\r\n");
+                console.write(&mut screen, line.as_bytes()).unwrap();
+            }
+        }
+        assert_eq!(console.cursor().1, height / font.height() as u32 - 1);
+    }
+    // Alternate screen reference from the pre-refactor implementation with cell tracking enabled.
+    let width = 1728u32;
+    let height = 960u32;
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    let mut console;
+    {
+        let mut screen = ScreenBuffer {
+            pixels: &mut pixels,
+            width,
+            height,
+            pitch: width * 4,
+            format: PixelFormat::Rgb888,
+        };
+        console = TextConsole::with_font(&screen, font12).unwrap();
+        console.clear(&mut screen).unwrap();
+        console
+            .write(&mut screen, b"\x1b[2;3Hprimary shell text\x1b[?25l")
+            .unwrap();
+    }
+    assert_eq!(
+        golden_hash(&pixels),
+        (0xba8895d9f0e63d5cu64, 0x74bf4b2dccd0a13a)
+    );
+    {
+        let mut screen = ScreenBuffer {
+            pixels: &mut pixels,
+            width,
+            height,
+            pitch: width * 4,
+            format: PixelFormat::Rgb888,
+        };
+        console
+            .write(
+                &mut screen,
+                b"\x1b[?1049h\x1b[2J\x1b[4;5Halternate \xe2\x96\x88\xe2\xa0\x81\x1b[1;31mred\x1b[0m",
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        golden_hash(&pixels),
+        (0x57f2a9ccdd35fe05u64, 0xb754821e59567a05)
+    );
+    {
+        let mut screen = ScreenBuffer {
+            pixels: &mut pixels,
+            width,
+            height,
+            pitch: width * 4,
+            format: PixelFormat::Rgb888,
+        };
+        console.write(&mut screen, b"\x1b[?1049l").unwrap();
+    }
+    assert_eq!(console.cursor(), (20, 1));
+    assert_eq!(
+        golden_hash(&pixels),
+        (0xba8895d9f0e63d5cu64, 0x74bf4b2dccd0a13a)
+    );
+    {
+        let mut screen = ScreenBuffer {
+            pixels: &mut pixels,
+            width,
+            height,
+            pitch: width * 4,
+            format: PixelFormat::Rgb888,
+        };
+        console
+            .write(
+                &mut screen,
+                b"\x1b[?25h\x1b[2;1H\x1b[4@AB\x1b[2P\x1b[3L\x1b[1M",
+            )
+            .unwrap();
+    }
+    assert_eq!(console.cursor(), (2, 1));
+    assert_eq!(
+        golden_hash(&pixels),
+        (0x35caaf6bd7fdce05u64, 0x0217bf6c82070205)
+    );
+}
+
 #[test]
 fn streamed_utf8_and_alternate_screen_keep_the_primary_image() {
     let mut pixels = [0; 32 * 32 * 4];
@@ -891,7 +1104,6 @@ fn streamed_utf8_and_alternate_screen_keep_the_primary_image() {
         format: PixelFormat::Rgb888,
     };
     let mut console = TextConsole::new(&screen).unwrap();
-    console.enable_cell_tracking(CellStorage::allocate(32, 32, screen.pixels.len()).unwrap());
     console.clear(&mut screen).unwrap();
     console.write(&mut screen, b"\x1b[?25lA").unwrap();
     let primary = screen.pixels.to_vec();
@@ -973,8 +1185,8 @@ fn screen32_white() -> u32 {
 fn selected_native_font_drives_console_grid_damage_and_ui_fallback_pixels() {
     let layout = crate::present::ConsoleLayout::new(1280, 720).unwrap();
     assert_eq!((layout.font.width(), layout.font.height()), (10, 20));
-    assert_eq!(layout.columns(), 115);
-    assert_eq!(layout.rows(), 32);
+    assert_eq!(layout.columns(), 128);
+    assert_eq!(layout.rows(), 36);
     let mut pixels = vec![0u8; (layout.width * layout.height * 4) as usize];
     let mut screen = ScreenBuffer {
         pixels: &mut pixels,
@@ -984,12 +1196,12 @@ fn selected_native_font_drives_console_grid_damage_and_ui_fallback_pixels() {
         format: PixelFormat::Rgb888,
     };
     let mut console = TextConsole::with_font(&screen, layout.font).unwrap();
-    assert_eq!((console.columns(), console.rows()), (115, 32));
+    assert_eq!((console.columns(), console.rows()), (128, 36));
     console.clear(&mut screen).unwrap();
     console.write(&mut screen, b"\x1b[?25l").unwrap();
-    let damage = console.write(&mut screen, b"\x1b[32;115HZ").unwrap();
-    assert_eq!(damage.first, 31 * 20);
-    assert_eq!(damage.last, 32 * 20 - 1);
+    let damage = console.write(&mut screen, b"\x1b[36;128HZ").unwrap();
+    assert_eq!(damage.first, 35 * 20);
+    assert_eq!(damage.last, 36 * 20 - 1);
     let empty_damage = console.write_damage(&mut screen, b"").unwrap();
     let mut bands = empty_damage.ranges();
     assert!(bands.next().is_none());
@@ -1001,8 +1213,8 @@ fn selected_native_font_drives_console_grid_damage_and_ui_fallback_pixels() {
         pitch: layout.width * 4,
         format: PixelFormat::Rgb888,
     };
-    let cell_x = 114 * 10;
-    let cell_y = 31 * 20;
+    let cell_x = 127 * 10;
+    let cell_y = 35 * 20;
     for y in 0..layout.font.height() {
         let bits = layout.font.glyph_row('Z', y, false);
         for x in 0..layout.font.width() {
@@ -1081,7 +1293,6 @@ fn repeated_cells_and_nonprinting_updates_do_not_damage_hidden_cursor_screen() {
         format: PixelFormat::Rgb888,
     };
     let mut console = TextConsole::new(&screen).unwrap();
-    console.enable_cell_tracking(CellStorage::allocate(32, 32, screen.pixels.len()).unwrap());
     console.clear(&mut screen).unwrap();
     console.write(&mut screen, b"\x1b[?25l\x1b[2;3HA").unwrap();
     let dirty = console.write(&mut screen, b"\x1b[2;3HA\x1b[32m").unwrap();

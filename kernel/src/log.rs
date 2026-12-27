@@ -435,7 +435,7 @@ pub fn finish_boot() -> Result<(), raven_abi::errno::Errno> {
     {
         boot_output::finish()?;
         // Parsing remains ordered and immediate; physical painting uses FreeBSD VT's
-        // coalesced snapshot-before-bitblt model from this point onward.
+        // coalesced dirty-cell snapshot and direct scanout rasterisation from this point onward.
         crate::arch::aarch64::fb::start_deferred()?;
         // Serialize the state change with synchronous producers too. Workers already emitted
         // and presented the closing separator; this copy only silences routine diagnostics.
