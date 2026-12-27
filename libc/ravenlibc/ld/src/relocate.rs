@@ -54,7 +54,7 @@ struct Resolver<'a, M: MemView> {
     dynamic_weak: bool,
     /// Per-object symbol cache: `None` is unresolved, `Some(None)` is a cached weak undefined,
     /// `Some(Some(def))` is the cached definition (FreeBSD `SymCache` in `find_symdef`).
-    cache: Vec<Option<Option<SymDef>>>,
+    cache: &'a mut [Option<Option<SymDef>>],
     /// The number of scope lookups actually performed (used by the relocation unit test).
     #[cfg(test)]
     lookups: usize,
@@ -165,6 +165,9 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         // unload) returns its descriptor slots before new relocations consume the bounded table.
         // Live objects, including retained TLS/NODELETE ones, keep theirs.
         crate::dlfcn::release_tls_desc_not_in(self.live_mask());
+        let cache_len = self.symbol_cache_len();
+        let mut cache = Vec::new();
+        cache.resize(cache_len, None);
         for index in 0..crate::loadobj::MAX_OBJECTS {
             let Ok(index) = u32::try_from(index) else {
                 continue;
@@ -176,14 +179,18 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             if object.relocated {
                 continue;
             }
-            self.relocate_one(id, Phase::NonPlt)?;
-            self.relocate_one(id, Phase::Relr)?;
-            self.relocate_one(id, Phase::Plt)?;
+            let count = usize::try_from(object.view.dynsymcount).unwrap_or(0);
+            if let Some(prefix) = cache.get_mut(..count) {
+                prefix.fill(None);
+            }
+            self.relocate_one(id, Phase::NonPlt, &mut cache)?;
+            self.relocate_one(id, Phase::Relr, &mut cache)?;
+            self.relocate_one(id, Phase::Plt, &mut cache)?;
             if let Some(object) = self.object_mut(id) {
                 object.relocated = true;
             }
         }
-        self.ifunc_pass()?;
+        self.ifunc_pass_with_cache(&mut cache)?;
         self.enforce_relro()
     }
 
@@ -243,16 +250,31 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         Ok(())
     }
 
-    fn relocate_one(&mut self, id: ObjId, phase: Phase) -> Result<(), LoadError> {
+    /// The largest symbol table among the loaded objects, for one reusable relocation cache.
+    fn symbol_cache_len(&self) -> usize {
+        self.objects
+            .iter()
+            .flatten()
+            .map(|object| usize::try_from(object.view.dynsymcount).unwrap_or(0))
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn relocate_one(
+        &mut self,
+        id: ObjId,
+        phase: Phase,
+        cache: &mut [Option<Option<SymDef>>],
+    ) -> Result<(), LoadError> {
         let table = ObjectTable {
             objects: &self.objects,
         };
         let view = table.view(id).ok_or(LoadError::TooManyObjects)?;
+        let count = usize::try_from(view.dynsymcount).unwrap_or(0);
+        let cache = cache.get_mut(..count).ok_or(LoadError::TooManyObjects)?;
         let mem = &self.mem;
         let scope = &self.scope;
         let applier = &mut self.applier;
-        let mut cache = Vec::new();
-        cache.resize(usize::try_from(view.dynsymcount).unwrap_or(0), None);
         let mut resolver = Resolver {
             table: &table,
             mem,
@@ -292,6 +314,16 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
 
     /// The IFUNC/IRELATIVE pass, after every other relocation.
     pub fn ifunc_pass(&mut self) -> Result<(), LoadError> {
+        let cache_len = self.symbol_cache_len();
+        let mut cache = Vec::new();
+        cache.resize(cache_len, None);
+        self.ifunc_pass_with_cache(&mut cache)
+    }
+
+    fn ifunc_pass_with_cache(
+        &mut self,
+        cache: &mut [Option<Option<SymDef>>],
+    ) -> Result<(), LoadError> {
         for index in 0..crate::loadobj::MAX_OBJECTS {
             let Ok(index) = u32::try_from(index) else {
                 continue;
@@ -303,7 +335,11 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             if object.ifunc_done {
                 continue;
             }
-            self.relocate_one(id, Phase::Ifunc)?;
+            let count = usize::try_from(object.view.dynsymcount).unwrap_or(0);
+            if let Some(prefix) = cache.get_mut(..count) {
+                prefix.fill(None);
+            }
+            self.relocate_one(id, Phase::Ifunc, cache)?;
             if let Some(object) = self.object_mut(id) {
                 object.ifunc_done = true;
             }

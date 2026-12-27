@@ -296,13 +296,14 @@ fn resolver<'a>(
     table: &'a ObjectTable<'a>,
     mem: &'a SliceMem<'a>,
     scope: &'a raven_libc_elf::Scope,
+    cache: &'a mut [Option<Option<SymDef>>],
 ) -> Resolver<'a, SliceMem<'a>> {
     Resolver {
         table,
         mem,
         scope,
         dynamic_weak: true,
-        cache: vec![None; 2],
+        cache,
         lookups: 0,
     }
 }
@@ -315,7 +316,8 @@ fn a_local_symbol_binds_to_its_own_object_without_a_scope_lookup() {
     objects[0] = Some(object());
     let table = ObjectTable { objects: &objects };
     let scope = raven_libc_elf::Scope::new(ObjId(0));
-    let mut resolver = resolver(&table, &mem, &scope);
+    let mut cache = vec![None; 2];
+    let mut resolver = resolver(&table, &mem, &scope, &mut cache);
     let definition = resolver
         .resolve(ObjId(0), 0)
         .expect("local resolution")
@@ -335,12 +337,35 @@ fn a_repeated_weak_undefined_is_resolved_once() {
     objects[0] = Some(object());
     let table = ObjectTable { objects: &objects };
     let scope = raven_libc_elf::Scope::new(ObjId(0));
-    let mut resolver = resolver(&table, &mem, &scope);
+    let mut cache = vec![None; 2];
+    let mut resolver = resolver(&table, &mem, &scope, &mut cache);
     assert_eq!(resolver.resolve(ObjId(0), 1).expect("first"), None);
     assert_eq!(resolver.resolve(ObjId(0), 1).expect("second"), None);
     assert_eq!(
         resolver.lookups, 1,
         "the second reference must hit the cache"
+    );
+}
+
+#[test]
+fn a_cache_slice_carries_definitions_into_a_later_relocation_phase() {
+    let bytes = image();
+    let mem = SliceMem::new(0, &bytes);
+    let mut objects = [const { None }; crate::loadobj::MAX_OBJECTS];
+    objects[0] = Some(object());
+    let table = ObjectTable { objects: &objects };
+    let scope = raven_libc_elf::Scope::new(ObjId(0));
+    let mut cache = vec![None; 2];
+    {
+        let mut first = resolver(&table, &mem, &scope, &mut cache);
+        assert_eq!(first.resolve(ObjId(0), 1).expect("first phase"), None);
+        assert_eq!(first.lookups, 1);
+    }
+    let mut later = resolver(&table, &mem, &scope, &mut cache);
+    assert_eq!(later.resolve(ObjId(0), 1).expect("later phase"), None);
+    assert_eq!(
+        later.lookups, 0,
+        "a later relocation phase must reuse the resolved entry"
     );
 }
 
@@ -355,12 +380,13 @@ fn relocation_binds_the_required_symbol_version() {
     let mut scope = raven_libc_elf::Scope::new(ObjId(0));
     scope.preload.push(ObjId(1));
 
+    let mut cache = vec![None; 3];
     let mut resolver = Resolver {
         table: &table,
         mem: &mem,
         scope: &scope,
         dynamic_weak: true,
-        cache: vec![None; 3],
+        cache: &mut cache,
         lookups: 0,
     };
     let definition = resolver

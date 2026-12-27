@@ -34,6 +34,7 @@ pub mod dlfcn;
 pub mod errbuf;
 pub mod initfini;
 pub mod ldalloc;
+pub mod ldheap;
 pub mod loadobj;
 pub mod lock;
 pub mod main_flow;
