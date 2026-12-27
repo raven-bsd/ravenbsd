@@ -68,6 +68,24 @@ init exited (0)
 EOF
 }
 
+# Exercise image selection without compiling or opening a serial device.
+mkdir -p "$work/scripts" "$work/build/images"
+cp "$root/scripts/pi4-serial.sh" "$work/scripts/"
+cat > "$work/make" <<'EOF'
+#!/bin/sh
+test "$*" = "verify PROFILE=$expected_profile"
+EOF
+chmod +x "$work/make"
+for profile in pi4 rpi4-0.1-release; do
+    image=build/images/ravenbsd-$profile.img
+    : > "$work/$image"
+    run_expect "serial verifies $profile" 0 env PATH="$work:$PATH" expected_profile="$profile" \
+        sh "$work/scripts/pi4-serial.sh" --check -i "$image"
+done
+ln -s ravenbsd-pi4.img "$work/build/images/unrelated.img"
+run_expect "unpublished image refused" 1 env PATH="$work:$PATH" expected_profile=pi4 \
+    sh "$work/scripts/pi4-serial.sh" --check -i build/images/unrelated.img
+
 make_board_log "$work/board.log"
 
 # 1. A complete board-shaped transcript is accepted, but the checker must not

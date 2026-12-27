@@ -39,11 +39,16 @@ if [ "$mode" = grade ]; then
     exit "$failed"
 fi
 if [ "$check" = 1 ] || [ "$mode" = check ]; then
-    [ "$image" -ef build/images/ravenbsd-pi4.img ] || {
+    case "${image##*/}" in
+        ravenbsd-pi4.img) profile=pi4 ;;
+        ravenbsd-rpi4-0.1-release.img) profile=rpi4-0.1-release ;;
+        *) echo "Unknown Pi 4 distribution: $image" >&2; exit 1 ;;
+    esac
+    [ "$image" -ef "build/images/ravenbsd-$profile.img" ] || {
         echo 'Expected the published Pi 4 image. Use --no-check only for separate fixture captures.' >&2
         exit 1
     }
-    make verify PROFILE=pi4
+    make verify PROFILE="$profile"
     echo 'pi4-manifest: PASSED'
 fi
 [ "$mode" != check ] || exit 0

@@ -14,6 +14,10 @@ scripts/pi4-serial.sh --markers
 scripts/pi4-serial.sh -d /dev/ttyUSB0 -l build/pi4/boot.log
 ```
 
+For `rpi4-0.1-release`, pass `-i build/images/ravenbsd-rpi4-0.1-release.img`
+to both `--check` and the capture command. The serial helper verifies the
+selected distribution before opening the UART.
+
 Select the actual UART adapter. Start logging before applying power. Preserve
 the first failure and the complete transcript. Capture the firmware and kernel
 banner, hardware identification, EMMC2, block and UFS startup, login prompt,
