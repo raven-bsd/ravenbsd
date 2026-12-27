@@ -12,8 +12,18 @@
 
 mod buddy;
 mod cache;
+mod hold;
 mod imp;
+mod plan;
+mod pool;
 
 pub use buddy::{Block, BuddyAllocator, BuddyError, BuddyStats, FrameState, NoPager, Pager};
 pub use cache::{CpuFrameStats, FrameCache, FrameSource};
+pub use hold::{HoldError, HoldSegment, HoldTable, PIN_COUNT_MASK, PIN_PENDING_FREE, PinBatch};
 pub use imp::*;
+pub use plan::{
+    ManagedRun, MetadataCursor, PAGE_SIZE, Plan, PlanError, RegionClass, Run, align_up, append_run,
+    backing_pages_for_run, chunk_count, chunk_frames, header_layout, managed_run, max_zone_frames,
+    metadata_bytes_per_frame, plan, record_bytes,
+};
+pub use pool::{FramePool, PoolStats};

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# PMM-01 arm64: QEMU virt RAM starts at 1 GiB; a 2 GiB guest extends above the former span.
+name = "pmm-dynamic-frames-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 180
+boot_cmdline = "console=ttyAMA0 test-exit=1 frames_selftest=1 log_destination=console"
+qemu_extra = ["-m", "2048M"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^frames: eligible=\d+ MiB managed=[1-9]\d{3} MiB reserved=\d+ MiB metadata=\d+ KiB zones=\d+ free=\d+ MiB highest=0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^frames: high-probe frame=0x[0-9a-f]+ rw=true pin=true share=true freed=true ok=true$'
+
+[[forbid]]
+regex = '(?i)panic|high-probe.*ok=false|frames: .*ok=false'

@@ -138,11 +138,15 @@ leaks nothing.
 The frame layer (`kernel/src/memory/frame.rs`) reports `free_bytes` as the sum of three terms:
 
 ```text
-free_bytes = buddy.free + sum(cpu.cache.len) + sum(cpu.cache.remote_len)   [in frames]
+free_bytes = pool.free + sum(cpu.cache.len) + sum(cpu.cache.remote_len)   [in frames]
 ```
 
-The buddy manages `MAX_BLOCKS = 1 << 17` order-0 frames, i.e. 131,072 frames = **512 MiB**. The
-per-CPU magazine type is sized for `NCPUS = MAX_CPUS = 64`; each CPU holds at most
+The runtime pool manages usable and reclaimable RAM within the active direct map through as many
+locally capped buddy instances as the map requires; there is no 512 MiB system-wide ceiling.
+Allocator metadata is reserved only from usable run tails before publication, so metadata is
+excluded from the managed total; `metadata_bytes`, `eligible_bytes`, `zones` and
+`highest_managed_frame` are reported separately. The per-CPU magazine type is sized for
+`NCPUS = MAX_CPUS = 64`; each CPU holds at most
 `CACHE_CAP = 64` frames and each remote-free queue at most `REMOTE_CAP = 32`, so the full storage
 bound is `64 * (64 + 32) = 6,144` frames = **25,165,824 bytes**. Those frames still count as free.
 On the `-smp 4` runs only four CPUs allocate, and the measured drifts are far below the bound.

@@ -18,7 +18,7 @@ profile = "base"
 timeout_secs = 300
 pre = ["sh tests/qtest/fixtures/s915-anon-map-batch/build.sh"]
 initfs = "build/fixtures/s915-anon-map-batch/s915-anon-map-batch.img"
-boot_cmdline = "console=ttyS0 test-exit=1 s915-anoncheck"
+boot_cmdline = "console=ttyS0 test-exit=1 s915-anoncheck log_destination=console"
 qemu_extra = ["-cpu", "max", "-smp", "1"]
 expect_exit = "success"
 

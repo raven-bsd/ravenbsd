@@ -158,8 +158,9 @@ pins a tiny arena and asserts `alloc` returns `Exhausted` rather than a bad or d
 ## 7. Physical frames: buddy/zone core (A5a, OBSERVED)
 
 `crates/raven-frames` now carries a power-of-two buddy allocator beside the existing bitmap
-allocator: `BuddyAllocator<ORDERS, MAX_BLOCKS, P>` manages a caller-supplied power-of-two frame
-range with orders `0..=top_order`, all metadata in fixed inline storage (no global allocation).
+allocator: `BuddyAllocator<'a, ORDERS, P>` manages a caller-supplied power-of-two frame range
+with orders `0..=top_order` over caller-provided descriptor storage (no global allocation). The
+runtime pool sizes and reserves that storage from usable RAM tails before publishing frames.
 
 * **API**: `alloc(order)`, `alloc_at(frame, order)`, `free(frame, order)`, `reserve(frame, count)`,
   `free_blocks(order)`, `free_frames()`, `stats()` and a `Pager` trait (`back`/`unback`) consulted on
@@ -190,37 +191,44 @@ Kernel wiring (A5c) remains, after S75 releases the SMP paths.
 `kernel/src/memory/frame.rs` now routes every page allocation through the A5a buddy and the A5b
 per-CPU magazines; the old bitmap path is gone from the kernel.
 
-* **Range and reservations**: the buddy is based at the lowest usable frame — not at zero — and
-  spans the usable interval rounded up to a power of two, capped at `MAX_BLOCKS = 1<<17` order-0
-  descriptors (512 MiB). This matters on aarch64: QEMU `virt` places RAM at 1 GiB, so a
-  zero-based range that is capped at 512 MiB would manage only non-usable frames and fail boot
-  with `out of frames`. Every non-`Usable` region from the boot map, every gap between regions,
-  and the padding to the power-of-two end is `reserve`d, so kernel, loader, ACPI, firmware and
-  MMIO frames are never handed out. The descriptor array lives in `.bss` (`Block` storage), so
-  construction never puts ~1 MiB on the 8 MiB boot stack. QEMU 512M boots leave 112,631
-  (aarch64, base=262144) / 113,611 (x86_64, base=256) free frames after reservations.
+* **Range and reservations**: the planner builds a runtime-sized sorted collection of buddy
+  instances over usable and reclaimable RAM within the active direct map; there is no global
+  frame-count cap. Each buddy keeps its local order limit (`ORDERS = 18`, so at most 512 MiB per
+  instance). Descriptor, hold-counter and header storage is carved only from the tails of usable
+  runs and removed before the pool is published; reclaimable loader and ACPI regions are managed
+  as reserved frames and never supply metadata backing. Kernel, firmware, MMIO, bad-memory and
+  reserved gaps are excluded. A frame above the former 512 MiB managed span is reported by
+  `frames: high-probe ...` when the boot memory map provides one. Metadata costs about 12 bytes
+  per managed frame (0.293%), plus the dynamic buddy/hold headers.
 * **Per-CPU path**: `FrameCache<MAX_CPUS, 64, 32>` is indexed by `smp::percpu::this_cpu()`; one
   global spin mutex guards the buddy and the cache together, so a refill/drain and a foreign free
   cannot race. `frames_percpu=off` (or `0`/`false`/`no`) drains the caches and routes allocations
   straight to the buddy for debugging.
-* **DMA contiguity**: `alloc_contiguous` takes each frame of the run as an independent order-0
-  block (`alloc_at`), so the existing DMA teardown that frees a buffer frame by frame keeps
-  working; an occupied frame rolls the probe back and the scan moves to the next aligned run.
-* **Reclaim**: `free_range` releases reserved frames through `BuddyAllocator::release`, which
-  drops the reservation count and coalesces. Loader-reclaimable frames thus return to the buddy
-  once paging copied the boot data.
-* **Statistics**: `stats()` reports `total_bytes`, `free_bytes` (buddy free + cached),
-  `cached_bytes`, `reserved_bytes`, `allocated_bytes` and `regions`; `cpu_stats(cpu)` exposes the
-  per-CPU hit/miss/refill/drain/remote/eviction counters.
+* **DMA contiguity**: `alloc_contiguous_range` takes each frame as an independent order-0 block
+  through the pool, permitting a run to continue across adjacent buddy boundaries while rejecting
+  holes and rolling a partial run back. Absolute physical alignment and the `min`/`max` bounds are
+  enforced; the existing frame-by-frame DMA teardown keeps working.
+* **Reclaim**: `free_range` releases managed reservations through `FramePool`, drops the
+  reservation count and coalesces in the owning buddy. Loader-reclaimable frames therefore return
+  to the pool once paging copied the boot data; permanent metadata is not represented in any
+  buddy and cannot be released.
+* **Statistics and lookup**: `FramePool` binary-searches the sorted buddy bounds for a frame and
+  keeps an allocation cursor so exhausted buddies are skipped until a frame is freed into them.
+  Hold counters use the same sorted-segment lookup with bounded logarithmic comparisons.
+  `stats()` reports `total_bytes`, `free_bytes` (pool free + cached), `cached_bytes`,
+  `reserved_bytes`, `allocated_bytes`, `eligible_bytes`, `metadata_bytes`, `zones`, `regions` and
+  `highest_managed_frame`; `cpu_stats(cpu)` exposes the per-CPU counters.
 * **Soak**: `frame::selftest` (`frames_selftest=1`) runs a 256-frame alloc/free probe with the
-  caches on and off, a 32-frame contiguous run freed frame by frame, and an OOM/conservation probe;
-  `cargo xtask qtest --case kmem-frames` runs it in QEMU. A 1,000,000-frame host model in
-  `buddy_ut.rs` exercises the allocator at the 4 GiB equivalent size.
+  caches on and off, a 32-frame contiguous run freed frame by frame, an OOM/conservation probe and,
+  when the map reaches above the former span, a real high-frame write/read/pin/share/unpin probe.
+  `cargo xtask qtest --case kmem-frames` runs the baseline; `pmm-dynamic-frames` and
+  `pmm-dynamic-frames-aarch64` run the high-frame proof. Host tests cover capacities through
+  128 GiB, sparse banks, interleaved reserved regions, metadata exclusion and boundary allocation.
 
-Known limits: the 512 MiB cap is a descriptor-storage constant, not an allocator limit; the
-per-CPU caches share one lock today (correctness first, contention reduction is a follow-up); and
-a double free of a frame still sitting in a CPU cache is not detected (the buddy detects double
-frees once the frame is back in its free lists).
+Known limits: each buddy instance remains limited to its local `ORDERS = 18` span and `u32` free
+links; the per-CPU caches share one lock today; direct-map coverage still governs which RAM is
+managed initially; and a double free of a frame still sitting in a CPU cache is not detected (the
+buddy detects double frees once the frame is back in its free lists).
 
 ## 10. What A1..A6 defer to A5c+
 

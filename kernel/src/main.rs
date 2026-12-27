@@ -75,7 +75,11 @@ pub extern "C" fn kmain(boot: *const raven_bootinfo::BootInfo) -> ! {
     arch::gdt::init();
     arch::idt::init();
 
-    if let Err(error) = memory::frame::init(data.info.hhdm_offset, data.memory_map) {
+    if let Err(error) = memory::frame::init_in_direct_map(
+        data.info.hhdm_offset,
+        data.memory_map,
+        memory::frame::DirectMap::new(0, memory::frame::DIRECT_MAP_PHYSICAL_LIMIT),
+    ) {
         kprintln!("kernel: error: {error}");
         boot::exit_qemu(0x11);
     }

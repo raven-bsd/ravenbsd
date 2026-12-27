@@ -6,8 +6,7 @@
 use super::*;
 use raven_rmm::PhysAddr as PagePhysAddr;
 
-/// A frame range far above the allocator's 512 MiB managed cap, so a deferred free attempt is
-/// rejected by the buddy instead of touching a live allocation.
+/// A physical frame range used only by the segmented hold-table reset in these wrapper tests.
 const TEST_BASE: u64 = 0x4000_0000;
 
 /// Serialises the tests that share the process-wide hold table.

@@ -70,7 +70,15 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
     // Entry, DTB parse and command-line parse, up to the point where the flag is known.
     stages.mark("entry");
 
-    if let Err(error) = memory::frame::init(data.info.hhdm_offset, data.memory_map) {
+    #[cfg(raven_pi4)]
+    const EARLY_DIRECT_MAP_END: u64 = 0x8000_0000;
+    #[cfg(not(raven_pi4))]
+    const EARLY_DIRECT_MAP_END: u64 = memory::frame::DIRECT_MAP_PHYSICAL_LIMIT;
+    if let Err(error) = memory::frame::init_in_direct_map(
+        data.info.hhdm_offset,
+        data.memory_map,
+        memory::frame::DirectMap::new(0, EARLY_DIRECT_MAP_END),
+    ) {
         kprintln!("kernel: error: {error}");
         boot::exit_qemu(0x11);
     }

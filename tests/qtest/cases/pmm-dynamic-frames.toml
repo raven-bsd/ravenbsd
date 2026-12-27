@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# PMM-01: one binary manages the full validated 1 GiB memory map, reports allocator metadata and
+# proves a frame above the former 512 MiB managed span can be written, read, pinned, shared and
+# released through the active direct map.
+name = "pmm-dynamic-frames"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 120
+boot_cmdline = "console=ttyS0 test-exit=1 frames_selftest=1 log_destination=console"
+qemu_extra = ["-m", "1024M", "-smp", "4", "-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^frames: eligible=\d+ MiB managed=[6-9]\d\d MiB reserved=\d+ MiB metadata=\d+ KiB zones=\d+ free=\d+ MiB highest=0x[0-9a-f]+$'
+
+[[expect]]
+regex = '^frames: high-probe frame=0x[0-9a-f]+ rw=true pin=true share=true freed=true ok=true$'
+
+[[forbid]]
+regex = '(?i)panic|high-probe.*ok=false|frames: .*ok=false'

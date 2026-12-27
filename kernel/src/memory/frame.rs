@@ -9,9 +9,9 @@
 //! `frames_percpu=off` disabling them for debugging. The heap (`raven-kmem`) is independent and
 //! never uses this path.
 //!
-//! The buddy's fixed descriptor storage is `MAX_BLOCKS` order-0 blocks; the kernel caps the
-//! managed span there (512 MiB) and reports the honest managed total. Growing the cap is a
-//! storage-size change, not an allocator change.
+//! Descriptor, hold-counter and buddy header storage is planned from the validated memory map and
+//! reserved from physically accessible RAM during early bootstrap. Discontiguous memory is managed
+//! as a sorted collection of independently sized buddy instances; there is no global frame cap.
 
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,28 +22,43 @@ use raven_bootinfo::{MemoryKind, MemoryRegion};
 use raven_rmm::PhysAddr as PagePhysAddr;
 use spin::Mutex;
 
+#[path = "frame_bootstrap.rs"]
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+mod bootstrap;
 #[path = "../../../crates/raven-frames/src/buddy.rs"]
 #[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 mod buddy;
 #[path = "../../../crates/raven-frames/src/cache.rs"]
 #[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 mod cache;
+#[path = "../../../crates/raven-frames/src/hold.rs"]
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+mod hold;
+#[path = "../../../crates/raven-frames/src/plan.rs"]
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+mod plan;
+#[path = "../../../crates/raven-frames/src/pool.rs"]
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+mod pool;
 
-use buddy::{Block, BuddyAllocator, FrameState, NoPager};
+use buddy::{BuddyAllocator, FrameState, NoPager};
 use cache::FrameCache;
+#[cfg(test)]
+use hold::HoldSegment;
+use hold::HoldTable;
+use pool::FramePool;
 
 /// Per-CPU magazine statistics.
 pub use cache::CpuFrameStats;
-
-/// Physical page size.
-pub const PAGE_SIZE: u64 = 4096;
-/// Frames below this physical address are never allocatable (low-memory rule).
-const LOW_MEMORY_END: u64 = 0x10_0000;
+pub use hold::PinBatch;
+#[cfg(test)]
+pub use hold::{PIN_COUNT_MASK, PIN_PENDING_FREE};
+pub use plan::PAGE_SIZE;
 
 /// Number of buddy orders; the top order is `ORDERS - 1`.
 const ORDERS: usize = 18;
-/// Maximum managed order-0 blocks (512 MiB). The inline descriptor array is ~1 MiB.
-const MAX_BLOCKS: usize = 1 << 17;
+/// Physical direct-map capacity shared by the supported architectures.
+pub const DIRECT_MAP_PHYSICAL_LIMIT: u64 = 0x0000_4000_0000_0000;
 /// Per-CPU magazines: one cache per possible CPU.
 const NCPUS: usize = crate::sched::smp::MAX_CPUS;
 /// Frames each CPU's cache holds.
@@ -100,7 +115,7 @@ pub(crate) fn can_read_ahead() -> bool {
         return false;
     }
     ALLOCATOR.lock().as_ref().is_some_and(|state| {
-        state.buddy.free_frames()
+        state.pool.free_frames()
             > state
                 .free_minimum()
                 .saturating_add(u64::from(raven_pager::managed::MAX_FILL_PAGES))
@@ -145,9 +160,21 @@ static LOCAL: [SpinMutex<LocalCache>; NCPUS] = [const { SpinMutex::new(LocalCach
 type Buddy<'a> = BuddyAllocator<'a, ORDERS, NoPager>;
 type Cache = FrameCache<NCPUS, CACHE_CAP, REMOTE_CAP>;
 
-/// Order-0 descriptor storage for the buddy. Kept in `.bss` so the allocator construction never
-/// puts a megabyte-sized array on the 8 MiB boot stack.
-static mut FRAME_BLOCKS: [Block; MAX_BLOCKS] = [Block::zeroed(); MAX_BLOCKS];
+/// Physical range mapped by the active direct map for early frame bootstrap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectMap {
+    /// First mapped physical byte.
+    pub base: u64,
+    /// One past the last mapped physical byte.
+    pub end: u64,
+}
+
+impl DirectMap {
+    /// Half-open physical direct-map range `[base, end)`.
+    pub const fn new(base: u64, end: u64) -> Self {
+        Self { base, end }
+    }
+}
 
 /// A physical address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -170,6 +197,14 @@ pub struct FrameStats {
     pub regions: u64,
     /// Whether the per-CPU magazines are enabled.
     pub percpu: bool,
+    /// Eligible physical bytes described by the boot map (usable and reclaimable RAM).
+    pub eligible_bytes: u64,
+    /// Physical bytes permanently reserved for allocator metadata.
+    pub metadata_bytes: u64,
+    /// Number of dynamically sized buddy instances.
+    pub zones: u64,
+    /// Highest managed physical frame, or `None` before initialisation.
+    pub highest_managed_frame: Option<u64>,
 }
 
 /// Why the frame allocator could not be initialised.
@@ -183,6 +218,12 @@ pub enum FrameInitError {
     Overflow,
     /// The HHDM base is invalid.
     BadHhdm,
+    /// The active direct-map window is invalid.
+    BadDirectMap,
+    /// The boot map has more runs than the validated map can hold.
+    TooManyRegions,
+    /// Accessible RAM cannot hold the required allocator metadata.
+    NoMetadataSpace,
 }
 
 impl fmt::Display for FrameInitError {
@@ -194,6 +235,11 @@ impl fmt::Display for FrameInitError {
             }
             FrameInitError::Overflow => f.write_str("frame-allocator size overflow"),
             FrameInitError::BadHhdm => f.write_str("invalid HHDM base"),
+            FrameInitError::BadDirectMap => f.write_str("invalid active direct-map window"),
+            FrameInitError::TooManyRegions => f.write_str("too many frame-memory runs"),
+            FrameInitError::NoMetadataSpace => {
+                f.write_str("insufficient RAM for allocator metadata")
+            }
         }
     }
 }
@@ -208,10 +254,12 @@ pub enum FreeError {
 }
 
 struct State {
-    buddy: Buddy<'static>,
+    pool: FramePool<'static, ORDERS>,
     cache: Cache,
     percpu: bool,
     usable_regions: u64,
+    eligible_bytes: u64,
+    metadata_bytes: u64,
 }
 
 static ALLOCATOR: SpinMutex<Option<State>> = SpinMutex::new(None);
@@ -240,61 +288,8 @@ static MAGAZINE_DRAINS: AtomicU64 = AtomicU64::new(0);
 /// Frames returned to the buddy by those contiguous-allocation drains.
 static MAGAZINE_DRAINED: AtomicU64 = AtomicU64::new(0);
 
-/// One pin count bit and its deferred-free flag, indexed by physical frame identity.
-const PIN_COUNT_MASK: u16 = 0x7fff;
-/// The mapping teardown reached a pinned frame; the last unpin frees it.
-const PIN_PENDING_FREE: u16 = 0x8000;
-
-/// Hold and copy-on-write owner counts stored at frame identity.
-///
-/// The table is indexed by `frame - base`, so a pin, unpin or share lookup is one array access
-/// and never scans the other held pages. A pin count of zero means no capture holds the frame;
-/// a share count of zero means one address space owns it, and the first share raises it to two.
-struct FrameHolds {
-    base: u64,
-    count: u64,
-    pins: [u16; MAX_BLOCKS],
-    shares: [u16; MAX_BLOCKS],
-}
-
-impl FrameHolds {
-    const fn new() -> Self {
-        Self {
-            base: 0,
-            count: 0,
-            pins: [0; MAX_BLOCKS],
-            shares: [0; MAX_BLOCKS],
-        }
-    }
-
-    fn index(&self, physical: u64) -> Option<usize> {
-        let frame = physical / PAGE_SIZE;
-        let offset = frame.checked_sub(self.base)?;
-        if offset >= self.count {
-            return None;
-        }
-        usize::try_from(offset).ok()
-    }
-}
-
-static FRAME_HOLDS: Mutex<FrameHolds> = Mutex::new(FrameHolds::new());
-
-/// Result of one batched pin or unpin transition.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PinBatch {
-    /// Pins taken or dropped by this batch.
-    pub holds: u64,
-    /// Pins dropped by this batch.
-    pub releases: u64,
-    /// Frame-identity lookups performed by this batch.
-    pub lookups: u64,
-    /// Key comparisons performed by this batch (zero for a direct identity lookup).
-    pub compares: u64,
-    /// Registry lock acquisitions made by this batch.
-    pub locks: u64,
-    /// Frames actually freed after their last pin released a deferred free.
-    pub freed: u64,
-}
+/// Dynamic hold and copy-on-write counters, installed by [`init`].
+static FRAME_HOLDS: Mutex<Option<HoldTable<'static>>> = Mutex::new(None);
 
 /// Pin every frame in `frames` with one registry lock acquisition.
 ///
@@ -302,56 +297,15 @@ pub struct PinBatch {
 /// count would exceed [`PIN_COUNT_MASK`]. The caller then maps no capture and the frames stay
 /// owned by their address space.
 pub fn pin_frames(frames: &[PagePhysAddr]) -> Option<PinBatch> {
-    let mut holds = FRAME_HOLDS.lock();
+    let mut guard = FRAME_HOLDS.lock();
+    let holds = guard.as_mut()?;
     let mut batch = PinBatch {
         locks: 1,
         ..PinBatch::default()
     };
-    for frame in frames {
-        let index = holds.index(frame.0)?;
-        let entry = holds.pins.get(index).copied()?;
-        if entry & PIN_COUNT_MASK == PIN_COUNT_MASK {
-            return None;
-        }
-    }
-    let mut applied = 0usize;
-    for frame in frames {
-        let index = holds.index(frame.0)?;
-        batch.lookups = batch.lookups.saturating_add(1);
-        let entry = holds.pins.get(index).copied()?;
-        let count = entry & PIN_COUNT_MASK;
-        let Some(next) = count
-            .checked_add(1)
-            .filter(|value| *value <= PIN_COUNT_MASK)
-        else {
-            rollback_pins(&mut holds, frames, applied);
-            return None;
-        };
-        let slot = holds.pins.get_mut(index)?;
-        *slot = (entry & PIN_PENDING_FREE) | next;
-        batch.holds = batch.holds.saturating_add(1);
-        applied = applied.saturating_add(1);
-    }
-    Some(batch)
-}
-
-/// Undo the pins a failed batch already applied, without freeing anything.
-fn rollback_pins(holds: &mut FrameHolds, frames: &[PagePhysAddr], applied: usize) {
-    for frame in frames.iter().take(applied) {
-        let Some(index) = holds.index(frame.0) else {
-            continue;
-        };
-        let Some(entry) = holds.pins.get(index).copied() else {
-            continue;
-        };
-        let count = entry & PIN_COUNT_MASK;
-        if count == 0 {
-            continue;
-        }
-        if let Some(slot) = holds.pins.get_mut(index) {
-            *slot = (entry & PIN_PENDING_FREE) | count.saturating_sub(1);
-        }
-    }
+    holds
+        .pin(frames, |frame| frame.0, &mut batch)
+        .then_some(batch)
 }
 
 /// Drop one pin per frame with one registry lock acquisition.
@@ -361,44 +315,16 @@ fn rollback_pins(holds: &mut FrameHolds, frames: &[PagePhysAddr], applied: usize
 /// never runs under it. Consumes the identities: compact deferred frees into
 /// the already visited prefix, so teardown needs no allocation even under OOM.
 pub fn unpin_frames(frames: &mut [PagePhysAddr]) -> PinBatch {
-    let mut released = 0;
     let mut batch = PinBatch {
         locks: 1,
         ..PinBatch::default()
     };
-    {
-        let mut holds = FRAME_HOLDS.lock();
-        for pos in 0..frames.len() {
-            let Some(&frame) = frames.get(pos) else {
-                break;
-            };
-            let Some(index) = holds.index(frame.0) else {
-                continue;
-            };
-            batch.lookups = batch.lookups.saturating_add(1);
-            let Some(entry) = holds.pins.get(index).copied() else {
-                continue;
-            };
-            let count = entry & PIN_COUNT_MASK;
-            if count == 0 {
-                continue;
-            }
-            batch.releases = batch.releases.saturating_add(1);
-            if count == 1 {
-                if let Some(slot) = holds.pins.get_mut(index) {
-                    *slot = 0;
-                }
-                if entry & PIN_PENDING_FREE != 0 {
-                    // At most one release per visited position. Swapping
-                    // cannot change the unvisited suffix, including aliases.
-                    frames.swap(released, pos);
-                    released = released.saturating_add(1);
-                }
-            } else if let Some(slot) = holds.pins.get_mut(index) {
-                *slot = (entry & PIN_PENDING_FREE) | count.saturating_sub(1);
-            }
-        }
-    }
+    let released = {
+        let mut guard = FRAME_HOLDS.lock();
+        guard
+            .as_mut()
+            .map_or(0, |holds| holds.unpin(frames, |frame| frame.0, &mut batch))
+    };
     for frame in frames.iter().take(released) {
         if free_frame(PhysAddr(frame.0)).is_ok() {
             batch.freed = batch.freed.saturating_add(1);
@@ -411,39 +337,29 @@ pub fn unpin_frames(frames: &mut [PagePhysAddr]) -> PinBatch {
 ///
 /// Returns true when a capture still holds the frame; the caller must leave the frame allocated.
 pub fn defer_pinned_free(physical: u64) -> bool {
-    let mut holds = FRAME_HOLDS.lock();
-    let Some(index) = holds.index(physical) else {
-        return false;
-    };
-    let Some(entry) = holds.pins.get(index).copied() else {
-        return false;
-    };
-    if entry & PIN_COUNT_MASK == 0 {
-        return false;
-    }
-    if let Some(slot) = holds.pins.get_mut(index) {
-        *slot = entry | PIN_PENDING_FREE;
-    }
-    true
+    let mut guard = FRAME_HOLDS.lock();
+    guard.as_mut().is_some_and(|holds| holds.defer(physical))
 }
 
-/// Build the global allocator from `map` and return its initial statistics.
-///
-/// Calling this again after a successful initialisation returns the current statistics; boot
-/// stages that need the allocator early (S06 paging) rely on this idempotent behaviour.
-/// Reserve the absolute frame span `[from, to)` in the buddy (helper for `init`).
-#[allow(clippy::arithmetic_side_effects)]
-fn reserve_span(buddy: &mut Buddy<'static>, from: u64, to: u64) -> Result<(), FrameInitError> {
-    if from < to {
-        buddy
-            .reserve(from, to - from)
-            .map_err(|_| FrameInitError::Overflow)?;
-    }
-    Ok(())
-}
-
-#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+/// Initialise frame management from the boot map within the full architectural direct map.
 pub fn init(hhdm_offset: u64, map: &[MemoryRegion]) -> Result<FrameStats, FrameInitError> {
+    init_in_direct_map(
+        hhdm_offset,
+        map,
+        DirectMap::new(0, DIRECT_MAP_PHYSICAL_LIMIT),
+    )
+}
+
+/// Initialise frame management using only RAM covered by the active direct map.
+///
+/// Allocator descriptor, counter and header storage is reserved from accessible eligible RAM
+/// before the pool is published. Eligible RAM outside `direct_map` is reported but not managed.
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+pub fn init_in_direct_map(
+    hhdm_offset: u64,
+    map: &[MemoryRegion],
+    direct_map: DirectMap,
+) -> Result<FrameStats, FrameInitError> {
     if !hhdm_offset.is_multiple_of(PAGE_SIZE) || hhdm_offset == 0 {
         return Err(FrameInitError::BadHhdm);
     }
@@ -453,78 +369,41 @@ pub fn init(hhdm_offset: u64, map: &[MemoryRegion]) -> Result<FrameStats, FrameI
     if map.is_empty() {
         return Err(FrameInitError::EmptyMap);
     }
-
-    // Only usable RAM is managed. Base the buddy at the lowest usable frame so a platform whose
-    // RAM starts well above zero (aarch64 `virt` places RAM at 1 GiB) is not excluded by the
-    // descriptor-sized cap, and span the usable interval rounded up to a power of two. The cap
-    // only drops the high end of an over-large map; it never excludes the low usable base.
-    let lowest_usable_base = map
-        .iter()
-        .filter(|region| region.kind() == Some(MemoryKind::Usable))
-        .map(|region| region.base)
-        .min()
-        .ok_or(FrameInitError::NoUsableRegion)?;
-    let highest_usable_end = map
-        .iter()
-        .filter(|region| region.kind() == Some(MemoryKind::Usable))
-        .filter_map(MemoryRegion::end)
-        .max()
-        .ok_or(FrameInitError::NoUsableRegion)?;
-    let base_frame = lowest_usable_base / PAGE_SIZE;
-    let span_frames = highest_usable_end
-        .checked_sub(lowest_usable_base)
-        .ok_or(FrameInitError::Overflow)?
-        / PAGE_SIZE;
-    if span_frames == 0 {
-        return Err(FrameInitError::EmptyMap);
-    }
-    let managed_frames = span_frames.next_power_of_two().min(MAX_BLOCKS as u64);
-    if managed_frames == 0 {
-        return Err(FrameInitError::Overflow);
-    }
-    let managed_end = base_frame.saturating_add(managed_frames);
+    if direct_map.base >= direct_map.end
+        || !direct_map.base.is_multiple_of(PAGE_SIZE)
+        || !direct_map.end.is_multiple_of(PAGE_SIZE)
     {
-        let mut holds = FRAME_HOLDS.lock();
-        holds.base = base_frame;
-        holds.count = managed_frames;
+        return Err(FrameInitError::BadDirectMap);
     }
 
-    // SAFETY: boot is single-threaded and `frame::init` runs once; the storage is borrowed for the
-    // kernel's lifetime by the one global allocator.
-    let blocks: &'static mut [Block] = unsafe { &mut *core::ptr::addr_of_mut!(FRAME_BLOCKS) };
-    let mut buddy = Buddy::with_pager(blocks, base_frame, managed_frames, NoPager)
-        .map_err(|_| FrameInitError::Overflow)?;
-
-    // Reserve every frame that is not `Usable`: the non-usable regions themselves and any gap
-    // between regions, plus the padding from the last region up to the power-of-two range end.
-    let mut reserved_upto = base_frame;
-    for region in map {
-        let start = (region.base / PAGE_SIZE).max(base_frame).min(managed_end);
-        let end = (region.end().unwrap_or(u64::MAX) / PAGE_SIZE).min(managed_end);
-        if end <= base_frame {
-            continue;
-        }
-        if start > reserved_upto {
-            reserve_span(&mut buddy, reserved_upto, start)?;
-        }
-        if region.kind() != Some(MemoryKind::Usable) && start < end {
-            reserve_span(&mut buddy, start, end)?;
-        }
-        reserved_upto = reserved_upto.max(end);
-        if reserved_upto >= managed_end {
-            break;
-        }
+    let mut runs = [plan::Run {
+        base_frame: 0,
+        frame_count: 0,
+        reserved: false,
+    }; bootstrap::MAX_FRAME_RUNS];
+    let (run_count, eligible_frames) = bootstrap::collect_frame_runs(map, direct_map, &mut runs)?;
+    if run_count == 0 {
+        return Err(FrameInitError::NoUsableRegion);
     }
-    if reserved_upto < managed_end {
-        reserve_span(&mut buddy, reserved_upto, managed_end)?;
-    }
-    let initial = buddy.stats();
+    let eligible_bytes = eligible_frames
+        .checked_mul(PAGE_SIZE)
+        .ok_or(FrameInitError::Overflow)?;
+    let planned = plan::plan::<ORDERS>(&runs[..run_count]).map_err(bootstrap::plan_error)?;
+    let metadata_bytes = planned
+        .metadata_frames
+        .checked_mul(PAGE_SIZE)
+        .ok_or(FrameInitError::Overflow)?;
+    let (pool, holds) = bootstrap::build_pool_and_holds(&planned, &runs[..run_count], hhdm_offset)?;
+    let initial = pool.stats();
     kprintln!(
-        "frames: base={} count={} free={} reserved={}",
-        base_frame,
-        managed_frames,
-        initial.free,
-        initial.reserved
+        "frames: eligible={} MiB managed={} MiB reserved={} MiB metadata={} KiB zones={} free={} MiB highest=0x{:x}",
+        eligible_bytes >> 20,
+        initial.total.saturating_mul(PAGE_SIZE) >> 20,
+        initial.reserved.saturating_mul(PAGE_SIZE) >> 20,
+        metadata_bytes >> 10,
+        initial.zones,
+        initial.free.saturating_mul(PAGE_SIZE) >> 20,
+        initial.highest_frame.unwrap_or(0)
     );
 
     let percpu = PERCPU_ENABLED.load(Ordering::Acquire);
@@ -539,12 +418,15 @@ pub fn init(hhdm_offset: u64, map: &[MemoryRegion]) -> Result<FrameStats, FrameI
         .iter()
         .filter(|region| region.kind() == Some(MemoryKind::Usable))
         .count() as u64;
+    *FRAME_HOLDS.lock() = Some(holds);
     HHDM_OFFSET.store(hhdm_offset, Ordering::Release);
     *ALLOCATOR.lock() = Some(State {
-        buddy,
+        pool,
         cache,
         percpu,
         usable_regions,
+        eligible_bytes,
+        metadata_bytes,
     });
     Ok(stats())
 }
@@ -558,15 +440,15 @@ pub fn set_percpu_enabled(enabled: bool) {
         let mut state = ALLOCATOR.lock();
         if let Some(state) = state.as_mut() {
             while let Some(frame) = local.pop() {
-                let _ = state.buddy.free(frame, 0);
+                let _ = state.pool.free_frame(frame);
             }
         }
     }
     let mut state = ALLOCATOR.lock();
     if let Some(state) = state.as_mut() {
-        // Drain anything already cached so the disabled path starts from the buddy.
+        // Drain anything already cached so the disabled path starts from the pool.
         while let Some(frame) = state.cache.pop_any() {
-            let _ = state.buddy.free(frame, 0);
+            let _ = state.pool.free_frame(frame);
         }
         state.percpu = enabled;
     }
@@ -591,10 +473,10 @@ pub fn alloc_frame() -> Option<PhysAddr> {
             if state.percpu {
                 let mut filled = 0usize;
                 while filled < LOCAL_CAP {
-                    match state.cache.alloc(&mut state.buddy, cpu) {
+                    match state.cache.alloc(&mut state.pool, cpu) {
                         Ok(number) => {
                             if !local.push(number) {
-                                state.cache.free(&mut state.buddy, cpu, number);
+                                state.cache.free(&mut state.pool, cpu, number);
                                 break;
                             }
                             filled = filled.saturating_add(1);
@@ -616,9 +498,9 @@ pub fn alloc_frame() -> Option<PhysAddr> {
     let state = state.as_mut()?;
     let frame = if state.percpu {
         let cpu = crate::sched::smp::percpu::this_cpu();
-        state.cache.alloc(&mut state.buddy, cpu).ok()
+        state.cache.alloc(&mut state.pool, cpu).ok()
     } else {
-        state.buddy.alloc(0).ok()
+        state.pool.alloc_frame().ok()
     };
     state.note_pressure();
     frame?.checked_mul(PAGE_SIZE).map(PhysAddr)
@@ -743,9 +625,9 @@ pub fn alloc_zeroed_batch(frames: &mut [PhysAddr]) -> usize {
         let mut offset = count;
         while offset < frames.len() {
             let frame = if state.percpu {
-                state.cache.alloc(&mut state.buddy, cpu)
+                state.cache.alloc(&mut state.pool, cpu)
             } else {
-                state.buddy.alloc(0)
+                state.pool.alloc_frame()
             };
             let Ok(number) = frame else {
                 break;
@@ -818,10 +700,10 @@ pub(crate) fn alloc_forward_frame() -> Option<PhysAddr> {
     let physical = {
         let mut state = ALLOCATOR.lock();
         let state = state.as_mut()?;
-        if state.buddy.free_frames() <= state.free_minimum() {
+        if state.pool.free_frames() <= state.free_minimum() {
             return None;
         }
-        let number = state.buddy.alloc(0).ok()?;
+        let number = state.pool.alloc_frame().ok()?;
         PhysAddr(number.checked_mul(PAGE_SIZE)?)
     };
     zero_allocation(physical)
@@ -845,7 +727,7 @@ fn drain_local_magazines() -> u64 {
         };
         let mut moved = 0u64;
         while let Some(frame) = local.pop() {
-            if state.buddy.free(frame, 0).is_ok() {
+            if state.pool.free_frame(frame).is_ok() {
                 moved = moved.saturating_add(1);
             }
         }
@@ -877,7 +759,7 @@ pub fn alloc_contiguous_range(
     let mut state = ALLOCATOR.lock();
     let state = state.as_mut()?;
     let result = state
-        .buddy
+        .pool
         .alloc_contiguous_range(pages, align_pages, min_frame, max_frame)
         .ok()
         .map(|frame| PhysAddr(frame.saturating_mul(PAGE_SIZE)));
@@ -1035,7 +917,7 @@ pub fn free_batch(frames: &[PhysAddr]) -> usize {
 
 impl State {
     fn free_minimum(&self) -> u64 {
-        let stats = self.buddy.stats();
+        let stats = self.pool.stats();
         let (low, _) = raven_pager::residency::watermarks(
             stats.total.saturating_sub(stats.reserved),
             crate::sched::smp::online_cpus(),
@@ -1044,26 +926,29 @@ impl State {
     }
 
     fn note_pressure(&self) {
-        if self.buddy.free_frames() < self.free_minimum() {
+        if self.pool.free_frames() < self.free_minimum() {
             request_reclaim();
         }
     }
 
     fn free(&mut self, frame: u64) -> Result<(), FreeError> {
-        match self.buddy.state(frame) {
+        match self.pool.state(frame) {
             None => return Err(FreeError::OutOfRange),
             Some(FrameState::Free) => return Err(FreeError::DoubleFree),
             Some(FrameState::Reserved) => {
-                // Loader/ACPI reclaim: free the reservation straight in the buddy.
-                return self.buddy.release(frame).map_err(|_| FreeError::OutOfRange);
+                // Loader/ACPI reclaim: release a managed reservation through the pool.
+                return self
+                    .pool
+                    .release_frame(frame)
+                    .map_err(|_| FreeError::OutOfRange);
             }
             Some(FrameState::Allocated) => {}
         }
         if self.percpu {
             let cpu = crate::sched::smp::percpu::this_cpu();
-            self.cache.free(&mut self.buddy, cpu, frame);
+            self.cache.free(&mut self.pool, cpu, frame);
         } else {
-            let _ = self.buddy.free(frame, 0);
+            let _ = self.pool.free_frame(frame);
         }
         Ok(())
     }
@@ -1075,29 +960,14 @@ impl State {
 /// increment the count. The frame stays allocated until the count returns to zero and the last
 /// owner releases it, or until that owner frees it directly.
 pub fn share_frame(phys: PhysAddr) -> bool {
-    let mut holds = FRAME_HOLDS.lock();
-    let Some(index) = holds.index(phys.0) else {
-        return false;
-    };
-    let count = holds.shares.get(index).copied().unwrap_or(0);
-    let next = if count == 0 {
-        2
-    } else {
-        count.saturating_add(1)
-    };
-    if let Some(slot) = holds.shares.get_mut(index) {
-        *slot = next;
-    }
-    true
+    let mut guard = FRAME_HOLDS.lock();
+    guard.as_mut().is_some_and(|holds| holds.share(phys.0))
 }
 
 /// True when more than one address space maps `phys`.
 pub fn is_shared(phys: PhysAddr) -> bool {
-    let holds = FRAME_HOLDS.lock();
-    holds
-        .index(phys.0)
-        .and_then(|index| holds.shares.get(index))
-        .is_some_and(|count| *count != 0)
+    let guard = FRAME_HOLDS.lock();
+    guard.as_ref().is_some_and(|holds| holds.is_shared(phys.0))
 }
 
 /// Drop one shared reference to `phys`.
@@ -1105,20 +975,9 @@ pub fn is_shared(phys: PhysAddr) -> bool {
 /// A count of two means one owner remains: the entry is removed and the frame is *not* freed.
 /// The remaining owner frees it through its normal teardown or unmap path.
 pub fn release_shared(phys: PhysAddr) {
-    let mut holds = FRAME_HOLDS.lock();
-    let Some(index) = holds.index(phys.0) else {
-        return;
-    };
-    let count = holds.shares.get(index).copied().unwrap_or(0);
-    let next = if count > 2 {
-        count.saturating_sub(1)
-    } else if count != 0 {
-        0
-    } else {
-        return;
-    };
-    if let Some(slot) = holds.shares.get_mut(index) {
-        *slot = next;
+    let mut guard = FRAME_HOLDS.lock();
+    if let Some(holds) = guard.as_mut() {
+        holds.release_shared(phys.0);
     }
 }
 
@@ -1128,36 +987,43 @@ pub fn stats() -> FrameStats {
         let state = ALLOCATOR.lock();
         state.as_ref().map(|state| {
             (
-                state.buddy.stats(),
+                state.pool.stats(),
                 state
                     .cache
                     .cached_total()
                     .saturating_add(state.cache.remote_total()),
                 state.usable_regions,
                 state.percpu,
+                state.eligible_bytes,
+                state.metadata_bytes,
             )
         })
     };
-    let Some((buddy, cache_cached, regions, percpu)) = snapshot else {
+    let Some((pool, cache_cached, regions, percpu, eligible_bytes, metadata_bytes)) = snapshot
+    else {
         return FrameStats::default();
     };
     let cached = cache_cached.saturating_add(local_stats().3) as u64;
-    let free = buddy.free.saturating_add(cached);
-    let accounted = buddy
+    let free = pool.free.saturating_add(cached);
+    let accounted = pool
         .free
-        .saturating_add(buddy.reserved)
+        .saturating_add(pool.reserved)
         .saturating_add(cached);
     FrameStats {
-        total_bytes: buddy.total.saturating_mul(PAGE_SIZE),
+        total_bytes: pool.total.saturating_mul(PAGE_SIZE),
         free_bytes: free.saturating_mul(PAGE_SIZE),
         cached_bytes: cached.saturating_mul(PAGE_SIZE),
-        reserved_bytes: buddy.reserved.saturating_mul(PAGE_SIZE),
-        allocated_bytes: buddy
+        reserved_bytes: pool.reserved.saturating_mul(PAGE_SIZE),
+        allocated_bytes: pool
             .total
             .saturating_sub(accounted)
             .saturating_mul(PAGE_SIZE),
         regions,
         percpu,
+        eligible_bytes,
+        metadata_bytes,
+        zones: u64::try_from(pool.zones).unwrap_or(u64::MAX),
+        highest_managed_frame: pool.highest_frame,
     }
 }
 
@@ -1200,12 +1066,91 @@ pub fn free_range(base: u64, len: u64) -> u64 {
     let mut offset = 0u64;
     while offset < frames {
         let frame = (base >> 12).saturating_add(offset);
-        if state.buddy.release(frame).is_ok() {
+        if state.pool.release_frame(frame).is_ok() {
             freed = freed.saturating_add(1);
         }
         offset = offset.saturating_add(1);
     }
     freed
+}
+
+/// Exercise a physical frame above the former 131,072-frame span when one exists.
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+fn high_probe() -> bool {
+    const LEGACY_MANAGED_FRAMES: u64 = 1 << 17;
+    let snapshot = stats();
+    let Some(highest) = snapshot.highest_managed_frame else {
+        kprintln!("frames: high-probe skipped highest=0x0 ceiling=0x0 ok=true");
+        return true;
+    };
+    let Some(lowest) = ALLOCATOR
+        .lock()
+        .as_ref()
+        .and_then(|state| state.pool.stats().lowest_frame)
+    else {
+        kprintln!("frames: high-probe skipped highest=0x{highest:x} ceiling=0x0 ok=true");
+        return true;
+    };
+    let Some(ceiling) = lowest.checked_add(LEGACY_MANAGED_FRAMES) else {
+        kprintln!("frames: high-probe skipped highest=0x{highest:x} ceiling=overflow ok=true");
+        return true;
+    };
+    if highest < ceiling {
+        kprintln!("frames: high-probe skipped highest=0x{highest:x} ceiling=0x{ceiling:x} ok=true");
+        return true;
+    }
+    let Some(physical) = alloc_contiguous_range(1, 1, ceiling, highest.saturating_add(1)) else {
+        kprintln!(
+            "frames: high-probe skipped highest=0x{highest:x} ceiling=0x{ceiling:x} ok=false"
+        );
+        return false;
+    };
+    let pointer = phys_to_virt(physical);
+    let mut rw = false;
+    if !pointer.is_null() {
+        let first = pointer.cast::<u64>();
+        let last = pointer.wrapping_add((PAGE_SIZE - 8) as usize).cast::<u64>();
+        // SAFETY: the freshly allocated frame is mapped writable through the active HHDM.
+        unsafe {
+            first.write_volatile(0x5241_5645_4e50_4d4d);
+            last.write_volatile(!0x5241_5645_4e50_4d4d);
+            rw = first.read_volatile() == 0x5241_5645_4e50_4d4d
+                && last.read_volatile() == !0x5241_5645_4e50_4d4d;
+        }
+    }
+    let page = PagePhysAddr(physical.0);
+    let pinned = pin_frames(&[page]).is_some_and(|batch| batch.holds == 1 && batch.locks == 1);
+    let mut shared = false;
+    if share_frame(physical) {
+        shared = is_shared(physical);
+        release_shared(physical);
+        shared &= !is_shared(physical);
+    }
+    let deferred = pinned && defer_pinned_free(physical.0);
+    let mut freed = false;
+    if pinned {
+        let mut frames = [page];
+        let batch = unpin_frames(&mut frames);
+        if deferred {
+            freed = batch.releases == 1 && batch.freed == 1;
+        } else {
+            let unpinned = batch.releases == 1;
+            freed = unpinned && free_frame(physical).is_ok();
+        }
+    } else if free_frame(physical).is_ok() {
+        freed = true;
+    }
+    let ok = rw && pinned && shared && deferred && freed;
+    kprintln!(
+        "frames: high-probe frame=0x{:x} rw={} pin={} share={} freed={} ok={}",
+        physical.0,
+        rw,
+        pinned,
+        shared,
+        freed,
+        ok
+    );
+    ok
 }
 
 /// A boot-time soak of the frame allocator, run by the paging init when `frames_selftest=1`.
@@ -1296,6 +1241,7 @@ pub fn selftest() -> bool {
         after.free_bytes,
         ok
     );
+    ok &= high_probe();
     set_percpu_enabled(true);
     ok
 }
@@ -1303,32 +1249,34 @@ pub fn selftest() -> bool {
 /// Reset the hold table for host tests.
 #[cfg(test)]
 pub(crate) fn test_reset_holds(base: u64, count: u64) {
-    let mut holds = FRAME_HOLDS.lock();
-    holds.base = base;
-    holds.count = count;
-    holds.pins.fill(0);
-    holds.shares.fill(0);
+    let count = usize::try_from(count).expect("test frame count fits usize");
+    let pins = alloc::boxed::Box::leak(alloc::vec![0u16; count].into_boxed_slice());
+    let shares = alloc::boxed::Box::leak(alloc::vec![0u16; count].into_boxed_slice());
+    let segment = HoldSegment {
+        base_frame: base,
+        frame_count: count as u64,
+        pins,
+        shares,
+    };
+    let segments = alloc::boxed::Box::leak(alloc::vec![segment].into_boxed_slice());
+    *FRAME_HOLDS.lock() = Some(HoldTable::new(segments).expect("test hold table"));
 }
 /// Current pin count and deferred-free flag for `physical` in host tests.
 #[cfg(test)]
 pub(crate) fn test_pin_state(physical: u64) -> (u16, bool) {
-    let holds = FRAME_HOLDS.lock();
-    let Some(index) = holds.index(physical) else {
-        return (0, false);
-    };
-    let entry = holds.pins.get(index).copied().unwrap_or(0);
-    (entry & PIN_COUNT_MASK, entry & PIN_PENDING_FREE != 0)
+    FRAME_HOLDS
+        .lock()
+        .as_ref()
+        .map_or((0, false), |holds| holds.pin_state(physical))
 }
 
 /// Current share count for `physical` in host tests.
 #[cfg(test)]
 pub(crate) fn test_share_count(physical: u64) -> u16 {
-    let holds = FRAME_HOLDS.lock();
-    holds
-        .index(physical)
-        .and_then(|index| holds.shares.get(index))
-        .copied()
-        .unwrap_or(0)
+    FRAME_HOLDS
+        .lock()
+        .as_ref()
+        .map_or(0, |holds| holds.share_count(physical))
 }
 
 #[cfg(test)]
