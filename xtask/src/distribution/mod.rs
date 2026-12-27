@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Public distribution profiles and their verified source inputs.
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, fs, path::Path, process::Command};
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    architecture: String,
+    platform: String,
+    description: String,
+    payload: String,
+    sources: String,
+}
+
+fn catalog(root: &Path) -> Result<BTreeMap<String, Profile>> {
+    Ok(toml::from_str(&fs::read_to_string(
+        root.join("profiles/distributions.toml"),
+    )?)?)
+}
+
+pub(super) fn run(args: &[String]) -> Result<()> {
+    let root = crate::repo::find_root(&std::env::current_dir()?)?;
+    let profiles = catalog(&root)?;
+    if args == ["profiles"] {
+        for (name, p) in profiles {
+            println!(
+                "{name:12} {:10} {:10} {}",
+                p.architecture, p.platform, p.description
+            );
+        }
+        return Ok(());
+    }
+    let [action, name] = args else {
+        bail!("expected an operation and PROFILE; see make profiles")
+    };
+    let p = profiles
+        .get(name)
+        .with_context(|| format!("unknown public profile `{name}`; see make profiles"))?;
+    let inputs = sources(&root, p)?;
+    match action.as_str() {
+        "fetch" => fetch(&root.join("build/sources"), &inputs),
+        _ => bail!("unknown distribution operation `{action}`"),
+    }
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Debug)]
+struct Input {
+    path: String,
+    url: String,
+    revision: String,
+    sha256: String,
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn sources(root: &Path, p: &Profile) -> Result<Vec<Input>> {
+    #[derive(Deserialize)]
+    struct Donor {
+        base: String,
+        revision: String,
+        files: BTreeMap<String, String>,
+    }
+    let donors: BTreeMap<String, Donor> =
+        toml::from_str(&fs::read_to_string(root.join("profiles").join(&p.sources))?)?;
+    let mut list = Vec::new();
+    for (name, d) in donors {
+        for (file, sha256) in d.files {
+            list.push(Input {
+                path: format!("{name}/{}/{file}", d.revision),
+                url: format!("{}/{}/{file}", d.base, d.revision),
+                revision: d.revision.clone(),
+                sha256,
+            });
+        }
+    }
+    let world: toml::Value =
+        toml::from_str(&fs::read_to_string(root.join("libc/ravenlibc/world.toml"))?)?;
+    let pkg = world["package"]
+        .as_array()
+        .context("missing world packages")?
+        .iter()
+        .find(|v| v["name"].as_str() == Some("openrsync"))
+        .context("missing openrsync")?;
+    let field = |key: &str| {
+        pkg[key]
+            .as_str()
+            .with_context(|| format!("openrsync lacks {key}"))
+    };
+    list.push(Input {
+        path: format!("world/{}", field("tarball")?),
+        url: field("url")?
+            .replace("https://github.com/", "https://codeload.github.com/")
+            .replace("/archive/", "/tar.gz/")
+            .trim_end_matches(".tar.gz")
+            .into(),
+        revision: field("version")?.into(),
+        sha256: field("sha256")?.into(),
+    });
+    list.push(Input {
+        path: "ca/cacert-2025-12-02.pem".into(),
+        url: "https://curl.se/ca/cacert-2025-12-02.pem".into(),
+        revision: "2025-12-02".into(),
+        sha256: "f1407d974c5ed87d544bd931a278232e13925177e239fca370619aba63c757b4".into(),
+    });
+    Ok(list)
+}
+
+fn acquire(
+    path: &Path,
+    expected: &str,
+    download: impl FnOnce(&Path) -> Result<()>,
+) -> Result<bool> {
+    if path.try_exists()? {
+        ensure!(
+            path.symlink_metadata()?.is_file() && digest(&fs::read(path)?) == expected,
+            "corrupt cached source {}; remove it and retry",
+            path.display()
+        );
+        return Ok(false);
+    }
+    let parent = path.parent().context("source has no directory")?;
+    fs::create_dir_all(parent)?;
+    let tmp = tempfile::NamedTempFile::new_in(parent)?;
+    download(tmp.path())?;
+    ensure!(
+        digest(&fs::read(tmp.path())?) == expected,
+        "source SHA-256 mismatch: {}",
+        path.display()
+    );
+    tmp.persist(path)?;
+    Ok(true)
+}
+
+fn fetch(cache: &Path, inputs: &[Input]) -> Result<()> {
+    let mut fetched = 0;
+    for input in inputs {
+        if acquire(&cache.join(&input.path), &input.sha256, |file| {
+            println!("fetch {}", input.url);
+            let mut cmd = Command::new("curl");
+            cmd.args(["--proto", "=https", "-fsSL", "--retry", "3", "-o"])
+                .arg(file)
+                .arg(&input.url);
+            ensure!(cmd.status()?.success(), "failed: {cmd:?}");
+            Ok(())
+        })? {
+            fetched += 1;
+        }
+    }
+    println!(
+        "{} sources verified ({fetched} fetched, {} reused)",
+        inputs.len(),
+        inputs.len() - fetched
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "distribution_ut.rs"]
+mod tests;

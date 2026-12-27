@@ -22,6 +22,7 @@ sha2 = "0.10"
 toml = "1.2"
 ufs-inject = { path = "../tools/ufs-inject" }
 ufs-mkfs = { path = "../tools/ufs-mkfs" }
+tempfile = "3"
 
 [lints]
 workspace = true

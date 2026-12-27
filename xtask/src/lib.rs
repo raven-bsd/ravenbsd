@@ -16,6 +16,7 @@ mod build;
 mod check;
 mod cli;
 mod docs;
+mod distribution;
 mod fat;
 mod gpt;
 mod guard;
@@ -63,6 +64,15 @@ pub use rootfs::{build_root_disk, build_ufs_root, inject_initfs_file, stage_root
 /// Dispatch `cargo xtask` arguments, with the K27 `update` planner and the brush component
 /// beside the K05 commands.
 pub fn run_cli(args: Vec<String>) -> std::process::ExitCode {
+    if args.first().is_some_and(|s| s == "distribution") {
+        return match distribution::run(&args[1..]) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("distribution: {error:#}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     if args.first().map(String::as_str) == Some("image-update") {
         return match image_update::run_cli(&args[1..]) {
             Ok(()) => std::process::ExitCode::SUCCESS,

@@ -1,0 +1,7 @@
+# Public profiles select an existing payload and its target-specific sources.
+[pi4]
+architecture = "aarch64"
+platform = "pi4"
+description = "Raspberry Pi 4 SD card, FAT firmware and journaled UFS2 root"
+payload = "pi4-rootfs"
+sources = "pi4-sources.lock"
