@@ -2,6 +2,29 @@
 use super::*;
 
 #[test]
+#[ignore = "requires a published image and its sidecars"]
+fn published_image_roundtrip_to_larger_regular_file() {
+    let path = std::env::var_os("IMAGE_UNDER_TEST").unwrap();
+    let bytes = load(Path::new(&path)).unwrap();
+    let mut file = tempfile::tempfile().unwrap();
+    let capacity = bytes.len() as u64 + 4096;
+    file.set_len(capacity).unwrap();
+    file.seek(io::SeekFrom::End(-4096)).unwrap();
+    file.write_all(&[0x5a; 4096]).unwrap();
+    transfer(
+        &mut file,
+        &bytes,
+        capacity,
+        |_| Ok(()),
+        |f| Ok(f.sync_all()?),
+    )
+    .unwrap();
+    let mut tail = [0; 4096];
+    file.read_exact(&mut tail).unwrap();
+    assert_eq!(tail, [0x5a; 4096]);
+}
+
+#[test]
 fn manifest_layout_must_match_scanned_partitions() {
     let part = raven_proto_block::gpt::Partition {
         index: 1,
