@@ -570,7 +570,10 @@ pub(crate) fn openrsync(root: &Path, arch: Arch) -> Result<()> {
         &binary,
     )?;
     let mut strip = std::process::Command::new("llvm-strip");
-    strip.arg("--strip-debug").arg(&binary);
+    // The GNU build ID hashes discarded debug paths. Retain the Raven ABI note.
+    strip
+        .args(["--strip-debug", "--remove-section=.note.gnu.build-id"])
+        .arg(&binary);
     if !strip.status()?.success() {
         bail!("failed: {strip:?}");
     }

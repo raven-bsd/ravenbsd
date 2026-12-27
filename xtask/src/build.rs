@@ -609,7 +609,10 @@ pub(crate) fn run_with_features(
     args.extend(["--target-dir".to_string(), target_dir.display().to_string()]);
     let mut spec = CommandSpec::new("cargo", args, &workspace.root)
         .env("RUSTFLAGS", flags)
-        .env("SOURCE_DATE_EPOCH", head.epoch.to_string())
+        .env(
+            "SOURCE_DATE_EPOCH",
+            crate::initfs::image_epoch(&workspace.root).to_string(),
+        )
         .env(
             "RAVEN_BUILD_ID",
             build_id_from(head.epoch, &head.short, head.dirty),
@@ -766,7 +769,10 @@ pub(crate) fn run_pi4_kernel(root: &Path, release: bool) -> Result<PathBuf> {
     let mut spec = CommandSpec::new("cargo", args, root)
         .env("RUSTFLAGS", flags)
         .env("RAVEN_PI4", "1")
-        .env("SOURCE_DATE_EPOCH", head.epoch.to_string())
+        .env(
+            "SOURCE_DATE_EPOCH",
+            crate::initfs::image_epoch(root).to_string(),
+        )
         .env("RAVEN_BUILD_ID", build_id)
         .env_remove("CARGO_ENCODED_RUSTFLAGS");
     for key in std::env::vars()

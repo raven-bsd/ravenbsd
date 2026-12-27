@@ -225,7 +225,10 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<u8> {
     let rustflags = link_plan(root, arch);
     let spec = CommandSpec::new("cargo", command_args(root, &options), root)
         .env("RUSTFLAGS", rustflags)
-        .env("SOURCE_DATE_EPOCH", head.epoch.to_string())
+        .env(
+            "SOURCE_DATE_EPOCH",
+            crate::initfs::image_epoch(root).to_string(),
+        )
         .env(
             "RAVEN_BUILD_ID",
             crate::build::build_id_from(head.epoch, &head.short, head.dirty),

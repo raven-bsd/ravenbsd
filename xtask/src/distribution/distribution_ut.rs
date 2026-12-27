@@ -2,6 +2,32 @@
 use super::*;
 
 #[test]
+fn nested_cargo_metadata_tracks_package_and_features_without_checkout_location() {
+    let normalize = |root: &str, hash: &str, feature: &str, package: &str| {
+        let mut args = vec![
+            "--crate-name".to_owned(),
+            "dep".into(),
+            "--target".into(),
+            "aarch64-unknown-ravenbsd".into(),
+            "--cfg".into(),
+            feature.into(),
+            "-C".into(),
+            format!("metadata={hash}"),
+            "-C".into(),
+            format!("extra-filename=-{hash}"),
+        ];
+        pipeline::normalize_metadata(&mut args, Path::new(root), &Path::new(root).join(package))
+            .unwrap();
+        assert_eq!(args[9], format!("extra-filename=-{hash}"));
+        args[7].clone()
+    };
+    let a = normalize("/one", "111", "a", "crates/local");
+    assert_eq!(a, normalize("/two", "222", "a", "crates/local"));
+    assert_ne!(a, normalize("/one", "111", "b", "crates/local"));
+    assert_ne!(a, normalize("/one", "111", "a", "crates/other"));
+}
+
+#[test]
 fn check_platform_grants_and_single_genet_launcher() {
     let drivers = include_str!("../../../userland/init/pi4-rootfs-drivers.conf");
     let genet = include_str!("../../../profiles/pi4-release.d/genet.manifest");

@@ -15,8 +15,8 @@ mod brush;
 mod build;
 mod check;
 mod cli;
-mod docs;
 mod distribution;
+mod docs;
 mod fat;
 mod gpt;
 mod guard;
@@ -64,6 +64,15 @@ pub use rootfs::{build_root_disk, build_ufs_root, inject_initfs_file, stage_root
 /// Dispatch `cargo xtask` arguments, with the K27 `update` planner and the brush component
 /// beside the K05 commands.
 pub fn run_cli(args: Vec<String>) -> std::process::ExitCode {
+    if std::env::args_os()
+        .next()
+        .is_some_and(|p| std::path::Path::new(&p).ends_with("raven-rustc"))
+    {
+        if let Err(e) = distribution::compiler(&args) {
+            eprintln!("raven-rustc: {e:#}");
+        }
+        return std::process::ExitCode::FAILURE;
+    }
     if args.first().is_some_and(|s| s == "distribution") {
         return match distribution::run(&args[1..]) {
             Ok(()) => std::process::ExitCode::SUCCESS,

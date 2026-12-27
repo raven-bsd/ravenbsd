@@ -7,6 +7,65 @@ use std::{
     time::Instant,
 };
 
+// Cargo incorporates absolute paths of dependencies outside a nested workspace
+// into the crate disambiguator, even when rustc remaps all source locations.
+// Only change the target disambiguator. Leave Cargo's artifact filenames,
+// fingerprints, host tools and proc macros alone.
+pub(super) fn normalize_metadata(args: &mut [String], root: &Path, manifest: &Path) -> Result<()> {
+    if !args
+        .windows(2)
+        .any(|a| a[0] == "--target" && a[1] == "aarch64-unknown-ravenbsd")
+    {
+        return Ok(());
+    }
+    let Some(index) = args
+        .windows(2)
+        .position(|a| a[0] == "-C" && a[1].starts_with("metadata="))
+    else {
+        return Ok(());
+    };
+    let source = if let Ok(rel) = manifest.strip_prefix(root) {
+        format!("tree:{}", rel.display())
+    } else {
+        let cargo = std::env::var("RAVEN_REMAP_CARGO")?;
+        format!(
+            "cargo:{}",
+            manifest
+                .strip_prefix(cargo)
+                .context("untracked external Cargo source")?
+                .display()
+        )
+    };
+    let mut identity = vec![source];
+    for pair in args.windows(2) {
+        if matches!(
+            pair[0].as_str(),
+            "--crate-name" | "--crate-type" | "--cfg" | "--target"
+        ) {
+            identity.extend_from_slice(pair);
+        }
+    }
+    args[index + 1] = format!(
+        "metadata={}",
+        &digest(&serde_json::to_vec(&identity)?)[..16]
+    );
+    Ok(())
+}
+
+pub(crate) fn compiler(args: &[String]) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let (rustc, args) = args.split_first().context("missing rustc")?;
+    let mut args = args.to_vec();
+    if let Some(dir) = std::env::var_os("CARGO_MANIFEST_DIR") {
+        normalize_metadata(
+            &mut args,
+            Path::new(&std::env::var_os("RAVEN_STD_ROOT").context("missing checkout")?),
+            Path::new(&dir),
+        )?;
+    }
+    Err(Command::new(rustc).args(args).exec().into())
+}
+
 pub(super) fn directory(path: &Path) -> Result<()> {
     if !path.try_exists()? {
         fs::create_dir(path)?;
@@ -143,7 +202,13 @@ pub(super) fn build(
     if image.try_exists()? {
         fs::remove_file(&image)?;
     }
-    let mut cmd = Command::new(std::env::current_exe()?);
+    let exe = std::env::current_exe()?;
+    let wrapper = work.join("raven-rustc");
+    if wrapper.is_symlink() {
+        fs::remove_file(&wrapper)?;
+    }
+    std::os::unix::fs::symlink(&exe, &wrapper)?;
+    let mut cmd = Command::new(exe);
     // Keep the lock in the worker if the frontend is interrupted.
     cmd.stdin(lock.try_clone()?)
         .current_dir(&checkout)
@@ -179,6 +244,8 @@ pub(super) fn build(
         .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
         .context("missing Cargo home")?;
     cmd.env("RAVEN_USER_RELEASE", "1")
+        .env("RUSTC_WRAPPER", wrapper)
+        .env("RAVEN_STD_ROOT", &checkout)
         .env("RAVEN_REMAP_CARGO", cargo.canonicalize()?)
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
