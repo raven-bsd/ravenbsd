@@ -22,6 +22,8 @@ pub struct KeyboardService<R: TransferRing> {
     modes: TerminalModes,
     attached: bool,
     held: [u8; MAX_HELD],
+    /// Last LED output mask accepted by the device, or `None` until the first success.
+    leds_sent: Option<u8>,
 }
 
 impl<R: TransferRing> KeyboardService<R> {
@@ -37,6 +39,7 @@ impl<R: TransferRing> KeyboardService<R> {
             },
             attached: false,
             held: [0; MAX_HELD],
+            leds_sent: None,
         }
     }
 
@@ -52,14 +55,17 @@ impl<R: TransferRing> KeyboardService<R> {
             },
             attached: false,
             held: [0; MAX_HELD],
+            leds_sent: None,
         }
     }
 
     /// Select boot protocol and validate the report descriptor.
     ///
     /// This is also the re-enumeration entry point after a detach: the keyboard state, locks and
-    /// repeat are reset and the descriptor is validated again. Call [`Self::detach`] first if the
-    /// stuck-key release events are needed.
+    /// repeat are reset and the descriptor is validated again. After the descriptor is accepted,
+    /// the initial LED mask is sent on a best-effort basis; a keyboard that stalls the output
+    /// report still delivers input. Call [`Self::detach`] first if the stuck-key release events
+    /// are needed.
     ///
     /// # Errors
     ///
@@ -69,6 +75,7 @@ impl<R: TransferRing> KeyboardService<R> {
         self.reset_state();
         self.keyboard.init(report_descriptor)?;
         self.attached = true;
+        self.sync_leds();
         Ok(())
     }
 
@@ -77,12 +84,14 @@ impl<R: TransferRing> KeyboardService<R> {
     /// The returned events are synthetic releases for the usages still held at detach; they are
     /// not queued as console bytes. The repeat is stopped, the keyboard modifiers/keys/locks are
     /// reset, and [`Self::poll_at`] returns [`Error::NotInitialized`] until a new [`Self::init`].
-    /// Detaching twice is harmless and returns no events.
+    /// The LED dedupe cache is cleared so the reconnect resends even an all-off mask. Detaching
+    /// twice is harmless and returns no events.
     pub fn detach(&mut self) -> KeyEvents {
         let layout = self.keyboard.keyboard().layout();
         self.attached = false;
         self.repeat.clear();
         self.reset_keyboard();
+        self.leds_sent = None;
         self.release_stuck(layout)
     }
 
@@ -128,6 +137,8 @@ impl<R: TransferRing> KeyboardService<R> {
         if !self.attached {
             return Err(Error::NotInitialized);
         }
+        // Retry a previously failed LED update even when no new report is waiting.
+        self.sync_leds();
         let Some(events) = self.keyboard.poll()? else {
             return Ok(0);
         };
@@ -147,6 +158,7 @@ impl<R: TransferRing> KeyboardService<R> {
                 self.repeat.release(event.usage);
             }
         }
+        self.sync_leds();
         Ok(queued)
     }
 
@@ -241,11 +253,27 @@ impl<R: TransferRing> KeyboardService<R> {
         &self.keyboard
     }
 
+    /// Synchronise the keyboard LEDs with the current Caps/Num/Scroll lock mask.
+    ///
+    /// The output report uses the existing `SET_REPORT` control-out path. Failures are left
+    /// pending (`leds_sent` stays stale) and retried on the next poll, so an LED stall never
+    /// discards key input.
+    fn sync_leds(&mut self) {
+        let mask = self.keyboard.keyboard().locks().leds();
+        if self.leds_sent == Some(mask) {
+            return;
+        }
+        if self.keyboard.submit_leds(mask).is_ok() {
+            self.leds_sent = Some(mask);
+        }
+    }
+
     /// Reset the model state and repeat without emitting releases.
     fn reset_state(&mut self) {
         self.repeat.clear();
         self.reset_keyboard();
         self.held = [0; MAX_HELD];
+        self.leds_sent = None;
     }
 
     /// Reset modifiers, held keys and locks while preserving the layout.

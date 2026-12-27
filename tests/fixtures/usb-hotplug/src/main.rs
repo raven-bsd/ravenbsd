@@ -107,7 +107,7 @@ fn keyboard_case() -> Result<(), &'static str> {
     ];
     let mut service = KeyboardService::new(FakeUsbCore::new(reports));
     service.init(&BOOT_KEYBOARD_DESCRIPTOR).map_err(hid_error)?;
-    if service.ring().controls != 2 || service.ring().submits != 1 {
+    if service.ring().controls != 3 || service.ring().submits != 1 {
         return Err("keyboard attach");
     }
     println!("usb-hotplug: keyboard attach ok");
@@ -166,7 +166,7 @@ fn keyboard_case() -> Result<(), &'static str> {
     service.ring_mut().present = true;
     service.ring_mut().index = 1;
     service.init(&BOOT_KEYBOARD_DESCRIPTOR).map_err(hid_error)?;
-    if service.ring().controls != 5 || service.ring().submits != 3 {
+    if service.ring().controls != 7 || service.ring().submits != 4 {
         return Err("keyboard re-enumeration");
     }
     if !service.is_attached() || service.poll_at(10) != Ok(1) {

@@ -85,7 +85,7 @@ fn main(_args: raven_rt::Args) -> i32 {
     if service.init(&BOOT_KEYBOARD_DESCRIPTOR).is_err() {
         return fail("init");
     }
-    if service.ring().controls != 2 {
+    if service.ring().controls != 3 {
         return fail("boot protocol requests");
     }
     println!("usb-keyboard: boot protocol ok");

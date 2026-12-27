@@ -12,6 +12,7 @@ use crate::descriptor::BOOT_DESCRIPTOR;
 struct Fake {
     controls: RefCell<[SetupPacket; 8]>,
     control_count: Cell<usize>,
+    led_data: Cell<u8>,
     submitted: Cell<usize>,
     reports: RefCell<[[u8; BOOT_REPORT_LEN]; 4]>,
     report_count: Cell<usize>,
@@ -19,12 +20,15 @@ struct Fake {
 }
 
 impl TransferRing for Fake {
-    fn control_out(&mut self, setup: SetupPacket, _data: &[u8]) -> Result<(), Error> {
+    fn control_out(&mut self, setup: SetupPacket, data: &[u8]) -> Result<(), Error> {
         let index = self.control_count.get();
         if let Some(slot) = self.controls.borrow_mut().get_mut(index) {
             *slot = setup;
         }
         self.control_count.set(index.saturating_add(1));
+        if setup.request_type == 0x21 && setup.request == 0x09 && setup.length == 1 {
+            self.led_data.set(data.first().copied().unwrap_or(0));
+        }
         Ok(())
     }
 
@@ -105,4 +109,5 @@ fn leds_use_the_output_report() {
         device.ring().controls.borrow()[2],
         SetupPacket::set_report(2, 0, 1)
     );
+    assert_eq!(device.ring().led_data.get(), 0x02);
 }
