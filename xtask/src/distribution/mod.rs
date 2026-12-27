@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Public distribution profiles and their verified source inputs.
 
 use anyhow::{Context, Result, bail, ensure};
@@ -113,6 +114,7 @@ fn sources(root: &Path, p: &Profile) -> Result<Vec<Input>> {
         }
     }
     list.push(openrsync(root)?);
+    list.push(terminus_font());
     list.push(Input {
         path: "ca/cacert-2025-12-02.pem".into(),
         url: "https://curl.se/ca/cacert-2025-12-02.pem".into(),
@@ -120,6 +122,21 @@ fn sources(root: &Path, p: &Profile) -> Result<Vec<Input>> {
         sha256: "f1407d974c5ed87d544bd931a278232e13925177e239fca370619aba63c757b4".into(),
     });
     Ok(list)
+}
+
+/// Upstream Terminus Font release archive cached like every other build input.
+///
+/// `crates/raven-fb/build.rs` converts the vendored, unmodified BDF subset into
+/// embedded bitmap tables so host and target builds remain offline-safe; this
+/// pin keeps the original archive in the shared verified-source cache and
+/// records its exact SHA-256 for release provenance.
+fn terminus_font() -> Input {
+    Input {
+        path: "terminus/terminus-font-4.49.1.tar.gz".into(),
+        url: "https://downloads.sourceforge.net/project/terminus-font/terminus-font-4.49/terminus-font-4.49.1.tar.gz".into(),
+        revision: "4.49.1".into(),
+        sha256: "d961c1b781627bf417f9b340693d64fc219e0113ad3a3af1a3424c7aa373ef79".into(),
+    }
 }
 
 fn openrsync(root: &Path) -> Result<Input> {

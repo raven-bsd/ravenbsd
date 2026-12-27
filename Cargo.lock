@@ -3571,6 +3571,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-preview"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+]
+
+[[package]]
 name = "raven-prng"
 version = "0.1.0"
 

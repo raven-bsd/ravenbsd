@@ -1233,6 +1233,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-fb"
+version = "0.1.0"
+
+[[package]]
 name = "raven-module-appearance"
 version = "0.1.0"
 dependencies = [
@@ -1260,6 +1264,7 @@ dependencies = [
  "crossterm 0.29.0",
  "ratatui",
  "ratatui-glamour",
+ "raven-fb",
  "raven-module-appearance",
  "raven-setup",
  "raven-theme",

@@ -10,7 +10,9 @@ use ratatui::style::{Color, Modifier};
 use raven_setup::session::{View, ViewNode, ViewNodeKind};
 use serde_json::json;
 
-use super::{changed_field_surface, draw, focused_field_surface, render_buffer};
+use super::{
+    changed_field_surface, draw, focused_field_surface, render_buffer, render_help_keymap,
+};
 use crate::app::App;
 use crate::test_support::{
     FixtureModule, buffer_rows, buffer_text, control_plane, key, mutation_capability,
@@ -2482,4 +2484,184 @@ fn plan_overlay_renders_diff_and_confirm_cancel_controls() {
     for needle in ["Plan", "compensating", "apply", "cancel"] {
         assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
     }
+}
+
+#[test]
+fn footer_help_line_clears_any_stale_tail_before_a_shorter_keymap() {
+    let (mut app, _root, _theme) = demo_app();
+    let width = 100u16;
+    let height = 24u16;
+    let footer = Rect::new(0, height - 1, width, 1);
+    let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
+    for x in 0..width {
+        buf.cell_mut((x, height - 1))
+            .expect("footer cell")
+            .set_symbol("X");
+    }
+    render_help_keymap(&mut buf, footer, &app);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    assert!(rows[height as usize - 1].contains("↑↓ navigate"));
+    assert!(!rows[height as usize - 1].contains('X'));
+
+    app.handle_key(key(KeyCode::Char('?')));
+    let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
+    for x in 0..width {
+        buf.cell_mut((x, height - 1))
+            .expect("footer cell")
+            .set_symbol("X");
+    }
+    render_help_keymap(&mut buf, footer, &app);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let row = &rows[height as usize - 1];
+    assert!(row.contains("Esc close"), "help footer: {row}");
+    assert!(!row.contains("navigate"), "stale navigation footer: {row}");
+    assert!(!row.contains('X'), "stale footer tail: {row}");
+}
+
+#[test]
+fn footer_replays_through_native_terminus_and_redraws_without_stale_cells() {
+    use crossterm::{execute, terminal};
+    use ratatui::{TerminalOptions, Viewport, backend::CrosstermBackend, layout::Rect as TuiRect};
+    use raven_fb::{PixelFormat, ScreenBuffer, TextConsole, present::ConsoleLayout};
+
+    let (mut app, _root, _theme) = demo_app();
+    let (cols, rows) = (115u16, 32u16);
+    let layout = ConsoleLayout::new(1280, 720).expect("native 720p layout");
+    assert_eq!(
+        (layout.columns(), layout.rows()),
+        (u32::from(cols), u32::from(rows))
+    );
+    for symbol in [
+        '↑', '↓', '•', '…', '⚙', '─', '│', '┃', '├', '╭', '╮', '╰', '╯', '╱', '◆', '▸', '▾', '☐',
+        '☑', '▣',
+    ] {
+        assert!(
+            layout.font.has_glyph(symbol),
+            "footer symbol U+{:04X} unsupported",
+            symbol as u32
+        );
+    }
+
+    let area = TuiRect::new(0, 0, cols, rows);
+    let make_terminal = || {
+        let mut backend = CrosstermBackend::new(Vec::new());
+        execute!(
+            backend,
+            terminal::EnterAlternateScreen,
+            crossterm::cursor::Hide
+        )
+        .expect("terminal setup");
+        ratatui::Terminal::with_options(
+            backend,
+            TerminalOptions {
+                viewport: Viewport::Fixed(area),
+            },
+        )
+        .expect("terminal")
+    };
+    let draw_frame =
+        |terminal: &mut ratatui::Terminal<CrosstermBackend<Vec<u8>>>, app: &mut App| -> Vec<u8> {
+            let start = terminal.backend().writer().len();
+            execute!(terminal.backend_mut(), terminal::BeginSynchronizedUpdate).unwrap();
+            terminal
+                .draw(|frame| draw(frame.area(), frame.buffer_mut(), app))
+                .unwrap();
+            execute!(terminal.backend_mut(), terminal::EndSynchronizedUpdate).unwrap();
+            terminal.backend().writer()[start..].to_vec()
+        };
+    let replay_full = |commands: &[u8]| -> Vec<u8> {
+        let mut pixels = vec![0u8; (layout.width * layout.height * 4) as usize];
+        let mut screen = ScreenBuffer {
+            pixels: &mut pixels,
+            width: layout.width,
+            height: layout.height,
+            pitch: layout.width * 4,
+            format: PixelFormat::Rgb888,
+        };
+        let mut console = TextConsole::with_font(&screen, layout.font).unwrap();
+        console.clear(&mut screen).unwrap();
+        for chunk in commands.chunks(5) {
+            console.write(&mut screen, chunk).unwrap();
+        }
+        pixels
+    };
+
+    let mut terminal = make_terminal();
+    let first_commands = draw_frame(&mut terminal, &mut app);
+    let mut incremental_pixels = vec![0u8; (layout.width * layout.height * 4) as usize];
+    let mut console = {
+        let screen = ScreenBuffer {
+            pixels: &mut incremental_pixels,
+            width: layout.width,
+            height: layout.height,
+            pitch: layout.width * 4,
+            format: PixelFormat::Rgb888,
+        };
+        TextConsole::with_font(&screen, layout.font).unwrap()
+    };
+    {
+        let mut screen = ScreenBuffer {
+            pixels: &mut incremental_pixels,
+            width: layout.width,
+            height: layout.height,
+            pitch: layout.width * 4,
+            format: PixelFormat::Rgb888,
+        };
+        console.clear(&mut screen).unwrap();
+        for chunk in first_commands.chunks(5) {
+            console.write(&mut screen, chunk).unwrap();
+        }
+    }
+    let first_buffer = render_buffer(&mut app, cols, rows);
+    let footer_row = rows as usize - 1;
+    let first_rows = buffer_rows(&first_buffer, area);
+    let footer = &first_rows[footer_row];
+    assert!(footer.contains("↑↓ navigate"), "footer: {footer}");
+    assert!(footer.contains("•"), "separator missing: {footer}");
+    for symbol in footer.chars() {
+        if symbol != ' ' && symbol != '?' {
+            assert!(
+                layout.font.has_glyph(symbol),
+                "footer character U+{:04X} unsupported: {footer}",
+                symbol as u32
+            );
+        }
+    }
+
+    // Switch to the short Help overlay footer and apply only Ratatui's incremental diff.
+    app.handle_key(key(KeyCode::Char('?')));
+    let second_commands = draw_frame(&mut terminal, &mut app);
+    {
+        let mut screen = ScreenBuffer {
+            pixels: &mut incremental_pixels,
+            width: layout.width,
+            height: layout.height,
+            pitch: layout.width * 4,
+            format: PixelFormat::Rgb888,
+        };
+        for chunk in second_commands.chunks(3) {
+            console.write(&mut screen, chunk).unwrap();
+        }
+    }
+    let incremental = incremental_pixels.clone();
+
+    // A fresh full-frame renderer output must match the incremental result pixel-for-pixel.
+    let fresh_commands = draw_frame(&mut make_terminal(), &mut app);
+    let fresh_pixels = replay_full(&fresh_commands);
+    assert_eq!(
+        incremental, fresh_pixels,
+        "incremental footer redraw left stale pixels"
+    );
+    let second_buffer = render_buffer(&mut app, cols, rows);
+    let second_rows = buffer_rows(&second_buffer, area);
+    assert!(
+        second_rows[footer_row].contains("Esc close"),
+        "help footer: {}",
+        second_rows[footer_row]
+    );
+    assert!(
+        !second_rows[footer_row].contains("navigate"),
+        "stale navigation footer: {}",
+        second_rows[footer_row]
+    );
 }

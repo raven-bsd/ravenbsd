@@ -18,29 +18,52 @@ fn buffer(pixels: &mut [u8], width: u32, height: u32, pitch: u32) -> ScreenBuffe
 
 #[test]
 fn readable_cells_and_complete_safe_area_at_hd_and_uhd() {
-    for (width, height, scale) in [(1280, 720, 1), (1920, 1080, 2), (3840, 2160, 4)] {
+    for (width, height, font_width, font_height) in [
+        (1280u32, 720u32, 10usize, 20usize),
+        (1920, 1080, 12, 24),
+        (3840, 2160, 16, 32),
+        (1024, 768, 10, 20),
+        (800, 600, 8, 16),
+        (640, 480, 6, 12),
+    ] {
         let layout = ConsoleLayout::new(width, height).expect("layout");
-        assert_eq!(layout.scale, scale);
-        assert!(layout.columns() >= 80);
-        assert!(layout.rows() >= 24);
+        assert_eq!(layout.scale, 1, "{width}x{height} must use native pixels");
+        assert_eq!(
+            (layout.font.width(), layout.font.height()),
+            (font_width, font_height),
+            "{width}x{height} native strike"
+        );
+        assert_eq!(layout.columns(), layout.width / font_width as u32);
+        assert_eq!(layout.rows(), layout.height / font_height as u32);
+        assert!(layout.columns() >= 80, "{width}x{height} columns");
+        assert!(layout.rows() >= 25, "{width}x{height} rows");
         assert!(layout.x >= width.div_ceil(20));
         assert!(layout.y >= height.div_ceil(20));
-        assert!(layout.x + layout.width * scale <= width - width.div_ceil(20));
-        assert!(layout.y + layout.height * scale <= height - height.div_ceil(20));
+        assert!(layout.x + layout.width <= width - width.div_ceil(20));
+        assert!(layout.y + layout.height <= height - height.div_ceil(20));
         assert!((layout.width * layout.height * 4) as usize <= BUFFER_BYTES);
+        assert!(
+            layout.width.is_multiple_of(font_width as u32),
+            "{width}x{height} columns multiple"
+        );
+        assert!(
+            layout.height.is_multiple_of(font_height as u32),
+            "{width}x{height} rows multiple"
+        );
     }
     assert_eq!(ConsoleLayout::new(0, 0), None);
     assert_eq!(ConsoleLayout::new(1, 1), None);
+    assert_eq!(ConsoleLayout::new(5, 5), None);
 }
 
 #[test]
 fn boot_enclosure_uses_the_usable_grid_without_extra_autowrap_rows() {
-    for (width, height, columns) in [(1280, 720, 144), (1920, 1080, 108), (3840, 2160, 108)] {
+    for (width, height, columns) in [(1280, 720, 115), (1920, 1080, 144), (3840, 2160, 120)] {
         let layout = ConsoleLayout::new(width, height).unwrap();
         assert_eq!(layout.columns(), columns);
         let mut pixels = vec![0; (layout.width * layout.height * 4) as usize];
         let mut screen = buffer(&mut pixels, layout.width, layout.height, layout.width * 4);
-        let mut text = TextConsole::new(&screen).unwrap();
+        let mut text = TextConsole::with_font(&screen, layout.font).unwrap();
         text.clear(&mut screen).unwrap();
         let mut console = raven_boot_console::Console::with_columns(columns as usize);
         console.ascii = true;
@@ -73,7 +96,7 @@ fn pixel_exact_scaling_keeps_borders_padding_and_last_cell_intact() {
     let mut scanout = vec![0x42; (pitch * height) as usize];
     let mut source = buffer(&mut shadow, layout.width, layout.height, layout.width * 4);
     let mut target = buffer(&mut scanout, width, height, pitch);
-    let mut text = TextConsole::new(&source).expect("text");
+    let mut text = TextConsole::with_font(&source, layout.font).expect("text");
     text.clear(&mut source).expect("clear");
     let sequence = format!("A\x1b[{};{}HZ\x1b[?25l", layout.rows(), layout.columns());
     text.write(&mut source, sequence.as_bytes()).expect("write");
@@ -124,7 +147,7 @@ fn synchronized_redraw_never_presents_the_erased_prompt_across_any_split() {
         let mut scanout = vec![0; 1920 * 1080 * 4];
         let mut source = buffer(&mut shadow, layout.width, layout.height, layout.width * 4);
         let mut target = buffer(&mut scanout, 1920, 1080, 1920 * 4);
-        let mut text = TextConsole::new(&source).expect("text");
+        let mut text = TextConsole::with_font(&source, layout.font).expect("text");
         text.clear(&mut source).expect("clear");
         let dirty = text
             .write(&mut source, b"raven$ echo original")
@@ -154,7 +177,7 @@ fn synchronized_redraw_never_presents_the_erased_prompt_across_any_split() {
         assert_eq!(text.cursor().0, 25);
         let mut expected = vec![0; (layout.width * layout.height * 4) as usize];
         let mut expected = buffer(&mut expected, layout.width, layout.height, layout.width * 4);
-        let mut expected_text = TextConsole::new(&expected).expect("text");
+        let mut expected_text = TextConsole::with_font(&expected, layout.font).expect("text");
         expected_text.clear(&mut expected).expect("clear");
         expected_text
             .write(&mut expected, redraw.as_bytes())
@@ -168,7 +191,7 @@ fn boot_timestamps_and_welcome_are_rendered_inside_the_safe_area() {
     let layout = ConsoleLayout::new(3840, 2160).expect("layout");
     let mut pixels = vec![0; (layout.width * layout.height * 4) as usize];
     let mut source = buffer(&mut pixels, layout.width, layout.height, layout.width * 4);
-    let mut text = TextConsole::new(&source).expect("text");
+    let mut text = TextConsole::with_font(&source, layout.font).expect("text");
     text.clear(&mut source).expect("clear");
     let boot = raven_boot_console::Console::new();
     let mut line = std::string::String::new();
@@ -177,14 +200,23 @@ fn boot_timestamps_and_welcome_are_rendered_inside_the_safe_area() {
     text.write(&mut source, line.as_bytes()).expect("boot");
     text.write(&mut source, b"Welcome to RavenBSD\r\nlogin: \x1b[?25l")
         .expect("greeting");
-    // Compare every glyph pixel of the timestamp and greeting, including their first column.
+    // Compare every native glyph pixel of the timestamp and greeting, including their first column.
+    let cell_width = layout.font.width();
+    let cell_height = layout.font.height();
+    assert_eq!(layout.scale, 1);
     for (row, contents) in [(0, "001.23"), (1, "Welcome to RavenBSD"), (2, "login: ")] {
-        for (column, byte) in contents.bytes().enumerate() {
-            let glyph = crate::font::glyph(byte);
-            for (y, bits) in glyph.data.iter().enumerate() {
-                for x in 0..8 {
-                    let offset = ((row * 16 + y) * layout.width as usize + column * 8 + x) * 4;
-                    let expected = if bits & (0x80 >> x) != 0 { 0xff } else { 0 };
+        for (column, character) in contents.chars().enumerate() {
+            for y in 0..cell_height {
+                let bits = layout.font.glyph_row(character, y, false);
+                for x in 0..cell_width {
+                    let offset =
+                        ((row * cell_height + y) * layout.width as usize + column * cell_width + x)
+                            * 4;
+                    let expected = if bits & (1u32 << (cell_width - 1 - x)) != 0 {
+                        0xff
+                    } else {
+                        0
+                    };
                     assert_eq!(source.pixels[offset], expected, "row={row}, col={column}");
                 }
             }
@@ -204,6 +236,7 @@ fn oversize_or_incompatible_present_is_rejected() {
         scale: 2,
         x: 0,
         y: 0,
+        font: crate::font::default_font(),
     };
     assert_eq!(
         present(
@@ -223,7 +256,7 @@ fn cached_present_reads_logical_history_and_writes_only_the_changed_rectangle() 
     let mut previous = shadow.clone();
     let mut scanout = vec![0x42; 1920 * 1080 * 4];
     let mut source = buffer(&mut shadow, layout.width, layout.height, layout.width * 4);
-    let mut text = TextConsole::new(&source).unwrap();
+    let mut text = TextConsole::with_font(&source, layout.font).unwrap();
     text.clear(&mut source).unwrap();
     text.write(&mut source, b"\x1b[?25l").unwrap();
     let mut target = buffer(&mut scanout, 1920, 1080, 1920 * 4);
@@ -237,7 +270,10 @@ fn cached_present_reads_logical_history_and_writes_only_the_changed_rectangle() 
     let rect = present_cached(&source, &mut previous, &mut target, layout, dirty, true)
         .unwrap()
         .unwrap();
-    assert!(rect.width <= 16 && rect.height <= 32, "{rect:?}");
+    assert!(
+        rect.width <= layout.font.width() as u32 && rect.height <= layout.font.height() as u32,
+        "{rect:?}"
+    );
     for y in 0..1080 {
         for x in 0..1920 {
             if x < rect.x || x >= rect.x + rect.width || y < rect.y || y >= rect.y + rect.height {
@@ -267,6 +303,7 @@ fn cached_present_matches_direct_scaling_for_all_formats_scales_and_padded_rows(
                 x: 7,
                 y: 5,
                 scale,
+                font: crate::font::default_font(),
             };
             let width = 24 * scale + 20;
             let height = 32 * scale + 15;
@@ -332,6 +369,7 @@ fn cached_present_rejects_bad_history_and_never_uses_scanout_as_history() {
         scale: 2,
         x: 0,
         y: 0,
+        font: crate::font::default_font(),
     };
     let mut pixels = vec![0; 8 * 16 * 4];
     let mut previous = pixels.clone();
@@ -363,6 +401,7 @@ fn cached_present_rejects_empty_logical_geometry() {
         scale: 2,
         x: 0,
         y: 0,
+        font: crate::font::default_font(),
     };
     assert_eq!(
         present_cached(

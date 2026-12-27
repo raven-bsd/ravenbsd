@@ -15,8 +15,8 @@
 //! The message buffer and the display buffer are normal cacheable SDRAM. The CPU owns the buffer
 //! before the mailbox write and the firmware owns the display buffer after it is handed over, so
 //! the glue cleans the property buffer before the doorbell, invalidates it after the response, and
-//! renders into a reserved software buffer and copies only completed, integer-scaled pixels
-//! inside an inset console area. Synchronized updates survive arbitrary transport splits.
+//! renders into a reserved software buffer with native Terminus bitmap pixels copied 1:1 inside
+//! an inset console area. Synchronized updates survive arbitrary transport splits.
 //! Changed scanout rows are cleaned before VideoCore reads them. This is a text
 //! console; there is no GPU command stream, DRM or mode-set beyond the firmware property call.
 //! After the boot enclosure drains, `fb_output` keeps parsing ordered while a sleeping worker
@@ -126,7 +126,7 @@ pub fn geometry() -> Option<Geometry> {
     })
 }
 
-/// Usable text columns after applying the accepted font scaling and inset margins.
+/// Usable text columns for the native Terminus strike and inset margins.
 pub fn columns() -> Option<u32> {
     let mode = geometry()?;
     Some(ConsoleLayout::new(mode.width, mode.height)?.columns())
@@ -264,11 +264,13 @@ pub fn init() {
         mode_source
     );
     crate::kprintln!(
-        "fb: console {}x{} cells={}x{} scale={} origin={},{}",
+        "fb: console {}x{} cells={}x{} font={}x{} scale={} origin={},{}",
         layout.width,
         layout.height,
         layout.columns(),
         layout.rows(),
+        layout.font.width(),
+        layout.font.height(),
         layout.scale,
         layout.x,
         layout.y

@@ -80,7 +80,7 @@ fn man_man_bulk_writes_parse_immediately_but_repaint_once_per_burst() {
         pitch: layout.width * 4,
         format: PixelFormat::Rgb888,
     };
-    let mut text = TextConsole::new(&screen).unwrap();
+    let mut text = TextConsole::with_font(&screen, layout.font).unwrap();
     text.clear(&mut screen).unwrap();
     text.write(&mut screen, page.as_bytes()).unwrap();
     let mut expected = vec![0; scanout.len()];
@@ -181,7 +181,7 @@ fn terminal_writers_progress_during_a_stalled_physical_paint_and_are_not_lost() 
         pitch: layout.width * 4,
         format: PixelFormat::Rgb888,
     };
-    let mut text = TextConsole::new(&source).unwrap();
+    let mut text = TextConsole::with_font(&source, layout.font).unwrap();
     text.clear(&mut source).unwrap();
     text.write(&mut source, b"first frame\rsecond frame\x1b[K")
         .unwrap();
@@ -235,7 +235,7 @@ fn ordinary_unbatched_bulk_output_coalesces_and_eventually_displays_its_last_pro
         pitch: layout.width * 4,
         format: PixelFormat::Rgb888,
     };
-    let mut text = TextConsole::new(&source).unwrap();
+    let mut text = TextConsole::with_font(&source, layout.font).unwrap();
     text.clear(&mut source).unwrap();
     let mut expected = vec![0; scanout.len()];
     let mut target = ScreenBuffer {
@@ -363,7 +363,7 @@ fn handoff_during_an_open_synchronized_update_waits_for_its_completed_image() {
         pitch: layout.width * 4,
         format: PixelFormat::Rgb888,
     };
-    let mut text = TextConsole::new(&source).unwrap();
+    let mut text = TextConsole::with_font(&source, layout.font).unwrap();
     text.clear(&mut source).unwrap();
     let dirty = text
         .write(

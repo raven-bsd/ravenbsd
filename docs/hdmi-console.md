@@ -14,18 +14,38 @@ The current path differs from the original HDMI1 design described below:
 
 * Query the firmware's **configured physical geometry**, not a separately parsed EDID mode.
   Keep physical/virtual sizes equal, explicitly set virtual offsets to zero and ignore alpha.
-* Render the existing NetBSD `bold8x16` font into reserved kernel BSS, never into scanout.
-  Integer replication makes the font 16x32 at 1920x1080 and 32x64 at 3840x2160. It introduces
-  no interpolating resampler. The console retains at least a 5% safe area at every edge and
-  centers whole cells: the bottom row cannot be a partial glyph.
-* `raven_fb::present::ConsoleLayout` is shared by the kernel and getty. The PTY receives the
-  **usable inset/scaled grid**, not `scanout_width / 8` and `scanout_height / 16`.
+* Embed native Terminus Font 4.49.1 bitmap strikes (regular and bold) built from the
+  unmodified OFL-licensed BDF files by `crates/raven-fb/fontgen/mod.rs`. The selected native
+  strikes are 6x12, 8x16, 10x20, 12x24 and 16x32; no other sizes are embedded. The original
+  archive SHA-256, provenance and `OFL.TXT` are kept in `crates/raven-fb/terminus/`, and the
+  release archive is pinned in the verified source cache.
+* `raven_fb::present::ConsoleLayout` selects a native strike from the physical geometry with
+  no runtime configuration and uses **native 1:1 pixels** (`scale = 1`) inside a 5% safe area:
+  1920x1080 selects 12x24 (144x40 cells), 1280x720 selects 10x20 (115x32 cells), 1024x768
+  selects 10x20, 800x600 selects 8x16, 640x480 selects 6x12, and UHD selects 16x32 (capped to
+  the 1920x1080 software-buffer bound, 120x33 cells). Every glyph bitmap pixel maps directly
+  to one framebuffer pixel: no anti-aliasing, blending, bilinear/bicubic resampling, synthetic
+  stretching or fractional placement is used. The kernel and getty share this layout, so the
+  PTY, boot formatter and TUI dimensions all agree with the cells actually shown on HDMI.
+  The generic presenter still supports explicit integer-replication layouts for callers that
+  request them, but normal layouts are native 1:1. The early software buffer is bounded to
+  1920x1080x32 (about 8 MiB); larger displays show a centered native grid rather than a
+  stretched or 4K-sized early shadow buffer.
+* The font interface is font-agnostic (`ConsoleFont`/`BitmapFont`, chosen per layout and passed
+  into `TextConsole::with_font`); regular and bold faces are selected by SGR bold. The renderer
+  uses native Terminus pixels for Latin extended, Greek, Cyrillic, box drawing, block elements,
+  braille, arrows and Powerline code points. Small procedural fallbacks fill the upstream gaps:
+  box dashes U+2504..U+2507 and U+254C..U+254F aligned to native box strokes, upper/right
+  one-eighth blocks U+2594/U+2595, UI icons U+25A3/U+25B8/U+25BE/U+2610..U+2612/U+2699, and
+  fallback Powerline shapes if a future font lacks them. Every unsupported code point uses the
+  same `?` replacement glyph; box/block joins were verified across adjacent and mixed cells.
 * NetBSD VT100 semantics retain CSI counts, delayed wrapping, non-erasing backspace,
   save/restore, erase ranges and a reversible cell-inversion cursor.
 * Brush and `rtop` bracket VT redraws with DEC synchronized output (`CSI ?2026 h/l`).
   The framebuffer parser retains this state and partial UTF-8 across arbitrary writes.
-  The wsfont-style glyph map covers the dashboard's fixed-width box drawing, blocks, braille,
-  arrows and Powerline separators. The alternate screen preserves the shell pixels and cursor.
+  The native Terminus map and procedural fallbacks cover the dashboard's fixed-width box
+  drawing, blocks, braille, arrows, icons and Powerline separators. The alternate screen
+  preserves the shell pixels and cursor.
 * After early boot, the text cache compares glyphs and attributes before rasterization, as in
   FreeBSD `vtbuf_putchar` and `vt_fb_bitblt_text`. The deferred worker snapshots only dirty row
   bands; it writes and cleans changed spans with one barrier per completed presentation.
@@ -35,15 +55,24 @@ The current path differs from the original HDMI1 design described below:
 * The mailbox property buffer owns complete 64-byte cache lines; invalidating a response must
   not discard dirty neighboring kernel state.
 
-Regression checks include exact scaling, intact margins/pitch padding/last cell, the real boot
+Regression checks include native pixel-exact glyph rows, intact margins/pitch padding/last
+cell, 1:1 presentation for normal layouts, safe-area geometry selection, the real boot
 timestamp formatter and complete greeting, and no intermediate erased frame for 1-, 7-,
-256- and 4096-byte transport splits. Brush's actual renderer is replayed through `raven-fb`
-and compared pixel-by-pixel and cursor-by-cursor against its VT100 reference, including
-typing, movement, deletion, history-shaped replacement, completion and multi-row input.
+256- and 4096-byte transport splits. Font tests cover BDF conversion, lookup, regular/bold
+selection, complete box/block/braille coverage, procedural fallbacks and pixel joins between
+adjacent/mixed box cells. Brush's actual renderer is replayed through `raven-fb` and compared
+pixel-by-pixel and cursor-by-cursor against its VT100 reference, including typing, movement,
+deletion, history-shaped replacement, completion and multi-row input. Raven Setup's footer is
+replayed through Crossterm and `raven-fb` to verify all Unicode hints use supported glyphs and
+that incremental footer redraws leave no stale cells (the old 8x16 table rendered missing
+`↑ ↓ •` and gear hints as `?`; the footer renderer also explicitly clears reused footer rows).
 
-The host checker also emits synthetic 720p, 1080p and UHD PPMs using the same presentation code.
-These are not monitor captures. Physical readability, cropping and UART integrity still require
-board acceptance. Keep previous images and failed-board reports as evidence.
+The host checker emits synthetic 720p, 1080p and UHD PPMs using the same presentation code.
+The preview generator (`tests/fixtures/fb-previews`) emits lossless unscaled PNGs and exact
+integer nearest-neighbour 3x crops of actual boot/login, Raven Setup, rtop and Unicode coverage
+frames under `docs/previews/fb-console/`. These are host-rendered software previews, not
+monitor captures. Physical readability, HDMI/display scaling, cropping and UART integrity still
+require board acceptance. Keep previous images and failed-board reports as evidence.
 
 **Sections below record the original HDMI1 implementation and donor research; where they
 describe fixed 8x16 physical cells, EDID-query selection, a direct blitter or a caret cursor,
@@ -269,7 +298,7 @@ What the case proves:
 | Claim | Artifact |
 |---|---|
 | Firmware config leaves mode to EDID preferred timing and keeps 32 bpp/ignore-alpha/hotplug/overscan, from the actual `xtask/src/pi.rs` `CONFIG_TXT` literal | `build/fixtures/hdmi-console/config.txt`, `host.log` |
-| `raven-fb` renders the exact 8x16 glyph, scrolls and keeps the visible cursor | target `hdmi-console: blit/scroll ok`; host `build/qtest/hdmi-console.ppm` |
+| `raven-fb` renders the exact native/default 8x16 glyph, scrolls and keeps the visible cursor | target `hdmi-console: blit/scroll ok`; host `build/qtest/hdmi-console.ppm` |
 | Mailbox/EDID encode/decode return errors or preferred timing as specified; the kernel's `fb.rs` failure paths stay `UART only` and contain no panic/unwrap | target `hdmi-console: mailbox fallback ok`, `hdmi-console: edid ok`; host `host.log` source checks |
 | The styled screen (title, 80-column rules, timed rows, `Welcome`) is on the serial stream the Pi 4 kernel mirrors | target `hdmi-console: styled screen` block in `build/qtest/hdmi-console.log` |
 | Boot banner and the real `login:` prompt are on the same stream | `build/qtest/hdmi-console.log`, `hdmi-console.json` |

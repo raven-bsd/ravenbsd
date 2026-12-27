@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 use super::*;
 
 #[test]
@@ -159,6 +160,21 @@ fn stale_staging_is_discarded_but_valid_cargo_state_survives() {
     assert!(build.join("cargo/state").is_file());
     assert!(build.join("aarch64/cargo/fingerprint").is_file());
     assert!(!build.join("aarch64/libc.a").exists());
+}
+
+#[test]
+fn terminus_font_archive_is_pinned_to_the_verified_release() {
+    let input = terminus_font();
+    assert_eq!(input.path, "terminus/terminus-font-4.49.1.tar.gz");
+    assert_eq!(input.revision, "4.49.1");
+    assert_eq!(
+        input.url,
+        "https://downloads.sourceforge.net/project/terminus-font/terminus-font-4.49/terminus-font-4.49.1.tar.gz"
+    );
+    assert_eq!(
+        input.sha256,
+        "d961c1b781627bf417f9b340693d64fc219e0113ad3a3af1a3424c7aa373ef79"
+    );
 }
 
 #[test]

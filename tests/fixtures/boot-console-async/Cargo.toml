@@ -13,4 +13,5 @@ license = "BSD-3-Clause"
 [dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-boot-console = { path = "../../../crates/raven-boot-console" }
+raven-cmdline = { path = "../../../crates/raven-cmdline" }
 raven-fb = { path = "../../../crates/raven-fb" }

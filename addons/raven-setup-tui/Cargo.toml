@@ -28,6 +28,7 @@ serde_json = "1.0"
 unicode-width = "0.2"
 
 [dev-dependencies]
+raven-fb = { path = "../../crates/raven-fb" }
 raven-module-appearance = { path = "../../userland/servers/raven-module-appearance" }
 
 [target.'cfg(target_os = "ravenbsd")'.dependencies]

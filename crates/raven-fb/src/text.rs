@@ -21,7 +21,7 @@
 
 extern crate alloc;
 
-use super::font::{FONT_HEIGHT, FONT_WIDTH, glyph_row};
+use super::font::{ConsoleFont, FONT_HEIGHT, default_font};
 use super::pixel::{Color, PixelFormat};
 use alloc::{collections::TryReserveError, vec::Vec};
 
@@ -103,23 +103,35 @@ impl DirtyRows {
 pub struct RowDamage {
     bounds: DirtyRows,
     bands: [u64; INK_WORDS],
+    band_height: u32,
 }
 
 impl RowDamage {
-    /// No damage in a screen of `height` pixel rows.
+    /// No damage in a screen of `height` pixel rows for the default 16-pixel cell.
     pub const fn empty(height: u32) -> Self {
+        Self::empty_for(height, FONT_HEIGHT as u32)
+    }
+
+    /// No damage in a screen of `height` pixel rows for a cell of `band_height` pixels.
+    pub const fn empty_for(height: u32, band_height: u32) -> Self {
         Self {
             bounds: DirtyRows {
                 first: height,
                 last: 0,
             },
             bands: [0; INK_WORDS],
+            band_height,
         }
     }
 
     /// Invalidate the entire screen.
     pub fn all(height: u32) -> Self {
-        let mut damage = Self::empty(height);
+        Self::all_for(height, FONT_HEIGHT as u32)
+    }
+
+    /// Invalidate the entire screen for a cell of `band_height` pixels.
+    pub fn all_for(height: u32, band_height: u32) -> Self {
+        let mut damage = Self::empty_for(height, band_height);
         if height != 0 {
             damage.include_range(0, height - 1);
         }
@@ -144,7 +156,7 @@ impl RowDamage {
 
     /// Iterate over adjacent changed text rows, skipping untouched bands.
     pub fn ranges(&self) -> impl Iterator<Item = DirtyRows> + '_ {
-        let step = FONT_HEIGHT as u32;
+        let step = self.band_height.max(1);
         let mut row = self.bounds.first / step;
         let last = self.bounds.last / step;
         let covered = |row: u32| {
@@ -183,7 +195,7 @@ impl RowDamage {
 
     fn include_range(&mut self, first: u32, last: u32) {
         self.bounds.include_range(first, last);
-        let step = FONT_HEIGHT as u32;
+        let step = self.band_height.max(1);
         let end = (last / step).min(MAX_TRACKED_ROWS as u32 - 1);
         for row in first / step..=end {
             let row = row as usize;
@@ -192,9 +204,10 @@ impl RowDamage {
     }
 }
 
-/// An 8x16 colour text console over a [`ScreenBuffer`].
+/// A colour text console over a [`ScreenBuffer`] with a chosen bitmap font.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TextConsole {
+    font: &'static ConsoleFont,
     columns: u32,
     rows: u32,
     column: u32,
@@ -245,6 +258,7 @@ struct PaintCell {
     character: char,
     foreground: u32,
     background: u32,
+    bold: bool,
     underline: bool,
 }
 
@@ -255,9 +269,19 @@ pub struct CellStorage {
 }
 
 impl CellStorage {
-    /// Reserve storage for a screen before taking the console lock.
+    /// Reserve storage for a screen using the default native 8x16 font.
     pub fn allocate(width: u32, height: u32, pixel_bytes: usize) -> Result<Self, TryReserveError> {
-        let cells = width as usize / FONT_WIDTH * (height as usize / FONT_HEIGHT);
+        Self::allocate_with_font(default_font(), width, height, pixel_bytes)
+    }
+
+    /// Reserve storage for a screen using the cells of `font`.
+    pub fn allocate_with_font(
+        font: &ConsoleFont,
+        width: u32,
+        height: u32,
+        pixel_bytes: usize,
+    ) -> Result<Self, TryReserveError> {
+        let cells = width as usize / font.width() * (height as usize / font.height());
         let mut storage = Self {
             cells: Vec::new(),
             primary_pixels: Vec::new(),
@@ -298,15 +322,29 @@ struct SavedCursor {
 }
 
 impl TextConsole {
-    /// Create a console for `screen`, or fail when it cannot hold one cell.
+    /// Create a console using the default native 8x16 Terminus font.
     pub fn new(screen: &ScreenBuffer<'_>) -> Result<Self, TextError> {
-        let columns = screen.width / FONT_WIDTH as u32;
-        let rows = screen.height / FONT_HEIGHT as u32;
+        Self::with_font(screen, default_font())
+    }
+
+    /// Create a console using the exact font selected by a [`super::present::ConsoleLayout`].
+    pub fn with_font(
+        screen: &ScreenBuffer<'_>,
+        font: &'static ConsoleFont,
+    ) -> Result<Self, TextError> {
+        let cell_width = u32::try_from(font.width()).map_err(|_| TextError::ScreenTooSmall)?;
+        let cell_height = u32::try_from(font.height()).map_err(|_| TextError::ScreenTooSmall)?;
+        if cell_width == 0 || cell_height == 0 {
+            return Err(TextError::ScreenTooSmall);
+        }
+        let columns = screen.width / cell_width;
+        let rows = screen.height / cell_height;
         if columns == 0 || rows == 0 {
             return Err(TextError::ScreenTooSmall);
         }
         check_screen(screen)?;
         Ok(Self {
+            font,
             columns,
             rows,
             column: 0,
@@ -411,10 +449,10 @@ impl TextConsole {
     /// Clear the whole screen, reset the cursor, attributes and parser.
     pub fn clear(&mut self, screen: &mut ScreenBuffer<'_>) -> Result<DirtyRows, TextError> {
         check_screen(screen)?;
-        let mut dirty = RowDamage::all(screen.height);
+        let mut dirty = RowDamage::all_for(screen.height, self.cell_height());
         self.reset_terminal(screen, &mut dirty);
         if self.cursor_visible {
-            toggle_cell(screen, self.column, self.row);
+            toggle_cell(screen, self.font, self.column, self.row);
             self.cursor_drawn = true;
             dirty.include_range(self.cursor_top(), self.cursor_bottom());
         }
@@ -475,17 +513,19 @@ impl TextConsole {
         bytes: &[u8],
     ) -> Result<RowDamage, TextError> {
         check_screen(screen)?;
-        if self.columns > screen.width / FONT_WIDTH as u32
-            || self.rows > screen.height / FONT_HEIGHT as u32
+        let cell_width = u32::try_from(self.font.width()).unwrap_or(u32::MAX);
+        if cell_width == 0
+            || self.columns > screen.width / cell_width
+            || self.rows > screen.height / self.cell_height()
         {
             return Err(TextError::ScreenTooSmall);
         }
-        let mut dirty = RowDamage::empty(screen.height);
+        let mut dirty = RowDamage::empty_for(screen.height, self.cell_height());
         if bytes.is_empty() {
             return Ok(dirty);
         }
         if self.cursor_drawn {
-            toggle_cell(screen, self.column, self.row);
+            toggle_cell(screen, self.font, self.column, self.row);
             self.cursor_drawn = false;
             dirty.include_range(self.cursor_top(), self.cursor_bottom());
         }
@@ -500,7 +540,7 @@ impl TextConsole {
             }
         }
         if self.cursor_visible {
-            toggle_cell(screen, self.column, self.row);
+            toggle_cell(screen, self.font, self.column, self.row);
             self.cursor_drawn = true;
             dirty.include_range(self.cursor_top(), self.cursor_bottom());
         }
@@ -976,11 +1016,12 @@ impl TextConsole {
             character: ' ',
             foreground: encoded,
             background: encoded,
+            bold: false,
             underline: false,
         };
-        let height = FONT_HEIGHT as u32;
+        let height = self.cell_height();
         let bpp = screen.format.bytes_per_pixel();
-        let row_bytes = FONT_WIDTH * bpp;
+        let row_bytes = self.font.width() * bpp;
         let count_bytes = count as usize * row_bytes;
         let shift_cells = usize::try_from(self.columns - column - count).unwrap_or(0);
         let shift_bytes = shift_cells * row_bytes;
@@ -1026,11 +1067,12 @@ impl TextConsole {
             character: ' ',
             foreground: encoded,
             background: encoded,
+            bold: false,
             underline: false,
         };
-        let height = FONT_HEIGHT as u32;
+        let height = self.cell_height();
         let bpp = screen.format.bytes_per_pixel();
-        let cell_bytes = FONT_WIDTH * bpp;
+        let cell_bytes = self.font.width() * bpp;
         let count_bytes = count as usize * cell_bytes;
         let shift_cells = usize::try_from(self.columns - column - count).unwrap_or(0);
         let shift_bytes = shift_cells * cell_bytes;
@@ -1369,6 +1411,7 @@ impl TextConsole {
                     character: ' ',
                     foreground: screen.format.encode(bg),
                     background: screen.format.encode(bg),
+                    bold: false,
                     underline: false,
                 },
                 dirty,
@@ -1415,6 +1458,7 @@ impl TextConsole {
                         fg
                     }),
                 background: screen.format.encode(bg),
+                bold: self.bold,
                 underline: self.underline,
             },
             dirty,
@@ -1450,7 +1494,7 @@ impl TextConsole {
         if top > bottom || bottom >= self.rows || count == 0 {
             return;
         }
-        let height = FONT_HEIGHT as u32;
+        let height = self.cell_height();
         let pitch = usize::try_from(screen.pitch).unwrap_or(0);
         let bpp = screen.format.bytes_per_pixel();
         let row_bytes = match pitch.checked_mul(usize::try_from(height).unwrap_or(0)) {
@@ -1521,7 +1565,7 @@ impl TextConsole {
         if top > bottom || bottom >= self.rows || count == 0 {
             return;
         }
-        let height = FONT_HEIGHT as u32;
+        let height = self.cell_height();
         let pitch = usize::try_from(screen.pitch).unwrap_or(0);
         let bpp = screen.format.bytes_per_pixel();
         let row_bytes = match pitch.checked_mul(usize::try_from(height).unwrap_or(0)) {
@@ -1588,22 +1632,29 @@ impl TextConsole {
             }
             *previous = Some(cell);
         }
-        let left = column.saturating_mul(FONT_WIDTH as u32);
-        let top = row.saturating_mul(FONT_HEIGHT as u32);
+        let width = self.font.width();
+        let height = self.font.height();
+        let left = column.saturating_mul(width as u32);
+        let top = row.saturating_mul(height as u32);
         let fg = cell.foreground.to_le_bytes();
         let bg = cell.background.to_le_bytes();
         let bpp = screen.format.bytes_per_pixel();
+        let underline_bits = if width >= 32 {
+            u32::MAX
+        } else {
+            (1u32 << width) - 1
+        };
         let mut changed = false;
-        for offset in 0..FONT_HEIGHT {
-            let bits = if cell.underline && offset == FONT_HEIGHT - 1 {
-                u8::MAX
+        for offset in 0..height {
+            let bits = if cell.underline && offset == height - 1 {
+                underline_bits
             } else {
-                glyph_row(cell.character, offset)
+                self.font.glyph_row(cell.character, offset, cell.bold)
             };
             let start = (top as usize + offset) * screen.pitch as usize + left as usize * bpp;
-            let pixels = &mut screen.pixels[start..start + FONT_WIDTH * bpp];
+            let pixels = &mut screen.pixels[start..start + width * bpp];
             for (x, pixel) in pixels.chunks_exact_mut(bpp).enumerate() {
-                let color = if bits & (0x80 >> x) != 0 {
+                let color = if bits & (1u32 << (width - 1 - x)) != 0 {
                     &fg[..bpp]
                 } else {
                     &bg[..bpp]
@@ -1615,7 +1666,7 @@ impl TextConsole {
             }
         }
         if changed {
-            dirty.include_range(top, top.saturating_add(FONT_HEIGHT as u32 - 1));
+            dirty.include_range(top, top.saturating_add(height as u32 - 1));
         }
     }
 
@@ -1644,8 +1695,12 @@ impl TextConsole {
         }
     }
 
+    fn cell_height(&self) -> u32 {
+        u32::try_from(self.font.height()).unwrap_or(u32::MAX)
+    }
+
     fn cursor_row(&self) -> u32 {
-        self.row.saturating_mul(FONT_HEIGHT as u32)
+        self.row.saturating_mul(self.cell_height())
     }
 
     fn cursor_top(&self) -> u32 {
@@ -1654,7 +1709,7 @@ impl TextConsole {
 
     fn cursor_bottom(&self) -> u32 {
         self.cursor_row()
-            .saturating_add(FONT_HEIGHT as u32)
+            .saturating_add(self.cell_height())
             .saturating_sub(1)
     }
 
@@ -1704,16 +1759,21 @@ fn extended_color(
     }
 }
 
-fn toggle_cell(screen: &mut ScreenBuffer<'_>, column: u32, row: u32) {
-    let left = column.saturating_mul(FONT_WIDTH as u32);
-    let top = row.saturating_mul(FONT_HEIGHT as u32);
+fn toggle_cell(screen: &mut ScreenBuffer<'_>, font: &ConsoleFont, column: u32, row: u32) {
+    let width = u32::try_from(font.width()).unwrap_or(0);
+    let height = u32::try_from(font.height()).unwrap_or(0);
+    if width == 0 || height == 0 {
+        return;
+    }
+    let left = column.saturating_mul(width);
+    let top = row.saturating_mul(height);
     let mask = match screen.format {
         PixelFormat::Rgb888 => 0x00ff_ffff,
         PixelFormat::Rgb565 => 0xffff,
         PixelFormat::Indexed8 => 0xff,
     };
-    for y in top..top.saturating_add(FONT_HEIGHT as u32) {
-        for x in left..left.saturating_add(FONT_WIDTH as u32) {
+    for y in top..top.saturating_add(height) {
+        for x in left..left.saturating_add(width) {
             xor_pixel(screen, x, y, mask);
         }
     }

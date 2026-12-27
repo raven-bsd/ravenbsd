@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-fb-previews"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+
+[workspace]
+
+[dependencies]
+crossterm = "0.29"
+ratatui = "0.30.2"
+raven-boot-console = { path = "../../../crates/raven-boot-console" }
+raven-fb = { path = "../../../crates/raven-fb" }
+raven-module-appearance = { path = "../../../userland/servers/raven-module-appearance" }
+raven-preview = { path = "../../../crates/raven-preview" }
+raven-setup = { path = "../../../crates/raven-setup" }
+raven-setup-tui = { path = "../../../addons/raven-setup-tui" }
+raven-rtop = { path = "../../../addons/rtop" }
+
+[[bin]]
+name = "raven-fb-previews"
+path = "src/main.rs"

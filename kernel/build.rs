@@ -9,6 +9,10 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+#[path = "../crates/raven-fb/fontgen/mod.rs"]
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+mod fontgen;
+
 /// Higher-half virtual base of the kernel image written into `linker/<arch>.ld`.
 const LINK_BASE: u64 = 0xFFFF_FFFF_8020_0000;
 /// Offset from `raven_abi::layout::<arch>::KERNEL_IMAGE_BASE` to the link base above.
@@ -65,6 +69,21 @@ fn main() {
     });
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     fs::write(out.join("boot-module-policy"), policy).expect("embed boot module policy");
+
+    // The raw-included crates/raven-fb font module resolves generated tables from this crate's
+    // OUT_DIR; generate the same selected Terminus strikes here so the kernel needs no external
+    // build tool or pre-generated source file.
+    let root = manifest_dir
+        .parent()
+        .expect("kernel manifest has a repository root");
+    let font_dir = root.join("crates/raven-fb/terminus");
+    if let Err(error) = fontgen::generate(&font_dir, &out) {
+        panic!("raven-kernel: Terminus BDF conversion failed: {error}");
+    }
+    println!("cargo:rerun-if-changed=../crates/raven-fb/fontgen/mod.rs");
+    for path in fontgen::source_paths(&font_dir) {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
 
     if LINK_BASE != expected {
         panic!(

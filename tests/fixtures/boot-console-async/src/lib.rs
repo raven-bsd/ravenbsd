@@ -5,6 +5,10 @@
 
 #![allow(dead_code)]
 
+mod cmdline {
+    pub use raven_cmdline::LogLevel;
+}
+
 #[path = "../../../../kernel/src/log/boot_output.rs"]
 mod boot_output;
 

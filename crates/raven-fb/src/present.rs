@@ -1,20 +1,28 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Inset, integer-scaled console presentation.
+//! Inset, native-pixel console presentation.
 //!
 //! Like NetBSD rasops' software/hardware buffer split, the terminal renders into ordinary RAM.
 //! Only completed pixels are copied to scanout: erasing and repainting a glyph never exposes
 //! the intermediate blank cell. Centering follows the BSD framebuffer console margin model.
 //! The 5% safe area additionally protects the console from displays that crop HDMI edges.
+//!
+//! `ConsoleLayout::new` selects a native Terminus strike for the physical display geometry and
+//! places its full cells 1:1 inside that safe area. No synthetic stretching or fractional scaling
+//! is used for the normal console layout; the generic `present` functions still support explicit
+//! integer-replication layouts for callers that request them.
 
-use super::font::{FONT_HEIGHT, FONT_WIDTH};
+use super::font::{ConsoleFont, font_for_display_height};
 use super::text::{DirtyRows, ScreenBuffer, TextError};
 
-/// Bound the early-boot software buffer independently of firmware resolution.
-pub const MAX_WIDTH: u32 = 1280;
+/// Maximum logical width of the early software buffer.
+///
+/// Covers the 1920x1080 native layout and caps larger displays to a centered native grid rather
+/// than allocating a multi-megabyte 4K shadow buffer in early kernel BSS.
+pub const MAX_WIDTH: u32 = 1920;
 /// Maximum logical height of the software buffer.
-pub const MAX_HEIGHT: u32 = 1024;
+pub const MAX_HEIGHT: u32 = 1080;
 /// Storage required for the early console (32-bit pixels).
 pub const BUFFER_BYTES: usize = (MAX_WIDTH * MAX_HEIGHT * 4) as usize;
 
@@ -25,50 +33,57 @@ pub struct ConsoleLayout {
     pub width: u32,
     /// Software-buffer height, a whole number of font cells.
     pub height: u32,
-    /// Exact integer pixel replication; no interpolating resampler.
+    /// Exact integer pixel replication; normal native layouts use `1`.
     pub scale: u32,
     /// Left edge in scanout pixels.
     pub x: u32,
     /// Top edge in scanout pixels.
     pub y: u32,
+    /// Native Terminus strike selected for this display.
+    pub font: &'static ConsoleFont,
 }
 
 impl ConsoleLayout {
-    /// Select readable cells, approximately 100 columns and 28 rows on HD/UHD displays.
-    /// Leave at least 5% on every edge, including a complete bottom cell.
+    /// Select the native strike and a cell-aligned grid inside the 5% safe area.
+    ///
+    /// Normal layouts always use native 1:1 pixels (`scale == 1`): 12x24 at 1920x1080,
+    /// 10x20 at 1280x720, smaller native strikes on smaller displays, and 16x32 on UHD-class
+    /// displays (capped to the early software-buffer extent). A complete cell is always kept and
+    /// the grid is centered in the physical framebuffer.
     #[must_use]
     pub fn new(width: u32, height: u32) -> Option<Self> {
         let safe_width = width.checked_sub(width.div_ceil(20).checked_mul(2)?)?;
         let safe_height = height.checked_sub(height.div_ceil(20).checked_mul(2)?)?;
-        let scale = (safe_width / (100 * FONT_WIDTH as u32))
-            .min(safe_height / (28 * FONT_HEIGHT as u32))
-            .max(1);
-        let logical_width =
-            (safe_width / scale).min(MAX_WIDTH) / FONT_WIDTH as u32 * FONT_WIDTH as u32;
-        let logical_height =
-            (safe_height / scale).min(MAX_HEIGHT) / FONT_HEIGHT as u32 * FONT_HEIGHT as u32;
+        let font = font_for_display_height(width.min(height));
+        let cell_width = u32::try_from(font.width()).ok()?;
+        let cell_height = u32::try_from(font.height()).ok()?;
+        let logical_width = (safe_width.min(MAX_WIDTH) / cell_width) * cell_width;
+        let logical_height = (safe_height.min(MAX_HEIGHT) / cell_height) * cell_height;
         if logical_width == 0 || logical_height == 0 {
             return None;
         }
         Some(Self {
             width: logical_width,
             height: logical_height,
-            scale,
-            x: (width - logical_width * scale) / 2,
-            y: (height - logical_height * scale) / 2,
+            scale: 1,
+            x: (width - logical_width) / 2,
+            y: (height - logical_height) / 2,
+            font,
         })
     }
 
     /// Columns exposed to the shell PTY.
     #[must_use]
-    pub const fn columns(self) -> u32 {
-        self.width / FONT_WIDTH as u32
+    pub fn columns(self) -> u32 {
+        let width = u32::try_from(self.font.width()).unwrap_or(0);
+        self.width.checked_div(width).unwrap_or(0)
     }
 
     /// Rows exposed to the shell PTY.
     #[must_use]
-    pub const fn rows(self) -> u32 {
-        self.height / FONT_HEIGHT as u32
+    pub fn rows(self) -> u32 {
+        let height = u32::try_from(self.font.height()).unwrap_or(0);
+        self.height.checked_div(height).unwrap_or(0)
     }
 }
 

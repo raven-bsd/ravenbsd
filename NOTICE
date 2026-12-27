@@ -20,3 +20,10 @@ The utmp/utmpx port combines NetBSD BSD-2-Clause and BSD-3-Clause code and FreeB
 BSD-2-Clause code. Its complete copyright, conditions and disclaimers are retained
 in libc/ravenlibc/crates/raven-libc-compat/src/utmpx.rs and must accompany binary
 distributions.
+
+The framebuffer console embeds native bitmap data derived from Terminus Font 4.49.1,
+Copyright (C) 2020 Dimitar Toshkov Zhekov, with Reserved Font Name "Terminus Font",
+licensed under the SIL Open Font License, Version 1.1. The unmodified source BDFs,
+OFL.TXT, copyright and archive provenance are retained in crates/raven-fb/terminus/.
+The generated bitmap tables are a modified format distributed under the same OFL-1.1;
+the Reserved Font Name is not claimed for the modified tables.

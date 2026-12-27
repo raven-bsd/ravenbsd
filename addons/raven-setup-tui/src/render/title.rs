@@ -852,6 +852,19 @@ pub fn render_help_keymap(buf: &mut Buffer, area: Rect, app: &App) -> help::Mode
     model.set_width(area.width as usize);
     model.styles = help_styles(app.theme);
     if area.width > 0 && area.height > 0 {
+        // Clear the full footer rectangle before the help line draws its truncated spans.
+        // Ratatui's normal double-buffer diff clears unused cells, but callers that reuse a
+        // buffer or render the footer directly must not retain a stale tail from a longer
+        // keymap or a wider terminal state.
+        let base = Style::new().fg(app.theme.fg).bg(app.theme.surface);
+        for y in area.y..area.y.saturating_add(area.height) {
+            for x in area.x..area.x.saturating_add(area.width) {
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.set_symbol(" ");
+                    cell.set_style(base);
+                }
+            }
+        }
         model.render(area, buf, &map);
     }
     model

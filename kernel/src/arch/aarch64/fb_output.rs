@@ -109,7 +109,7 @@ pub unsafe fn init(
         pitch: shadow_pitch,
         format,
     };
-    let mut text = TextConsole::new(&screen)?;
+    let mut text = TextConsole::with_font(&screen, layout.font)?;
     let dirty = text.clear(&mut screen)?;
     // SAFETY: caller supplies the validated firmware allocation, exclusively owned here.
     let pixels = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, scanout_len) };
@@ -198,7 +198,10 @@ pub fn write_text(bytes: &[u8]) {
         if !dirty.bounds().is_empty() {
             console
                 .pending
-                .get_or_insert(RowDamage::empty(screen.height))
+                .get_or_insert(RowDamage::empty_for(
+                    screen.height,
+                    console.layout.font.height() as u32,
+                ))
                 .merge(dirty);
         }
     }
@@ -278,13 +281,17 @@ pub fn start_deferred() -> Result<(), Errno> {
         snapshot.resize(length, 0);
         previous.resize(length, 0);
         // Allocate console cells and alternate-screen storage outside the IRQ lock.
-        let (width, height) = {
+        let (width, height, font) = {
             let state = STATE.lock();
             let console = state.as_ref().ok_or(Errno::ENODEV)?;
-            (console.layout.width, console.layout.height)
+            (
+                console.layout.width,
+                console.layout.height,
+                console.layout.font,
+            )
         };
-        let buffers =
-            super::text::CellStorage::allocate(width, height, length).map_err(|_| Errno::ENOMEM)?;
+        let buffers = super::text::CellStorage::allocate_with_font(font, width, height, length)
+            .map_err(|_| Errno::ENOMEM)?;
         {
             let mut state = STATE.lock();
             state
@@ -381,7 +388,10 @@ fn repaint_worker() {
         } else {
             // An open synchronized update has not yet reached scanout. Wait for its close,
             // then initialize the complete displayed history from a stable snapshot.
-            console.pending = Some(RowDamage::all(console.layout.height));
+            console.pending = Some(RowDamage::all_for(
+                console.layout.height,
+                console.layout.font.height() as u32,
+            ));
         }
         DEFERRED.store(true, Ordering::Release);
         READY.store(
@@ -450,7 +460,10 @@ fn repaint_worker() {
             }
             if result.is_err() {
                 // Retry a full snapshot, including any terminal changes since this frame.
-                console.pending = Some(RowDamage::all(console.layout.height));
+                console.pending = Some(RowDamage::all_for(
+                    console.layout.height,
+                    console.layout.font.height() as u32,
+                ));
                 READY.store(
                     console.text.presentation_ready() && !BATCHING.load(Ordering::Acquire),
                     Ordering::Release,

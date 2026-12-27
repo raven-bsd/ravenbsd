@@ -152,9 +152,9 @@ mod program {
                 );
                 return Err(SessionError);
             }
-            // Size the session PTY to the inset, scaled text grid, not the physical scanout.
-            // The shell redraws and wraps at the geometry actually shown on HDMI. Without a
-            // framebuffer on another platform, use the conventional 80x24 text console size.
+            // Size the session PTY to the inset native Terminus text grid, not the raw
+            // physical scanout. The shell redraws and wraps at the geometry actually shown on
+            // HDMI. Without a framebuffer on another platform, use the conventional 80x24 size.
             let layout = raven_rt::sys::fb_info()
                 .ok()
                 .and_then(|info| raven_fb::present::ConsoleLayout::new(info.width, info.height));

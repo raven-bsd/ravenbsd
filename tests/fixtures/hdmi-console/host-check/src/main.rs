@@ -105,7 +105,7 @@ fn render_scaled_artifact(width: u32, height: u32) -> Result<(), String> {
         pitch: layout.width * 4,
         format: PixelFormat::Rgb888,
     };
-    let mut text = TextConsole::new(&source).map_err(|e| format!("{e:?}"))?;
+    let mut text = TextConsole::with_font(&source, layout.font).map_err(|e| format!("{e:?}"))?;
     let mut dirty = text.clear(&mut source).map_err(|e| format!("{e:?}"))?;
     let mut transcript = String::new();
     let mut boot = raven_boot_console::Console::with_columns(layout.columns() as usize);
@@ -150,11 +150,12 @@ fn render_scaled_artifact(width: u32, height: u32) -> Result<(), String> {
     }
     file.flush().map_err(|e| e.to_string())?;
     println!(
-        "console={width}x{height} cells={}x{} font={}x{} origin={},{} artifact={path}",
+        "console={width}x{height} cells={}x{} font={}x{} scale={} origin={},{} artifact={path}",
         layout.columns(),
         layout.rows(),
-        8 * layout.scale,
-        16 * layout.scale,
+        layout.font.width(),
+        layout.font.height(),
+        layout.scale,
         layout.x,
         layout.y
     );

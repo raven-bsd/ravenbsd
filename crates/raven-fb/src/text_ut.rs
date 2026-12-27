@@ -8,7 +8,7 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
-use crate::glyph;
+use crate::{FONT_HEIGHT, FONT_WIDTH, glyph};
 
 fn screen32(width: u32, height: u32) -> Vec<u8> {
     vec![0u8; usize::try_from(width * height * 4).expect("screen bytes")]
@@ -907,6 +907,167 @@ fn streamed_utf8_and_alternate_screen_keep_the_primary_image() {
     console.write(&mut screen, b"\x1b[?1049l").unwrap();
     assert_eq!(console.cursor(), (1, 0));
     assert_eq!(screen.pixels, primary);
+}
+
+#[test]
+fn bold_sgr_selects_the_native_bold_face_and_restores_the_regular_face() {
+    let mut regular_pixels = screen32(16, 32);
+    let mut bold_pixels = screen32(16, 32);
+    fn screen_parts(pixels: &mut [u8]) -> ScreenBuffer<'_> {
+        ScreenBuffer {
+            pixels,
+            width: 16,
+            height: 32,
+            pitch: 64,
+            format: PixelFormat::Rgb888,
+        }
+    }
+    let mut regular = TextConsole::new(&screen_parts(&mut regular_pixels)).unwrap();
+    let mut bold = TextConsole::new(&screen_parts(&mut bold_pixels)).unwrap();
+    {
+        let mut screen = screen_parts(&mut regular_pixels);
+        regular.clear(&mut screen).unwrap();
+        regular.write(&mut screen, b"\x1b[?25l\x1b[1;1HA").unwrap();
+    }
+    {
+        let mut screen = screen_parts(&mut bold_pixels);
+        bold.clear(&mut screen).unwrap();
+        bold.write(&mut screen, b"\x1b[?25l\x1b[1;1H\x1b[1mA")
+            .unwrap();
+    }
+    assert_ne!(regular_pixels, bold_pixels);
+    let font = crate::font::default_font();
+    let regular_screen = screen_parts(&mut regular_pixels);
+    let bold_screen = screen_parts(&mut bold_pixels);
+    let mut differs = false;
+    for y in 0..font.height() {
+        let regular_bits = font.glyph_row('A', y, false);
+        let bold_bits = font.glyph_row('A', y, true);
+        differs |= regular_bits != bold_bits;
+        for x in 0..font.width() {
+            let x = x as u32;
+            let y = y as u32;
+            let expected_regular = if regular_bits & (1u32 << (font.width() - 1 - x as usize)) != 0
+            {
+                screen32_white()
+            } else {
+                0
+            };
+            let expected_bold = if bold_bits & (1u32 << (font.width() - 1 - x as usize)) != 0 {
+                screen32_white()
+            } else {
+                0
+            };
+            assert_eq!(read_pixel(&regular_screen, x, y), expected_regular);
+            assert_eq!(read_pixel(&bold_screen, x, y), expected_bold);
+        }
+    }
+    assert!(differs, "regular and bold A bitmaps must differ");
+}
+
+fn screen32_white() -> u32 {
+    PixelFormat::Rgb888.encode(Color::White)
+}
+
+#[test]
+fn selected_native_font_drives_console_grid_damage_and_ui_fallback_pixels() {
+    let layout = crate::present::ConsoleLayout::new(1280, 720).unwrap();
+    assert_eq!((layout.font.width(), layout.font.height()), (10, 20));
+    assert_eq!(layout.columns(), 115);
+    assert_eq!(layout.rows(), 32);
+    let mut pixels = vec![0u8; (layout.width * layout.height * 4) as usize];
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width: layout.width,
+        height: layout.height,
+        pitch: layout.width * 4,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::with_font(&screen, layout.font).unwrap();
+    assert_eq!((console.columns(), console.rows()), (115, 32));
+    console.clear(&mut screen).unwrap();
+    console.write(&mut screen, b"\x1b[?25l").unwrap();
+    let damage = console.write(&mut screen, b"\x1b[32;115HZ").unwrap();
+    assert_eq!(damage.first, 31 * 20);
+    assert_eq!(damage.last, 32 * 20 - 1);
+    let empty_damage = console.write_damage(&mut screen, b"").unwrap();
+    let mut bands = empty_damage.ranges();
+    assert!(bands.next().is_none());
+
+    let hidden_screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width: layout.width,
+        height: layout.height,
+        pitch: layout.width * 4,
+        format: PixelFormat::Rgb888,
+    };
+    let cell_x = 114 * 10;
+    let cell_y = 31 * 20;
+    for y in 0..layout.font.height() {
+        let bits = layout.font.glyph_row('Z', y, false);
+        for x in 0..layout.font.width() {
+            let expected = if bits & (1u32 << (layout.font.width() - 1 - x)) != 0 {
+                screen32_white()
+            } else {
+                0
+            };
+            assert_eq!(
+                read_pixel(&hidden_screen, (cell_x + x) as u32, (cell_y + y) as u32),
+                expected
+            );
+        }
+    }
+
+    let mut icon_pixels = vec![0u8; (layout.width * 32 * 4) as usize];
+    let mut icon_screen = ScreenBuffer {
+        pixels: &mut icon_pixels,
+        width: layout.width,
+        height: 32,
+        pitch: layout.width * 4,
+        format: PixelFormat::Rgb888,
+    };
+    let mut icon_console = TextConsole::with_font(&icon_screen, layout.font).unwrap();
+    icon_console.clear(&mut icon_screen).unwrap();
+    icon_console
+        .write(
+            &mut icon_screen,
+            "\x1b[?25l\x1b[1;1H\u{256d}\u{2500}\u{256e}\u{25a3}\u{25b8}\u{2611}\u{2699}\u{2594}\u{2595}"
+                .as_bytes(),
+        )
+        .unwrap();
+    let icon_screen = ScreenBuffer {
+        pixels: &mut icon_pixels,
+        width: layout.width,
+        height: 32,
+        pitch: layout.width * 4,
+        format: PixelFormat::Rgb888,
+    };
+    let characters = [
+        '\u{256d}', '\u{2500}', '\u{256e}', '\u{25a3}', '\u{25b8}', '\u{2611}', '\u{2699}',
+        '\u{2594}', '\u{2595}',
+    ];
+    for (column, character) in characters.iter().copied().enumerate() {
+        for y in 0..layout.font.height() {
+            let bits = layout.font.glyph_row(character, y, false);
+            for x in 0..layout.font.width() {
+                let expected = if bits & (1u32 << (layout.font.width() - 1 - x)) != 0 {
+                    screen32_white()
+                } else {
+                    0
+                };
+                assert_eq!(
+                    read_pixel(
+                        &icon_screen,
+                        (column * layout.font.width() + x) as u32,
+                        y as u32
+                    ),
+                    expected,
+                    "character U+{:04X} pixel {x},{y}",
+                    character as u32
+                );
+            }
+        }
+    }
 }
 
 #[test]

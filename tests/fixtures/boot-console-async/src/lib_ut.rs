@@ -23,6 +23,10 @@ fn join_workers() {
     }
 }
 
+fn diagnostic(ms: u64, body: &[u8]) -> bool {
+    boot_output::diagnostic(ms, raven_cmdline::LogLevel::Info, body)
+}
+
 #[test]
 fn post_separator_allocation_and_concurrent_diagnostics_stay_retained() {
     boot_output::configure(false, true);
@@ -32,12 +36,12 @@ fn post_separator_allocation_and_concurrent_diagnostics_stay_retained() {
     let before = serial::UART.lock().unwrap().clone();
     // fb::start_deferred allocates after queue completion, before log::finish_boot
     // closes its synchronous Console. A false result would present this diagnostic.
-    assert!(boot_output::diagnostic(7940, b"heap-grow: mapped=8388608"));
+    assert!(diagnostic(7940, b"heap-grow: mapped=8388608"));
     let producers: Vec<_> = (0..8)
         .map(|_| {
             std::thread::spawn(|| {
                 for _ in 0..100 {
-                    assert!(boot_output::diagnostic(8000, b"driver: late diagnostic"));
+                    assert!(diagnostic(8000, b"driver: late diagnostic"));
                 }
             })
         })
@@ -54,7 +58,7 @@ fn actual_consumers_are_independent_and_welcome_is_synchronous_after_the_fence()
     boot_output::configure(false, true);
     *serial::STALL.0.lock().unwrap() = true;
     for i in 0..100 {
-        assert!(boot_output::diagnostic(i, b"boot: ready"));
+        assert!(diagnostic(i, b"boot: ready"));
     }
     // Nothing was parsed, painted or transmitted by the producers, even before scheduling.
     assert!(fb::display().lock().unwrap().stream.is_empty());
@@ -74,7 +78,7 @@ fn actual_consumers_are_independent_and_welcome_is_synchronous_after_the_fence()
     let (produced, receive) = mpsc::channel();
     std::thread::spawn(move || {
         for i in 100..200 {
-            assert!(boot_output::diagnostic(i, b"boot: ready"));
+            assert!(diagnostic(i, b"boot: ready"));
         }
         produced.send(()).unwrap();
     });
@@ -134,7 +138,7 @@ fn actual_consumers_are_independent_and_welcome_is_synchronous_after_the_fence()
     assert!(fb::display().lock().unwrap().stream.ends_with(welcome));
     assert_eq!(fb::display().lock().unwrap().frames, frames + 1);
     boot_output::finish().unwrap(); // Idempotent; no live worker remains.
-    assert!(boot_output::diagnostic(999, b"after handoff"));
+    assert!(diagnostic(999, b"after handoff"));
     assert!(!boot_output::raw(b"interactive edit").unwrap());
 }
 
@@ -144,7 +148,7 @@ fn explicit_debug_destination_keeps_synchronous_diagnostics() {
     boot_output::start().unwrap();
     boot_output::finish().unwrap();
     join_workers();
-    assert!(!boot_output::diagnostic(999, b"debug: after handoff"));
+    assert!(!diagnostic(999, b"debug: after handoff"));
     assert!(!boot_output::raw(b"interactive").unwrap());
 }
 
@@ -178,10 +182,7 @@ fn full_raw_writer_admitted_before_close_is_drained_before_welcome() {
 fn early_fatal_boot_flush_needs_no_scheduler_and_preserves_the_error() {
     boot_output::configure(false, true);
     for _ in 0..65 {
-        assert!(boot_output::diagnostic(
-            0,
-            b"kernel: error: early boot failed"
-        ));
+        assert!(diagnostic(0, b"kernel: error: early boot failed"));
     }
     boot_output::flush_early();
     assert!(
@@ -191,7 +192,13 @@ fn early_fatal_boot_flush_needs_no_scheduler_and_preserves_the_error() {
             .windows(17)
             .any(|s| s == b"early boot failed")
     );
-    assert!(fb::display().lock().unwrap().stream.ends_with(b"\x1b[0m\n"));
+    assert!(
+        fb::display()
+            .lock()
+            .unwrap()
+            .stream
+            .ends_with(b"\x1b[0m\r\n")
+    );
     assert_eq!(sched::BLOCKS.load(Ordering::SeqCst), 0);
     assert!(!boot_output::raw(b"direct recovery").unwrap());
 }
@@ -227,14 +234,14 @@ fn overloaded_diagnostics_are_accounted_without_partial_raw_writes() {
     boot_output::configure(false, true);
     let body = [b'x'; 1024];
     for _ in 0..160 {
-        assert!(boot_output::diagnostic(0, &body));
+        assert!(diagnostic(0, &body));
     }
     boot_output::start().unwrap();
     boot_output::finish().unwrap();
     join_workers();
     let output = fb::display().lock().unwrap();
     // Each admitted event needs 1035 transport bytes; exactly 126 fit in 128 KiB.
-    let omitted = b"boot console: 34 diagnostics omitted; see klog\n";
+    let omitted = b"boot console: 34 diagnostics omitted; see klog\r\n";
     assert!(output.stream.windows(omitted.len()).any(|s| s == omitted));
     assert!(!boot_output::raw(b"Welcome").unwrap());
 }
@@ -242,7 +249,7 @@ fn overloaded_diagnostics_are_accounted_without_partial_raw_writes() {
 #[test]
 fn failed_uart_is_bounded_and_cannot_silently_complete_handoff() {
     *serial::STALL.0.lock().unwrap() = true;
-    boot_output::diagnostic(0, b"boot: ready");
+    diagnostic(0, b"boot: ready");
     boot_output::start().unwrap();
     // The second spawned worker is UART. Its bounded failure must not acknowledge the fence.
     let uart = sched::WORKERS.lock().unwrap().pop().unwrap();
@@ -296,7 +303,7 @@ fn actual_hdmi_consumer_uses_detected_columns_without_changing_uart_or_raw_bytes
     fb::COLUMNS.store(108, Ordering::Release);
     boot_output::configure(false, true);
     let body = format!("devd: {}", "x".repeat(100));
-    assert!(boot_output::diagnostic(1234, body.as_bytes()));
+    assert!(diagnostic(1234, body.as_bytes()));
     assert!(boot_output::raw(b"raw:\x1b[31munchanged\x1b[0m\n").unwrap());
     boot_output::start().unwrap();
     boot_output::finish().unwrap();

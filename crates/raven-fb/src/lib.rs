@@ -21,11 +21,18 @@ extern crate std;
 
 pub mod font;
 pub mod mailbox;
+
+#[cfg(test)]
+#[path = "../fontgen/mod.rs"]
+mod fontgen;
 pub mod pixel;
 pub mod present;
 pub mod text;
 
-pub use font::{FONT_HEIGHT, FONT_WIDTH, Glyph, glyph};
+pub use font::{
+    BitmapFont, ConsoleFont, FONT_HEIGHT, FONT_WIDTH, Glyph, default_font, font_for_display_height,
+    fonts, glyph,
+};
 pub use mailbox::{
     ALPHA_MODE_IGNORED, DisplayInfo, DisplayRequest, MailboxError, PIXEL_ORDER_BGR,
     PIXEL_ORDER_RGB, TAG_ALLOCATE_BUFFER, TAG_GET_PHYSICAL_WH, TAG_GET_PITCH, TAG_SET_ALPHA_MODE,
