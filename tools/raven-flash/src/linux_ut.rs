@@ -16,15 +16,90 @@ fn protected_parents_include_recursive_backing_storage() {
     assert!(protect("8:99", &mut ids, &|_| bail!("missing sysfs")).is_err());
 }
 
+const PARENT: &str = "E:ID_BUS=usb\nE:ID_SERIAL_SHORT=000000001209\nE:ID_VENDOR_ID=05e3\nE:ID_MODEL_ID=0748\nE:ID_MODEL_FROM_DATABASE=All-in-One Cardreader";
+const DISK: &str = "E:ID_BUS=usb\nE:ID_SERIAL_SHORT=000000001209\nE:ID_VENDOR_ID=05e3\nE:ID_MODEL_ID=0748\nE:ID_TYPE=disk\nE:ID_USB_DRIVER=usb-storage\nE:ID_USB_INTERFACES=:080650:\nE:ID_INSTANCE=0:1";
+
+fn slots() -> Vec<Slot> {
+    [0, 31176704, 0, 0]
+        .into_iter()
+        .enumerate()
+        .map(|(lun, sectors)| Slot {
+            lun: lun as u64,
+            dev: format!("8:{}", (lun + 1) * 16),
+            sectors,
+            removable: true,
+        })
+        .collect()
+}
+
+#[test]
+fn multi_slot_reader_uses_topology_and_media_not_usb_ids() {
+    let mut group = slots();
+    let check = |disk: &str, parent: &str, slots: &[Slot]| {
+        reader(disk, parent, "000000001209", slots, "8:32")
+    };
+    check(DISK, PARENT, &group).unwrap();
+    let no_db = PARENT.split("\nE:ID_MODEL_FROM_DATABASE=").next().unwrap();
+    check(&format!("{DISK}\nE:ID_DRIVE_FLASH_SD=1"), no_db, &group).unwrap();
+    check(
+        DISK,
+        &format!("{no_db}\nE:ID_MODEL=USB_Card_Reader"),
+        &group,
+    )
+    .unwrap();
+    assert!(check(DISK, no_db, &group).is_err());
+    group[1].sectors = 456789;
+    group[1].lun = 7;
+    group.reverse();
+    check(
+        &DISK
+            .replace("05e3", "abcd")
+            .replace("0748", "9876")
+            .replace("0:1", "0:7"),
+        &PARENT.replace("05e3", "abcd").replace("0748", "9876"),
+        &group,
+    )
+    .unwrap();
+    assert!(check(DISK, PARENT, &group).is_err());
+    assert!(reader(DISK, PARENT, "wrong", &slots(), "8:32").is_err());
+    assert!(reader(DISK, PARENT, "000000001209", &slots(), "8:16").is_err());
+}
+
 #[test]
 fn reject_ambiguous_usb_storage_even_with_sd_udev_label() {
-    let known = "E:ID_BUS=usb\nE:ID_DRIVE_FLASH_SD=1\nE:ID_SERIAL_SHORT=12345";
-    assert!(reader(known, "0bda", "0129", "12345").is_ok());
-    assert!(reader(known, "ffff", "0000", "12345").is_err());
-    assert!(reader(known, "0bda", "0129", "12346").is_err());
-    for extra in ["E:ID_ATA=1", "E:ID_DRIVE_EXTERNAL=1", "E:ID_DRIVE_THUMB=1"] {
-        assert!(reader(&format!("{known}\n{extra}"), "0bda", "0129", "12345").is_err());
+    let check = |disk: &str, parent: &str, slots: &[Slot]| {
+        reader(disk, parent, "000000001209", slots, "8:32")
+    };
+    let sd = format!("{DISK}\nE:ID_DRIVE_FLASH_SD=1");
+    let single = &slots()[1..2];
+    check(&sd, PARENT, single).unwrap();
+    assert!(check(DISK, PARENT, single).is_err());
+    assert!(check(DISK, &PARENT.replace("Cardreader", "Enclosure"), &slots()).is_err());
+    assert!(
+        check(
+            &sd,
+            &PARENT.replace("All-in-One Cardreader", "S101 4TB SSD"),
+            single
+        )
+        .is_err()
+    );
+    for extra in [
+        "E:ID_ATA=1",
+        "E:ID_DRIVE_EXTERNAL=1",
+        "E:ID_DRIVE_THUMB=1",
+        "E:ID_DRIVE_FLASH_CF=1",
+    ] {
+        assert!(check(&format!("{sd}\n{extra}"), PARENT, single).is_err());
     }
+    let mut both = slots();
+    both[2].sectors = 1;
+    assert!(check(DISK, PARENT, &both).is_err());
+    let mut fixed = slots();
+    fixed[0].removable = false;
+    assert!(check(DISK, PARENT, &fixed).is_err());
+    let mut duplicate = slots();
+    duplicate[0].lun = 1;
+    assert!(check(DISK, PARENT, &duplicate).is_err());
 }
 
 #[test]
