@@ -35,6 +35,7 @@ XTASK = cargo run -q -p xtask --
 -include .raven-env.mk
 
 .DEFAULT_GOAL := help
+.PHONY: profiles verify
 .PHONY: help help-xtask setup doctor check check-full check-full-if-needed guard kernel loader brush dev release image run test world provenance \
 	posix-gaps posix-check toolchain toolchain-dist toolchain-dist-test clean distclean check-fast check-build ufs-selftest qemu-ufs soak-smoke soak-24h \
 	tcp-soak-smoke tcp-soak-24h info space prune rc1-image
@@ -123,9 +124,12 @@ release:
 # target/ by tens of gigabytes. Developer builds keep incremental enabled.
 image release world release-gate check-build: export CARGO_INCREMENTAL=0
 
-image:
-	@sh scripts/space-guard.sh $(SPACE_MIN_GB)
-	@$(XTASK) image --arch $(ARCH) --platform $(PLATFORM) --profile $(PROFILE)
+profiles:
+	@cargo run --locked -q -p xtask -- distribution profiles
+
+image verify clean: export PROFILE := $(PROFILE)
+image verify:
+	@cargo run --locked -q -p xtask -- distribution $@ "$$PROFILE"
 
 # K176: QEMU UFS-root preflight (ESP bootstrap + a real UFS2 root disk).
 qemu-ufs:
@@ -185,10 +189,7 @@ toolchain-dist-test:
 	sh toolchain/test-dist.sh
 
 clean:
-	@echo "removing build output"
-	@if command -v cargo >/dev/null 2>&1; then cargo clean 2>/dev/null || true; fi
-	@rm -rf target build .raven-env.mk
-	@echo "clean"
+	@cargo run --locked -q -p xtask -- distribution clean "$$PROFILE"
 
 distclean:
 	@echo "removing build output and local caches"

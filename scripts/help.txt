@@ -8,7 +8,9 @@ release|Optimised build of every component
 kernel|Build the kernel (ARCH, PLATFORM, RELEASE=1)
 loader|Build the UEFI loader (ARCH, RELEASE=1)
 brush|Build the brush shell (ARCH, RELEASE=1)
-image|Build a bootable image (ARCH, PLATFORM, PROFILE)
+profiles|List public distribution profiles
+image|Build and verify a distribution (PROFILE=pi4 [JOBS=4] [CLEAN=1])
+verify|Verify a published distribution (PROFILE=pi4)
 run|Boot the selected profile in QEMU
 group:Test
 check|Full gate: stable guard, fmt, clippy, tests, provenance
@@ -33,7 +35,7 @@ provenance|SPDX, donor and dependency provenance check
 info|Code statistics: Rust code lines, files and the language mix
 space|Show target/build disk use and free space
 prune|Remove safe build caches (dry-run; PRUNE_APPLY=1 deletes)
-clean|Remove build output
+clean|Remove private profile build state (PROFILE=pi4); keep images and source cache
 distclean|Remove build output, vendor and local caches
 help-xtask|Raw xtask command list
 help|Show this grouped help
