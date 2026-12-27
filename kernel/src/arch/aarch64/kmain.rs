@@ -25,11 +25,6 @@ use crate::{boot, kprintln, log, memory, sync, time};
 pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
     let entry = timer::read_counter();
     crate::arch::serial::init();
-    // HDMI1: start the HDMI display console before the first banner line. It fails closed to
-    // UART-only when the mailbox or the firmware property response is unavailable.
-    #[cfg(raven_pi4)]
-    crate::arch::aarch64::fb::init();
-
     let data = match boot::validate(boot) {
         Ok(data) => data,
         Err(error) => {
@@ -37,6 +32,9 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
             boot::exit_qemu(0x11);
         }
     };
+    // Read the administrator's timing policy only after validating the handoff.
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::fb::init(CmdLine::parse(data.cmdline).get("hdmi") != Some("firmware"));
     // The DTB lives in loader-owned memory that paging reclaims, so read it now.
     let platform = fdt::platform(data.info.dtb.base, data.info.dtb.len);
     kprintln!(

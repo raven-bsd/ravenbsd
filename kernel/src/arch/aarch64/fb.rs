@@ -3,13 +3,12 @@
 
 //! Raspberry Pi 4 HDMI display-console early glue.
 //!
-//! The boot path follows the display mode the VideoCore firmware actually negotiated for HDMI,
-//! not a kernel-guessed mode. It reads the firmware's inner physical geometry and overscan border,
+//! The boot path asks VideoCore for HDMI timing separately from framebuffer geometry.
+//! It reads the firmware's inner physical geometry and overscan border,
 //! clears a nonzero border when the firmware permits it, and recovers the full raster before
 //! requesting a linear display buffer with virtual size equal to physical size, zero virtual
 //! offsets, ignored alpha and zero overscan over mailbox channel 8. Monitor EDID preferred timing
-//! is read for native-mode diagnostics and validation; it is a geometry fallback only when the
-//! firmware geometry query is unavailable, with 1280x720 as the final fallback. Overriding a
+//! may be requested through SET_TIMING with readback before allocating scanout. Overriding a
 //! different negotiated mode with the EDID preference would make the firmware scale the
 //! framebuffer. The buffer is mapped through the existing HHDM, and every kernel log line is
 //! mirrored to it. The UART remains the primary/recovery console: a missing mailbox, a malformed
@@ -23,7 +22,7 @@
 //! inside the 5% safe-area whole-cell grid. Synchronized updates survive arbitrary transport
 //! splits. Changed cells are composed in a bounded scratch band and committed as complete scanline
 //! runs cleaned before VideoCore reads them. This is a text console; there is no GPU command
-//! stream, DRM or mode-set beyond the firmware property call. After the boot enclosure drains,
+//! stream or DRM. After the boot enclosure drains,
 //! `fb_output` keeps parsing ordered while a sleeping worker snapshots bounded dirty cells and
 //! paints outside the terminal/IRQ lock, as in FreeBSD VT.
 
@@ -161,20 +160,13 @@ pub fn set_kernel_offset(offset: u64) {
 
 /// Query the firmware display buffer and start mirroring kernel log output to it.
 ///
-/// The display mode is the one the firmware negotiated for HDMI (the mode the VideoCore actually
-/// scans out), not a kernel-guessed mode. The kernel reads the firmware's inner geometry and
-/// overscan border, clears a nonzero border when the firmware permits it, and recovers the full
-/// raster used for the framebuffer allocation. It also reads the monitor's EDID preferred
-/// detailed timing so the boot diagnostics can identify a native mode and flag a firmware/EDID
-/// mismatch; a mismatched preferred timing never overrides the negotiated mode, because the
-/// firmware scales a differently sized framebuffer. EDID is used as a geometry fallback only
-/// when the firmware geometry query itself is unavailable. If neither is available the request
-/// falls back to the `DisplayRequest::default()` 1280x720 mode.
+/// Prefer verified HDMI timing; retain the firmware geometry path when the
+/// optional timing properties are unavailable. `hdmi=firmware` suppresses SET.
 ///
 /// The requested response is validated against the requested physical/virtual geometry, depth,
 /// pixel order and pitch before the buffer is mapped. Any mailbox, geometry or validation
 /// failure is logged and leaves the UART-only path in place.
-pub fn init() {
+pub fn init(auto: bool) {
     if ACTIVE.load(Ordering::Acquire) {
         return;
     }
@@ -183,7 +175,8 @@ pub fn init() {
         crate::kprintln!("fb: no Pi 4 kernel offset; UART only");
         return;
     }
-    let edid = query_edid(offset);
+    let monitor = query_edid(offset);
+    let edid = monitor.as_ref().map(|m| m.geometry);
     let firmware = query_geometry(offset);
     let overscan_before = query_overscan(offset);
     let overscan_after = settle_overscan(offset, overscan_before);
@@ -204,8 +197,26 @@ pub fn init() {
         edid_w,
         edid_h
     );
+    // A timed-out request may still own the DMA buffer. Do not submit a
+    // second timing request or a framebuffer allocation through it.
+    let failed = core::cell::Cell::new(false);
+    let mut exchange = |msg: &mut [u8]| {
+        failed.set(failed.get() || !timing_property(offset, msg));
+        !failed.get()
+    };
+    let clear = overscan_after == Some([0; 4]);
+    let mut signal =
+        mailbox::hdmi::select(&mut exchange, monitor.as_ref().filter(|_| auto && clear));
+    if failed.get() {
+        crate::kprintln!("fb: HDMI mailbox transport failed; UART only");
+        return;
+    }
     let default = DisplayRequest::default();
-    let (primary_width, primary_height, primary_source) = match firmware_full {
+    let raster = signal
+        .filter(|_| clear)
+        .map(|s| s.geometry())
+        .or(firmware_full);
+    let (primary_width, primary_height, primary_source) = match raster {
         Some((width, height)) => (width, height, "firmware"),
         None => match edid {
             Some((width, height)) => (width, height, "edid"),
@@ -214,13 +225,46 @@ pub fn init() {
     };
     let mut selected =
         request_display(offset, primary_width, primary_height).map(|info| (info, primary_source));
-    if selected.is_none()
+    if let Some(active) = signal
+        && active.changed()
+        && (selected.is_none() || !active.verify(&mut exchange))
+    {
+        crate::kprintln!("fb: HDMI allocation or readback failed; restoring boot timing");
+        signal = active.restore(&mut exchange);
+        let Some(restored) = signal else {
+            crate::kprintln!("fb: HDMI rollback unverified; UART only");
+            return;
+        };
+        let (w, h) = restored.geometry();
+        selected = request_display(offset, w, h).map(|info| (info, "firmware"));
+    }
+    if let Some(active) = signal {
+        let (w, h) = active.geometry();
+        let (clock, x, y, interlace) = active.timing();
+        let rate = active.frame_millihz();
+        crate::kprintln!(
+            "fb: HDMI {}x{} clock_khz={} totals={}x{} frame_millihz={} interlaced={} switched={}",
+            w,
+            h,
+            clock,
+            x,
+            y,
+            rate,
+            interlace,
+            active.changed()
+        );
+    } else {
+        crate::kprintln!("fb: HDMI timing unavailable; using firmware framebuffer geometry");
+    }
+    if signal.is_none()
+        && selected.is_none()
         && let Some((width, height)) = edid
         && (width, height) != (primary_width, primary_height)
     {
         selected = request_display(offset, width, height).map(|info| (info, "edid"));
     }
-    if selected.is_none()
+    if signal.is_none()
+        && selected.is_none()
         && (default.width, default.height) != (primary_width, primary_height)
         && edid != Some((default.width, default.height))
     {
@@ -306,7 +350,9 @@ pub fn init() {
         "BGR"
     };
     let pitch_exact = info.pitch == row_bytes;
-    let preferred = edid.is_none_or(|(width, height)| (width, height) == (info.width, info.height));
+    let preferred = edid == Some((info.width, info.height))
+        && raster == edid
+        && signal.is_none_or(|s| s.geometry() == (info.width, info.height) && !s.timing().3);
     let full_raster = overscan_after.is_none_or(|[top, bottom, left, right]| {
         top == 0 && bottom == 0 && left == 0 && right == 0
     });
@@ -369,7 +415,7 @@ pub fn init() {
         && (info.width, info.height) != (expected_width, expected_height)
     {
         crate::kprintln!(
-            "fb: display mode {}x{} differs from EDID preferred {}x{}; keeping firmware geometry for 1:1 pixels",
+            "fb: framebuffer {}x{} differs from EDID {}x{}; check HDMI timing in BOOT/hdmi.txt",
             info.width,
             info.height,
             expected_width,
@@ -475,7 +521,7 @@ fn request_display(offset: u64, width: u32, height: u32) -> Option<mailbox::Disp
 }
 
 /// Ask the firmware for the first EDID block and return its preferred detailed timing.
-fn query_edid(offset: u64) -> Option<(u32, u32)> {
+fn query_edid(offset: u64) -> Option<mailbox::Monitor> {
     let length = {
         // SAFETY: boot calls `init` once before any other display-buffer user.
         let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
@@ -497,8 +543,37 @@ fn query_edid(offset: u64) -> Option<(u32, u32)> {
         crate::kprintln!("fb: EDID property length out of range; continuing without EDID");
         return None;
     };
-    match mailbox::decode_edid_response(response) {
-        Ok(mode) => Some(mode),
+    match mailbox::decode_monitor(response) {
+        Ok(display) => {
+            if let Some(name) = display.name() {
+                crate::kprintln!("fb: EDID filter [EDID={}]", name);
+            }
+            if let Some(mode) = &display.progressive {
+                let [w, hp, hf, hs, hb] = mode.horizontal;
+                let [h, vp, vf, vs, vb] = mode.vertical;
+                crate::kprintln!(
+                    "fb: EDID DTD progressive preferred={} clock_hz={} refresh_millihz={} even_horizontal={}",
+                    display.preferred,
+                    mode.clock_hz,
+                    mode.refresh_millihz(),
+                    mode.even_horizontal()
+                );
+                crate::kprintln!(
+                    "fb: EDID DTD horizontal={} {} {} {} {} vertical={} {} {} {} {}",
+                    w,
+                    hp,
+                    hf,
+                    hs,
+                    hb,
+                    h,
+                    vp,
+                    vf,
+                    vs,
+                    vb
+                );
+            }
+            Some(display)
+        }
         Err(error) => {
             crate::kprintln!(
                 "fb: EDID preferred timing unavailable: {error:?}; continuing without EDID"
@@ -675,6 +750,24 @@ fn query_geometry(offset: u64) -> Option<(u32, u32)> {
             None
         }
     }
+}
+
+fn timing_property(offset: u64, msg: &mut [u8]) -> bool {
+    // SAFETY: single-threaded boot owns BUFFER until send_mailbox takes over.
+    let Some(dst) = (unsafe { &mut (*BUFFER.0.get()).0 }).get_mut(..msg.len()) else {
+        return false;
+    };
+    dst.copy_from_slice(msg);
+    if send_mailbox(offset, msg.len()).is_err() {
+        return false;
+    }
+    // SAFETY: send_mailbox invalidated the same bounded range on success.
+    let buffer = unsafe { &(*BUFFER.0.get()).0 };
+    if let Some(src) = buffer.get(..msg.len()) {
+        msg.copy_from_slice(src);
+        return true;
+    }
+    false
 }
 
 /// Hand the encoded property buffer at `length` bytes to mailbox channel 8.

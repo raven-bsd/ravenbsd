@@ -56,7 +56,22 @@ pub(crate) const CONFIG_TXT: &str = "arm_64bit=1\n\
     framebuffer_depth=32\n\
     framebuffer_ignore_alpha=1\n\
     hdmi_force_hotplug=1\n\
-    disable_overscan=1\n";
+    disable_overscan=1\n\
+    include hdmi.txt\n";
+
+/// Firmware reads this last, before the kernel starts. Keep automatic mode
+/// selection unless the administrator supplies a display-specific override.
+pub(crate) const HDMI_TXT: &str = "\
+# Default: firmware EDID auto-selection. Restore by commenting out all lines.
+# To keep a manual mode, append hdmi=firmware to the single line in cmdline.txt.
+# For one monitor, use its exact EDID name and supported timings from dmesg.
+# Replace placeholders before uncommenting. See docs/hdmi-console.md.
+# [EDID=MAN-Display_Name]
+# hdmi_group=2
+# hdmi_mode=87
+# hdmi_timings=<horizontal> <vertical> 0 0 0 <Hz> 0 <pixel_clock_Hz> <aspect>
+# [all]
+";
 /// Overlays referenced by `config.txt`. `disable-bt` frees the PL011 for the serial console;
 /// `overlay_map.dtb` is the firmware's overlay dependency map that newer start4.elf revisions
 /// read before applying an overlay.
@@ -427,6 +442,7 @@ fn build_esp(kernel8: &[u8], firmware: &Path, cmdline: Option<&str>) -> Result<V
     let mut fat = FatImageBuilder::new(size)?.with_epoch(source_date_epoch());
     let (config, overlays) = boot_config(cmdline)?;
     fat.add_file("config.txt", config.as_bytes())?;
+    fat.add_file("hdmi.txt", HDMI_TXT.as_bytes())?;
     fat.add_file("kernel8.img", kernel8)?;
     if let Some(cmdline) = cmdline {
         fat.add_file("cmdline.txt", format!("{cmdline}\n").as_bytes())?;

@@ -275,6 +275,12 @@ pub fn encode_edid_request(buffer: &mut [u8], block: u32) -> Result<usize, Mailb
     Ok(writer.cursor)
 }
 
+#[path = "monitor.rs"]
+mod monitor;
+pub use monitor::Monitor;
+#[path = "hdmi.rs"]
+pub mod hdmi;
+
 /// Decode the first preferred detailed timing from a 128-byte EDID base block.
 ///
 /// NetBSD's `edid_parse` validates the EDID signature and checksum, then takes the first
@@ -284,6 +290,10 @@ pub fn encode_edid_request(buffer: &mut [u8], block: u32) -> Result<usize, Mailb
 /// skipped.
 #[must_use]
 pub fn preferred_timing(edid: &[u8]) -> Option<(u32, u32)> {
+    monitor_info(edid).map(|display| display.geometry)
+}
+
+fn monitor_info(edid: &[u8]) -> Option<Monitor> {
     const SIGNATURE: [u8; 8] = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00];
     let block = edid.get(..EDID_BLOCK_BYTES)?;
     if block.get(..SIGNATURE.len()) != Some(&SIGNATURE[..]) {
@@ -302,7 +312,7 @@ pub fn preferred_timing(edid: &[u8]) -> Option<(u32, u32)> {
         let width = u32::from(descriptor[2]) | (u32::from(descriptor[4] & 0xf0) << 4);
         let height = u32::from(descriptor[5]) | (u32::from(descriptor[7] & 0xf0) << 4);
         if width > 0 && height > 0 {
-            return Some((width, height));
+            return Some(Monitor::new(block, descriptor, (width, height), index));
         }
     }
     None
@@ -310,6 +320,11 @@ pub fn preferred_timing(edid: &[u8]) -> Option<(u32, u32)> {
 
 /// Decode an EDID block mailbox response into the monitor's preferred `(width, height)`.
 pub fn decode_edid_response(buffer: &[u8]) -> Result<(u32, u32), MailboxError> {
+    decode_monitor(buffer).map(|display| display.geometry)
+}
+
+/// Decode the base block before the next property request reuses the buffer.
+pub fn decode_monitor(buffer: &[u8]) -> Result<Monitor, MailboxError> {
     let size = usize::try_from(get_u32(buffer, 0)?).map_err(|_| MailboxError::MalformedResponse)?;
     if size < HEADER_BYTES + 4 || size > buffer.len() || size > MAX_PROPERTY_BYTES {
         return Err(MailboxError::MalformedResponse);
@@ -352,6 +367,9 @@ pub fn decode_edid_response(buffer: &[u8]) -> Result<(u32, u32), MailboxError> {
             return Err(MailboxError::MalformedResponse);
         }
         let status = get_u32(buffer, values + 4)?;
+        if get_u32(buffer, values)? != 0 {
+            return Err(MailboxError::MalformedResponse);
+        }
         if status != 0 {
             return Err(MailboxError::FirmwareError);
         }
@@ -365,7 +383,7 @@ pub fn decode_edid_response(buffer: &[u8]) -> Result<(u32, u32), MailboxError> {
         let edid = buffer
             .get(data_start..data_end)
             .ok_or(MailboxError::MalformedResponse)?;
-        timing = Some(preferred_timing(edid).ok_or(MailboxError::MalformedResponse)?);
+        timing = Some(monitor_info(edid).ok_or(MailboxError::MalformedResponse)?);
         cursor = end;
     }
     if cursor + 4 > size {

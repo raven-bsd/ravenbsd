@@ -284,6 +284,153 @@ fn decodes_the_edid_preferred_timing_from_the_response() {
 }
 
 #[test]
+fn hdmi_switches_signal_only_after_validated_preference_and_checks_readback() {
+    let mut block = edid_block(1024, 600);
+    block[24] = 2;
+    block[54..66].copy_from_slice(&[0x00, 0x14, 0, 0x40, 0x41, 88, 35, 0x20, 40, 80, 0x35, 0]);
+    block[71] = 0x1a;
+    block[127] = block[..127].iter().fold(0u8, |s, b| s.wrapping_sub(*b));
+    let monitor = monitor_info(&block).unwrap();
+    let old = [
+        2,
+        148500,
+        2008 << 16 | 1920,
+        2200 << 16 | 2052,
+        1080 << 16,
+        1089 << 16 | 1084,
+        1125,
+        60,
+        3,
+    ];
+    let new = [
+        2,
+        51200,
+        1064 << 16 | 1024,
+        1344 << 16 | 1144,
+        600 << 16,
+        608 << 16 | 603,
+        635,
+        60,
+        1,
+    ];
+    for (auto, limit, corrupt, sets) in [
+        (true, 297000000, false, 1),
+        (true, 297000000, true, 2),
+        (false, 297000000, false, 0),
+        (true, 50000000, false, 0),
+    ] {
+        let mut current = old;
+        let mut writes = 0;
+        let mut exchange = |msg: &mut [u8]| {
+            let size = read_u32(msg, 12);
+            assert_eq!(msg.len(), size as usize + 24);
+            assert_eq!(read_u32(msg, 16), 0);
+            let reply: &[u32] = match read_u32(msg, 8) {
+                0x40013 => &[1],
+                0x40016 => &[2],
+                0x40018 => &[limit, limit],
+                0x40017 => {
+                    assert_eq!(read_u32(msg, 20), 2);
+                    &current
+                }
+                0x48017 => {
+                    let request = core::array::from_fn(|i| read_u32(msg, 20 + i * 4));
+                    assert_eq!(request, if writes == 0 { new } else { old });
+                    current = request;
+                    if corrupt && writes == 0 {
+                        current[1] += 1000;
+                    }
+                    writes += 1;
+                    &current
+                }
+                _ => panic!("unexpected tag"),
+            };
+            put_u32(msg, 4, RESPONSE_SUCCESS);
+            put_u32(msg, 16, RESPONSE_BIT | size);
+            for (i, &word) in reply.iter().enumerate() {
+                put_u32(msg, 20 + i * 4, word);
+            }
+            true
+        };
+        let signal = hdmi::select(&mut exchange, auto.then_some(&monitor)).unwrap();
+        assert_eq!(
+            signal.frame_millihz(),
+            if sets == 1 { 59_993 } else { 60_000 }
+        );
+        assert!(signal.verify(&mut exchange));
+        assert_eq!(
+            signal.geometry(),
+            if sets == 1 { (1024, 600) } else { (1920, 1080) }
+        );
+        assert_eq!(writes, sets);
+    }
+}
+
+#[test]
+fn hdmi_rejects_missing_or_ambiguous_display_without_setting_timing() {
+    for count in [0, 2] {
+        assert!(
+            hdmi::select(
+                &mut |msg| {
+                    assert_eq!(read_u32(msg, 8), 0x40013);
+                    put_u32(msg, 4, RESPONSE_SUCCESS);
+                    put_u32(msg, 16, RESPONSE_BIT | 4);
+                    put_u32(msg, 20, count);
+                    true
+                },
+                None
+            )
+            .is_none()
+        );
+    }
+    assert!(hdmi::select(&mut |_| false, None).is_none());
+    assert!(hdmi::select(&mut |_| true, None).is_none());
+}
+
+#[test]
+fn edid_identifies_odd_pi4_horizontal_timings_without_rounding() {
+    let mut block = edid_block(1024, 600);
+    block[54..66].copy_from_slice(&[0x24, 0x13, 0, 0x20, 0x41, 88, 22, 0x20, 5, 13, 0x23, 0]);
+    block[71] = 0x1c;
+    block[127] = block[..127].iter().fold(0u8, |s, b| s.wrapping_sub(*b));
+    let display = monitor_info(&block).unwrap();
+    assert!(!display.preferred);
+    let mode = display.progressive.unwrap();
+    assert_eq!(mode.horizontal, [1024, 0, 5, 13, 270]);
+    assert!(!mode.even_horizontal());
+}
+
+#[test]
+fn edid_preserves_custom_progressive_timing_and_monitor_filter() {
+    let mut block = edid_block(1024, 600);
+    block[8..10].copy_from_slice(&0x0443u16.to_be_bytes()); // ABC
+    block[24] = 2;
+    block[54..66].copy_from_slice(&[0x00, 0x14, 0, 0x40, 0x41, 88, 35, 0x20, 40, 80, 0x35, 0]);
+    block[71] = 0x1a;
+    block[75] = 0xfc;
+    block[77..90].copy_from_slice(b"Test LCD\n    ");
+    let mut buffer = [0; MAX_PROPERTY_BYTES];
+    let len = encode_edid_request(&mut buffer, 0).unwrap();
+    for (flags, front, valid) in [(0x1a, 40, true), (0x9a, 40, false), (0x1a, 250, false)] {
+        block[71] = flags;
+        block[62] = front;
+        block[127] = block[..127].iter().fold(0u8, |s, b| s.wrapping_sub(*b));
+        respond_edid(&mut buffer, len, &block, 0);
+        let display = decode_monitor(&buffer[..len]).unwrap();
+        assert_eq!(display.geometry, (1024, 600));
+        assert_eq!(display.name(), Some("ABC-Test_LCD"));
+        assert_eq!(display.progressive.is_some(), valid);
+        if let Some(mode) = display.progressive {
+            assert!(display.preferred && mode.even_horizontal());
+            assert_eq!(mode.horizontal, [1024, 1, 40, 80, 200]);
+            assert_eq!(mode.vertical, [600, 0, 3, 5, 27]);
+            assert_eq!(mode.clock_hz, 51_200_000);
+            assert_eq!(mode.refresh_millihz(), 59_993);
+        }
+    }
+}
+
+#[test]
 fn skips_monitor_descriptors_and_uses_the_next_detailed_timing() {
     let edid = edid_block_at(2560, 1440, 1);
     assert_eq!(preferred_timing(&edid), Some((2560, 1440)));

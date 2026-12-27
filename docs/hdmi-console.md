@@ -19,20 +19,16 @@ The current path differs from the original HDMI1 design described below:
   virtual offsets, 32 bpp, ignored alpha, RGB requested first and BGR honored if the firmware
   returns it. The response is validated for physical/virtual size, offsets, depth, order and
   pitch (`pitch >= width * bytes_per_pixel`) before mapping; the renderer uses the returned
-  pitch and stride. Existing EDID base-block parsing remains for diagnostics and native-mode
-  validation: the preferred timing is never used to override a different negotiated mode,
-  because the firmware scales a differently sized framebuffer (which blurs glyphs). EDID is a
-  geometry fallback only if the firmware geometry query is unavailable, with 1280x720 as the
-  final fallback. `config.txt` still leaves HDMI mode to firmware/EDID auto-detection with
-  `disable_overscan=1`, 32 bpp and ignored alpha; no panel mode is hardcoded.
-* **Native 1024x600 and other panels.** On a 1024x600 panel whose EDID preference is selected by
-  the firmware, the request and returned framebuffer are exactly 1024x600 (or the recovered
-  full raster), pixel-exact 1:1. If the firmware negotiates a different mode, the kernel keeps
-  that mode for 1:1 pixels and logs `native=false` plus an explicit EDID-preferred mismatch line
-  for board diagnosis; the mailbox has no HDMI-timing mode-set, so forcing an arbitrary DTD
-  remains a firmware `config.txt` concern (for example a monitor-specific conditional filter).
-  Physical timing, panel scaling and overscan still require board verification with the UART
-  boot log.
+  pitch and stride. On a single HDMI output the kernel separately queries the firmware's
+  `GET_DISPLAY_TIMING` (0x40017). With zero overscan, that raster takes precedence.
+* **Automatic selection.** Keep an existing progressive mode at the preferred size. For a
+  mismatch, request the preferred progressive base-block detailed timing via `SET_TIMING`
+  (0x48017) only with separate sync, even horizontal timings and a sufficient firmware
+  pixel-clock limit. Check the clock, sync positions, polarities and totals by reading back
+  the signal, then recheck after framebuffer allocation. Attempt to restore the previous
+  timing on failure. Unsupported properties leave the original geometry path in place.
+  `fb: HDMI` reports firmware timing, `fb: EDID DTD` describes the sink, and `native=true`
+  indicates matching geometry. Only physical testing establishes sharpness and stability.
 * **Boot diagnostics expose the actual pipeline.** The kernel logs the firmware/EDID modes,
   overscan transition/final values, final requested/returned mode, mode source (`firmware`,
   `edid` or `fallback`), physical/virtual geometry, virtual offsets, allocation size, pitch,
@@ -152,7 +148,17 @@ framebuffer_depth=32
 framebuffer_ignore_alpha=1
 hdmi_force_hotplug=1
 disable_overscan=1
+include hdmi.txt
 ```
+
+For a manual mode, back up `hdmi.txt` and `cmdline.txt` on BOOT. Append `hdmi=firmware`
+to the existing single command line to suppress timing changes. Use the commented
+template in `hdmi.txt` with the exact `[EDID=...]` from `dmesg` to limit the override
+to that monitor at boot. Each axis is active, polarity, front porch, sync width, back
+porch. Use the panel's supported progressive timing and clock in Hz; Pi 4 cannot
+use odd horizontal parameters. See the [firmware timing fields and aspect codes](https://www.raspberrypi.com/documentation/computers/legacy_config_txt.html#hdmi_timings).
+`hdmi_cvt` is an alternative only for displays accepting the generated timing.
+Restore both backups to return to automatic selection. No image rebuild is required.
 
 There is deliberately no fixed `framebuffer_width`, `framebuffer_height`, `hdmi_group` or
 `hdmi_mode`: forcing a mode such as 1280x720 makes the monitor scale the framebuffer to its
