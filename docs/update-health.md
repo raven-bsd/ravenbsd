@@ -74,7 +74,7 @@ aarch64 `virt`, so the aarch64 UFS-root chain remains UNVERIFIED until that plat
 
 ## Pi 4 image layout
 
-`cargo xtask update --arch aarch64 --platform pi4 --image build/aarch64/ravenbsd-pi4.img` keeps the
+On a private copy, `cargo xtask update --arch aarch64 --platform pi4 --image build/fixtures/trial.img` keeps the
 Pi firmware files, `config.txt`, the DTB and the overlays in the FAT boot partition. It adds:
 
 | Path | Content |

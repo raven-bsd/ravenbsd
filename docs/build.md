@@ -21,7 +21,8 @@ reports what is installed or missing.
 | `make kernel ARCH=x86_64` | `build/<arch>/kernel.elf` |
 | `make loader ARCH=x86_64` | `build/<arch>/loader.efi` |
 | `make dev` / `make release` | debug / smallest build of every component that exists |
-| `make image PROFILE=base` | bootable image (ticket K05, not implemented yet) |
+| `make profiles` | list public distributions |
+| `make image PROFILE=pi4` | [build and verify a Pi 4 SD image](build-image.md) |
 | `make run PROFILE=shell` | interactive serial QEMU boot; use `Ctrl-A x` to quit |
 | `make test` | `make check` plus the QEMU integration tests |
 | `make provenance` | SPDX headers, `PROVENANCE.toml` and dependency licences |

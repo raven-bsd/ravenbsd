@@ -77,7 +77,7 @@ native paths as base components, with no `/addons` target prefix.
   release pty/console/signal fixtures (`kill-term`, `tmp-writable`, `pty-path`,
   `exec`, `postchild-std`, `openpty-null`) are staged only by the test-only
   `release-test` profile; production `release` images do not carry them.
-- `scripts/pi4-install.sh --check` verifies the GPT/FAT/UFS Pi image and its
-  required root tree (`tests/fixtures/pi4-sd/root-tree.txt`).
+- `make verify PROFILE=pi4` checks GPT, FAT, the embedded bootstrap and the UFS
+  root against the resolved distribution profile and its overlays.
 - `cargo test -p xtask` covers the prohibited-path validation and profile
   resolution; `cargo test -p raven-init` covers machine-id handling.

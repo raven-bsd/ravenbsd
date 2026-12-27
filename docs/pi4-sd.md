@@ -1,92 +1,53 @@
 <!-- SPDX-License-Identifier: BSD-3-Clause -->
-<!-- Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors -->
+# Installing RavenBSD on an SD card
 
-# Pi 4 SD image: FAT boot + UFS2 root
+[Build and verify](build-image.md) the Pi 4 distribution first. The image is a
+raw 512-byte-sector disk. Partition 1 is the firmware FAT32 filesystem, and
+partition 2 is the writable UFS2 root. The firmware loads `kernel8.img`, which
+contains the kernel and the v2 bootstrap archive. The storage stack pivots to
+partition 2. The secondary GPT remains at the last sector of the **image**.
+Writing to a larger card leaves the unused tail untouched. Resizing, relocating
+GPT and post-processing are unnecessary. A conventional raw image writer can
+copy this file starting at byte zero.
 
-Date: 2026-11-18. Ticket: SD1. Host-only image lane; board evidence belongs to SD3.
+## Standalone Linux utility
 
-## Layout
+Build `cargo build --locked --release -p raven-flash` on a Linux host with
+libblkid development files. Distribute `target/release/raven-flash` separately
+from the three image files. Use a compatible 64-bit Linux system with libblkid,
+procfs, sysfs, udev and disk sequence ioctls (Linux 5.16 or later). Allow RAM
+for an immutable copy of the complete image. The binary needs no checkout,
+Cargo, Python or xtask at runtime.
 
-`build/aarch64/ravenbsd-pi4-sd.img` is one deterministic GPT disk:
-
-| Partition | Type GUID | LBA | Size | Contents |
-|---|---|---|---|---|
-| BOOT | EFI System `28732ac1-1ff8-d211-ba4b-00a0c93ec93b` | 2048..452607 | 220 MiB FAT32 | `config.txt`, `cmdline.txt`, flat `kernel8.img`, `bcm2711-rpi-4-b.dtb`, firmware and the `overlays/` (`disable-bt.dtbo`, `overlay_map.dtb`) |
-| ROOT | FreeBSD UFS `516e7cb6-6ecf-11d6-8ff8-00022d09712b` | 452608..976895 | 256 MiB UFS2 | usr-only release userland, services, `/etc`, `/root`, shell/network/disk tools |
-
-The UFS root follows the usr-only layout in
-[`docs/filesystem-layout.md`](filesystem-layout.md): public tools live in `/usr/bin`
-(including `brush`, `rsh`, `rtop` and `raven`), daemons and helpers in
-`/usr/libexec` (including `ld-elf.so.1` and the Raven Setup modules under
-`/usr/libexec/raven/modules`), libraries/firmware in `/usr/lib`, and the distribution
-CA bundle at `/usr/share/ca-certificates/ca-bundle.pem`. Legacy
-`/bin`, `/sbin`, `/usr/sbin`, `/lib`, `/libexec`, `/lib64`, `/usr/lib64` and
-`/usr/local` are absent, with no compatibility symlinks. The image carries a
-regular `/etc/os-release`, no `/etc/hostid`, and no `/etc/machine-id` (init
-generates it atomically only when absent on first boot). The public administration
-executable is `/usr/bin/raven`; `raven setup` launches the interactive setup TUI
-and `raven service` manages native services. Production images do not install the
-legacy `raven` admin implementation.
-
-The protective MBR, primary/backup GPT headers and entry arrays are written explicitly;
-the FAT partition is built by the deterministic `FatImageBuilder`, then re-created with
-`cmdline.txt` so the file timestamps stay fixed by `SOURCE_DATE_EPOCH`. The UFS2 root is
-formatted by `ufs-mkfs` with the same epoch and populated from the resolved `pi4-rootfs`
-profile plus `/root/.keep`.
-
-The FAT `kernel8.img` is the flattened Pi 4 kernel with the release initfs appended, exactly
-as the normal Pi image; the UFS root is the installable root for SD2/SD3. No board result is
-claimed by this host-only lane.
-
-## Build
+Obtain the checksum through a trusted channel and compare it with the displayed
+digest. A sidecar and manifest supplied together check consistency; neither
+authenticates the distributor. Keep the original three filenames together.
+Use a foreground controlling terminal and privileges sufficient for exclusive
+block access and cache invalidation. Run these commands individually:
 
 ```sh
-RAVEN_RPI_FIRMWARE=/path/to/rpi-firmware/boot \
-SOURCE_DATE_EPOCH=1700000000 \
-    cargo xtask image --arch aarch64 --platform pi4 --profile pi4-rootfs
+raven-flash verify ravenbsd-pi4.img
+raven-flash list
+raven-flash ravenbsd-pi4.img
 ```
 
-The profile is `profiles/pi4-rootfs.toml`; its fragments are the release userland/service set
-(`profiles/pi4-rootfs.d/*`), and `profiles/pi4-rootfs/rootfs.toml` fixes the UFS size and adds
-`/root/.keep`. The rootfs staging tree is `build/aarch64/rootfs-staging`.
+**Writing destroys data.** Back up the card. Check the physical reader, device
+path, manufacturer, model, serial, size, partition boundaries and signatures.
+The USB serial identifies the reader. Choose the numbered card explicitly,
+then type the exact `ERASE` line displayed by the program. Cancel with Ctrl-C
+before confirmation if anything is uncertain. There is no default or force mode.
 
-Determinism: two clean builds with the same `SOURCE_DATE_EPOCH` produced the same image hash
-`da9bf2a0d856b3cf0a42fee0199290f3cecd980dd38b7ff95b9420291d229e1f` (500,187,648 bytes,
-976,929 sectors).
+The utility requires positive SD identification, a writable removable whole
+disk and 512-byte logical sectors. It supports native SD with a CID and a
+small set of SD readers (`05e3:0727`, `05ac:8403`, `0bda:0129`) with matching
+udev classification and serial. Unsupported readers, unresolved host storage,
+mounts, swap, holders, layered devices, unknown partitions, EFI partitions and
+protected signatures cause refusal. This can exclude previously imaged cards
+with an ESP, including a previous RavenBSD image. No mappings or mounts are
+changed. Do not override a refusal.
 
-## Check and flash
-
-```sh
-# Host checks: GPT CRCs/partitions, FAT manifest and cmdline, UFS fsck, root tree
-sh scripts/pi4-install.sh --check
-
-# The Pi release checker accepts the same GPT image
-sh scripts/pi4-release.sh --check -i build/aarch64/ravenbsd-pi4-sd.img
-
-# Owner-only write; refuses non-root, non-block, mounted and root disks; size + confirmation
-sudo sh scripts/pi4-install.sh --flash /dev/sdX
-```
-
-`pi4-install.sh --check` prints the GPT layout, each FAT file/size/check, the UFS fsck result
-and every required root path. `--flash` checks `id -u`, block-device type, `/proc/mounts` for the
-device and all children, the root disk/partition, the target size and an explicit `YES` (unless
-`--yes`). It never writes without those checks.
-
-## SD3 board steps
-
-1. Flash the image to a Pi 4 SD card with `pi4-install.sh --flash` (or `dd` on a non-root device).
-2. Connect the UART at 115200 8N1 and capture the release markers: kernel banner, `login:`.
-3. Log in as root (development password), then run `ls /usr/bin`, `uname -a` and
-   `ping 10.0.2.2` with 0% packet loss; exit cleanly.
-4. Record the board transcript in the SD3 report. This host-only note does not claim a board run.
-
-## Donor reconciliation (DR-52/DR-57)
-
-| Topic | Illumos | BSD | Linux | Decision |
-|---|---|---|---|---|
-| GPT + FAT + UFS install layout | `installboot`/`fdisk` paths are not in the sparse illumos checkout; no code copied | NetBSD `usr.sbin/makefs/ffs/mkfs.c` (revision `36eddebcc36cb0775aa2962005b9c05419a6ff01`) underpins the existing `ufs-core` port; FreeBSD `sbin/newfs`/`sbin/gpart` (revision `133344405f532bd54ff3629a77d4c4e062f01fdb`) provide the GPT/UFS install behaviour | `mkfs.fat`, `parted`/`util-linux` are outside the sparse Linux checkout; outcome only, no code copied | Reuse the existing `build_ufs_root`/`build_root_disk` and the deterministic FAT builder; assemble GPT in first-party Rust |
-| Deterministic image timestamps | n/a | NetBSD makefs uses a fixed timestamp; existing `ufs-core` port follows it | Reproducible-build epoch practice | `SOURCE_DATE_EPOCH` controls FAT and UFS metadata; two builds compare byte-for-byte |
-| Host-only verification | n/a | fsck/UFS tools; no board claim | n/a | `pi4-install.sh --check` and `pi4-release.sh --check` prove GPT/FAT/UFS; SD3 owns board evidence |
-
-No CDDL/GPL code was copied. The UFS formatter is the existing BSD-3-Clause `ufs-core` port with
-its recorded NetBSD provenance; this ticket adds first-party GPT/FAT assembly and shell checks.
+The writer rechecks the selected disk under exclusive access, checks sequence
+and size during transfer, flushes and invalidates the block cache, and compares
+every image byte on read-back. If it reports an error or is interrupted, treat
+the card as incomplete. Wait for successful verification before removal.
+Continue with [board evidence](pi4-bringup.md).

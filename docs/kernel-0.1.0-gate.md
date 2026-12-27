@@ -14,7 +14,7 @@ aarch64 libc links (C65m's per-arch map plus C47n's split long-double exports).
 | Command | Exit | Result |
 |---|---|---|
 | `cargo xtask image --arch aarch64 --platform pi4 --profile pi4-release` | 0 | **builds**: 335 544 320 bytes, sha256 `ee8e0a87f0864df70cf6bde37be524c1e3d0bbb1ccb53d8a802a025eca3b5614` |
-| `sh scripts/pi4-release.sh --check` | 0 | `pi4-release: image check PASS (board gates remain UNVERIFIED)` |
+| Historical Pi host checker | 0 | `pi4-release: image check PASS (board gates remain UNVERIFIED)` |
 | `sh scripts/kernel-gate.sh` | 0 | **PASS (27 cases)** |
 | `cargo xtask qtest --case release-login --arch x86_64` | 0 | pass |
 | `cargo xtask qtest --case trace-demo --arch x86_64` | 0 | pass, four-span tree |
@@ -36,10 +36,10 @@ aarch64 libc links (C65m's per-arch map plus C47n's split long-double exports).
 ```
 $ cargo xtask image --arch aarch64 --platform pi4 --profile pi4-release
 ...
-/media/bo/Rustworx/work/ravenbsd-minions/dave/ravenbsd/build/aarch64/ravenbsd-pi4.img
+[historical Pi boot image]
 exit 0
 
-$ sh scripts/pi4-release.sh --check
+[historical Pi host check]
 pi4-manifest: PASSED
 pi4-release: initfs path /sbin/vfsd ok … /etc/pi4.dtb ok
 pi4-release: /etc/pi4.dtb FDT ok totalsize=371 crc32=4047538b

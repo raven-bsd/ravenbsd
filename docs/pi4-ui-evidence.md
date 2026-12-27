@@ -32,10 +32,8 @@ hardware.
 Build the current SD image and record its exact hash:
 
 ```sh
-RAVEN_RPI_FIRMWARE=/home/bo/work/ravenos-workspace/ravenbsd-resources/rpi-firmware/boot \
-  SOURCE_DATE_EPOCH=1700000000 \
-  cargo xtask image --arch aarch64 --platform pi4 --profile pi4-rootfs
-sha256sum build/aarch64/ravenbsd-pi4-sd.img
+make image PROFILE=pi4
+sha256sum build/images/ravenbsd-pi4.img
 ```
 
 Host checks (no serial port, no board):
@@ -47,8 +45,7 @@ sh scripts/pi4-ui-evidence.sh --plan
 make check-fast
 ```
 
-`--check` runs `scripts/pi4-release.sh --check` (GPT/FAT/UFS, release initfs, DTB) and
-`scripts/pi4-serial.sh --check` (FAT manifest), records the commit and image SHA, and prints the
+`--check` runs `make verify PROFILE=pi4` through the UART helper, records the commit and image SHA, and prints the
 current hardware/provider blockers. `--strict` exits 2 if any blocker remains; today it reports:
 
 ```
@@ -69,8 +66,7 @@ USB-UART adapter (GPIO14 TX, GPIO15 RX, GND; never connect adapter VCC).
    targets.
 
    ```sh
-   sudo sh scripts/pi4-install.sh --flash /dev/sdX --yes \
-     -i build/aarch64/ravenbsd-pi4-sd.img
+   raven-flash build/images/ravenbsd-pi4.img
    ```
 
    Insert the card, connect HDMI + USB keyboard + UART, then power on.
@@ -84,8 +80,7 @@ USB-UART adapter (GPIO14 TX, GPIO15 RX, GND; never connect adapter VCC).
 
    The equivalent release capture is:
    ```sh
-   sh scripts/pi4-release.sh --device /dev/ttyUSB0 --log build/pi4/ui1-serial.log \
-     -i build/aarch64/ravenbsd-pi4-sd.img --no-check
+   sh scripts/pi4-serial.sh --device /dev/ttyUSB0 --log build/pi4/ui1-serial.log
    ```
    Do not use the release `evaluate_log` as the UI1 gate: it forbids `Login incorrect`, while UI1
    requires the wrong-password retry.
@@ -142,7 +137,7 @@ UI1 Pi 4 HDMI + USB keyboard evidence
 Date (UTC):
 Commit:                       # git rev-parse HEAD
 Image:                        # path and size
-Image SHA-256:                # sha256sum build/aarch64/ravenbsd-pi4-sd.img
+Image SHA-256:                # sha256sum build/images/ravenbsd-pi4.img
 Board model/revision:         # from the board label/log
 HDMI monitor:                 # model, native resolution, cable
 Negotiated mode:              # 1024x768@60 (DMT 16) or the actual mode

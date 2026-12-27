@@ -106,14 +106,17 @@ monolithic binary with a syscall table.
 
 ## Build
 
-Requirements: a Linux host, the pinned Rust toolchain, QEMU/OVMF for the emulated targets.
+Install the [Linux host prerequisites](docs/build-image.md) and RavenBSD Rust toolchain.
+The Pi 4 distribution builds from this repository. QEMU/OVMF are for emulated targets.
 
 ```sh
-make setup          # host packages, pinned Rust, firmware paths
-make doctor         # verify the toolchain and host prerequisites
-make check          # stable guard, fmt, clippy, tests, provenance
-make image PROFILE=release
+make profiles
+make image PROFILE=pi4
+make verify PROFILE=pi4
 ```
+
+Use `build/images/ravenbsd-pi4.img` for the [separate SD card installation](docs/pi4-sd.md).
+The build never deploys to hardware.
 
 Hands-on demos live in the companion `ravenbsd-demos` repository:
 
