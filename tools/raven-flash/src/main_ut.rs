@@ -22,7 +22,7 @@ fn accept_only_published_pi_profile_names() {
         } else {
             "unsupported or unverified distribution"
         };
-        assert_eq!(load(&path).unwrap_err().to_string(), expected);
+        assert_eq!(load(&path, false, true).unwrap_err().to_string(), expected);
     }
 }
 
@@ -30,7 +30,7 @@ fn accept_only_published_pi_profile_names() {
 #[ignore = "requires a published image and its sidecars"]
 fn published_image_roundtrip_to_larger_regular_file() {
     let path = std::env::var_os("IMAGE_UNDER_TEST").unwrap();
-    let bytes = load(Path::new(&path)).unwrap();
+    let bytes = load(Path::new(&path), false, false).unwrap();
     let mut file = tempfile::tempfile().unwrap();
     let capacity = bytes.len() as u64 + 4096;
     file.set_len(capacity).unwrap();
@@ -63,29 +63,19 @@ fn manifest_layout_must_match_scanned_partitions() {
     assert!(!layout_matches(&[part], &meta));
 }
 
-#[test]
-fn exact_confirmation_only() {
-    let token = "ERASE /dev/sdb 1001 23";
-    assert!(confirmed("ERASE /dev/sdb 1001 23\n", token));
-    for line in [
-        "",
-        "yes\n",
-        "ERASE /dev/sdc 1001 23\n",
-        "ERASE /dev/sdb 1001 23 \n",
-        "ERASE /dev/sdb 1001 23",
-    ] {
-        assert!(!confirmed(line, token));
-    }
-}
 use std::io::{Cursor, Read, Seek, Write};
 
 #[test]
-fn refuse_empty_implicit_or_ambiguous_selection() {
-    for input in ["", " ", "0", "y", "-1", "1 2", "2"] {
-        assert!(selection(input, 1).is_err());
+fn verbose_is_optional_and_does_not_change_the_command() {
+    for words in [vec!["list"], vec!["verify", "os.img"], vec!["os.img"]] {
+        let mut args: Vec<String> = words.iter().map(|s| s.to_string()).collect();
+        assert!(!take_verbose(&mut args));
+        for i in [0, args.len()] {
+            args.insert(i, "--verbose".into());
+            assert!(take_verbose(&mut args));
+            assert_eq!(args, words);
+        }
     }
-    assert_eq!(selection("1\n", 1).unwrap(), 0);
-    assert!(selection("1", 0).is_err());
 }
 
 #[test]

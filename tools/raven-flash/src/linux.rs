@@ -530,7 +530,7 @@ fn excluded(name: &str, sys: &Path, reason: &anyhow::Error) {
     }
 }
 
-pub(super) fn discover() -> Result<Vec<Card>> {
+pub(super) fn discover(verbose: bool, minimum_bytes: u64) -> Result<Vec<Card>> {
     let mut cards = Vec::new();
     for entry in fs::read_dir("/sys/class/block")? {
         let entry = entry?;
@@ -548,34 +548,76 @@ pub(super) fn discover() -> Result<Vec<Card>> {
         if !name.bytes().all(|c| c.is_ascii_alphanumeric()) {
             continue;
         }
-        match inspect(&name) {
-            Ok(mut card) => match card.probe() {
-                Ok(()) => cards.push(card),
-                Err(e) => excluded(&name, &path, &e),
-            },
-            Err(e) => excluded(&name, &path, &e),
+        match inspect(&name).and_then(|mut card| {
+            card.probe()?;
+            Ok(card)
+        }) {
+            Ok(card) => cards.push(card),
+            Err(e) if verbose => excluded(&name, &path, &e),
+            Err(_) => {}
         }
     }
     unique(&cards)?;
-    for (i, card) in cards.iter().enumerate() {
-        print!("{}: ", i + 1);
-        card.display();
+    cards.retain(|card| {
+        let fits = card.capacity >= minimum_bytes;
+        if !fits && verbose {
+            eprintln!("Excluded /dev/{}: too small for this image", card.name);
+        }
+        fits
+    });
+    for card in &cards {
+        println!("{}", card.summary());
+        if verbose {
+            card.details();
+        }
     }
     Ok(cards)
 }
 
+pub(super) fn destination<'a>(input: &str, cards: &'a [Card]) -> Result<Option<&'a Card>> {
+    if matches!(input, "" | "\n") {
+        return Ok(None);
+    }
+    let path = input
+        .strip_suffix('\n')
+        .context("incomplete device path; cancelled")?;
+    let mut matches = cards
+        .iter()
+        .filter(|card| path.strip_prefix("/dev/") == Some(card.name.as_str()));
+    let card = matches
+        .next()
+        .context("device path does not match an eligible card; cancelled")?;
+    ensure!(matches.next().is_none(), "ambiguous device path; cancelled");
+    Ok(Some(card))
+}
+
 impl Card {
-    pub fn display(&self) {
+    fn summary(&self) -> String {
+        let model = match self.model.as_str() {
+            "MassStorageClass" => "Mass Storage Class",
+            other => other,
+        };
+        let label = format!("{} {model}", self.vendor)
+            .replace(|ch: char| ch == '_' || ch.is_control(), " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut size = self.capacity as f64;
+        let mut unit = "B";
+        for next in ["KB", "MB", "GB", "TB", "PB", "EB"] {
+            if size < 1000.0 {
+                break;
+            }
+            size /= 1000.0;
+            unit = next;
+        }
+        format!("/dev/{}  {label}  {size:.2} {unit}", self.name)
+    }
+
+    fn details(&self) {
         println!(
-            "/dev/{} {:?} {:?} serial={} · {} bytes · {:?} removable · diskseq {} · {}",
-            self.name,
-            self.vendor,
-            self.model,
-            self.serial,
-            self.capacity,
-            self.medium,
-            self.seq,
-            self.dev
+            "   serial={} · {} bytes · {:?} removable · diskseq {} · {}",
+            self.serial, self.capacity, self.medium, self.seq, self.dev
         );
         println!(
             "   {} · table {:?} · whole-disk signature {:?}",

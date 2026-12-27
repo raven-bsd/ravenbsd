@@ -2,6 +2,53 @@
 use super::*;
 
 #[test]
+fn exact_path_is_the_only_confirmation() {
+    let mut second = card();
+    second.name = "sdc".into();
+    let cards = [card(), second];
+    assert_eq!(destination("/dev/sdc\n", &cards).unwrap(), Some(&cards[1]));
+    assert_eq!(
+        destination("/dev/mmcblk1\n", &cards).unwrap(),
+        Some(&cards[0])
+    );
+    for cancel in ["", "\n"] {
+        assert_eq!(destination(cancel, &cards).unwrap(), None);
+    }
+    for bad in [
+        "1\n",
+        "yes\n",
+        "sdc\n",
+        "/dev/sdc",
+        "/dev/sdc \n",
+        " /dev/sdc\n",
+        "/dev/sdc1\n",
+        "/dev/sda\n",
+        "/dev/../dev/sdc\n",
+        "ERASE /dev/sdc\n",
+    ] {
+        assert!(destination(bad, &cards).is_err(), "{bad:?}");
+    }
+    assert!(destination("/dev/sdc\n", &[]).is_err());
+    assert!(destination("/dev/mmcblk1\n", &[card(), card()]).is_err());
+}
+
+#[test]
+fn compact_summary_only_shows_path_model_and_decimal_capacity() {
+    let mut c = card();
+    c.name = "sdc".into();
+    c.vendor = "Generic".into();
+    c.model = "MassStorageClass".into();
+    c.capacity = 15_962_472_448;
+    assert_eq!(
+        c.summary(),
+        "/dev/sdc  Generic Mass Storage Class  15.96 GB"
+    );
+    c.model = "SD_Reader\n".into();
+    c.capacity = 512_000_000;
+    assert_eq!(c.summary(), "/dev/sdc  Generic SD Reader  512.00 MB");
+}
+
+#[test]
 fn protected_parents_include_recursive_backing_storage() {
     let mut ids = BTreeSet::new();
     protect("253:0", &mut ids, &|id| {

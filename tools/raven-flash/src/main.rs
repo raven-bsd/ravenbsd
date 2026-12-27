@@ -65,7 +65,7 @@ fn validate(bytes: &[u8], expected: &str, layout: &serde_json::Value) -> Result<
     Ok(())
 }
 
-fn load(path: &Path) -> Result<Vec<u8>> {
+fn load(path: &Path, verbose: bool, verify_only: bool) -> Result<Vec<u8>> {
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -110,23 +110,20 @@ fn load(path: &Path) -> Result<Vec<u8>> {
         "image changed while reading"
     );
     validate(&bytes, sha, &info["partitions"])?;
-    println!(
-        "{name:?}: RavenBSD {} / {} / {} · {} bytes\nSHA-256 verified: {sha}",
-        info["version"],
-        info["platform"],
-        info["profile"],
-        bytes.len()
-    );
+    println!("Verified image: {name:?}");
+    if verbose {
+        println!(
+            "RavenBSD {} / {} / {} · {} bytes",
+            info["version"],
+            info["platform"],
+            info["profile"],
+            bytes.len()
+        );
+    }
+    if verbose || verify_only {
+        println!("SHA-256: {sha}");
+    }
     Ok(bytes)
-}
-
-fn selection(input: &str, count: usize) -> Result<usize> {
-    let n = input
-        .trim()
-        .parse::<usize>()
-        .context("explicit selection required")?;
-    ensure!((1..=count).contains(&n), "invalid selection");
-    Ok(n - 1)
 }
 
 fn transfer<D: Read + Write + Seek>(
@@ -181,10 +178,6 @@ fn transfer<D: Read + Write + Seek>(
     Ok(())
 }
 
-fn confirmed(line: &str, token: &str) -> bool {
-    line.strip_suffix('\n') == Some(token)
-}
-
 fn prompt(text: &str) -> Result<String> {
     // SAFETY: these queries take only process and terminal descriptors.
     let foreground = unsafe {
@@ -197,40 +190,26 @@ fn prompt(text: &str) -> Result<String> {
     print!("{text}");
     io::stdout().flush()?;
     let mut line = String::new();
-    ensure!(io::stdin().read_line(&mut line)? > 0, "operation cancelled");
+    io::stdin().read_line(&mut line)?;
     Ok(line)
 }
 
-fn flash(image: &[u8]) -> Result<()> {
+fn flash(image: &[u8], verbose: bool) -> Result<()> {
     ensure!(
         io::stdin().is_terminal()
             && io::stdout().is_terminal()
             && fs::File::open("/dev/tty")?.is_terminal(),
         "interactive controlling terminal required"
     );
-    let cards = linux::discover()?;
-    ensure!(
-        !cards.is_empty(),
-        "no verified removable SD media; operation cancelled"
-    );
-    let selected = &cards[selection(
-        &prompt("Select a card by number (no default): ")?,
-        cards.len(),
-    )?];
-    selected.display();
-    ensure!(
-        selected.capacity >= image.len() as u64,
-        "destination too small"
-    );
-    let token = format!(
-        "ERASE /dev/{} {} {}",
-        selected.name, selected.serial, selected.seq
-    );
-    println!("WARNING: existing data on this card will be destroyed.");
-    ensure!(
-        confirmed(&prompt(&format!("Type {token:?} to proceed: "))?, &token),
-        "confirmation did not match; cancelled"
-    );
+    let cards = linux::discover(verbose, image.len() as u64)?;
+    ensure!(!cards.is_empty(), "no eligible SD cards for this image");
+    println!("Warning: writing the image will erase the selected card.");
+    let input = prompt("Type the exact device path to write, or press Enter to cancel: ")?;
+    let Some(selected) = linux::destination(&input, &cards)? else {
+        println!("Cancelled.");
+        return Ok(());
+    };
+    // Reinspect the original selection under exclusive access before transfer.
     let mut disk = selected.exclusive()?;
     transfer(
         &mut disk,
@@ -247,19 +226,30 @@ fn flash(image: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn take_verbose(args: &mut Vec<String>) -> bool {
+    let Some(index) = args.iter().position(|arg| arg == "--verbose") else {
+        return false;
+    };
+    args.remove(index);
+    true
+}
+
 fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let verbose = take_verbose(&mut args);
     match args.as_slice() {
         [arg] if arg == "list" => {
-            if linux::discover()?.is_empty() {
+            if linux::discover(verbose, 0)?.is_empty() {
                 println!("No eligible removable SD cards.");
             }
         }
-        [cmd, file] if cmd == "verify" => {
-            load(Path::new(file))?;
+        [cmd, file] if cmd == "verify" && !file.starts_with('-') => {
+            load(Path::new(file), verbose, true)?;
         }
-        [file] if !file.starts_with('-') => flash(&load(Path::new(file))?)?,
-        _ => bail!("usage: raven-flash list | verify IMAGE | IMAGE"),
+        [file] if file != "verify" && !file.starts_with('-') => {
+            flash(&load(Path::new(file), verbose, false)?, verbose)?
+        }
+        _ => bail!("usage: raven-flash [--verbose] list | verify IMAGE | IMAGE"),
     }
     Ok(())
 }
