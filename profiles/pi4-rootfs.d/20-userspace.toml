@@ -45,6 +45,10 @@ package = "raven-consd"
 path = "/usr/libexec/consd"
 
 [[initfs.programs]]
+package = "raven-fbconsd"
+path = "/usr/libexec/fbconsd"
+
+[[initfs.programs]]
 package = "raven-ptyd"
 path = "/usr/libexec/ptyd"
 
@@ -198,8 +202,12 @@ path = "/etc/services.d/ramfsd.toml"
 
 
 [[initfs.files]]
-src = "etc/services.d/consd.toml"
+src = "profiles/pi4-release.d/consd.manifest"
 path = "/etc/services.d/consd.toml"
+
+[[initfs.files]]
+src = "profiles/pi4-release.d/fbconsd.manifest"
+path = "/etc/services.d/fbconsd.toml"
 
 [[initfs.files]]
 src = "profiles/0.1.0-ufs.d/ptyd.service.manifest"

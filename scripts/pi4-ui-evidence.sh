@@ -133,7 +133,7 @@ adapter, image SHA and the exact log path.
      - raven# echo UI1-HDMI-OK
      - raven# echo "UI1-TERM=$TERM"
      - raven# echo "UI1-PS1=$PS1"
-     - raven# ls --color=always /bin
+     - raven# ls /usr/bin
      - raven# ping 8.8.8.8
      - take a photo of the monitor with the prompt and output visible
 
@@ -189,12 +189,13 @@ host_check() {
     if grep -Fq 'package = "raven-fbconsd"' "$userspace" &&
        grep -Fq 'path = "/usr/libexec/fbconsd"' "$userspace" &&
        grep -Fq 'src = "profiles/pi4-release.d/fbconsd.manifest"' "$userspace" &&
+       grep -Fq 'src = "profiles/pi4-release.d/consd.manifest"' "$userspace" &&
        grep -Fq 'path = "/etc/services.d/fbconsd.toml"' "$userspace" &&
        grep -Fq 'provides = ["scheme:fb"]' profiles/pi4-release.d/fbconsd.manifest &&
        grep -Fq 'scheme:fb' profiles/pi4-release.d/consd.manifest; then
         echo "pi4-ui-evidence: profile wiring fbconsd present"
     else
-        echo "pi4-ui-evidence: provider BLOCKED: pi4-release does not stage the fb:console provider"
+        echo "pi4-ui-evidence: provider BLOCKED: pi4-rootfs lacks fb:console wiring"
         provider_blocked=1
     fi
 
@@ -275,7 +276,7 @@ verify_log() {
     gate uart-fallback 'UI1-UART-OK'
     gate brush-term 'UI1-TERM='
     gate brush-ps1 'UI1-PS1='
-    gate ls-bin 'ls /bin'
+    gate ls-bin 'ls /usr/bin'
     gate brush-binary 'brush'
     gate ping-target '8.8.8.8'
     gate ping-reply 'bytes from'

@@ -17,7 +17,8 @@ scripts/pi4-serial.sh -d /dev/ttyUSB0 -l build/pi4/boot.log
 Select the actual UART adapter. Start logging before applying power. Preserve
 the first failure and the complete transcript. Capture the firmware and kernel
 banner, hardware identification, EMMC2, block and UFS startup, login prompt,
-`uname -a`, the root mount, network readiness, DHCP, ping and clean shutdown.
+`/usr/bin/uname -a`, `ls /usr/bin`, the `NEEDED libc.so.1` record, the root
+mount, network readiness, DHCP, ping and clean shutdown.
 Write a unique test file on the persistent root, sync, reboot, and record its
 contents after the second login. Stop capture with Ctrl-C.
 

@@ -8,7 +8,7 @@ kernel RavenBSD kernel 0.1 (aarch64)
 login login:
 password assword:
 prompt raven#
-ls-command ls /bin
+ls-command ls /usr/bin
 ls-rsh rsh
 ls-brush brush
 ping-reply bytes from

@@ -17,8 +17,8 @@ genet|GENET-REV raw=|GENET register bring-up record
 netd|netd: interface eth0 |DHCP-first lease; requires REL4a
 login|login:|getty/login prompt; REL3 gate
 password|assword:|root password prompt; REL3 gate
-prompt|raven#|release rsh shell; REL3 gate
-ls-command|ls /bin|owner command; REL3 gate
+prompt|raven#|release brush shell; REL3 gate
+ls-command|ls /usr/bin|owner command; REL3 gate
 ls-rsh|rsh|rsh is staged; REL3 gate
 ls-brush|brush|brush is staged; REL3 gate
 ping|bytes from|gateway ping reply; REL3 gate

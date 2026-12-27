@@ -3,9 +3,8 @@
 
 # Pi 4 HDMI + USB keyboard board evidence (UI1)
 
-Status: **HOST PREP COMPLETE; BOARD EVIDENCE BLOCKED.** No Pi 4, HDMI monitor, USB keyboard or
-UART adapter is attached to this host, so no board log or photo exists and none is claimed. The
-host checks and the provider handoffs below are the first failure.
+Status: **BOARD UNVERIFIED.** The host checks cover the console programs and service
+configuration. The board test requires a real UART transcript and HDMI photo.
 
 This page is the owner runbook and the marker contract for the UI1 gate. The helper is
 `scripts/pi4-ui-evidence.sh`; it never generates a log or a photo.
@@ -15,17 +14,12 @@ This page is the owner runbook and the marker contract for the UI1 gate. The hel
 | Path | Status | Evidence |
 |---|---|---|
 | Kernel early HDMI text | HDMI1 `DONE` (host codec/blitter, firmware config); **board UNVERIFIED** | `docs/hdmi-console.md`, `cargo nextest run -p raven-fb` 21/21 |
-| **HDMI userspace login/getty** | **BLOCKED**: `consd` opens `fb:console`, but no userspace server registers an `fb:console` provider. HDMI therefore keeps the last kernel text; `getty`/`login` stays on UART. | `userland/servers/consd/src/main.rs:365`; no `Server::register("fb"...` in `userland/` |
+| HDMI userspace login/getty | `consd` opens `fb:console` served by `fbconsd` | `profiles/pi4-rootfs.d/20-userspace.toml` |
 | UART console | CON1 `DONE` (host multiplexer); **board UNVERIFIED** | `cargo nextest run -p raven-consd -p raven-ttyd` 18/18 |
 | USB keyboard driver/queue | USB1 `DONE` (host/synthetic `pi4-usb`); **board UNVERIFIED** | `docs/pi4-usb.md`, `pi4-usb` qtest |
-| **Keyboard into consd** | **BLOCKED**: `consd` opens `kbd:console`; `usb-hid` serves `kbd:` (root only), and `usb-hid` rejects the `console` path. The xHCI driver pushes to `kbd:`, so the bytes never reach the console. | `userland/servers/consd/src/main.rs:142`; `userland/drivers/usb-hid/src/main.rs:133` |
-| brush prompt/colors | Profile/brushrc staged (`TERM=vt100`, Raven Violet PS1); **board UNVERIFIED** | `etc/profile`, `etc/brush/brushrc` |
-| HDMI photo + UART fallback | **BLOCKED on owner hardware** | no adapter/board in this session |
-
-The two provider entries are genuine integration defects, not host-check noise. A board run before
-they are fixed can prove the kernel HDMI text and the UART login, but not the HDMI login or the USB
-keyboard path. Hand the first failure to HDMI1 (fb provider), USB1/CON1 (kbd:console) or the owner
-hardware.
+| Keyboard into consd | `usb-hid` accepts `kbd:console` | `userland/drivers/usb-hid/src/main.rs` |
+| brush prompt/colors | Profile and brushrc staged | `profiles/0.1.0-ufs.d/profile`, `etc/brush/brushrc` |
+| HDMI photo + UART fallback | **UNVERIFIED** | board capture required |
 
 ## 2. Host preflight
 
@@ -39,31 +33,21 @@ sha256sum build/images/ravenbsd-pi4.img
 Host checks (no serial port, no board):
 
 ```sh
-sh scripts/pi4-ui-evidence.sh --check
-sh scripts/pi4-ui-evidence.sh --check --strict   # expected exit 2 while a blocker remains
+sh scripts/pi4-ui-evidence.sh --strict --host-only
+make verify PROFILE=pi4
 sh scripts/pi4-ui-evidence.sh --plan
 make check-fast
 ```
 
-`--check` runs `make verify PROFILE=pi4` through the UART helper, records the commit and image SHA, and prints the
-current hardware/provider blockers. `--strict` exits 2 if any blocker remains; today it reports:
-
-```
-pi4-ui-evidence: board BLOCKED: no /dev/ttyUSB* or /dev/ttyACM* adapter
-pi4-ui-evidence: provider BLOCKED: no userspace fb:console provider; HDMI keeps kernel text and login stays on UART
-pi4-ui-evidence: provider BLOCKED: consd opens kbd:console while usb-hid serves kbd: (root)
-```
-
-The host image checks pass; the board gate does not. No fixture substitutes for the owner capture.
+On the board host, `--check` also records the commit and image SHA and looks for
+a UART adapter. Use `--strict --host-only` to check the profile without hardware.
 
 ## 3. Owner board sequence
 
 Hardware: Pi 4 (record model/revision), HDMI monitor and cable, USB keyboard, SD card, 3.3 V
 USB-UART adapter (GPIO14 TX, GPIO15 RX, GND; never connect adapter VCC).
 
-1. **Flash and insert (owner only).** Choose the SD block device from `lsblk`; it must not be
-   mounted and must not contain `/`. The installer re-checks root/mount/size and refuses unsafe
-   targets.
+1. **Flash and insert (owner only).** Follow the [SD installation procedure](pi4-sd.md).
 
    ```sh
    raven-flash build/images/ravenbsd-pi4.img
@@ -82,12 +66,11 @@ USB-UART adapter (GPIO14 TX, GPIO15 RX, GND; never connect adapter VCC).
    ```sh
    sh scripts/pi4-serial.sh --device /dev/ttyUSB0 --log build/pi4/ui1-serial.log
    ```
-   Do not use the release `evaluate_log` as the UI1 gate: it forbids `Login incorrect`, while UI1
-   requires the wrong-password retry.
+   Keep this deliberate wrong-password retry separate from the release capture.
 
 3. **HDMI + keyboard session.** With the HDMI monitor attached:
    - kernel banner/kernel text on the monitor (HDMI1 early console);
-   - login prompt on HDMI once the `fb:console` provider lands; today the prompt stays on UART;
+   - login prompt on HDMI;
    - wrong password once, then the correct login:
      ```text
      login: root
@@ -101,7 +84,7 @@ USB-UART adapter (GPIO14 TX, GPIO15 RX, GND; never connect adapter VCC).
      echo UI1-HDMI-OK
      echo "UI1-TERM=$TERM"
      echo "UI1-PS1=$PS1"
-     ls --color=always /bin
+     ls /usr/bin
      ping 8.8.8.8
      ```
    - record the monitor model, native resolution and the negotiated mode (HDMI1 fixed DMT
@@ -150,7 +133,7 @@ Wrong-password retry:         # Login incorrect, then successful root/raven
 HDMI marker:                  # UI1-HDMI-OK
 UART fallback marker:         # UI1-UART-OK
 Brush env/colors:             # UI1-TERM=... / UI1-PS1=... plus visual prompt
-ls /bin:                      # brush, ls, uname, ping present
+ls /usr/bin:                  # brush, ls, uname, ping present
 Ping:                         # 8.8.8.8 reply or the documented gateway fallback
 First failing line:           # exact line if the run stopped early
 Result:                       # PASS / FAIL / BLOCKED
@@ -170,7 +153,7 @@ Result:                       # PASS / FAIL / BLOCKED
 | UART fallback | `UI1-UART-OK` |
 | brush environment | `UI1-TERM=` |
 | brush prompt | `UI1-PS1=` |
-| shell listing | `ls /bin` (and `brush` in the output) |
+| shell listing | `ls /usr/bin` (and `brush` in the output) |
 | ping target | `8.8.8.8` |
 | ping reply | `bytes from` |
 
@@ -213,10 +196,4 @@ closely paraphrased.
 
 | Blocker | Owner |
 |---|---|
-| No board, HDMI monitor, USB keyboard or UART adapter attached | owner hardware; **BLOCKED** |
-| No userspace `fb:console` provider; HDMI login/getty cannot appear | HDMI1/UI1 |
-| `consd` opens `kbd:console`; `usb-hid` serves `kbd:` root; keyboard bytes do not reach consd | USB1/CON1 |
 | Monitor mode/photo and real serial transcript missing | owner; SD3/UI1 board run |
-
-Until the provider entries and the owner hardware are available, the honest result is **BLOCKED**;
-the host image checks and the runbook are the delivered UI1 preparation.
