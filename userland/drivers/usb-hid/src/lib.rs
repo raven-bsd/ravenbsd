@@ -13,6 +13,8 @@
 
 #![no_std]
 
+#[cfg(target_os = "none")]
+pub mod clock;
 pub mod console;
 pub mod mouse_service;
 pub mod pointer;
@@ -28,8 +30,9 @@ pub use service::KeyboardService;
 
 pub use raven_usb_hid::{
     BUTTON_BACK, BUTTON_FORWARD, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BootMouse, Error,
-    KeyEvent, KeyEvents, Layout, MOUSE_REPORT_LEN, Mouse, MouseError, MouseReport, PointerEvent,
-    SetupPacket, TransferRing,
+    KeyBytes, KeyEvent, KeyEvents, KeyLocks, Layout, MAX_KEY_BYTES, MOUSE_REPORT_LEN, Mouse,
+    MouseError, MouseReport, PointerEvent, SetupPacket, TerminalModes, TransferRing, encode_event,
+    encode_usage,
 };
 
 /// The `kbd:` instance path the console server opens for keyboard input.

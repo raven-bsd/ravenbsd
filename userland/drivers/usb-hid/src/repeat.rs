@@ -2,6 +2,10 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 //! Auto-repeat model for the keyboard service.
+//!
+//! Like FreeBSD `ukbd` and NetBSD `wskbd`, the repeater stores the held HID usage and asks the
+//! shared key encoder for the current byte sequence on each repeat. Modifier and lock changes
+//! therefore affect repeated keys, and named keys such as arrows repeat as sequences.
 
 /// Delay before the first repeat and the interval between repeats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,12 +39,11 @@ impl Default for RepeatSettings {
     }
 }
 
-/// The last ASCII key held and its next repeat deadline.
+/// The last repeatable HID usage held and its next repeat deadline.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Repeat {
     settings: RepeatSettings,
     usage: u8,
-    ascii: Option<u8>,
     next_ns: u64,
     active: bool,
 }
@@ -52,7 +55,6 @@ impl Repeat {
         Self {
             settings,
             usage: 0,
-            ascii: None,
             next_ns: 0,
             active: false,
         }
@@ -69,12 +71,11 @@ impl Repeat {
         self.settings = settings;
     }
 
-    /// A key press: an ASCII key becomes the repeating key, a non-ASCII press leaves the current
-    /// repeat alone (a modifier must not cancel a held letter).
-    pub fn press(&mut self, usage: u8, ascii: Option<u8>, now_ns: u64) {
-        if let Some(ascii) = ascii {
+    /// A repeatable key press becomes the repeating key; non-repeatable presses leave the
+    /// current repeat alone (a modifier must not cancel a held letter).
+    pub fn press(&mut self, usage: u8, now_ns: u64) {
+        if usage != 0 {
             self.usage = usage;
-            self.ascii = Some(ascii);
             self.active = true;
             self.next_ns = now_ns.saturating_add(self.settings.delay_ns);
         }
@@ -87,22 +88,24 @@ impl Repeat {
         }
     }
 
-    /// Produce one repeat byte when the deadline has passed.
+    /// Produce the repeating usage when the deadline has passed.
     pub fn tick(&mut self, now_ns: u64) -> Option<u8> {
-        if !self.active || self.settings.period_ns == 0 {
-            return None;
-        }
-        if now_ns < self.next_ns {
+        if !self.active || self.settings.period_ns == 0 || now_ns < self.next_ns {
             return None;
         }
         self.next_ns = now_ns.saturating_add(self.settings.period_ns);
-        self.ascii
+        Some(self.usage)
+    }
+
+    /// The usage currently repeating, if any.
+    #[must_use]
+    pub const fn usage(&self) -> u8 {
+        self.usage
     }
 
     /// Stop repeating.
     pub fn clear(&mut self) {
         self.usage = 0;
-        self.ascii = None;
         self.next_ns = 0;
         self.active = false;
     }

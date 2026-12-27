@@ -216,7 +216,9 @@ mod program {
         console_println!("usb-keyboard: serving");
         let mut first = true;
         loop {
-            service.poll().map_err(hid_text)?;
+            service
+                .poll_and_tick(usb_hid::clock::monotonic_ns())
+                .map_err(hid_text)?;
             let mut console = [0u8; 8];
             let count = service.read_console(&mut console);
             if count > 0 {

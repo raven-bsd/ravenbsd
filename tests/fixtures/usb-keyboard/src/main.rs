@@ -103,7 +103,7 @@ fn main(_args: raven_rt::Args) -> i32 {
     }
     let mut console = [0u8; 8];
     let count = service.read_console(&mut console);
-    if count != 4 || console.get(..4) != Some(&b"hiB\n"[..]) {
+    if count != 4 || console.get(..4) != Some(&b"hiB\r"[..]) {
         return fail("console bytes");
     }
     if service.poll() != Ok(0) {

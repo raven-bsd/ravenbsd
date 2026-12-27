@@ -109,7 +109,7 @@ fn reports_become_console_bytes() {
     assert_eq!(service.console_len(), 4);
     let mut out = [0u8; 8];
     assert_eq!(service.read_console(&mut out), 4);
-    assert_eq!(&out[..4], b"hiB\n");
+    assert_eq!(&out[..4], b"hiB\r");
     assert_eq!(service.poll(), Ok(0));
     assert_eq!(service.ring().submits.get(), 9);
 }
@@ -142,14 +142,108 @@ fn uk_layout_and_repeat_reach_the_queue() {
         delay_ns: 100,
         period_ns: 50,
     });
-    assert_eq!(service.poll_at(1_000), Ok(1));
+    assert_eq!(service.poll_at(1_000), Ok(2));
+    let mut out = [0u8; 8];
+    assert_eq!(service.read_console(&mut out), 2);
+    assert_eq!(&out[..2], &[0xc2, 0xa3]);
+    assert_eq!(service.tick(1_099), 0);
+    assert_eq!(service.tick(1_100), 2);
+    assert_eq!(service.read_console(&mut out), 2);
+    assert_eq!(&out[..2], &[0xc2, 0xa3]);
+    assert_eq!(service.tick(1_149), 0);
+    assert_eq!(service.tick(1_150), 2);
+    assert_eq!(service.read_console(&mut out), 2);
+    assert_eq!(&out[..2], &[0xc2, 0xa3]);
+}
+
+#[test]
+fn navigation_keys_repeat_as_terminal_sequences() {
+    use crate::repeat::RepeatSettings;
+
+    let fake = Fake::default();
+    fake.reports.borrow_mut()[0] = [0x00, 0, 0x52, 0, 0, 0, 0, 0]; // Up arrow
+    fake.reports.borrow_mut()[1] = [0x00, 0, 0x00, 0, 0, 0, 0, 0]; // release
+    fake.count.set(2);
+    let mut service = KeyboardService::new(fake);
+    assert_eq!(service.init(&BOOT_KEYBOARD_DESCRIPTOR), Ok(()));
+    service.set_repeat(RepeatSettings {
+        delay_ns: 100,
+        period_ns: 50,
+    });
+    assert_eq!(service.poll_at(0), Ok(3));
+    let mut out = [0u8; 8];
+    assert_eq!(service.read_console(&mut out), 3);
+    assert_eq!(&out[..3], b"\x1b[A");
+    assert_eq!(service.tick(99), 0);
+    assert_eq!(service.tick(100), 3);
+    assert_eq!(service.read_console(&mut out), 3);
+    assert_eq!(&out[..3], b"\x1b[A");
+    assert_eq!(service.poll_at(110), Ok(0));
+    assert_eq!(service.tick(1_000), 0);
+}
+
+#[test]
+fn modifier_changes_affect_repeat_encoding() {
+    let fake = Fake::default();
+    fake.reports.borrow_mut()[0] = [0x00, 0, 0x04, 0, 0, 0, 0, 0]; // a
+    fake.reports.borrow_mut()[1] = [0x02, 0, 0x04, 0, 0, 0, 0, 0]; // Shift pressed while a is held
+    fake.reports.borrow_mut()[2] = [0x00, 0, 0x04, 0, 0, 0, 0, 0]; // Shift released while a is held
+    fake.count.set(3);
+    let mut service = KeyboardService::new(fake);
+    assert_eq!(service.init(&BOOT_KEYBOARD_DESCRIPTOR), Ok(()));
+    assert_eq!(service.poll_at(0), Ok(1));
     let mut out = [0u8; 8];
     assert_eq!(service.read_console(&mut out), 1);
-    assert_eq!(out[0], 0xa3);
-    assert_eq!(service.tick(1_099), 0);
-    assert_eq!(service.tick(1_100), 1);
+    assert_eq!(out[0], b'a');
+    assert_eq!(service.poll_at(10), Ok(0));
+    assert_eq!(service.tick(500_000_000), 1);
     assert_eq!(service.read_console(&mut out), 1);
-    assert_eq!(out[0], 0xa3);
+    assert_eq!(out[0], b'A');
+    assert_eq!(service.poll_at(510_000_000), Ok(0));
+    assert_eq!(service.tick(550_000_000), 1);
+    assert_eq!(service.read_console(&mut out), 1);
+    assert_eq!(out[0], b'a');
+}
+
+#[test]
+fn caps_lock_toggle_does_not_replace_a_held_repeat_key() {
+    let fake = Fake::default();
+    fake.reports.borrow_mut()[0] = [0x00, 0, 0x04, 0, 0, 0, 0, 0]; // a
+    fake.reports.borrow_mut()[1] = [0x00, 0, 0x04, 0x39, 0, 0, 0, 0]; // Caps Lock while a is held
+    fake.count.set(2);
+    let mut service = KeyboardService::new(fake);
+    assert_eq!(service.init(&BOOT_KEYBOARD_DESCRIPTOR), Ok(()));
+    assert_eq!(service.poll_at(0), Ok(1));
+    let mut out = [0u8; 8];
+    assert_eq!(service.read_console(&mut out), 1);
+    assert_eq!(out[0], b'a');
+    assert_eq!(service.poll_at(10), Ok(0));
+    assert_eq!(service.tick(500_000_000), 1);
+    assert_eq!(service.read_console(&mut out), 1);
+    assert_eq!(out[0], b'A');
+}
+
+#[test]
+fn poll_and_tick_uses_one_timestamp_for_input_and_repeat() {
+    use crate::repeat::RepeatSettings;
+
+    let fake = Fake::default();
+    fake.reports.borrow_mut()[0] = [0x00, 0, 0x04, 0, 0, 0, 0, 0];
+    fake.count.set(1);
+    let mut service = KeyboardService::new(fake);
+    assert_eq!(service.init(&BOOT_KEYBOARD_DESCRIPTOR), Ok(()));
+    service.set_repeat(RepeatSettings {
+        delay_ns: 100,
+        period_ns: 50,
+    });
+    assert_eq!(service.poll_and_tick(0), Ok(1));
+    let mut out = [0u8; 8];
+    assert_eq!(service.read_console(&mut out), 1);
+    assert_eq!(out[0], b'a');
+    assert_eq!(service.poll_and_tick(99), Ok(0));
+    assert_eq!(service.poll_and_tick(100), Ok(1));
+    assert_eq!(service.read_console(&mut out), 1);
+    assert_eq!(out[0], b'a');
 }
 
 #[test]
@@ -174,7 +268,9 @@ fn detach_releases_stuck_keys_and_stops_repeat() {
     let mut key = false;
     for event in releases.iter() {
         assert!(!event.pressed);
-        assert_eq!(event.ascii, None);
+        assert_eq!(event.modifiers, 0);
+        assert_eq!(event.locks, KeyLocks::default());
+        assert_eq!(event.layout, Layout::Us);
         shift |= event.usage == 0xe1;
         key |= event.usage == 0x04;
     }
@@ -186,6 +282,7 @@ fn detach_releases_stuck_keys_and_stops_repeat() {
     assert_eq!(service.keyboard().keyboard().modifiers(), 0);
     assert!(!service.keyboard().keyboard().caps());
     assert!(!service.keyboard().keyboard().num_lock());
+    assert!(!service.keyboard().keyboard().scroll_lock());
     assert_eq!(service.poll(), Err(Error::NotInitialized));
     assert_eq!(service.detach().count, 0);
 }

@@ -677,12 +677,10 @@ fn keyboard_bond_matches_connection_address_and_forget_releases_keys() {
         assert!(bond.verified([2; 6], 0x33).is_err());
         assert!(bond.verified(addr, 0x34).is_err());
         bond.verified(addr, 0x33).unwrap();
-        assert!(
-            bond.input(&report)
-                .unwrap()
-                .iter()
-                .any(|k| k.ascii == Some(b'a'))
-        );
+        assert!(bond.input(&report).unwrap().iter().any(|k| {
+            raven_usb_hid::encode_event(k, raven_usb_hid::TerminalModes::default())
+                .is_some_and(|bytes| bytes.as_slice() == b"a")
+        }));
         assert_eq!(bond.input(&report).unwrap().count, 0);
         let released = if reconnect {
             bond.forget()
@@ -725,7 +723,10 @@ fn classic_keyboard_requires_bond_authentication_encryption_and_matching_cid() {
         assert!(keyboard.input(&bad).is_err());
     }
     let keys = keyboard.input(&report).unwrap();
-    assert!(keys.iter().any(|key| key.ascii == Some(b'A')));
+    assert!(keys.iter().any(|key| {
+        raven_usb_hid::encode_event(key, raven_usb_hid::TerminalModes::default())
+            .is_some_and(|bytes| bytes.as_slice() == b"A")
+    }));
     assert_eq!(keyboard.input(&report).unwrap().count, 0);
     encryption[6] = 0;
     let released = keyboard.event(&encryption).unwrap();

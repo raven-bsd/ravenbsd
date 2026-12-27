@@ -3,7 +3,7 @@
 
 use super::*;
 use core::cell::Cell;
-use usb_hid::{BOOT_KEYBOARD_DESCRIPTOR, SetupPacket};
+use usb_hid::{BOOT_KEYBOARD_DESCRIPTOR, RepeatSettings, SetupPacket};
 
 #[derive(Default)]
 struct Transport {
@@ -47,6 +47,7 @@ fn disconnect_during_held_key_clears_state() {
                 Ok(now.get() < 250_000_000)
             },
             |bytes| output.push((now.get(), bytes.to_vec())),
+            || now.get(),
             |ns| {
                 assert_eq!(ns, 10_000_000);
                 now.set(now.get() + ns);
@@ -63,4 +64,30 @@ fn disconnect_during_held_key_clears_state() {
     }
     assert_eq!(output, [(0, vec![b'A']), (0, vec![b'a'])]);
     assert_eq!(service.ring().submissions, 4);
+}
+
+#[test]
+fn serve_console_drives_typematic_repeat_from_the_injected_clock() {
+    let mut service = KeyboardService::new(Transport::default());
+    service.init(&BOOT_KEYBOARD_DESCRIPTOR).unwrap();
+    service.ring_mut().report = Some([0, 0, 0x04, 0, 0, 0, 0, 0]);
+    service.set_repeat(RepeatSettings {
+        delay_ns: 20_000_000,
+        period_ns: 1_000_000_000,
+    });
+    let now = Cell::new(0);
+    let mut output = Vec::new();
+    serve_console(
+        &mut service,
+        |_| Ok(now.get() < 250_000_000),
+        |bytes| output.push((now.get(), bytes.to_vec())),
+        || now.get(),
+        |ns| now.set(now.get() + ns),
+    )
+    .unwrap();
+    assert_eq!(
+        output,
+        [(0, vec![b'a']), (20_000_000, vec![b'a'])]
+    );
+    assert_eq!(service.ring().submissions, 2);
 }

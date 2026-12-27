@@ -3,7 +3,8 @@
 
 //! USB HID boot-protocol keyboard reports.
 
-use crate::keymap::{CAPS_LOCK, Layout, MODIFIER_FIRST, NUM_LOCK, key_to_ascii_layout};
+use crate::encode::KeyLocks;
+use crate::keymap::{CAPS_LOCK, Layout, MODIFIER_FIRST, NUM_LOCK, SCROLL_LOCK};
 
 /// Boot-protocol keyboard report length.
 pub const BOOT_REPORT_LEN: usize = 8;
@@ -50,15 +51,19 @@ impl BootReport {
     }
 }
 
-/// One decoded key transition.
+/// One decoded key transition with the translation context at the time of the event.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyEvent {
     /// HID usage identifier.
     pub usage: u8,
     /// True on a press, false on a release.
     pub pressed: bool,
-    /// ASCII translation under the current shift/caps state, when the key has one.
-    pub ascii: Option<u8>,
+    /// Active modifier bitmap for this event.
+    pub modifiers: u8,
+    /// Active Caps/Num/Scroll lock state for this event.
+    pub locks: KeyLocks,
+    /// Active keyboard layout for this event.
+    pub layout: Layout,
 }
 
 /// A bounded batch of key events.
@@ -91,6 +96,7 @@ pub struct Keyboard {
     keys: [u8; 6],
     caps: bool,
     num_lock: bool,
+    scroll_lock: bool,
     layout: Layout,
 }
 
@@ -103,6 +109,7 @@ impl Keyboard {
             keys: [0; 6],
             caps: false,
             num_lock: false,
+            scroll_lock: false,
             layout: Layout::Us,
         }
     }
@@ -115,6 +122,7 @@ impl Keyboard {
             keys: [0; 6],
             caps: false,
             num_lock: false,
+            scroll_lock: false,
             layout,
         }
     }
@@ -146,6 +154,22 @@ impl Keyboard {
     #[must_use]
     pub const fn num_lock(&self) -> bool {
         self.num_lock
+    }
+
+    /// True when Scroll Lock is active.
+    #[must_use]
+    pub const fn scroll_lock(&self) -> bool {
+        self.scroll_lock
+    }
+
+    /// Current Caps/Num/Scroll lock state.
+    #[must_use]
+    pub const fn locks(&self) -> KeyLocks {
+        KeyLocks {
+            caps: self.caps,
+            num_lock: self.num_lock,
+            scroll_lock: self.scroll_lock,
+        }
     }
 
     /// True while either Shift bit is held.
@@ -194,6 +218,11 @@ impl Keyboard {
         if report.keys.contains(&NUM_LOCK) && !self.keys.contains(&NUM_LOCK) {
             self.num_lock = !self.num_lock;
         }
+        if report.keys.contains(&SCROLL_LOCK) && !self.keys.contains(&SCROLL_LOCK) {
+            self.scroll_lock = !self.scroll_lock;
+        }
+        let locks = self.locks();
+        let layout = self.layout;
         let changed = self.modifiers ^ report.modifiers;
         let mut bit = 0u8;
         while bit < 8 {
@@ -201,7 +230,9 @@ impl Keyboard {
                 events.push(KeyEvent {
                     usage: MODIFIER_FIRST.saturating_add(bit),
                     pressed: report.modifiers & (1 << bit) != 0,
-                    ascii: None,
+                    modifiers: report.modifiers,
+                    locks,
+                    layout,
                 });
             }
             bit = bit.saturating_add(1);
@@ -213,7 +244,9 @@ impl Keyboard {
                 events.push(KeyEvent {
                     usage: key,
                     pressed: false,
-                    ascii: translate(key, self.modifiers, self.caps, self.num_lock, self.layout),
+                    modifiers: self.modifiers,
+                    locks,
+                    layout,
                 });
             }
         }
@@ -222,7 +255,9 @@ impl Keyboard {
                 events.push(KeyEvent {
                     usage: key,
                     pressed: true,
-                    ascii: translate(key, self.modifiers, self.caps, self.num_lock, self.layout),
+                    modifiers: self.modifiers,
+                    locks,
+                    layout,
                 });
             }
         }
@@ -231,10 +266,6 @@ impl Keyboard {
     }
 }
 
-/// ASCII for one usage under the current layout, modifiers and locks.
-fn translate(usage: u8, modifiers: u8, caps: bool, num_lock: bool, layout: Layout) -> Option<u8> {
-    key_to_ascii_layout(usage, layout, modifiers, caps, num_lock)
-}
 
 #[cfg(test)]
 #[path = "report_ut.rs"]

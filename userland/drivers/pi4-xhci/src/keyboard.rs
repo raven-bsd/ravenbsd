@@ -11,15 +11,17 @@ pub(crate) fn serve_console<R: TransferRing>(
     service: &mut KeyboardService<R>,
     mut connected: impl FnMut(&mut R) -> Result<bool, String>,
     mut push: impl FnMut(&[u8]),
+    mut now_ns: impl FnMut() -> u64,
     mut sleep: impl FnMut(u64),
 ) -> Result<(), String> {
     let mut ticks = 0u32;
     loop {
+        let now = now_ns();
         if ticks.is_multiple_of(25) && !connected(service.ring_mut())? {
             return Ok(());
         }
         ticks = ticks.wrapping_add(1);
-        if let Err(error) = service.poll() {
+        if let Err(error) = service.poll_and_tick(now) {
             if matches!(error, HidError::NoDevice | HidError::NotInitialized) {
                 return Ok(());
             }

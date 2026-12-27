@@ -76,7 +76,12 @@ fn a_report_produces_events_and_resubmits() {
     let events = device.poll().expect("poll").expect("events");
     assert_eq!(events.count, 2);
     assert_eq!(events.events[0].usage, 0xe1);
-    assert_eq!(events.events[1].ascii, Some(b'A'));
+    assert_eq!(
+        crate::encode::encode_event(&events.events[1], crate::encode::TerminalModes::default())
+            .expect("shift+a")
+            .as_slice(),
+        b"A"
+    );
     assert_eq!(device.ring().submitted.get(), 2);
     assert_eq!(device.poll(), Ok(None));
 }

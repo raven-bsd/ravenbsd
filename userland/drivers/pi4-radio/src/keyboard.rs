@@ -7,7 +7,7 @@ use raven_pi4::bluetooth::{
     Advertisement, Error, HCI_COMMAND_TIMEOUT_MS, KeyboardBond, acl_buffers, acl_payload,
     connection_accept_timeout, le_reports,
 };
-use usb_hid::{ConsoleInput, KeyEvents};
+use usb_hid::{ConsoleInput, KeyEvents, TerminalModes, encode_event};
 use zeroize::Zeroizing;
 
 // BR/EDR security sequence from NetBSD sys/netbt/{hci.h,hci_link.c,hci_event.c}.
@@ -755,11 +755,13 @@ impl<B: Bonds> KeyboardService<B> {
                 let events = self.keyboard.input(p)?;
                 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
                 let empty = self.console.is_empty();
-                for e in events.iter() {
-                    if e.pressed
-                        && let Some(byte) = e.ascii
+                for event in events.iter() {
+                    if event.pressed
+                        && let Some(encoded) = encode_event(event, TerminalModes::default())
                     {
-                        self.console.push(byte);
+                        for &byte in encoded.as_slice() {
+                            self.console.push(byte);
+                        }
                     }
                 }
                 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]

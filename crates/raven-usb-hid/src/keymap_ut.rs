@@ -24,10 +24,10 @@ fn digits_and_shifted_punctuation() {
 }
 
 #[test]
-fn control_keys_and_space() {
-    assert_eq!(key_to_ascii(0x28, false, false), Some(b'\n'));
+fn control_keys_and_space_use_terminal_bytes() {
+    assert_eq!(key_to_ascii(0x28, false, false), Some(b'\r'));
     assert_eq!(key_to_ascii(0x29, false, false), Some(0x1b));
-    assert_eq!(key_to_ascii(0x2a, false, false), Some(0x08));
+    assert_eq!(key_to_ascii(0x2a, false, false), Some(0x7f));
     assert_eq!(key_to_ascii(0x2b, false, false), Some(b'\t'));
     assert_eq!(key_to_ascii(0x2c, false, false), Some(b' '));
 }
@@ -37,6 +37,8 @@ fn modifiers_and_unknown_usages_have_no_ascii() {
     assert_eq!(key_to_ascii(0xe0, false, false), None);
     assert_eq!(key_to_ascii(0xe7, true, true), None);
     assert_eq!(key_to_ascii(0x39, false, false), None);
+    assert_eq!(key_to_ascii(0x47, false, false), None);
+    assert_eq!(key_to_ascii(0x53, false, false), None);
     assert_eq!(key_to_ascii(0x4f, false, false), None);
     assert_eq!(key_to_ascii(0x00, false, false), None);
     assert!(is_modifier(0xe0));
@@ -50,9 +52,10 @@ fn uk_differs_on_the_iso_keys() {
         key_to_ascii_layout(0x1f, Layout::Uk, LEFT_SHIFT, false, false),
         Some(b'"')
     );
+    // `£` is UTF-8 in the key encoder; the single-byte ASCII helper returns none.
     assert_eq!(
         key_to_ascii_layout(0x20, Layout::Uk, LEFT_SHIFT, false, false),
-        Some(0xa3)
+        None
     );
     assert_eq!(
         key_to_ascii_layout(0x34, Layout::Uk, LEFT_SHIFT, false, false),
@@ -96,7 +99,7 @@ fn donor_netbsd_uk_shifted_map() {
     );
     assert_eq!(
         key_to_ascii_layout(0x28, Layout::Uk, LEFT_SHIFT, false, false),
-        Some(b'\n')
+        Some(b'\r')
     );
     assert_eq!(
         key_to_ascii_layout(0x35, Layout::Uk, LEFT_SHIFT, false, false),
@@ -150,7 +153,7 @@ fn num_lock_selects_keypad_digits() {
     );
     assert_eq!(
         key_to_ascii_layout(0x58, Layout::Us, 0, false, false),
-        Some(b'\n')
+        Some(b'\r')
     );
 }
 

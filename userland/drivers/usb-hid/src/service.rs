@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Keyboard service: boot reports in, console bytes out.
+//! Keyboard service: boot reports in, terminal byte sequences out.
 
-use raven_usb_hid::{BootKeyboard, Error, KeyEvent, KeyEvents, Keyboard, Layout, TransferRing};
+use raven_usb_hid::{
+    BootKeyboard, Error, KeyEvent, KeyEvents, KeyLocks, Keyboard, Layout, TerminalModes,
+    TransferRing, encode_event, encode_usage,
+};
 
 use crate::console::ConsoleInput;
 use crate::repeat::{Repeat, RepeatSettings};
@@ -16,6 +19,7 @@ pub struct KeyboardService<R: TransferRing> {
     keyboard: BootKeyboard<R>,
     console: ConsoleInput,
     repeat: Repeat,
+    modes: TerminalModes,
     attached: bool,
     held: [u8; MAX_HELD],
 }
@@ -27,6 +31,10 @@ impl<R: TransferRing> KeyboardService<R> {
             keyboard: BootKeyboard::new(ring),
             console: ConsoleInput::new(),
             repeat: Repeat::new(RepeatSettings::DEFAULT),
+            modes: TerminalModes {
+                application_cursor: false,
+                application_keypad: false,
+            },
             attached: false,
             held: [0; MAX_HELD],
         }
@@ -38,6 +46,10 @@ impl<R: TransferRing> KeyboardService<R> {
             keyboard: BootKeyboard::with_layout(ring, layout),
             console: ConsoleInput::new(),
             repeat: Repeat::new(RepeatSettings::DEFAULT),
+            modes: TerminalModes {
+                application_cursor: false,
+                application_keypad: false,
+            },
             attached: false,
             held: [0; MAX_HELD],
         }
@@ -67,10 +79,11 @@ impl<R: TransferRing> KeyboardService<R> {
     /// reset, and [`Self::poll_at`] returns [`Error::NotInitialized`] until a new [`Self::init`].
     /// Detaching twice is harmless and returns no events.
     pub fn detach(&mut self) -> KeyEvents {
+        let layout = self.keyboard.keyboard().layout();
         self.attached = false;
         self.repeat.clear();
         self.reset_keyboard();
-        self.release_stuck()
+        self.release_stuck(layout)
     }
 
     /// True while a device is attached and initialized.
@@ -79,7 +92,18 @@ impl<R: TransferRing> KeyboardService<R> {
         self.attached
     }
 
-    /// Decode one completed report and queue the pressed-key ASCII.
+    /// Select the terminal cursor/keypad mode state used for subsequent bytes and repeats.
+    pub fn set_terminal_modes(&mut self, modes: TerminalModes) {
+        self.modes = modes;
+    }
+
+    /// Current terminal cursor/keypad mode state.
+    #[must_use]
+    pub const fn terminal_modes(&self) -> TerminalModes {
+        self.modes
+    }
+
+    /// Decode one completed report and queue the pressed-key bytes.
     ///
     /// This is the S62-compatible entry point: it uses time 0 for the repeat deadline, so a
     /// caller that polls without a clock never sees repeats. Use [`Self::poll_at`] and
@@ -92,10 +116,10 @@ impl<R: TransferRing> KeyboardService<R> {
         self.poll_at(0)
     }
 
-    /// Decode one report at `now_ns` and queue its pressed-key ASCII.
+    /// Decode one report at `now_ns` and queue the encoded pressed keys.
     ///
-    /// Releases, modifiers and non-ASCII keys do not produce console bytes; a pressed ASCII key
-    /// becomes the repeat key. Returns the number of bytes queued.
+    /// Releases, modifiers and lock keys do not produce console bytes; a pressed key that encodes
+    /// to bytes becomes the repeat key. Returns the number of bytes queued.
     ///
     /// # Errors
     ///
@@ -111,12 +135,14 @@ impl<R: TransferRing> KeyboardService<R> {
         for event in events.iter() {
             self.track(event);
             if event.pressed {
-                if let Some(ascii) = event.ascii
-                    && self.console.push(ascii)
-                {
-                    queued = queued.saturating_add(1);
+                if let Some(encoded) = encode_event(event, self.modes) {
+                    for byte in encoded.as_slice() {
+                        if self.console.push(*byte) {
+                            queued = queued.saturating_add(1);
+                        }
+                    }
+                    self.repeat.press(event.usage, now_ns);
                 }
-                self.repeat.press(event.usage, event.ascii, now_ns);
             } else {
                 self.repeat.release(event.usage);
             }
@@ -124,15 +150,45 @@ impl<R: TransferRing> KeyboardService<R> {
         Ok(queued)
     }
 
-    /// Emit one auto-repeat byte when the deadline has passed.
+    /// Poll one report and emit one repeat at `now_ns`.
+    ///
+    /// This is the driver service-loop entry point: both the Pi 4 and generic xHCI loops use the
+    /// same monotonic timestamp for the initial press deadline and typematic repeats.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotInitialized`] before [`Self::init`], or a transport/report error.
+    pub fn poll_and_tick(&mut self, now_ns: u64) -> Result<usize, Error> {
+        let queued = self.poll_at(now_ns)?;
+        Ok(queued.saturating_add(self.tick(now_ns)))
+    }
+
+    /// Emit one auto-repeat sequence when the deadline has passed.
     pub fn tick(&mut self, now_ns: u64) -> usize {
         if !self.attached {
             return 0;
         }
-        let Some(byte) = self.repeat.tick(now_ns) else {
+        let Some(usage) = self.repeat.tick(now_ns) else {
             return 0;
         };
-        if self.console.push(byte) { 1 } else { 0 }
+        let keyboard = self.keyboard.keyboard();
+        let Some(encoded) = encode_usage(
+            usage,
+            keyboard.layout(),
+            keyboard.modifiers(),
+            keyboard.locks(),
+            self.modes,
+        ) else {
+            self.repeat.clear();
+            return 0;
+        };
+        let mut queued = 0usize;
+        for byte in encoded.as_slice() {
+            if self.console.push(*byte) {
+                queued = queued.saturating_add(1);
+            }
+        }
+        queued
     }
 
     /// Replace the repeat rate.
@@ -192,7 +248,7 @@ impl<R: TransferRing> KeyboardService<R> {
         self.held = [0; MAX_HELD];
     }
 
-    /// Reset modifiers, held keys, Caps Lock and Num Lock while preserving the layout.
+    /// Reset modifiers, held keys and locks while preserving the layout.
     fn reset_keyboard(&mut self) {
         let layout = self.keyboard.keyboard().layout();
         *self.keyboard.keyboard_mut() = Keyboard::with_layout(layout);
@@ -212,7 +268,7 @@ impl<R: TransferRing> KeyboardService<R> {
     }
 
     /// Build synthetic releases for every held usage and clear the held set.
-    fn release_stuck(&mut self) -> KeyEvents {
+    fn release_stuck(&mut self, layout: Layout) -> KeyEvents {
         let mut releases = KeyEvents::default();
         for usage in self.held {
             if usage == 0 {
@@ -222,7 +278,9 @@ impl<R: TransferRing> KeyboardService<R> {
                 *slot = KeyEvent {
                     usage,
                     pressed: false,
-                    ascii: None,
+                    modifiers: 0,
+                    locks: KeyLocks::default(),
+                    layout,
                 };
                 releases.count = releases.count.saturating_add(1);
             }

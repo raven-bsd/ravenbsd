@@ -59,7 +59,7 @@ regex = '^usb-keyboard: boot protocol ok$'
 regex = '^usb-keyboard: enumerated keys=4$'
 
 [[expect]]
-regex = '^usb-keyboard: console hex=\[68, 69, 42, 0a\]$'
+regex = '^usb-keyboard: console hex=\[68, 69, 42, 0d\]$'
 
 [[expect]]
 regex = '^usb-keyboard: ok$'

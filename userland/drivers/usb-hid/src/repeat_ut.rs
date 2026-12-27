@@ -13,44 +13,44 @@ const SETTINGS: RepeatSettings = RepeatSettings {
 #[test]
 fn no_repeat_before_the_delay() {
     let mut repeat = Repeat::new(SETTINGS);
-    repeat.press(0x04, Some(b'a'), 1_000);
+    repeat.press(0x04, 1_000);
     assert_eq!(repeat.tick(1_099), None);
-    assert_eq!(repeat.tick(1_100), Some(b'a'));
+    assert_eq!(repeat.tick(1_100), Some(0x04));
 }
 
 #[test]
 fn repeats_at_the_period() {
     let mut repeat = Repeat::new(SETTINGS);
-    repeat.press(0x04, Some(b'a'), 0);
-    assert_eq!(repeat.tick(100), Some(b'a'));
+    repeat.press(0x04, 0);
+    assert_eq!(repeat.tick(100), Some(0x04));
     assert_eq!(repeat.tick(149), None);
-    assert_eq!(repeat.tick(150), Some(b'a'));
-    assert_eq!(repeat.tick(200), Some(b'a'));
+    assert_eq!(repeat.tick(150), Some(0x04));
+    assert_eq!(repeat.tick(200), Some(0x04));
 }
 
 #[test]
 fn release_stops_the_repeat() {
     let mut repeat = Repeat::new(SETTINGS);
-    repeat.press(0x04, Some(b'a'), 0);
+    repeat.press(0x04, 0);
     repeat.release(0x04);
     assert!(!repeat.active());
     assert_eq!(repeat.tick(1_000), None);
 }
 
 #[test]
-fn a_new_ascii_key_replaces_the_held_one() {
+fn a_new_repeatable_key_replaces_the_held_one() {
     let mut repeat = Repeat::new(SETTINGS);
-    repeat.press(0x04, Some(b'a'), 0);
-    repeat.press(0x05, Some(b'b'), 10);
-    assert_eq!(repeat.tick(110), Some(b'b'));
+    repeat.press(0x04, 0);
+    repeat.press(0x05, 10);
+    assert_eq!(repeat.tick(110), Some(0x05));
 }
 
 #[test]
-fn a_non_ascii_press_does_not_cancel_the_held_letter() {
+fn a_non_repeatable_press_does_not_cancel_the_held_letter() {
     let mut repeat = Repeat::new(SETTINGS);
-    repeat.press(0x04, Some(b'a'), 0);
-    repeat.press(0xe1, None, 10);
-    assert_eq!(repeat.tick(100), Some(b'a'));
+    repeat.press(0x04, 0);
+    repeat.press(0x00, 10);
+    assert_eq!(repeat.tick(100), Some(0x04));
 }
 
 #[test]
@@ -60,6 +60,14 @@ fn a_zero_period_disables_repetition() {
         period_ns: 0,
     };
     let mut repeat = Repeat::new(settings);
-    repeat.press(0x04, Some(b'a'), 0);
+    repeat.press(0x04, 0);
     assert_eq!(repeat.tick(1_000), None);
+}
+
+#[test]
+fn named_keys_repeat_as_their_usage() {
+    let mut repeat = Repeat::new(SETTINGS);
+    repeat.press(0x52, 0); // Up arrow
+    assert_eq!(repeat.tick(100), Some(0x52));
+    assert_eq!(repeat.usage(), 0x52);
 }

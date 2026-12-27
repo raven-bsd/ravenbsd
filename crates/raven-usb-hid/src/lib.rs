@@ -15,6 +15,7 @@
 
 pub mod descriptor;
 pub mod device;
+pub mod encode;
 pub mod keymap;
 pub mod mouse;
 pub mod report;
@@ -25,10 +26,13 @@ pub use descriptor::{
     parse_hid_descriptor, parse_report_descriptor,
 };
 pub use device::{BootKeyboard, REPORT_ENDPOINT, TransferRing};
+pub use encode::{
+    KeyBytes, KeyLocks, MAX_KEY_BYTES, TerminalModes, encode_event, encode_usage,
+};
 pub use keymap::{
     CAPS_LOCK, LEFT_ALT, LEFT_CTRL, LEFT_GUI, LEFT_SHIFT, Layout, MODIFIER_FIRST, MODIFIER_LAST,
-    NUM_LOCK, RIGHT_ALT, RIGHT_CTRL, RIGHT_GUI, RIGHT_SHIFT, alt, altgr, control, gui, is_modifier,
-    key_to_ascii, key_to_ascii_layout, shift,
+    NUM_LOCK, RIGHT_ALT, RIGHT_CTRL, RIGHT_GUI, RIGHT_SHIFT, SCROLL_LOCK, alt, altgr, control, gui,
+    is_modifier, key_to_ascii, key_to_ascii_layout, shift,
 };
 pub use mouse::{
     BUTTON_BACK, BUTTON_FORWARD, BUTTON_LEFT, BUTTON_MASK, BUTTON_MIDDLE, BUTTON_RIGHT, BootMouse,

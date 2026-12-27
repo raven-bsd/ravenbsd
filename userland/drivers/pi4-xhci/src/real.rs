@@ -247,6 +247,7 @@ fn run_bound_keyboard(
         &mut service,
         |transport| transport.binding.connected(transport.controller),
         crate::kbd::push,
+        usb_hid::clock::monotonic_ns,
         |ns| {
             let _ = raven_rt::nanosleep(ns);
         },
