@@ -13,7 +13,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$root"
 
-timeout 300 sh tests/fixtures/einkd-image/build.sh
-timeout 60 sh tests/fixtures/einkd-image/build.sh --check
+sh tests/fixtures/einkd-image/build.sh
+sh tests/fixtures/einkd-image/build.sh --check
 
-exec timeout 1800 cargo xtask image --arch aarch64 --platform pi4 --profile pi4-eink
+exec cargo xtask image --arch aarch64 --platform pi4 --profile pi4-eink --output build/fixtures/pi4-eink.img

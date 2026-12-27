@@ -12,7 +12,7 @@
 #   scripts/pi4-eink-evidence.sh --dry-run
 #   scripts/pi4-eink-evidence.sh --serial /dev/ttyUSB0 --log build/pi4/eink.serial.log \
 #       --photo board-eink.jpg --panel <SKU> --url https://... --ntp 2026-11-21T16:00:00Z \
-#       --refresh 60 --image build/aarch64/ravenbsd-pi4.img
+#       --refresh 60 --image build/fixtures/pi4-eink.img
 #   scripts/pi4-eink-evidence.sh --log existing.serial.log --photo ... --panel ... \
 #       --url ... --ntp ... --refresh ... --image ...
 #
@@ -32,7 +32,7 @@ dry_run=0
 serial=
 log=
 duration=120
-image=build/aarch64/ravenbsd-pi4.img
+image=build/fixtures/pi4-eink.img
 photo=
 panel=
 url=
@@ -52,7 +52,7 @@ Board capture / evidence:
   --serial <dev>    UART adapter to capture (default duration 120 s)
   --log <path>      serial transcript path (required with --serial)
   --duration <sec>  bounded capture duration (default 120)
-  --image <path>    Pi 4 image (default build/aarch64/ravenbsd-pi4.img)
+  --image <path>    Pi 4 fixture (default build/fixtures/pi4-eink.img)
   --photo <path>    photographed E-Ink panel image
   --panel <sku>     panel SKU/model
   --url <url>       fetched content URL
@@ -202,8 +202,8 @@ pi4-eink-evidence: dry run; no serial port opened; no evidence file written
 pi4-eink-evidence: 1. image: sh scripts/pi4-eink-build.sh
 pi4-eink-evidence:    builds einkd/spi0d from the pinned ravenbsd-rpi revision, records the BSP
 pi4-eink-evidence:    revision/tree and binary SHA-256 values in /etc/einkd-image.manifest, then
-pi4-eink-evidence:    builds build/aarch64/ravenbsd-pi4.img
-pi4-eink-evidence: 2. flash: dd if=build/aarch64/ravenbsd-pi4.img of=/dev/<sdX> bs=4M conv=fsync
+pi4-eink-evidence:    builds build/fixtures/pi4-eink.img
+pi4-eink-evidence: 2. use the separately prepared E-Ink hardware test fixture
 pi4-eink-evidence:    record sha256sum of the image before and after the write
 pi4-eink-evidence: 3. boot: attach the UART, run scripts/pi4-serial.sh, and wait for the Pi 4
 pi4-eink-evidence:    board marker and a brush login on the serial console

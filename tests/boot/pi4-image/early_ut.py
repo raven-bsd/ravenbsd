@@ -15,7 +15,7 @@ class EarlyBootTests(unittest.TestCase):
         # Size optimization can outline even a range check into high .text.
         # Check the linked code: a host build or source check cannot see this.
         default = Path(__file__).resolve().parents[3] / (
-            "build/cargo/kernel-aarch64-pi4/aarch64-unknown-none-softfloat/"
+            "build/work-pi4/src/build/cargo/kernel-aarch64-pi4/aarch64-unknown-none-softfloat/"
             "release/raven-kernel"
         )
         disassembly = subprocess.check_output(

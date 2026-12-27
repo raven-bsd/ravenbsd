@@ -48,7 +48,7 @@ make_board_log() {
 # started: 2026-11-18T00:00:00Z
 # host: Linux 6.0 aarch64
 # commit: 0123456789abcdef0123456789abcdef01234567
-# image: build/aarch64/ravenbsd-pi4.img
+# image: build/images/ravenbsd-pi4.img
 # image sha256: 0a3e917d45e80d38c2c2e842639bca77a38a6457c86bfd4b03a254d7cf8c64d4
 # device: /dev/ttyUSB0 at 115200 8N1
 # host dynamic: 0x0000000000000001 (NEEDED) Shared library: [libc.so.1]

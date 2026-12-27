@@ -42,7 +42,7 @@ help|Show this grouped help
 group:Variables
 ARCH|Target architecture: x86_64, aarch64 or riscv64
 PLATFORM|Board platform: generic or pi4
-PROFILE|Image profile: base, shell, release, pi4-release, ...
+PROFILE|Public distribution from make profiles; run uses internal QEMU profiles
 RELEASE|Set to 1 for an optimised component build
 VERBOSE|Set to 1 to print the commands xtask runs
 SOAK_SECONDS|Smoke workload seconds (default 120)

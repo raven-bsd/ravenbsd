@@ -17,7 +17,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$root"
 
-image=build/aarch64/ravenbsd-pi4-sd.img
+image=build/images/ravenbsd-pi4.img
 device=/dev/ttyUSB0
 log=
 photo=
@@ -36,7 +36,7 @@ usage:
   scripts/pi4-ui-evidence.sh --capture [-d TTY] [-l LOG] [-i IMAGE]
   scripts/pi4-ui-evidence.sh --verify --log LOG --photo PHOTO [-i IMAGE]
 
-  -i, --image PATH   Pi 4 SD image (default: build/aarch64/ravenbsd-pi4-sd.img)
+  -i, --image PATH   Pi 4 SD image (default: build/images/ravenbsd-pi4.img)
   -d, --device TTY   UART adapter (default: /dev/ttyUSB0)
   -l, --log PATH     serial log path (default: build/pi4/ui1-serial.log)
   -p, --photo PATH   owner photo/screenshot of the HDMI monitor
@@ -107,16 +107,13 @@ No VCC on the UART header. Record monitor model/native resolution, keyboard mode
 adapter, image SHA and the exact log path.
 
 1. Host: build the current SD image and run the host checks:
-     RAVEN_RPI_FIRMWARE=/path/to/ravenbsd-resources/rpi-firmware/boot \
-       SOURCE_DATE_EPOCH=1700000000 \
-       cargo xtask image --arch aarch64 --platform pi4 --profile pi4-rootfs
+     make image PROFILE=pi4
      sh scripts/pi4-ui-evidence.sh --strict --host-only
      sh scripts/pi4-ui-evidence.sh --check
      make check-fast
 
 2. Owner: flash the SD card and insert it (never reflash over a mounted/root disk):
-     sudo sh scripts/pi4-install.sh --flash /dev/sdX --yes \
-       -i build/aarch64/ravenbsd-pi4-sd.img
+     raven-flash build/images/ravenbsd-pi4.img
    Connect HDMI, the USB keyboard and the UART adapter (115200 8N1), then power on.
 
 3. Capture the UART log (foreground; stop with Ctrl-C and keep the footer):
@@ -170,9 +167,6 @@ host_check() {
         echo "pi4-ui-evidence: image=$image"
         echo "pi4-ui-evidence: image_sha256=$(sha256_file "$image")"
 
-        sh scripts/pi4-release.sh --check -i "$image" > "$root/build/ui1-release-check.log" 2>&1 ||
-            { tail -20 "$root/build/ui1-release-check.log" >&2; fail "pi4-release --check failed"; }
-        tail -6 "$root/build/ui1-release-check.log"
         sh scripts/pi4-serial.sh --check -i "$image" > "$root/build/ui1-serial-check.log" 2>&1 ||
             { tail -20 "$root/build/ui1-serial-check.log" >&2; fail "pi4-serial --check failed"; }
         tail -4 "$root/build/ui1-serial-check.log"
@@ -183,13 +177,11 @@ host_check() {
             echo "pi4-ui-evidence: board BLOCKED: no /dev/ttyUSB* or /dev/ttyACM* adapter"
             board_blocked=1
         fi
-        echo "pi4-ui-evidence: block devices (owner chooses the SD card; do not guess):"
-        lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS 2>/dev/null | sed -n '1,20p' || true
     else
         echo "pi4-ui-evidence: host-only: image and board checks skipped"
     fi
 
-    userspace=profiles/pi4-release.d/20-userspace.toml
+    userspace=profiles/pi4-rootfs.d/20-userspace.toml
     consd=userland/servers/consd/src/main.rs
     usbhid=userland/drivers/usb-hid/src/main.rs
     usbhid_lib=userland/drivers/usb-hid/src/lib.rs

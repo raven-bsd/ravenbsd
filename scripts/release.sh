@@ -103,7 +103,8 @@ check_inputs() {
 	need_file "scripts/qemu-release.sh"
 	need_mgmt "architecture/product-data/release-qemu.md"
 	# REL3: Pi 4 release image and serial gate.
-	need_file "scripts/pi4-release.sh"
+	need_file "profiles/distributions.toml"
+	need_file "xtask/src/distribution/verify.rs"
 	need_mgmt "architecture/product-data/pi4-release.md"
 	# REL4: Pi 4 GENET link/DHCP/ping evidence.
 	need_file "scripts/pi4-net-evidence.sh"

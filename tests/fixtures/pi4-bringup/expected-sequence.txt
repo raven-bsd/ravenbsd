@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Ordered Pi 4 bring-up markers used by scripts/pi4-bringup.sh --markers.
+# Ordered Pi 4 bring-up markers used by scripts/pi4-serial.sh --markers.
 # Fields: stage|marker|meaning. The kernel/login/shell rows are the REL3
 # release gate (tests/fixtures/pi4-release/gate-markers.txt); the devd/genet
 # and netd rows are expected only after REL3 enables the platform services

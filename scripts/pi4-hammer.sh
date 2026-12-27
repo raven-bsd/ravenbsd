@@ -31,7 +31,7 @@ WORK=build/pi4-hammer
 RESULTS=$WORK/results.tsv
 HOST_OUT=
 BOARD_OUT=$WORK/board-matrix.md
-IMAGE=build/aarch64/ravenbsd-pi4.img
+IMAGE=build/images/ravenbsd-pi4.img
 
 MODE=
 OUT=
@@ -39,7 +39,6 @@ DEVICE=
 BOARD_LOG=
 FAILURES=0
 SKIPS=0
-FIRMWARE=
 
 usage() {
     cat <<'EOF'
@@ -107,43 +106,6 @@ if [ -z "$OUT" ] && [ "$MODE" = host ]; then
 fi
 
 mkdir -p "$WORK" || exit 2
-
-# The firmware lives in the read-only workspace resources, not in the clone. xtask looks beside
-# the physical clone; a minion checkout can sit on another disk, so also check the workspace
-# convention and an explicit override.
-find_firmware() {
-    if [ -n "${RAVEN_RPI_FIRMWARE:-}" ]; then
-        if [ -d "$RAVEN_RPI_FIRMWARE" ]; then
-            FIRMWARE=$RAVEN_RPI_FIRMWARE
-            return 0
-        fi
-        echo "pi4-hammer: RAVEN_RPI_FIRMWARE is not a directory: $RAVEN_RPI_FIRMWARE" >&2
-        return 1
-    fi
-    for candidate in \
-        "$ROOT/../ravenbsd-resources/rpi-firmware/boot" \
-        "$ROOT/../../ravenbsd-resources/rpi-firmware/boot" \
-        "$ROOT/../../../ravenbsd-resources/rpi-firmware/boot" \
-        "$ROOT/../../../../ravenbsd-resources/rpi-firmware/boot" \
-        "${HOME:-/nonexistent}/work/ravenos-workspace/ravenbsd-resources/rpi-firmware/boot" \
-        "${HOME:-/nonexistent}/ravenbsd-resources/rpi-firmware/boot"
-    do
-        if [ -d "$candidate" ]; then
-            FIRMWARE=$candidate
-            RAVEN_RPI_FIRMWARE=$candidate
-            export RAVEN_RPI_FIRMWARE
-            return 0
-        fi
-    done
-    if [ -n "${RAVENBSD_WORKSPACE:-}" ] &&
-        [ -d "$RAVENBSD_WORKSPACE/ravenbsd-resources/rpi-firmware/boot" ]; then
-        FIRMWARE=$RAVENBSD_WORKSPACE/ravenbsd-resources/rpi-firmware/boot
-        RAVEN_RPI_FIRMWARE=$FIRMWARE
-        export RAVEN_RPI_FIRMWARE
-        return 0
-    fi
-    return 1
-}
 
 slugify() {
     printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g; s/--*/-/g; s/^-//; s/-$//'
@@ -296,19 +258,7 @@ write_host_matrix() {
         printf -- '- Rust: `%s`\n' "$matrix_rust"
         printf -- '- QEMU aarch64: `%s`\n' "$matrix_qemu"
         printf -- '- Pi 4 image: `%s` sha256 `%s`\n' "$IMAGE" "$matrix_image_sha"
-        if [ -n "$FIRMWARE" ]; then
-            case "$FIRMWARE" in
-                */ravenbsd-resources/rpi-firmware/boot)
-                    matrix_firmware=ravenbsd-resources/rpi-firmware/boot
-                    ;;
-                *)
-                    matrix_firmware=$FIRMWARE
-                    ;;
-            esac
-            printf -- '- Firmware: `%s` (external read-only checkout)\n' "$matrix_firmware"
-        else
-            printf -- '- Firmware: not found; set `RAVEN_RPI_FIRMWARE`\n'
-        fi
+        printf -- '- Firmware: see `build/images/ravenbsd-pi4.manifest.json`\n'
         printf '\n## Build and image\n\n'
         printf '| Step | Owner | Command | Result | Evidence |\n'
         printf '|---|---|---|---|---|\n'
@@ -364,7 +314,7 @@ sh scripts/pi4-hammer.sh --board --device /dev/ttyUSB0
 
 | Step | Owner | Exact command | Status |
 |---|---|---|---|
-| Serial capture and FAT manifest | jerry/J3 | `scripts/pi4-serial.sh -d /dev/ttyUSB0 -i build/aarch64/ravenbsd-pi4.img` | UNVERIFIED |
+| Serial capture and image verification | jerry/J3 | `scripts/pi4-serial.sh -d /dev/ttyUSB0` | UNVERIFIED |
 | GENET board markers | otto/O4 | `scripts/pi4-genet-evidence.sh build/pi4/<image-sha256>.log` | UNVERIFIED |
 | GENET/audio soak markers | otto/O6 | `scripts/pi4-soak.sh build/pi4/<image-sha256>.log` | UNVERIFIED |
 | Root mount | jerry/J5 | capture the log and look for `svcd: root mounted at /root` and `fsd-ufs: mounted block:` | UNVERIFIED (pi4-root case absent: J5 is blocked) |
@@ -380,16 +330,11 @@ EOF
 
 host_mode() {
     : >"$RESULTS"
-    if find_firmware; then
-        printf 'pi4-hammer: firmware=%s\n' "$FIRMWARE"
-    else
-        printf 'pi4-hammer: warning: Raspberry Pi firmware not found; the pi4 image step will fail\n' >&2
-    fi
 
     run_command_step build "aarch64 kernel" aarch64 "dave/S13" yes \
         "cargo xtask build kernel --arch aarch64" 'Finished'
     run_command_step build "pi4 image" aarch64 "jerry/K35" yes \
-        "cargo xtask image --arch aarch64 --platform pi4 --profile pi4" 'ravenbsd-pi4\.img'
+        "make image PROFILE=pi4" 'ravenbsd-pi4\.img'
     if [ -f "$IMAGE" ]; then
         run_command_step build "pi4 image manifest" aarch64 "jerry/J3" yes \
             "scripts/pi4-serial.sh --check -i $IMAGE" 'pi4-manifest: PASSED'
@@ -499,8 +444,7 @@ write_board_matrix() {
             "$AUDIO_STATUS" "$AUDIO_EVIDENCE"
         printf '\n## Board procedure\n\n'
         printf '```sh\n'
-        printf 'RAVEN_RPI_FIRMWARE=/path/to/rpi-firmware/boot \\\n'
-        printf '    cargo xtask image --arch aarch64 --platform pi4 --profile pi4\n'
+        printf 'make image PROFILE=pi4\n'
         printf 'sh scripts/pi4-hammer.sh --board --device /dev/ttyUSB0\n'
         printf '```\n\n'
         printf 'Stop the capture with Ctrl-C after the shell or the first failure. Then run\n'
@@ -528,8 +472,7 @@ board_mode() {
 
     if [ -n "$DEVICE" ]; then
         if [ ! -f "$IMAGE" ]; then
-            find_firmware >/dev/null 2>&1 || true
-            if ! sh -c "cargo xtask image --arch aarch64 --platform pi4 --profile pi4" \
+            if ! make image PROFILE=pi4 \
                 >"$WORK/board-image.log" 2>&1; then
                 printf 'pi4-hammer: cannot build the pi4 image; see %s\n' \
                     "$WORK/board-image.log" >&2
