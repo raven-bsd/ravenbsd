@@ -165,6 +165,11 @@ mod program {
     }
 
     fn report(gpt: &Gpt, records: &[PartitionRecord]) {
+        if let Some(lba) = gpt.noncanonical_backup_lba {
+            raven_rt::console_println!(
+                "blockd: gpt backup at image LBA {lba} before device end; using verified image layout"
+            );
+        }
         raven_rt::console_println!("blockd: gpt ok partitions={}", records.len());
         for partition in &gpt.partitions {
             raven_rt::console_println!(

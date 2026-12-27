@@ -55,6 +55,7 @@ fn put_u64(data: &mut [u8], offset: usize, value: u64) {
 fn write_entry(array: &mut [u8], index: usize, start: u64, end: u64, name: &str) {
     let offset = index * 128;
     array[offset] = 0xaf; // nonzero type GUID
+    array[offset + 16] = u8::try_from(index + 1).expect("unique partition GUID");
     put_u64(array, offset + 32, start);
     put_u64(array, offset + 40, end);
     for (slot, unit) in array[offset + 56..offset + 128]
@@ -667,4 +668,135 @@ fn device_scan_stops_after_a_bad_protective_mbr() {
     let mut source = CountingSource::new(image, TOTAL);
     assert_eq!(scan_device(&mut source), Err(GptError::NoProtectiveMbr));
     assert_eq!(source.requested(), 1);
+}
+
+#[test]
+fn raw_copy_scans_only_the_declared_gpt_on_each_boot() {
+    let image = valid_image();
+    let expected = scan(&image).unwrap();
+    let gib = (1_u64 << 30) / GPT_SECTOR as u64;
+    for total in [TOTAL, TOTAL + 1, TOTAL * 2, 16 * gib, 64 * gib] {
+        // A read past the copied image fails even on the large virtual cards.
+        let mut card = CountingSource::new(image.clone(), total);
+        for boot in 1..=2 {
+            let gpt = scan_device(&mut card).unwrap_or_else(|e| panic!("{total} sectors: {e:?}"));
+            assert_eq!(gpt.disk_guid, expected.disk_guid);
+            assert_eq!(gpt.partitions, expected.partitions);
+            assert_eq!(
+                gpt.noncanonical_backup_lba,
+                (total > TOTAL).then_some(BACKUP_HEADER)
+            );
+            assert_eq!(card.requested(), boot * 67);
+            assert_eq!(card.image, image);
+        }
+    }
+}
+
+#[test]
+fn raw_copy_ignores_a_stale_gpt_but_never_recovers_from_it() {
+    let mut old = device_image(TOTAL * 2, 128, 2);
+    for lba in [1, TOTAL * 2 - 1] {
+        old[lba as usize * GPT_SECTOR + 56] ^= 1;
+        refresh_header_crc(&mut old, lba);
+    }
+    let stale = scan(&old).unwrap();
+    let image = valid_image();
+    old[..image.len()].copy_from_slice(&image);
+    let mut card = CountingSource::new(old.clone(), TOTAL * 2);
+    let gpt = scan_device(&mut card).unwrap();
+    assert_ne!(gpt.disk_guid, stale.disk_guid);
+    assert_ne!(gpt.partitions, stale.partitions);
+    assert_eq!(gpt, scan(&old).unwrap());
+    assert_eq!(gpt, scan_prefix(&image, TOTAL * 2).unwrap());
+    assert!(card.reads.iter().all(|(lba, n)| lba + n <= TOTAL));
+    for lba in [1, BACKUP_HEADER] {
+        card.image = old.clone();
+        card.image[lba as usize * GPT_SECTOR..][..GPT_SECTOR].fill(0);
+        assert_eq!(scan_device(&mut card), Err(GptError::BadHeader));
+    }
+}
+
+fn reject_raw_copy(image: &[u8], error: GptError) {
+    let mut disk = image.to_vec();
+    disk.resize(TOTAL as usize * GPT_SECTOR * 2, 0);
+    assert_eq!(
+        scan_device(&mut CountingSource::new(disk.clone(), TOTAL * 2)),
+        Err(error)
+    );
+    assert_eq!(scan(&disk), Err(error));
+    assert_eq!(scan_prefix(image, TOTAL * 2), Err(error));
+}
+
+#[test]
+fn raw_copy_requires_both_header_and_array_crcs() {
+    for (lba, error) in [
+        (1, GptError::BadHeaderCrc),
+        (BACKUP_HEADER, GptError::BadHeaderCrc),
+        (PRIMARY_ENTRIES, GptError::BadEntryCrc),
+        (BACKUP_ENTRIES, GptError::BadEntryCrc),
+    ] {
+        let mut image = valid_image();
+        image[lba as usize * GPT_SECTOR + 56] ^= 1;
+        reject_raw_copy(&image, error);
+    }
+}
+
+#[test]
+fn raw_copy_requires_agreeing_headers_and_independent_arrays() {
+    let backup = BACKUP_HEADER as usize * GPT_SECTOR;
+    for field in [32, 40, 48, 56] {
+        let mut image = valid_image();
+        image[backup + field] ^= 2;
+        refresh_header_crc(&mut image, BACKUP_HEADER);
+        reject_raw_copy(&image, GptError::BackupMismatch);
+    }
+    let mut image = valid_image();
+    put_u64(&mut image, backup + 72, PRIMARY_ENTRIES);
+    refresh_header_crc(&mut image, BACKUP_HEADER);
+    reject_raw_copy(&image, GptError::BadHeader);
+
+    let mut image = valid_image();
+    image[BACKUP_ENTRIES as usize * GPT_SECTOR + 16] ^= 8;
+    write_header(&mut image, BACKUP_HEADER, BACKUP_ENTRIES);
+    reject_raw_copy(&image, GptError::BackupMismatch);
+}
+
+#[test]
+fn raw_copy_rejects_bad_ranges_and_partition_identities() {
+    for (offset, value) in [(32, 100), (40, BACKUP_ENTRIES), (32, 201), (16, 0), (16, 1)] {
+        let mut image = valid_image();
+        for lba in [PRIMARY_ENTRIES, BACKUP_ENTRIES] {
+            put_u64(&mut image, lba as usize * GPT_SECTOR + 128 + offset, value);
+        }
+        write_header(&mut image, 1, PRIMARY_ENTRIES);
+        write_header(&mut image, BACKUP_HEADER, BACKUP_ENTRIES);
+        reject_raw_copy(&image, GptError::BadEntry);
+    }
+}
+
+#[test]
+fn raw_copy_rejects_inconsistent_protective_extent_or_disk_guid() {
+    for offset in [450, 454, 458, 466] {
+        let mut image = valid_image();
+        image[offset] ^= 1;
+        reject_raw_copy(&image, GptError::NoProtectiveMbr);
+    }
+    let mut image = valid_image();
+    for lba in [1, BACKUP_HEADER] {
+        image[lba as usize * GPT_SECTOR + 56..][..16].fill(0);
+        refresh_header_crc(&mut image, lba);
+    }
+    reject_raw_copy(&image, GptError::BadHeader);
+}
+
+#[test]
+fn raw_copy_requires_a_complete_image_even_for_a_prefix() {
+    let mut image = valid_image();
+    image.pop();
+    assert_eq!(scan(&image), Err(GptError::BadHeader));
+    assert_eq!(scan_prefix(&image, TOTAL * 2), Err(GptError::BadHeader));
+    let mut card = CountingSource::new(image, TOTAL * 2);
+    assert_eq!(scan_device(&mut card), Err(GptError::Io));
+    card.total = TOTAL - 1;
+    assert_eq!(scan_device(&mut card), Err(GptError::BadHeader));
 }
