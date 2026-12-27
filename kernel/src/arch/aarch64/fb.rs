@@ -3,25 +3,29 @@
 
 //! Raspberry Pi 4 HDMI display-console early glue.
 //!
-//! The boot path follows FreeBSD `bcm2835_fb`: it first asks the VideoCore firmware for the
-//! physical geometry the firmware has already configured for scanout (`GET_PHYSICAL_W_H`), then
-//! requests a linear display buffer at that geometry with virtual size equal to physical size,
-//! zero virtual offsets and ignored alpha over mailbox channel 8. If the geometry query is
-//! unavailable it falls back to 1280x720. The buffer is mapped through the existing HHDM, and
-//! every kernel log line is mirrored to it. The UART remains the primary/recovery console: a
-//! missing mailbox, a malformed property response or an unmapped buffer logs one fallback line
-//! and leaves serial output untouched.
+//! The boot path follows the display mode the VideoCore firmware actually negotiated for HDMI,
+//! not a kernel-guessed mode. It reads the firmware's inner physical geometry and overscan border,
+//! clears a nonzero border when the firmware permits it, and recovers the full raster before
+//! requesting a linear display buffer with virtual size equal to physical size, zero virtual
+//! offsets, ignored alpha and zero overscan over mailbox channel 8. Monitor EDID preferred timing
+//! is read for native-mode diagnostics and validation; it is a geometry fallback only when the
+//! firmware geometry query is unavailable, with 1280x720 as the final fallback. Overriding a
+//! different negotiated mode with the EDID preference would make the firmware scale the
+//! framebuffer. The buffer is mapped through the existing HHDM, and every kernel log line is
+//! mirrored to it. The UART remains the primary/recovery console: a missing mailbox, a malformed
+//! property response or an unmapped buffer logs one fallback line and leaves serial output
+//! untouched.
 //!
 //! The message buffer and the display buffer are normal cacheable SDRAM. The CPU owns the buffer
 //! before the mailbox write and the firmware owns the display buffer after it is handed over, so
 //! the glue cleans the property buffer before the doorbell, invalidates it after the response, and
-//! keeps authoritative logical cells whose native Terminus bitmap pixels are rasterised 1:1 into
-//! the maximum whole-cell grid, centering only the unavoidable remainder. Synchronized updates
-//! survive arbitrary transport splits. Changed scanout runs are cleaned before VideoCore reads
-//! them. This is a text console; there is no GPU command stream, DRM or mode-set beyond the
-//! firmware property call. After the boot enclosure drains, `fb_output` keeps parsing ordered
-//! while a sleeping worker snapshots bounded dirty cells and paints directly into scanout outside
-//! the terminal/IRQ lock, as in FreeBSD VT.
+//! keeps authoritative logical cells whose native Terminus bitmap pixels are rasterised 1:1
+//! inside the 5% safe-area whole-cell grid. Synchronized updates survive arbitrary transport
+//! splits. Changed cells are composed in a bounded scratch band and committed as complete scanline
+//! runs cleaned before VideoCore reads them. This is a text console; there is no GPU command
+//! stream, DRM or mode-set beyond the firmware property call. After the boot enclosure drains,
+//! `fb_output` keeps parsing ordered while a sleeping worker snapshots bounded dirty cells and
+//! paints outside the terminal/IRQ lock, as in FreeBSD VT.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -130,7 +134,7 @@ pub fn geometry() -> Option<Geometry> {
     })
 }
 
-/// Usable text columns for the native Terminus strike and native full-cell grid.
+/// Usable text columns for the native Terminus strike and 5% safe-area cell grid.
 pub fn columns() -> Option<u32> {
     let mode = geometry()?;
     Some(ConsoleLayout::new(mode.width, mode.height)?.columns())
@@ -157,10 +161,19 @@ pub fn set_kernel_offset(offset: u64) {
 
 /// Query the firmware display buffer and start mirroring kernel log output to it.
 ///
-/// The firmware's configured physical geometry selects the display mode, as in FreeBSD
-/// `bcm2835_fb`; an unavailable geometry query falls back to the [`DisplayRequest::default`]
-/// 1280x720 mode. A mailbox or buffer failure is logged once and leaves the UART-only path in
-/// place.
+/// The display mode is the one the firmware negotiated for HDMI (the mode the VideoCore actually
+/// scans out), not a kernel-guessed mode. The kernel reads the firmware's inner geometry and
+/// overscan border, clears a nonzero border when the firmware permits it, and recovers the full
+/// raster used for the framebuffer allocation. It also reads the monitor's EDID preferred
+/// detailed timing so the boot diagnostics can identify a native mode and flag a firmware/EDID
+/// mismatch; a mismatched preferred timing never overrides the negotiated mode, because the
+/// firmware scales a differently sized framebuffer. EDID is used as a geometry fallback only
+/// when the firmware geometry query itself is unavailable. If neither is available the request
+/// falls back to the `DisplayRequest::default()` 1280x720 mode.
+///
+/// The requested response is validated against the requested physical/virtual geometry, depth,
+/// pixel order and pitch before the buffer is mapped. Any mailbox, geometry or validation
+/// failure is logged and leaves the UART-only path in place.
 pub fn init() {
     if ACTIVE.load(Ordering::Acquire) {
         return;
@@ -170,47 +183,77 @@ pub fn init() {
         crate::kprintln!("fb: no Pi 4 kernel offset; UART only");
         return;
     }
-    let mut request = DisplayRequest::default();
-    let mode_source = if let Some((width, height)) = query_geometry(offset) {
-        request.width = width;
-        request.height = height;
-        "firmware"
-    } else {
-        "fallback"
+    let edid = query_edid(offset);
+    let firmware = query_geometry(offset);
+    let overscan_before = query_overscan(offset);
+    let overscan_after = settle_overscan(offset, overscan_before);
+    let firmware_full =
+        firmware.map(|inner| mailbox::recover_display_mode(inner, overscan_before, overscan_after));
+    let (fw_w, fw_h) = match firmware {
+        Some((width, height)) => (width, height),
+        None => (0, 0),
     };
-    let length = {
-        // SAFETY: boot calls `init` once, before any other display-buffer user; the buffer is
-        // owned here and reused for the display allocation request.
-        let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
-        match mailbox::encode_request(buffer, &request) {
-            Ok(length) => length,
-            Err(error) => {
-                crate::kprintln!("fb: encode failed: {error:?}");
-                return;
-            }
-        }
+    let (edid_w, edid_h) = match edid {
+        Some((width, height)) => (width, height),
+        None => (0, 0),
     };
-    if let Err(message) = send_mailbox(offset, length) {
-        crate::kprintln!("{message}");
-        return;
+    crate::kprintln!(
+        "fb: modes firmware={}x{} edid={}x{}",
+        fw_w,
+        fw_h,
+        edid_w,
+        edid_h
+    );
+    let default = DisplayRequest::default();
+    let (primary_width, primary_height, primary_source) = match firmware_full {
+        Some((width, height)) => (width, height, "firmware"),
+        None => match edid {
+            Some((width, height)) => (width, height, "edid"),
+            None => (default.width, default.height, "fallback"),
+        },
+    };
+    let mut selected =
+        request_display(offset, primary_width, primary_height).map(|info| (info, primary_source));
+    if selected.is_none()
+        && let Some((width, height)) = edid
+        && (width, height) != (primary_width, primary_height)
+    {
+        selected = request_display(offset, width, height).map(|info| (info, "edid"));
     }
-    // SAFETY: the mailbox response is now invalidated and `init` owns the property buffer.
-    let buffer = unsafe { &(*BUFFER.0.get()).0 };
-    let Some(response) = buffer.get(..length) else {
-        crate::kprintln!("fb: property length out of range");
+    if selected.is_none()
+        && (default.width, default.height) != (primary_width, primary_height)
+        && edid != Some((default.width, default.height))
+    {
+        selected =
+            request_display(offset, default.width, default.height).map(|info| (info, "fallback"));
+    }
+    let Some((info, mode_source)) = selected else {
+        crate::kprintln!("fb: display request failed; UART only");
         return;
     };
-    let info = match mailbox::decode_response(response) {
-        Ok(info) => info,
-        Err(error) => {
-            crate::kprintln!("fb: response rejected: {error:?}; UART only");
-            return;
-        }
-    };
-    let Some(format) = PixelFormat::from_depth(info.depth) else {
+    let Some(format) = PixelFormat::from_depth_order(info.depth, info.pixel_order) else {
         crate::kprintln!("fb: depth {} unsupported; UART only", info.depth);
         return;
     };
+    if !format.is_32bpp_ordered() {
+        crate::kprintln!("fb: depth {} unsupported; UART only", info.depth);
+        return;
+    }
+    let Some(row_bytes) = info
+        .width
+        .checked_mul(u32::try_from(format.bytes_per_pixel()).unwrap_or(u32::MAX))
+    else {
+        crate::kprintln!("fb: display row size overflow; UART only");
+        return;
+    };
+    if info.pitch < row_bytes {
+        crate::kprintln!(
+            "fb: pitch {} smaller than row bytes {}; UART only",
+            info.pitch,
+            row_bytes
+        );
+        return;
+    }
     let physical = mailbox::vcbus_to_armc(info.address);
     let Some(required) = u64::from(info.pitch).checked_mul(u64::from(info.height)) else {
         crate::kprintln!("fb: display size overflow; UART only");
@@ -257,6 +300,23 @@ pub fn init() {
     FRAMEBUFFER_PITCH.store(info.pitch, Ordering::Release);
     FRAMEBUFFER_DEPTH.store(info.depth, Ordering::Release);
     ACTIVE.store(true, Ordering::Release);
+    let order = if info.pixel_order == mailbox::PIXEL_ORDER_RGB {
+        "RGB"
+    } else {
+        "BGR"
+    };
+    let pitch_exact = info.pitch == row_bytes;
+    let preferred = edid.is_none_or(|(width, height)| (width, height) == (info.width, info.height));
+    let full_raster = overscan_after.is_none_or(|[top, bottom, left, right]| {
+        top == 0 && bottom == 0 && left == 0 && right == 0
+    });
+    let native = info.width == info.virtual_width
+        && info.height == info.virtual_height
+        && info.offset_x == 0
+        && info.offset_y == 0
+        && info.pitch >= row_bytes
+        && preferred
+        && full_raster;
     crate::kprintln!(
         "fb: {}x{}x{} pitch={} base=0x{:x} bus=0x{:x} mode={}",
         info.width,
@@ -267,6 +327,55 @@ pub fn init() {
         info.address,
         mode_source
     );
+    crate::kprintln!(
+        "fb: display physical={}x{} virtual={}x{} offset={},{} row_bytes={} order={} native={}",
+        info.width,
+        info.height,
+        info.virtual_width,
+        info.virtual_height,
+        info.offset_x,
+        info.offset_y,
+        row_bytes,
+        order,
+        native
+    );
+    match overscan_after {
+        Some([top, bottom, left, right]) => crate::kprintln!(
+            "fb: display source={} pitch_exact={} allocation={} fw={}x{} edid={}x{} overscan={},{},{},{}",
+            mode_source,
+            pitch_exact,
+            info.size,
+            fw_w,
+            fw_h,
+            edid_w,
+            edid_h,
+            top,
+            bottom,
+            left,
+            right
+        ),
+        None => crate::kprintln!(
+            "fb: display source={} pitch_exact={} allocation={} fw={}x{} edid={}x{} overscan=unknown",
+            mode_source,
+            pitch_exact,
+            info.size,
+            fw_w,
+            fw_h,
+            edid_w,
+            edid_h
+        ),
+    }
+    if let Some((expected_width, expected_height)) = edid
+        && (info.width, info.height) != (expected_width, expected_height)
+    {
+        crate::kprintln!(
+            "fb: display mode {}x{} differs from EDID preferred {}x{}; keeping firmware geometry for 1:1 pixels",
+            info.width,
+            info.height,
+            expected_width,
+            expected_height
+        );
+    }
     crate::kprintln!(
         "fb: console {}x{} cells={}x{} font={}x{} scale={} origin={},{}",
         layout.width,
@@ -281,6 +390,258 @@ pub fn init() {
     );
 }
 
+/// Encode and perform one validated display request.
+fn request_display(offset: u64, width: u32, height: u32) -> Option<mailbox::DisplayInfo> {
+    let request = DisplayRequest {
+        width,
+        height,
+        ..DisplayRequest::default()
+    };
+    let length = {
+        // SAFETY: boot calls `init` once, before any other display-buffer user; the buffer is
+        // owned here and reused for the display allocation request.
+        let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
+        match mailbox::encode_request(buffer, &request) {
+            Ok(length) => length,
+            Err(error) => {
+                crate::kprintln!("fb: encode failed: {error:?}");
+                return None;
+            }
+        }
+    };
+    if let Err(message) = send_mailbox(offset, length) {
+        crate::kprintln!("{message}");
+        return None;
+    }
+    // SAFETY: the mailbox response is now invalidated and `init` owns the property buffer.
+    let buffer = unsafe { &(*BUFFER.0.get()).0 };
+    let Some(response) = buffer.get(..length) else {
+        crate::kprintln!("fb: property length out of range");
+        return None;
+    };
+    let info = match mailbox::decode_response(response) {
+        Ok(info) => info,
+        Err(error) => {
+            crate::kprintln!("fb: display response rejected: {error:?}");
+            return None;
+        }
+    };
+    let Some(format) = PixelFormat::from_depth_order(info.depth, info.pixel_order) else {
+        crate::kprintln!(
+            "fb: display depth/order rejected: depth={} order={}",
+            info.depth,
+            info.pixel_order
+        );
+        return None;
+    };
+    let Some(row_bytes) = info
+        .width
+        .checked_mul(u32::try_from(format.bytes_per_pixel()).unwrap_or(u32::MAX))
+    else {
+        crate::kprintln!("fb: display row size overflow");
+        return None;
+    };
+    if !format.is_32bpp_ordered()
+        || info.width != request.width
+        || info.height != request.height
+        || info.virtual_width != request.width
+        || info.virtual_height != request.height
+        || info.offset_x != 0
+        || info.offset_y != 0
+        || info.depth != request.depth
+        || (info.pixel_order != mailbox::PIXEL_ORDER_RGB
+            && info.pixel_order != mailbox::PIXEL_ORDER_BGR)
+        || info.pitch < row_bytes
+    {
+        crate::kprintln!(
+            "fb: display mode rejected: requested {}x{}x{} order={} got physical={}x{} virtual={}x{} offset={},{} pitch={} depth={} order={}",
+            request.width,
+            request.height,
+            request.depth,
+            request.pixel_order,
+            info.width,
+            info.height,
+            info.virtual_width,
+            info.virtual_height,
+            info.offset_x,
+            info.offset_y,
+            info.pitch,
+            info.depth,
+            info.pixel_order
+        );
+        return None;
+    }
+    Some(info)
+}
+
+/// Ask the firmware for the first EDID block and return its preferred detailed timing.
+fn query_edid(offset: u64) -> Option<(u32, u32)> {
+    let length = {
+        // SAFETY: boot calls `init` once before any other display-buffer user.
+        let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
+        match mailbox::encode_edid_request(buffer, 0) {
+            Ok(length) => length,
+            Err(error) => {
+                crate::kprintln!("fb: EDID encode failed: {error:?}; continuing without EDID");
+                return None;
+            }
+        }
+    };
+    if let Err(message) = send_mailbox(offset, length) {
+        crate::kprintln!("fb: EDID query failed: {message}; continuing without EDID");
+        return None;
+    }
+    // SAFETY: `send_mailbox` invalidated the property buffer after the firmware response.
+    let buffer = unsafe { &(*BUFFER.0.get()).0 };
+    let Some(response) = buffer.get(..length) else {
+        crate::kprintln!("fb: EDID property length out of range; continuing without EDID");
+        return None;
+    };
+    match mailbox::decode_edid_response(response) {
+        Ok(mode) => Some(mode),
+        Err(error) => {
+            crate::kprintln!(
+                "fb: EDID preferred timing unavailable: {error:?}; continuing without EDID"
+            );
+            None
+        }
+    }
+}
+
+/// Query the firmware's actual overscan values.
+fn query_overscan(offset: u64) -> Option<[u32; 4]> {
+    let length = {
+        // SAFETY: boot calls `init` once before any other display-buffer user.
+        let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
+        match mailbox::encode_overscan_query(buffer) {
+            Ok(length) => length,
+            Err(error) => {
+                crate::kprintln!("fb: overscan query encode failed: {error:?}");
+                return None;
+            }
+        }
+    };
+    if let Err(message) = send_mailbox(offset, length) {
+        crate::kprintln!("fb: overscan query failed: {message}");
+        return None;
+    }
+    // SAFETY: `send_mailbox` invalidated the property buffer after the firmware response.
+    let buffer = unsafe { &(*BUFFER.0.get()).0 };
+    let Some(response) = buffer.get(..length) else {
+        crate::kprintln!("fb: overscan response length out of range");
+        return None;
+    };
+    match mailbox::decode_overscan_response(response, mailbox::TAG_GET_OVERSCAN) {
+        Ok(values) => Some(values),
+        Err(error) => {
+            crate::kprintln!("fb: overscan query unavailable: {error:?}");
+            None
+        }
+    }
+}
+
+/// Ask the firmware to clear the overscan border, returning the applied values.
+fn set_overscan_zero(offset: u64) -> Option<[u32; 4]> {
+    let length = {
+        // SAFETY: boot calls `init` once before any other display-buffer user.
+        let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
+        match mailbox::encode_overscan_request(buffer, [0; 4]) {
+            Ok(length) => length,
+            Err(error) => {
+                crate::kprintln!("fb: overscan clear encode failed: {error:?}");
+                return None;
+            }
+        }
+    };
+    if let Err(message) = send_mailbox(offset, length) {
+        crate::kprintln!("fb: overscan clear failed: {message}");
+        return None;
+    }
+    // SAFETY: `send_mailbox` invalidated the property buffer after the firmware response.
+    let buffer = unsafe { &(*BUFFER.0.get()).0 };
+    let Some(response) = buffer.get(..length) else {
+        crate::kprintln!("fb: overscan clear response length out of range");
+        return None;
+    };
+    match mailbox::decode_overscan_response(response, mailbox::TAG_SET_OVERSCAN) {
+        Ok(values) => Some(values),
+        Err(error) => {
+            crate::kprintln!("fb: overscan clear rejected: {error:?}");
+            None
+        }
+    }
+}
+
+/// Zero a nonzero firmware overscan border and verify the applied values.
+///
+/// Returns the last observed border. A fresh query confirms the set response where the firmware
+/// supports `GET_OVERSCAN`; the response is used as a fallback when the query is unavailable.
+fn settle_overscan(offset: u64, before: Option<[u32; 4]>) -> Option<[u32; 4]> {
+    let Some(current) = before else {
+        match set_overscan_zero(offset) {
+            Some([0, 0, 0, 0]) => {
+                crate::kprintln!("fb: overscan cleared with an unknown prior border");
+                return Some([0; 4]);
+            }
+            Some([top, bottom, left, right]) => {
+                crate::kprintln!(
+                    "fb: overscan border remains {},{},{},{}",
+                    top,
+                    bottom,
+                    left,
+                    right
+                );
+                return Some([top, bottom, left, right]);
+            }
+            None => return None,
+        }
+    };
+    if let [0, 0, 0, 0] = current {
+        return Some(current);
+    }
+    let applied = set_overscan_zero(offset);
+    let observed = query_overscan(offset).or(applied);
+    match observed {
+        Some([0, 0, 0, 0]) => {
+            let [top, bottom, left, right] = current;
+            crate::kprintln!(
+                "fb: overscan {},{},{},{} -> 0,0,0,0",
+                top,
+                bottom,
+                left,
+                right
+            );
+            Some([0; 4])
+        }
+        Some([top, bottom, left, right]) => {
+            let [old_top, old_bottom, old_left, old_right] = current;
+            crate::kprintln!(
+                "fb: overscan clear rejected: {},{},{},{} -> {},{},{},{}",
+                old_top,
+                old_bottom,
+                old_left,
+                old_right,
+                top,
+                bottom,
+                left,
+                right
+            );
+            Some([top, bottom, left, right])
+        }
+        None => {
+            let [top, bottom, left, right] = current;
+            crate::kprintln!(
+                "fb: overscan {},{},{},{} not cleared; keeping border",
+                top,
+                bottom,
+                left,
+                right
+            );
+            Some(current)
+        }
+    }
+}
+
 /// Ask the firmware for its configured physical display geometry.
 ///
 /// FreeBSD `bcm2835_mbox_fb_get_w_h` treats a failed query as a probe failure; here it is
@@ -292,7 +653,7 @@ fn query_geometry(offset: u64) -> Option<(u32, u32)> {
         match mailbox::encode_geometry_request(buffer) {
             Ok(length) => length,
             Err(error) => {
-                crate::kprintln!("fb: geometry encode failed: {error:?}; using fallback mode");
+                crate::kprintln!("fb: geometry encode failed: {error:?}; using EDID or fallback");
                 return None;
             }
         }
@@ -304,13 +665,13 @@ fn query_geometry(offset: u64) -> Option<(u32, u32)> {
     // SAFETY: `send_mailbox` invalidated the property buffer after the firmware response.
     let buffer = unsafe { &(*BUFFER.0.get()).0 };
     let Some(response) = buffer.get(..length) else {
-        crate::kprintln!("fb: geometry property length out of range; using fallback mode");
+        crate::kprintln!("fb: geometry property length out of range; using EDID or fallback");
         return None;
     };
     match mailbox::decode_geometry_response(response) {
         Ok(mode) => Some(mode),
         Err(error) => {
-            crate::kprintln!("fb: geometry query unavailable: {error:?}; using fallback mode");
+            crate::kprintln!("fb: geometry query unavailable: {error:?}; using EDID or fallback");
             None
         }
     }

@@ -43,6 +43,10 @@ pub const TAG_GET_PITCH: u32 = 0x0004_0008;
 pub const TAG_ALLOCATE_BUFFER: u32 = 0x0004_0001;
 /// `GET_EDID_BLOCK` (request `0x00030020`); returns one 128-byte EDID block.
 pub const TAG_GET_EDID_BLOCK: u32 = 0x0003_0020;
+/// `GET_OVERSCAN` (request `0x0004000a`); returns top, bottom, left, right padding.
+pub const TAG_GET_OVERSCAN: u32 = 0x0004_000a;
+/// `SET_OVERSCAN` (request `0x0004800a`); sets top, bottom, left, right padding.
+pub const TAG_SET_OVERSCAN: u32 = 0x0004_800a;
 
 /// `SET_PIXEL_ORDER` value: blue, green, red bytes.
 pub const PIXEL_ORDER_BGR: u32 = 0;
@@ -131,6 +135,14 @@ pub struct DisplayInfo {
     pub width: u32,
     /// Height in pixels.
     pub height: u32,
+    /// Virtual buffer width in pixels.
+    pub virtual_width: u32,
+    /// Virtual buffer height in pixels.
+    pub virtual_height: u32,
+    /// Virtual buffer horizontal offset in pixels.
+    pub offset_x: u32,
+    /// Virtual buffer vertical offset in pixels.
+    pub offset_y: u32,
     /// Bits per pixel.
     pub depth: u32,
     /// Pixel-order value echoed by the firmware.
@@ -419,12 +431,18 @@ pub fn decode_response(buffer: &[u8]) -> Result<DisplayInfo, MailboxError> {
                 if width != info.width || height != info.height {
                     return Err(MailboxError::MalformedResponse);
                 }
+                info.virtual_width = width;
+                info.virtual_height = height;
                 1 << 1
             }
             TAG_SET_VIRTUAL_OFFSET => {
-                if value(0)? != 0 || value(1)? != 0 {
+                let x = value(0)?;
+                let y = value(1)?;
+                if x != 0 || y != 0 {
                     return Err(MailboxError::MalformedResponse);
                 }
+                info.offset_x = x;
+                info.offset_y = y;
                 1 << 2
             }
             TAG_SET_DEPTH => {
@@ -467,6 +485,10 @@ pub fn decode_response(buffer: &[u8]) -> Result<DisplayInfo, MailboxError> {
     if info.address == 0
         || info.width == 0
         || info.height == 0
+        || info.virtual_width != info.width
+        || info.virtual_height != info.height
+        || info.offset_x != 0
+        || info.offset_y != 0
         || info.depth == 0
         || info.pitch == 0
     {
@@ -479,6 +501,118 @@ pub fn decode_response(buffer: &[u8]) -> Result<DisplayInfo, MailboxError> {
         return Err(MailboxError::AllocationTooSmall);
     }
     Ok(info)
+}
+
+/// Encode a `GET_OVERSCAN` request; returns the message length in bytes.
+pub fn encode_overscan_query(buffer: &mut [u8]) -> Result<usize, MailboxError> {
+    let mut writer = Writer::new(buffer);
+    writer.u32(0)?;
+    writer.u32(0)?;
+    writer.tag(TAG_GET_OVERSCAN, 16, 0, &[])?;
+    writer.u32(0)?;
+    let size = u32::try_from(writer.cursor).map_err(|_| MailboxError::BufferTooSmall)?;
+    writer.set_u32(0, size)?;
+    Ok(writer.cursor)
+}
+
+/// Encode a `SET_OVERSCAN` request with top, bottom, left and right values.
+pub fn encode_overscan_request(buffer: &mut [u8], values: [u32; 4]) -> Result<usize, MailboxError> {
+    let mut writer = Writer::new(buffer);
+    writer.u32(0)?;
+    writer.u32(0)?;
+    writer.tag(TAG_SET_OVERSCAN, 16, 16, &values)?;
+    writer.u32(0)?;
+    let size = u32::try_from(writer.cursor).map_err(|_| MailboxError::BufferTooSmall)?;
+    writer.set_u32(0, size)?;
+    Ok(writer.cursor)
+}
+
+/// Recover the full display raster from the firmware's inner geometry and overscan state.
+///
+/// `GET_PHYSICAL_W_H` reports the displayed image *inside* a nonzero overscan border. If that
+/// border was cleared before the framebuffer allocation, adding the original border back gives
+/// the full raster to request so the firmware does not scale the image. If the border remains or
+/// its state is unknown, the inner geometry is already the pixel-exact framebuffer size.
+#[must_use]
+pub fn recover_display_mode(
+    inner: (u32, u32),
+    before: Option<[u32; 4]>,
+    after: Option<[u32; 4]>,
+) -> (u32, u32) {
+    let (width, height) = inner;
+    let Some([top, bottom, left, right]) = before else {
+        return (width, height);
+    };
+    if [top, bottom, left, right] == [0, 0, 0, 0] || after != Some([0; 4]) {
+        return (width, height);
+    }
+    let full_width = width
+        .checked_add(left)
+        .and_then(|value| value.checked_add(right));
+    let full_height = height
+        .checked_add(top)
+        .and_then(|value| value.checked_add(bottom));
+    match (full_width, full_height) {
+        (Some(full_width), Some(full_height)) if full_width != 0 && full_height != 0 => {
+            (full_width, full_height)
+        }
+        _ => (width, height),
+    }
+}
+
+/// Decode a single overscan tag response (top, bottom, left, right).
+pub fn decode_overscan_response(
+    buffer: &[u8],
+    expected_tag: u32,
+) -> Result<[u32; 4], MailboxError> {
+    let size = usize::try_from(get_u32(buffer, 0)?).map_err(|_| MailboxError::MalformedResponse)?;
+    if size < HEADER_BYTES + TAG_HEADER_BYTES + 16 + 4
+        || size > buffer.len()
+        || size > MAX_PROPERTY_BYTES
+    {
+        return Err(MailboxError::MalformedResponse);
+    }
+    if get_u32(buffer, 4)? != RESPONSE_SUCCESS {
+        return Err(MailboxError::FirmwareError);
+    }
+    let mut cursor = HEADER_BYTES;
+    let mut values = None;
+    loop {
+        let tag = get_u32(buffer, cursor)?;
+        if tag == 0 {
+            break;
+        }
+        let buffer_bytes = usize::try_from(get_u32(buffer, cursor + 4)?)
+            .map_err(|_| MailboxError::MalformedResponse)?;
+        let response = get_u32(buffer, cursor + 8)?;
+        if response & RESPONSE_BIT == 0 {
+            return Err(MailboxError::TagFailed(tag));
+        }
+        let value_bytes = usize::try_from(response & !RESPONSE_BIT)
+            .map_err(|_| MailboxError::MalformedResponse)?;
+        if value_bytes > buffer_bytes || value_bytes < 16 || tag != expected_tag {
+            return Err(MailboxError::MalformedResponse);
+        }
+        let payload = cursor + TAG_HEADER_BYTES;
+        let end = payload
+            .checked_add(buffer_bytes)
+            .ok_or(MailboxError::MalformedResponse)?;
+        if end > size || values.is_some() {
+            return Err(MailboxError::MalformedResponse);
+        }
+        let start = payload;
+        values = Some([
+            get_u32(buffer, start)?,
+            get_u32(buffer, start + 4)?,
+            get_u32(buffer, start + 8)?,
+            get_u32(buffer, start + 12)?,
+        ]);
+        cursor = end;
+    }
+    if cursor + 4 > size {
+        return Err(MailboxError::MalformedResponse);
+    }
+    values.ok_or(MailboxError::MalformedResponse)
 }
 
 struct Writer<'a> {

@@ -54,6 +54,10 @@ fn info() -> DisplayInfo {
         pitch: 4096,
         width: 1280,
         height: 720,
+        virtual_width: 1280,
+        virtual_height: 720,
+        offset_x: 0,
+        offset_y: 0,
         depth: 32,
         pixel_order: PIXEL_ORDER_RGB,
     }
@@ -311,6 +315,125 @@ fn rejects_an_edid_with_a_bad_checksum_or_status() {
 fn rejects_an_edid_with_no_detailed_timing() {
     let edid = edid_block(0, 0);
     assert_eq!(preferred_timing(&edid), None);
+}
+
+#[test]
+fn encodes_and_decodes_overscan_requests() {
+    let mut buffer = [0u8; MAX_PROPERTY_BYTES];
+    let query_len = encode_overscan_query(&mut buffer).expect("query encode");
+    assert_eq!(query_len, 40);
+    assert_eq!(read_u32(&buffer, 8), TAG_GET_OVERSCAN);
+    assert_eq!(read_u32(&buffer, 12), 16);
+    assert_eq!(read_u32(&buffer, 16), 0);
+
+    put_u32(&mut buffer, 4, RESPONSE_SUCCESS);
+    put_u32(&mut buffer, 16, RESPONSE_BIT | 16);
+    put_u32(&mut buffer, 20, 0);
+    put_u32(&mut buffer, 24, 0);
+    put_u32(&mut buffer, 28, 0);
+    put_u32(&mut buffer, 32, 0);
+    assert_eq!(
+        decode_overscan_response(&buffer[..query_len], TAG_GET_OVERSCAN),
+        Ok([0; 4])
+    );
+
+    let set_len = encode_overscan_request(&mut buffer, [0; 4]).expect("set encode");
+    assert_eq!(set_len, 40);
+    assert_eq!(read_u32(&buffer, 8), TAG_SET_OVERSCAN);
+    assert_eq!(read_u32(&buffer, 16), 16);
+    assert_eq!(read_u32(&buffer, 20), 0);
+    put_u32(&mut buffer, 4, RESPONSE_SUCCESS);
+    put_u32(&mut buffer, 16, RESPONSE_BIT | 16);
+    assert_eq!(
+        decode_overscan_response(&buffer[..set_len], TAG_SET_OVERSCAN),
+        Ok([0; 4])
+    );
+    put_u32(&mut buffer, 20, 1);
+    assert_eq!(
+        decode_overscan_response(&buffer[..set_len], TAG_SET_OVERSCAN),
+        Ok([1, 0, 0, 0])
+    );
+}
+
+#[test]
+fn rejects_malformed_overscan_and_virtual_geometry_responses() {
+    let mut buffer = [0u8; MAX_PROPERTY_BYTES];
+    let query_len = encode_overscan_query(&mut buffer).expect("query encode");
+    put_u32(&mut buffer, 4, RESPONSE_SUCCESS);
+    put_u32(&mut buffer, 16, RESPONSE_BIT | 12);
+    assert_eq!(
+        decode_overscan_response(&buffer[..query_len], TAG_GET_OVERSCAN),
+        Err(MailboxError::MalformedResponse)
+    );
+    put_u32(&mut buffer, 16, 0);
+    assert_eq!(
+        decode_overscan_response(&buffer[..query_len], TAG_GET_OVERSCAN),
+        Err(MailboxError::TagFailed(TAG_GET_OVERSCAN))
+    );
+
+    let mut buffer = [0u8; MAX_PROPERTY_BYTES];
+    let len = encode_request(&mut buffer, &DisplayRequest::default()).expect("encode");
+    let expected = info();
+    respond(&mut buffer, len, &expected);
+    let mut cursor = HEADER_BYTES;
+    let mut found = false;
+    while cursor < len {
+        let tag = read_u32(&buffer, cursor);
+        if tag == 0 {
+            break;
+        }
+        let bytes = read_u32(&buffer, cursor + 4) as usize;
+        if tag == TAG_SET_VIRTUAL_WH {
+            put_u32(&mut buffer, cursor + TAG_HEADER_BYTES, 1024);
+            put_u32(&mut buffer, cursor + TAG_HEADER_BYTES + 4, 600);
+            found = true;
+            break;
+        }
+        cursor += TAG_HEADER_BYTES + bytes;
+    }
+    assert!(found);
+    assert_eq!(
+        decode_response(&buffer[..len]),
+        Err(MailboxError::MalformedResponse)
+    );
+}
+
+#[test]
+fn accepts_bgr_pixel_order_from_the_firmware() {
+    let mut buffer = [0u8; MAX_PROPERTY_BYTES];
+    let len = encode_request(&mut buffer, &DisplayRequest::default()).expect("encode");
+    let mut expected = info();
+    expected.pixel_order = PIXEL_ORDER_BGR;
+    respond(&mut buffer, len, &expected);
+    assert_eq!(decode_response(&buffer[..len]), Ok(expected));
+}
+
+#[test]
+fn recovers_full_raster_only_when_a_nonzero_overscan_border_was_cleared() {
+    assert_eq!(
+        recover_display_mode((1024, 600), Some([0; 4]), Some([0; 4])),
+        (1024, 600)
+    );
+    assert_eq!(
+        recover_display_mode((928, 504), Some([48, 48, 48, 48]), Some([0; 4])),
+        (1024, 600)
+    );
+    assert_eq!(
+        recover_display_mode((928, 504), Some([48, 48, 48, 48]), Some([48, 48, 48, 48])),
+        (928, 504)
+    );
+    assert_eq!(
+        recover_display_mode((928, 504), Some([48, 48, 48, 48]), None),
+        (928, 504)
+    );
+    assert_eq!(
+        recover_display_mode((928, 504), None, Some([0; 4])),
+        (928, 504)
+    );
+    assert_eq!(
+        recover_display_mode((u32::MAX, 504), Some([0, 0, 1, 1]), Some([0; 4])),
+        (u32::MAX, 504)
+    );
 }
 
 #[test]

@@ -5,7 +5,9 @@
 //!
 //! The console keeps a primary cell grid and a saved cell grid. Alternate-screen entry swaps
 //! the two grids instead of copying pixels. Parser writes only update cells and mark them dirty;
-//! completed updates rasterise the dirty cells directly into the caller's [`ScreenBuffer`].
+//! completed updates rasterise changed cells into a bounded text-row scratch band and commit
+//! complete scanline runs to the caller's [`ScreenBuffer`]. The direct rasteriser remains for
+//! synchronous single-buffer clients, but the kernel console uses the bounded staged path.
 //! Early boot can provide bounded static cell slices before the kernel heap exists.
 
 extern crate alloc;
@@ -13,7 +15,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use super::font::ConsoleFont;
-use super::pixel::Color;
+use super::pixel::{Color, PixelFormat};
 use super::present::{ConsoleLayout, DirtyRect, MAX_CELLS};
 use super::text::{ScreenBuffer, TextError};
 
@@ -74,6 +76,9 @@ pub struct CellChange {
 }
 
 const DIRTY_WORDS: usize = MAX_CELLS.div_ceil(64);
+/// Maximum columns in a bounded layout (3840 / 6-pixel minimum cell).
+const MAX_COLUMNS: usize = 640;
+const COLUMN_WORDS: usize = MAX_COLUMNS.div_ceil(64);
 
 enum CellBuffer {
     Owned(Vec<PaintCell>),
@@ -599,18 +604,7 @@ where
     render_filtered(
         changes,
         surface,
-        |change| {
-            let Some(grid) = presented else {
-                return true;
-            };
-            let index = change.index as usize;
-            let cell_changed = grid.get(index) != Some(&change.cell);
-            let row = change.index / surface.columns;
-            let column = change.index % surface.columns;
-            let cursor_changed = (surface.cursor == Some((column, row)))
-                != (presented_cursor == Some((column, row)));
-            cell_changed || cursor_changed
-        },
+        |change| keep_for_presentation(change, surface, presented, presented_cursor),
         target,
         on_rect,
     )
@@ -709,6 +703,335 @@ fn emit_run(
     Ok(())
 }
 
+/// Bytes required for the bounded one-text-row staging scratch buffer.
+#[must_use]
+pub fn staged_scratch_bytes(layout: ConsoleLayout, format: PixelFormat) -> Option<usize> {
+    let width = (layout.width as usize).checked_mul(layout.scale as usize)?;
+    let height = layout.font.height().checked_mul(layout.scale as usize)?;
+    width
+        .checked_mul(format.bytes_per_pixel())?
+        .checked_mul(height)
+}
+
+fn keep_for_presentation(
+    change: CellChange,
+    surface: CellSurface,
+    presented: Option<&[PaintCell]>,
+    presented_cursor: Option<(u32, u32)>,
+) -> bool {
+    let Some(grid) = presented else {
+        return true;
+    };
+    let index = change.index as usize;
+    let cell_changed = grid.get(index) != Some(&change.cell);
+    let row = change.index / surface.columns;
+    let column = change.index % surface.columns;
+    let cursor_changed =
+        (surface.cursor == Some((column, row))) != (presented_cursor == Some((column, row)));
+    cell_changed || cursor_changed
+}
+
+fn validate_staged(
+    target: &ScreenBuffer<'_>,
+    surface: CellSurface,
+    scratch_len: usize,
+) -> Result<(usize, usize), TextError> {
+    validate_target(target, surface.layout, surface.columns, surface.rows)?;
+    if surface.columns as usize > MAX_COLUMNS {
+        return Err(TextError::ScreenTooSmall);
+    }
+    let scratch =
+        staged_scratch_bytes(surface.layout, target.format).ok_or(TextError::ScreenTooSmall)?;
+    if scratch_len < scratch {
+        return Err(TextError::ScratchTooSmall);
+    }
+    let scale = surface.layout.scale as usize;
+    let line_bytes = surface.layout.width as usize * scale * target.format.bytes_per_pixel();
+    let band_height = surface.layout.font.height() * scale;
+    Ok((line_bytes, band_height))
+}
+
+/// Rasterise changes through bounded text-row staging and commit complete scanlines.
+pub fn render_cell_changes_staged<I>(
+    changes: I,
+    surface: CellSurface,
+    target: &mut ScreenBuffer<'_>,
+    scratch: &mut [u8],
+    on_scanline: impl FnMut(DirtyRect, &[u8]),
+) -> Result<bool, TextError>
+where
+    I: Iterator<Item = CellChange>,
+{
+    render_staged_filtered(changes, surface, |_| true, target, scratch, on_scanline)
+}
+
+/// Rasterise filtered changes through bounded text-row staging and commit complete scanlines.
+///
+/// Scratch holds one full logical-width cell-row band. Changed cells are rendered only into
+/// that scratch buffer; `target` is then written one complete physical scanline at a time in
+/// monotonic top-to-bottom order, with no partial cell/background writes to visible memory.
+pub fn render_cell_changes_staged_filtered<I>(
+    changes: I,
+    surface: CellSurface,
+    presented: Option<&[PaintCell]>,
+    presented_cursor: Option<(u32, u32)>,
+    target: &mut ScreenBuffer<'_>,
+    scratch: &mut [u8],
+    on_scanline: impl FnMut(DirtyRect, &[u8]),
+) -> Result<bool, TextError>
+where
+    I: Iterator<Item = CellChange>,
+{
+    let total = (surface.columns as usize)
+        .checked_mul(surface.rows as usize)
+        .ok_or(TextError::ScreenTooSmall)?;
+    if let Some(grid) = presented
+        && grid.len() != total
+    {
+        return Err(TextError::ScreenTooSmall);
+    }
+    render_staged_filtered(
+        changes,
+        surface,
+        |change| keep_for_presentation(change, surface, presented, presented_cursor),
+        target,
+        scratch,
+        on_scanline,
+    )
+}
+
+fn render_staged_filtered<I, F>(
+    changes: I,
+    surface: CellSurface,
+    mut keep: F,
+    target: &mut ScreenBuffer<'_>,
+    scratch: &mut [u8],
+    mut on_scanline: impl FnMut(DirtyRect, &[u8]),
+) -> Result<bool, TextError>
+where
+    I: Iterator<Item = CellChange>,
+    F: FnMut(CellChange) -> bool,
+{
+    let (line_bytes, band_height) = validate_staged(target, surface, scratch.len())?;
+    let font = surface.layout.font;
+    let cell_width = font.width();
+    let scale = surface.layout.scale as usize;
+    let local_width = surface.columns as usize * cell_width * scale;
+    let band_pitch = u32::try_from(line_bytes).map_err(|_| TextError::ScreenTooSmall)?;
+    let band_width = u32::try_from(local_width).map_err(|_| TextError::ScreenTooSmall)?;
+    let band_height_u32 = u32::try_from(band_height).map_err(|_| TextError::ScreenTooSmall)?;
+    let scratch_layout = ConsoleLayout {
+        width: band_width,
+        height: band_height_u32,
+        x: 0,
+        y: 0,
+        ..surface.layout
+    };
+    let total = (surface.columns as usize)
+        .checked_mul(surface.rows as usize)
+        .ok_or(TextError::ScreenTooSmall)?;
+    let mut active_row: Option<u32> = None;
+    let mut dirty_columns = [0u64; COLUMN_WORDS];
+    let mut changed = false;
+    for change in changes {
+        let index = change.index as usize;
+        if index >= total {
+            return Err(TextError::ScreenTooSmall);
+        }
+        if !keep(change) {
+            continue;
+        }
+        let row = change.index / surface.columns;
+        let column = (change.index % surface.columns) as usize;
+        if active_row != Some(row) {
+            if let Some(previous_row) = active_row {
+                flush_staged_band(
+                    previous_row,
+                    &dirty_columns,
+                    &scratch[..],
+                    target,
+                    surface,
+                    &mut on_scanline,
+                )?;
+            }
+            dirty_columns.fill(0);
+            active_row = Some(row);
+        }
+        dirty_columns[column / 64] |= 1u64 << (column % 64);
+        let mut band = ScreenBuffer {
+            pixels: scratch,
+            width: band_width,
+            height: band_height_u32,
+            pitch: band_pitch,
+            format: target.format,
+        };
+        rasterize_cell(
+            &mut band,
+            font,
+            scratch_layout,
+            column as u32,
+            0,
+            change.cell,
+            surface.cursor == Some((column as u32, row)),
+        )?;
+        changed = true;
+    }
+    if let Some(row) = active_row {
+        flush_staged_band(
+            row,
+            &dirty_columns,
+            &scratch[..],
+            target,
+            surface,
+            &mut on_scanline,
+        )?;
+    }
+    Ok(changed)
+}
+
+fn flush_staged_band(
+    row: u32,
+    dirty_columns: &[u64; COLUMN_WORDS],
+    scratch: &[u8],
+    target: &mut ScreenBuffer<'_>,
+    surface: CellSurface,
+    on_scanline: &mut impl FnMut(DirtyRect, &[u8]),
+) -> Result<(), TextError> {
+    let layout = surface.layout;
+    let font = layout.font;
+    let bpp = target.format.bytes_per_pixel();
+    let scale = layout.scale as usize;
+    let cell_width = font.width();
+    let cell_height = font.height();
+    let line_bytes = layout.width as usize * scale * bpp;
+    let band_height = cell_height * scale;
+    let pitch = target.pitch as usize;
+    let columns = surface.columns as usize;
+    let top = (layout.y as usize)
+        .checked_add(
+            (row as usize)
+                .checked_mul(cell_height)
+                .and_then(|value| value.checked_mul(scale))
+                .ok_or(TextError::ScreenTooSmall)?,
+        )
+        .ok_or(TextError::ScreenTooSmall)?;
+    let left_bytes = (layout.x as usize)
+        .checked_mul(bpp)
+        .ok_or(TextError::ScreenTooSmall)?;
+    let cell_width_u32 = u32::try_from(cell_width).map_err(|_| TextError::ScreenTooSmall)?;
+    let scale_u32 = u32::try_from(scale).map_err(|_| TextError::ScreenTooSmall)?;
+    let pixels_per_column = cell_width_u32
+        .checked_mul(scale_u32)
+        .ok_or(TextError::ScreenTooSmall)?;
+    for yy in 0..band_height {
+        let physical_y = top.checked_add(yy).ok_or(TextError::ScreenTooSmall)?;
+        let physical_y_u32 = u32::try_from(physical_y).map_err(|_| TextError::ScreenTooSmall)?;
+        let source_row = yy
+            .checked_mul(line_bytes)
+            .and_then(|start| scratch.get(start..start.checked_add(line_bytes)?))
+            .ok_or(TextError::ScreenTooSmall)?;
+        let destination_row = physical_y
+            .checked_mul(pitch)
+            .ok_or(TextError::ScreenTooSmall)?;
+        for_each_column_run::<TextError>(dirty_columns, columns, |start, end| {
+            let local_x = start
+                .checked_mul(cell_width)
+                .and_then(|value| value.checked_mul(scale))
+                .and_then(|value| value.checked_mul(bpp))
+                .ok_or(TextError::ScreenTooSmall)?;
+            let run_bytes = end
+                .checked_sub(start)
+                .and_then(|count| count.checked_mul(cell_width))
+                .and_then(|value| value.checked_mul(scale))
+                .and_then(|value| value.checked_mul(bpp))
+                .ok_or(TextError::ScreenTooSmall)?;
+            let offset = destination_row
+                .checked_add(left_bytes)
+                .and_then(|value| value.checked_add(local_x))
+                .ok_or(TextError::ScreenTooSmall)?;
+            let destination = target
+                .pixels
+                .get_mut(
+                    offset
+                        ..offset
+                            .checked_add(run_bytes)
+                            .ok_or(TextError::ScreenTooSmall)?,
+                )
+                .ok_or(TextError::ScreenTooSmall)?;
+            let source = source_row
+                .get(
+                    local_x
+                        ..local_x
+                            .checked_add(run_bytes)
+                            .ok_or(TextError::ScreenTooSmall)?,
+                )
+                .ok_or(TextError::ScreenTooSmall)?;
+            destination.copy_from_slice(source);
+            Ok(())
+        })?;
+        let snapshot = &target.pixels[..];
+        for_each_column_run::<TextError>(dirty_columns, columns, |start, end| {
+            let width = u32::try_from(end - start)
+                .map_err(|_| TextError::ScreenTooSmall)?
+                .checked_mul(pixels_per_column)
+                .ok_or(TextError::ScreenTooSmall)?;
+            let x = u32::try_from(start)
+                .map_err(|_| TextError::ScreenTooSmall)?
+                .checked_mul(pixels_per_column)
+                .and_then(|value| value.checked_add(layout.x))
+                .ok_or(TextError::ScreenTooSmall)?;
+            on_scanline(
+                DirtyRect {
+                    x,
+                    y: physical_y_u32,
+                    width,
+                    height: 1,
+                },
+                snapshot,
+            );
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn for_each_column_run<E>(
+    dirty_columns: &[u64; COLUMN_WORDS],
+    columns: usize,
+    mut visit: impl FnMut(usize, usize) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut column = 0usize;
+    while column < columns {
+        let word_index = column / 64;
+        let bit = column % 64;
+        let Some(word) = dirty_columns.get(word_index) else {
+            return Ok(());
+        };
+        let remaining = *word & (!0u64 << bit);
+        if remaining == 0 {
+            column = (word_index + 1) * 64;
+            continue;
+        }
+        let start = word_index * 64 + remaining.trailing_zeros() as usize;
+        if start >= columns {
+            return Ok(());
+        }
+        let mut end = start + 1;
+        while end < columns {
+            let Some(next) = dirty_columns.get(end / 64) else {
+                break;
+            };
+            if next & (1u64 << (end % 64)) == 0 {
+                break;
+            }
+            end += 1;
+        }
+        visit(start, end)?;
+        column = end;
+    }
+    Ok(())
+}
+
 fn rasterize_cell(
     target: &mut ScreenBuffer<'_>,
     font: &ConsoleFont,
@@ -800,7 +1123,7 @@ fn xor_pixels(
     let bpp = target.format.bytes_per_pixel();
     let pitch = target.pitch as usize;
     let mask = match target.format {
-        super::pixel::PixelFormat::Rgb888 => 0x00ff_ffff,
+        super::pixel::PixelFormat::Rgb888 | super::pixel::PixelFormat::Bgr888 => 0x00ff_ffff,
         super::pixel::PixelFormat::Rgb565 => 0xffff,
         super::pixel::PixelFormat::Indexed8 => 0xff,
     };
@@ -833,3 +1156,7 @@ fn xor_pixels(
 #[cfg(test)]
 #[path = "cell_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "presentation_ut.rs"]
+mod presentation_tests;

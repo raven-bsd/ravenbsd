@@ -439,17 +439,35 @@ fn runtime_uart_irq_wakes_blocked_writer_and_preserves_rx() {
 }
 
 fn expected_full_screen(layout: &present::ConsoleLayout, bytes: &[u8]) -> Vec<u8> {
-    let mut pixels = vec![0u8; 1920 * 1080 * 4];
+    let mut logical = vec![0u8; (layout.width * layout.height * 4) as usize];
     let mut screen = ScreenBuffer {
+        pixels: &mut logical,
+        width: layout.width,
+        height: layout.height,
+        pitch: layout.width * 4,
+        format: PixelFormat::Rgb888,
+    };
+    let mut text = TextConsole::with_font(&screen, layout.font).unwrap();
+    text.clear(&mut screen).unwrap();
+    text.write(&mut screen, bytes).unwrap();
+    let mut pixels = vec![0u8; 1920 * 1080 * 4];
+    let mut target = ScreenBuffer {
         pixels: &mut pixels,
         width: 1920,
         height: 1080,
         pitch: 1920 * 4,
         format: PixelFormat::Rgb888,
     };
-    let mut text = TextConsole::with_font(&screen, layout.font).unwrap();
-    text.clear(&mut screen).unwrap();
-    text.write(&mut screen, bytes).unwrap();
+    present::present(
+        &screen,
+        &mut target,
+        *layout,
+        text::DirtyRows {
+            first: 0,
+            last: layout.height - 1,
+        },
+    )
+    .unwrap();
     pixels
 }
 

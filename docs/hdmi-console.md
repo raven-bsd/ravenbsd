@@ -12,27 +12,61 @@ monitor result.
 
 The current path differs from the original HDMI1 design described below:
 
-* Query the firmware's **configured physical geometry**, not a separately parsed EDID mode.
-  Keep physical/virtual sizes equal, explicitly set virtual offsets to zero and ignore alpha.
-* Embed native Terminus Font 4.49.1 bitmap strikes (regular and bold) built from the
-  unmodified OFL-licensed BDF files by `crates/raven-fb/fontgen/mod.rs`. The selected native
-  strikes are 6x12, 8x16, 10x20, 12x24 and 16x32; no other sizes are embedded. The original
-  archive SHA-256, provenance and `OFL.TXT` are kept in `crates/raven-fb/terminus/`, and the
-  release archive is pinned in the verified source cache.
-* `raven_fb::present::ConsoleLayout` selects a native strike from the physical geometry with
-  no runtime configuration and uses **native 1:1 pixels** (`scale = 1`) in the maximum whole-cell
-  grid. There is no mandatory 5% margin: only the unavoidable sub-cell remainder is centered.
-  1024x600 selects 8x16 (128x37 cells, 1024x592 at origin 0,4), 1920x1080 selects 12x24
-  (160x45 cells, full screen), 1280x720 selects 10x20 (128x36 cells), 1024x768 selects 10x20
-  (102x38), 800x600 selects 8x16 (100x37), 640x480 selects 6x12 (106x40), and 3840x2160
-  selects 16x32 (240x67). Every glyph bitmap pixel maps directly to one framebuffer pixel: no
-  anti-aliasing, blending, bilinear/bicubic resampling, synthetic stretching or fractional
-  placement is used. The kernel and getty share this layout, so the PTY, boot formatter and TUI
-  dimensions all agree with the cells actually shown on HDMI. Optional overscan compensation can
-  still be expressed with an explicit inset `ConsoleLayout` (`x`/`y`), and the generic pixel
-  presenter still supports explicit integer replication for callers that request it. The old
-  1920x1080 software-pixel cap is replaced by a bounded native cell grid (up to 3840x2160 layout
-  and 32,768 cells per screen); larger physical displays get a centered bounded native grid.
+* **Display mode follows the negotiated VideoCore mode.** `fb.rs` queries `GET_PHYSICAL_W_H` and
+  `GET_OVERSCAN`, clears a nonzero overscan border with `SET_OVERSCAN` and verifies it, then
+  recovers the full raster by adding the original border back only when the border was cleared.
+  It requests the framebuffer at that negotiated geometry with physical = virtual size, zero
+  virtual offsets, 32 bpp, ignored alpha, RGB requested first and BGR honored if the firmware
+  returns it. The response is validated for physical/virtual size, offsets, depth, order and
+  pitch (`pitch >= width * bytes_per_pixel`) before mapping; the renderer uses the returned
+  pitch and stride. Existing EDID base-block parsing remains for diagnostics and native-mode
+  validation: the preferred timing is never used to override a different negotiated mode,
+  because the firmware scales a differently sized framebuffer (which blurs glyphs). EDID is a
+  geometry fallback only if the firmware geometry query is unavailable, with 1280x720 as the
+  final fallback. `config.txt` still leaves HDMI mode to firmware/EDID auto-detection with
+  `disable_overscan=1`, 32 bpp and ignored alpha; no panel mode is hardcoded.
+* **Native 1024x600 and other panels.** On a 1024x600 panel whose EDID preference is selected by
+  the firmware, the request and returned framebuffer are exactly 1024x600 (or the recovered
+  full raster), pixel-exact 1:1. If the firmware negotiates a different mode, the kernel keeps
+  that mode for 1:1 pixels and logs `native=false` plus an explicit EDID-preferred mismatch line
+  for board diagnosis; the mailbox has no HDMI-timing mode-set, so forcing an arbitrary DTD
+  remains a firmware `config.txt` concern (for example a monitor-specific conditional filter).
+  Physical timing, panel scaling and overscan still require board verification with the UART
+  boot log.
+* **Boot diagnostics expose the actual pipeline.** The kernel logs the firmware/EDID modes,
+  overscan transition/final values, final requested/returned mode, mode source (`firmware`,
+  `edid` or `fallback`), physical/virtual geometry, virtual offsets, allocation size, pitch,
+  row bytes, `pitch_exact`, RGB/BGR order, `native`, the EDID-preference mismatch (if any), and
+  the selected console grid/font/origin. UART mirroring remains unconditional.
+* **5% safe area restored by default.** `raven_fb::present::ConsoleLayout` selects a native
+  Terminus strike from the physical geometry and places the largest whole-cell native 1:1 grid
+  inside the default 5% per-edge safe area, then centers only the unavoidable remainder:
+  1024x600 selects 8x16 (115x33 cells, 920x528 at origin 52,36), 1920x1080 selects 12x24
+  (144x40 cells, 1728x960 at origin 96,60), 1280x720 selects 10x20 (115x32 cells, 1150x640 at
+  origin 65,40), 1024x768 selects 10x20 (92x34, origin 52,44), 800x600 selects 8x16 (90x33,
+  origin 40,36), 640x480 selects 6x12 (96x36, origin 32,24), and 3840x2160 selects 16x32
+  (216x60 cells, 3456x1920 at origin 192,120). Every glyph bitmap pixel maps directly to one
+  framebuffer pixel: no anti-aliasing, blending, bilinear/bicubic resampling, synthetic
+  stretching or fractional placement is used. Optional explicit inset layouts remain available
+  (`x`/`y`), and the generic pixel presenter still supports explicit integer replication for
+  callers that request it. The kernel console, `getty` PTY sizing and boot formatter all use
+  this same layout, so rows, columns and text area agree. The bounded native cell grid covers
+  up to 3840x2160 and 32,768 cells per screen.
+* **Bounded scanline staging eliminates direct scanout rasterisation.** Logical terminal cells
+  are authoritative. The console retains primary and alternate cell grids, tracks dirty cells
+  selectively, and uses bounded static early cell storage before the heap exists. The deferred
+  worker snapshots only the bounded dirty-cell change set and compares it with a compact
+  last-presented logical cell grid to discard unchanged cells or cursor-only no-ops. Changed
+  cells are rasterised into one bounded text-row scratch band (at most 3840x2160-layout 32-pixel
+  cells at 32 bpp, 491,520 bytes of static scratch) and then committed as complete horizontal
+  scanline runs in top-to-bottom order. Each changed run is cache-cleaned after its committed
+  scanline, with one barrier per completed presentation. Scanout never receives partially
+  painted cells, intermediate background clears, in-place cursor XOR read/modify/write passes,
+  or unchanged cells; an idle worker sleeps without rewriting the framebuffer. There is no
+  `SHADOW`, pixel `snapshot`, pixel `previous`, or `primary_pixels` full-screen software buffer.
+  Synchronized output still exposes only the completed image; this is **not** a vsync/page-flip
+  guarantee. A 64-KiB update limit prevents an unterminated writer from holding presentation
+  forever.
 * The font interface is font-agnostic (`ConsoleFont`/`BitmapFont`, chosen per layout and passed
   into `TextConsole::with_font`); regular and bold faces are selected by SGR bold. The renderer
   uses native Terminus pixels for Latin extended, Greek, Cyrillic, box drawing, block elements,
@@ -41,33 +75,27 @@ The current path differs from the original HDMI1 design described below:
   one-eighth blocks U+2594/U+2595, UI icons U+25A3/U+25B8/U+25BE/U+2610..U+2612/U+2699, and
   fallback Powerline shapes if a future font lacks them. Every unsupported code point uses the
   same `?` replacement glyph; box/block joins were verified across adjacent and mixed cells.
-* NetBSD VT100 semantics retain CSI counts, delayed wrapping, non-erasing backspace,
-  save/restore, erase ranges and a reversible cell-inversion cursor.
-* Brush and `rtop` bracket VT redraws with DEC synchronized output (`CSI ?2026 h/l`).
-  The framebuffer parser retains this state and partial UTF-8 across arbitrary writes.
-  The native Terminus map and procedural fallbacks cover the dashboard's fixed-width box
-  drawing, blocks, braille, arrows, icons and Powerline separators. The alternate screen
-  preserves the primary cell grid and cursor by swapping logical grids, not pixel copies.
-* Logical terminal cells are authoritative. The console retains primary and alternate cell
-  grids, tracks dirty cells selectively, and uses bounded static early cell storage before the
-  heap exists. The deferred worker snapshots only the bounded dirty-cell change set, compares it
-  with a compact last-presented logical cell grid to discard transient changes, then rasterizes
-  changed cells directly into the physical framebuffer outside the terminal lock, coalescing
-  contiguous cells into cleaned spans with one barrier per completed presentation. There is no
-  `SHADOW`, pixel `snapshot`, pixel `previous`, or `primary_pixels` full-screen software buffer.
-  Synchronized output still exposes only the completed image; this is **not** a vsync/page-flip
-  guarantee. A 64-KiB update limit prevents an unterminated writer from holding presentation
-  forever.
+  NetBSD VT100 semantics retain CSI counts, delayed wrapping, non-erasing backspace,
+  save/restore, erase ranges and a reversible cell-inversion cursor. Brush and `rtop` bracket VT
+  redraws with DEC synchronized output (`CSI ?2026 h/l`); the parser retains this state and
+  partial UTF-8 across arbitrary writes. The alternate screen swaps logical grids rather than
+  copying pixels.
 * The mailbox property buffer owns complete 64-byte cache lines; invalidating a response must
   not discard dirty neighboring kernel state.
 
 Regression checks include native pixel-exact glyph rows, intact remainder/pitch padding/last
-cell, 1:1 presentation for normal layouts, full-cell geometry selection, golden pixel agreement
-with the previous renderer at identical geometry, dirty-cell snapshots and scrolling/cursor/
-alternate-screen restoration, the real boot timestamp formatter and complete greeting, and no
-intermediate erased frame for 1-, 7-, 256- and 4096-byte transport splits. Font tests
-cover BDF conversion, lookup, regular/bold
-selection, complete box/block/braille coverage, procedural fallbacks and pixel joins between
+cell, 5% safe-area geometry, full-cell 1:1 selection, golden pixel agreement with the previous
+renderer at identical geometry, dirty-cell snapshots and scrolling/cursor/alternate-screen
+restoration, the real boot timestamp formatter and complete greeting, and no intermediate
+erased frame for 1-, 7-, 256- and 4096-byte transport splits. Presentation-behaviour tests also
+verify complete monotonic scanline commits, untouched future scanlines before commit, static
+output presented once with no idle rewrites, continuous scrolling that never repaints unchanged
+trailing cells, whole-cell cursor recomposition/restoration, synchronized rtop-style redraws
+that clean only changed cells, alternate-screen restore and safe-area borders, and the bounded
+scratch budget across normal native layouts. Mailbox tests cover overscan encode/decode and
+malformed replies, full-raster recovery, RGB/BGR order and pixel bytes, and display-response
+virtual/offset validation. Font tests cover BDF conversion, lookup, regular/bold selection,
+complete box/block/braille coverage, procedural fallbacks and pixel joins between
 adjacent/mixed box cells. Brush's actual renderer is replayed through `raven-fb` and compared
 pixel-by-pixel and cursor-by-cursor against its VT100 reference, including typing, movement,
 deletion, history-shaped replacement, completion and multi-row input. Raven Setup's footer is
@@ -78,13 +106,14 @@ that incremental footer redraws leave no stale cells (the old 8x16 table rendere
 The host checker emits synthetic 720p, 1080p and UHD PPMs.
 The preview generator (`tests/fixtures/fb-previews`) emits lossless unscaled PNGs and exact
 integer nearest-neighbour 3x crops of actual boot/login, Raven Setup, rtop and Unicode coverage
-frames at 1920x1080, 1024x600 and 1280x720 under `docs/previews/fb-console/`. These are host-rendered software previews, not
+frames at 1920x1080, 1024x600 and 1280x720 under `docs/previews/fb-console/`, with the grid
+placed inside the 5% safe area. These are host-rendered software previews, not
 monitor captures. Physical readability, HDMI/display scaling, cropping and UART integrity still
 require board acceptance. Keep previous images and failed-board reports as evidence.
 
 **Sections below record the original HDMI1 implementation and donor research; where they
-describe fixed 8x16 physical cells, EDID-query selection, a direct blitter or a caret cursor,
-the current behavior above supersedes them.**
+describe fixed 8x16 physical cells, EDID-query display selection, a direct blitter, a
+no-margin full-frame console or a caret cursor, the current behavior above supersedes them.**
 
 ## 1. Scope and boundary
 
@@ -127,11 +156,12 @@ disable_overscan=1
 
 There is deliberately no fixed `framebuffer_width`, `framebuffer_height`, `hdmi_group` or
 `hdmi_mode`: forcing a mode such as 1280x720 makes the monitor scale the framebuffer to its
-native panel resolution, which blurs the 1-bit 8x16 glyphs. The firmware selects the EDID
-preferred mode; the kernel queries the same preferred detailed timing through the mailbox and
-requests its framebuffer at that native geometry. If EDID is unavailable or has no detailed
-timing, the kernel falls back to 1280x720x32. `hdmi_force_hotplug=1` keeps the HDMI pipeline
-enabled when no monitor is sensed at power-on. The existing `enable_uart=1`, `uart_2ndstage=1`,
+native panel resolution, which blurs the 1-bit glyphs. The firmware selects the mode from the
+monitor's EDID; the kernel follows the firmware's negotiated geometry (clearing/recovering any
+overscan border) and uses the EDID preferred timing for native-mode diagnostics/validation and
+only as a geometry fallback when firmware geometry is unavailable; its final fallback is
+1280x720x32. `hdmi_force_hotplug=1` keeps the HDMI pipeline enabled when no monitor is sensed at
+power-on. The existing `enable_uart=1`, `uart_2ndstage=1`,
 `dtoverlay=disable-bt`, `init_uart_clock=48000000` and `core_freq=250` lines are unchanged: UART
 remains the primary boot and recovery console. `hdmi_safe=1` is deliberately not used because it
 forces 640x480.
@@ -152,15 +182,20 @@ tag      tag id, value-buffer bytes, request bytes, values/padding
 end      0
 ```
 
-HDMI1 first sends a 160-byte property message requesting EDID block 0. The tag payload is 136
-bytes: block number, firmware status and the 128-byte EDID base block. The kernel validates the
-EDID signature and checksum, skips monitor descriptors (zero pixel clock), and reads the first
-detailed timing descriptor's active width as `data[56] | (data[58] & 0xf0) << 4` and active
-height as `data[57] | (data[59] & 0xf0) << 4`. The resulting `(width, height)` becomes the
-display request geometry; a missing/malformed EDID or a timing-less EDID falls back to 1280x720.
+The kernel first queries the firmware's configured display geometry (`GET_PHYSICAL_W_H`) and
+overscan border (`GET_OVERSCAN`). A nonzero border is cleared with `SET_OVERSCAN` (the applied
+values are verified by a fresh query when available), and the original border is added back to
+recover the full raster for the new allocation. It also requests EDID block 0 (160-byte message,
+136-byte payload: block number, firmware status and the 128-byte EDID base block) and validates
+its signature/checksum and preferred detailed timing for diagnostics. The negotiated firmware
+mode is authoritative for the framebuffer request; EDID preferred `(width, height)` is used as
+a fallback only if firmware geometry is unavailable, and 1280x720 is the final fallback.
 
 | Tag | Id | Request | Response |
 |---|---|---|---|
+| `GET_PHYSICAL_W_H` | `0x00040003` | none | inner display width, height |
+| `GET_OVERSCAN` | `0x0004000a` | none | top, bottom, left, right |
+| `SET_OVERSCAN` | `0x0004800a` | zeroed border on request | applied top, bottom, left, right |
 | `GET_EDID_BLOCK` | `0x00030020` | block number 0, 136-byte payload | block/status plus 128 EDID bytes |
 
 It then reuses the same property buffer for the display allocation message with this fixed order:
@@ -169,17 +204,21 @@ It then reuses the same property buffer for the display allocation message with 
 |---|---|---|---|
 | `SET_PHYSICAL_W_H` | `0x00048003` | width, height | width, height |
 | `SET_VIRTUAL_W_H` | `0x00048004` | width, height | width, height |
+| `SET_VIRTUAL_OFFSET` | `0x00048009` | `0, 0` | `0, 0` |
 | `SET_DEPTH` | `0x00048005` | 32 | 32 |
-| `SET_PIXEL_ORDER` | `0x00048006` | `1` (RGB) | `1` |
+| `SET_ALPHA_MODE` | `0x00048007` | `2` (ignored) | `2` |
+| `SET_PIXEL_ORDER` | `0x00048006` | `1` (RGB) | `1` (RGB) or `0` (BGR) |
 | `ALLOCATE_BUFFER` | `0x00040001` | 4096 alignment | bus base, size |
 | `GET_PITCH` | `0x00040008` | none | bytes per row |
 
 The firmware clears the header code to `0x8000_0000` and sets bit 31 of each tag's value length.
 A tag without bit 31 is a rejected tag; a malformed/duplicate/missing tag is rejected as a whole.
 `ALLOCATE_BUFFER` is the allocation form used here; it is the same property that older
-documentation calls `GET_FRAMEBUFFER`. The decoder also validates that `pitch * height` fits the
-returned allocation. The successful `fb:` log line includes `mode=edid` or `mode=fallback` so
-the selected geometry source is visible on UART.
+documentation calls `GET_FRAMEBUFFER`. The decoder validates that physical and virtual sizes
+match, offsets are zero, alpha is ignored, and `pitch * height` fits the returned allocation;
+the kernel also requires `pitch >= width * bytes_per_pixel`. BGR responses are rendered with
+the matching byte order. The successful `fb:` logs include `mode=firmware`, `mode=edid` or
+`mode=fallback`, plus the full mode/overscan/pitch/order/native diagnostics described above.
 
 ## 4. Address mapping and cache/barrier rules
 
@@ -196,9 +235,10 @@ Both the property buffer and the display buffer are normal cacheable SDRAM:
    sees the message bytes.
 3. Ring the mailbox doorbell and poll the status register with a bounded count.
 4. Execute `dsb sy` and invalidate the property buffer (`dc ivac`) before decoding the response.
-5. After drawing, clean each changed pixel-row range (`dc cvac` over a 64-byte-line span) and
-   `dsb sy` before the next scanout. The console returns an inclusive dirty-row range, so the
-   kernel does not clean the whole 3 MiB for every log line.
+5. Compose changed cells in the bounded scratch band, copy each complete scanline run to
+   scanout, clean that run (`dc cvac` over a 64-byte-line span) and execute one `dsb sy` after
+   the completed presentation. The console reports only changed scanline runs, so the kernel
+   does not clean or rewrite unchanged cells or the whole framebuffer for every log line.
 6. Never use a barrier as a substitute for cache maintenance: the doorbell and the display engine
    are DMA masters.
 
@@ -212,7 +252,7 @@ skipped.
 |---|---|
 | Missing mailbox response / timeout | `fb: mailbox timeout; UART only`, no panic |
 | Non-success or malformed property response | `fb: response rejected: ...`, no panic |
-| EDID missing, malformed or without detailed timing | `fb: EDID preferred timing unavailable: ...; using fallback mode`, then 1280x720 `mode=fallback` |
+| EDID missing, malformed or without detailed timing | `fb: EDID preferred timing unavailable: ...; continuing without EDID`; firmware geometry is still used. If firmware geometry is also unavailable, 1280x720 `mode=fallback` |
 | Unsupported depth | `fb: depth <n> unsupported`, no panic |
 | Buffer outside the HHDM RAM window | `fb: display buffer outside the mapped RAM window`, no panic |
 | Allocation smaller than pitch × height | `fb: response rejected: AllocationTooSmall`, no panic |
@@ -223,16 +263,18 @@ never a boot dependency.
 
 ## 6. Host evidence
 
-`cargo nextest run -p raven-fb` (33 tests):
+`cargo nextest run -p raven-fb` (96 tests at the time of this correction; the mailbox, pixel,
+layout and presentation rows below list the current coverage):
 
 | Area | Assertions |
 |---|---|
 | mailbox encode | exact 120-byte display sequence, tag ids, lengths, terminator; 160-byte EDID request with 136-byte payload |
-| mailbox decode | successful response, firmware error, missing response bit, missing tag, short allocation; EDID preferred timing, descriptor skip, high-nibble dimensions, bad checksum/status/no timing |
-| request validation | short buffer, unsupported depth |
+| mailbox decode | successful response (including BGR), firmware error, missing response bit, missing tag, short allocation; virtual-size/offset validation; overscan encode/decode and malformed replies; full-raster overscan recovery; EDID preferred timing, descriptor skip, high-nibble dimensions, bad checksum/status/no timing |
+| request validation | short buffer, unsupported depth, malformed overscan and virtual geometry |
 | pixels | depth→format, bytes per pixel, black/white per depth, xterm 256-colour expansion, truecolour channels |
 | font | all printable ASCII cells, known glyph, `?` replacement |
 | text | clear, glyph, newline, scroll, wrap, backspace, extended SGR foreground/background pixel values, visible caret/underline cursor movement, 16/8-bit white, short screen |
+| presentation | complete monotonic scanline commits, untouched future scanlines, no unchanged-cell/idle rewrites, continuous scroll, cursor whole-cell recompose/restore, synchronized rtop-style redraw, alternate-screen restore, safe-area borders, bounded scratch budget |
 
 The Pi 4 kernel (`RAVEN_PI4=1 cargo check -p raven-kernel --target
 aarch64-unknown-none-softfloat`) compiles the shared crate sources through `#[path]`, so the kernel
@@ -244,12 +286,22 @@ has no new Cargo dependency and the host tests exercise the same files.
    image. Keep the UART connected.
 2. Boot with an HDMI monitor attached and capture the UART transcript. Expect the usual
    `RavenBSD kernel`, `platform:`, `mem:` and login lines on UART.
-3. Expect the same kernel lines on the monitor after a short firmware hand-off, starting with the
-   `fb: <native-width>x<native-height>x32 pitch=... mode=edid` line (or `mode=fallback` with a
-   `fb: EDID preferred timing unavailable: ...` line if the monitor/EDID did not respond).
-   Capture the monitor with a photo/video and record the panel model, native resolution and cable.
-   On a native-mode panel the 1-bit 8x16 glyphs should be pixel-sharp, `dtrace --help`/shell
-   colours should match UART, and the login prompt should show the full-height cursor caret.
+3. Expect the same kernel lines on the monitor after a short firmware hand-off. Capture the UART
+   `fb: modes`, `fb: <width>x<height>x32 ... mode=...`, `fb: display physical=... virtual=...
+   ... order=... native=...`, `fb: display source=... pitch_exact=... ... edid=... overscan=...`
+   and `fb: console ... cells=... origin=...` lines. On a 1024x600 panel that the firmware
+   negotiates at its native EDID mode, expect `firmware=1024x600`, `edid=1024x600`,
+   `native=true`, `pitch_exact=true`, zero overscan and a `115x33` cell grid at origin `52,36`.
+   If `native=false` or a `fb: display mode ... differs from EDID preferred ...` line appears,
+   record the firmware-negotiated mode, EDID preference and overscan values: the mailbox cannot
+   change HDMI timing, and the firmware/config.txt mode selection needs board-specific
+   conditioning without hardcoding it for other monitors. Capture the monitor with a photo/video
+   and record the panel model, native resolution and cable. On a native-mode panel the 1-bit
+   native Terminus glyphs should be pixel-sharp, `dtrace --help`/shell colours should match UART
+   (including RGB/BGR order), and the login prompt should show the full-height cursor caret
+   without flicker or edge clipping. Also scroll continuously and exercise cursor movement, a
+   synchronized `rtop` redraw and alternate-screen entry/leave while watching for partial-cell
+   flicker or stale cells.
 4. Boot once without a monitor and once with a monitor hot-plugged after power-on; UART must be
    byte-identical in both cases and the boot/login gate must not regress.
 5. FB1's kernel `DEBUG_WRITE` mirror carries `login:`/getty output to HDMI; the real
@@ -265,7 +317,7 @@ donors; no CDDL/GPL code was read or copied. Donor revision: NetBSD
 | Topic | Illumos finding | BSD file/licence | Linux finding | Decision |
 |---|---|---|---|---|
 | Mailbox property protocol | No Pi firmware mailbox; no equivalent service | FreeBSD `sys/arm/broadcom/bcm2835/bcm2835_mbox.c` + `bcm2835_mbox_prop.h` (BSD-2-Clause); NetBSD `bcm2835_mbox.c`/`bcm2835_mbox_subr.c` (BSD-2-Clause) | `drivers/firmware/raspberrypi` property API, read-only | Clean-room Rust codec from the documented tag sequence and the BSD error/response rules; no code copied |
-| Display buffer allocation | No firmware display buffer | FreeBSD `bcm2835_fb.c` `bcm2835_mbox_fb_init` (BSD-2-Clause) | `simpledrm`/`simpledrmfb` outcome only | Six-tag one-message request; `ALLOCATE_BUFFER` + `GET_PITCH`; no virtual offset/alpha tags because the contract fixes them at defaults |
+| Display buffer allocation | No firmware display buffer | FreeBSD `bcm2835_fb.c` `bcm2835_mbox_fb_init` (BSD-2-Clause) | `simpledrm`/`simpledrmfb` outcome only | One-message request with physical/virtual/offset/depth/alpha/order tags plus `ALLOCATE_BUFFER` + `GET_PITCH`; geometry follows the firmware-negotiated mode after overscan recovery |
 | Bus address translation | No VideoCore bus | FreeBSD `bcm2835_vcbus.c/h` (BSD-2-Clause) | `linux-rpi` legacy master view, read-only | `vcbus - 0xC0000000` for BCM2838 SDRAM, validated against the HHDM window |
 | Text console/blitter | Illumos `wscons`-equivalent terminal is not applicable | NetBSD `bcm2835_genfb.c` (BSD-2-Clause) attaches `genfb`; the 8x16 glyph data is NetBSD `wsfont/bold8x16.h` (public-domain data, BSD-2 file) | fbcon outcome only | First-party blitter/scroll/cursor; glyph table reused from the already-proven E1d font with the same donor notice |
 | Cache ownership | No firmware DMA display buffer | FreeBSD `pmap_mapdev` maps the buffer uncached (BSD-2-Clause) | DMA coherent mapping outcome | CPU HHDM mapping is cacheable, so explicit `dc cvac`/`dc ivac` + `dsb sy` around mailbox and scanout |
@@ -277,9 +329,10 @@ donors; no CDDL/GPL code was read or copied. Donor revision: NetBSD
   screen through the target probe's serial mirror (marked `hdmi-console: styled screen`) and the
   host PPM; the live init's concise boot report remains in the same transcript and is not an
   HDMI-console gap.
-* Real-panel native-mode/EDID evidence: the kernel uses the EDID preferred detailed timing and
-  falls back to 1280x720 only when EDID is unavailable. A monitor whose EDID preferred timing is
-  rejected by the firmware would still need a board record; no fixed `hdmi_mode` is forced.
+* Real-panel native-mode/EDID evidence: the kernel follows the firmware's negotiated mode and
+  reports whether it matches the EDID preferred timing; a monitor whose EDID preferred timing is
+  not selected by the firmware shows `native=false` and the explicit mismatch line in the UART
+  log and still needs a board record/config decision; no fixed `hdmi_mode` is forced.
 * A real monitor photo, USB-keyboard login and panel/cable record belong to UI1; the K386 qtest
   never substitutes for them.
 

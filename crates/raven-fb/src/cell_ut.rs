@@ -137,6 +137,7 @@ fn rendering_coalesces_runs_places_inset_and_applies_scale_and_formats() {
     };
     for format in [
         crate::pixel::PixelFormat::Rgb888,
+        crate::pixel::PixelFormat::Bgr888,
         crate::pixel::PixelFormat::Rgb565,
         crate::pixel::PixelFormat::Indexed8,
     ] {
@@ -209,7 +210,7 @@ fn rendering_coalesces_runs_places_inset_and_applies_scale_and_formats() {
         let cursor_right = cursor_left + font.width() as u32;
         let cursor_bottom = cursor_top + font.height() as u32;
         let mask = match format {
-            crate::pixel::PixelFormat::Rgb888 => 0x00ff_ffffu32,
+            crate::pixel::PixelFormat::Rgb888 | crate::pixel::PixelFormat::Bgr888 => 0x00ff_ffffu32,
             crate::pixel::PixelFormat::Rgb565 => 0xffff,
             crate::pixel::PixelFormat::Indexed8 => 0xff,
         }

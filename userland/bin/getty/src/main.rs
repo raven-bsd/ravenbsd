@@ -152,9 +152,10 @@ mod program {
                 );
                 return Err(SessionError);
             }
-            // Size the session PTY to the native Terminus full-cell text grid, not the raw
-            // physical scanout. The shell redraws and wraps at the geometry actually shown on
-            // HDMI. Without a framebuffer on another platform, use the conventional 80x24 size.
+            // Size the session PTY to the native Terminus safe-area text grid shared with the
+            // kernel console, not the raw physical scanout. The shell redraws and wraps at the
+            // cells actually shown on HDMI. Without a framebuffer on another platform, use the
+            // conventional 80x24 size.
             let layout = raven_rt::sys::fb_info()
                 .ok()
                 .and_then(|info| raven_fb::present::ConsoleLayout::new(info.width, info.height));

@@ -17,8 +17,9 @@ fn buffer(pixels: &mut [u8], width: u32, height: u32, pitch: u32) -> ScreenBuffe
 }
 
 #[test]
-fn readable_native_cells_and_complete_remainder_at_common_modes() {
+fn readable_native_cells_inside_safe_area_at_common_modes() {
     for (width, height, font_width, font_height) in [
+        (1024u32, 600u32, 8usize, 16usize),
         (1280u32, 720u32, 10usize, 20usize),
         (1920, 1080, 12, 24),
         (3840, 2160, 16, 32),
@@ -56,15 +57,15 @@ fn readable_native_cells_and_complete_remainder_at_common_modes() {
 }
 
 #[test]
-fn native_full_cell_geometry_has_no_mandatory_safe_area() {
+fn physical_default_geometry_restores_five_percent_safe_area() {
     for (width, height, font_width, font_height, columns, rows, x, y) in [
-        (1024u32, 600u32, 8u32, 16u32, 128u32, 37u32, 0u32, 4u32),
-        (1920, 1080, 12, 24, 160, 45, 0, 0),
-        (1280, 720, 10, 20, 128, 36, 0, 0),
-        (1024, 768, 10, 20, 102, 38, 2, 4),
-        (800, 600, 8, 16, 100, 37, 0, 4),
-        (640, 480, 6, 12, 106, 40, 2, 0),
-        (3840, 2160, 16, 32, 240, 67, 0, 8),
+        (1024u32, 600u32, 8u32, 16u32, 115u32, 33u32, 52u32, 36u32),
+        (1920, 1080, 12, 24, 144, 40, 96, 60),
+        (1280, 720, 10, 20, 115, 32, 65, 40),
+        (1024, 768, 10, 20, 92, 34, 52, 44),
+        (800, 600, 8, 16, 90, 33, 40, 36),
+        (640, 480, 6, 12, 96, 36, 32, 24),
+        (3840, 2160, 16, 32, 216, 60, 192, 120),
     ] {
         let layout = ConsoleLayout::new(width, height).expect("layout");
         assert_eq!(
@@ -77,18 +78,20 @@ fn native_full_cell_geometry_has_no_mandatory_safe_area() {
             (columns, rows),
             "{width}x{height} grid"
         );
-        assert_eq!((layout.x, layout.y), (x, y), "{width}x{height} remainder");
+        assert_eq!((layout.x, layout.y), (x, y), "{width}x{height} safe origin");
+        assert!(layout.x >= width.div_ceil(20));
+        assert!(layout.y >= height.div_ceil(20));
+        assert!(layout.x + layout.width <= width - width.div_ceil(20));
+        assert!(layout.y + layout.height <= height - height.div_ceil(20));
         assert_eq!(layout.width, columns * font_width);
         assert_eq!(layout.height, rows * font_height);
         assert_eq!(layout.scale, 1);
-        assert!(layout.x * 2 + layout.width <= width);
-        assert!(layout.y * 2 + layout.height <= height);
     }
 }
 
 #[test]
 fn boot_enclosure_uses_the_usable_grid_without_extra_autowrap_rows() {
-    for (width, height, columns) in [(1280, 720, 128), (1920, 1080, 160), (3840, 2160, 240)] {
+    for (width, height, columns) in [(1280, 720, 115), (1920, 1080, 144), (3840, 2160, 216)] {
         let layout = ConsoleLayout::new(width, height).unwrap();
         assert_eq!(layout.columns(), columns);
         let mut pixels = vec![0; (layout.width * layout.height * 4) as usize];

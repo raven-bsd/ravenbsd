@@ -205,6 +205,11 @@ fn clean_region(base: usize, pitch: u32, bpp: usize, region: present::DirtyRect)
 }
 
 fn clean_region_lines(_: usize, _: u32, bpp: usize, region: present::DirtyRect) {
+    assert_eq!(
+        region.height, 1,
+        "staged presentation must commit complete scanlines"
+    );
+    assert!(region.width > 0);
     if PANIC_IN_CLEAN.swap(false, Ordering::SeqCst) {
         // Model entry to log::panic while this thread already holds the terminal IRQ lock.
         // The real Serial implementation must still reach PL011 without re-entering HDMI.

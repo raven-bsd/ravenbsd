@@ -4,10 +4,9 @@
 //! Native-pixel console geometry and optional pixel presentation helpers.
 //!
 //! `ConsoleLayout::new` selects a native Terminus strike for the physical display geometry,
-//! uses the maximum whole-cell native grid, and centers only the unavoidable remainder. The
-//! normal console is cell-authoritative and rasterises changed cells directly into scanout;
-//! no mandatory 5% safe-area margin is imposed. Callers that want overscan compensation can
-//! still construct an explicit inset layout with the public `x`/`y` fields.
+//! applies the default 5% safe area on each edge for physical HDMI overscan tolerance, uses the
+//! largest whole-cell native grid inside it, and centers the result. The normal console is
+//! cell-authoritative and rasterises changed cells through bounded scanline staging.
 //!
 //! The generic `present` functions remain as pixel blitters for callers that already own a
 //! logical pixel image. No full-screen software pixel buffer is allocated by the kernel console.
@@ -25,6 +24,8 @@ pub const MAX_WIDTH: u32 = 3840;
 pub const MAX_HEIGHT: u32 = 2160;
 /// Maximum cells per screen supported by the bounded early cell storage.
 pub const MAX_CELLS: usize = 32_768;
+/// Maximum bytes for one bounded text-row staging band (32 bpp and the tallest 32-pixel strike).
+pub const MAX_SCRATCH_BYTES: usize = (MAX_WIDTH as usize) * 4 * 32;
 
 /// Logical text area and its placement in physical scanout pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,9 +47,9 @@ pub struct ConsoleLayout {
 impl ConsoleLayout {
     /// Select the native strike and the maximum whole-cell grid for the display.
     ///
-    /// Normal layouts use native 1:1 pixels (`scale == 1`): 8x16 at 1024x600 produces 128x37,
-    /// 12x24 at 1920x1080 produces 160x45, and 16x32 at 3840x2160 produces 240x67. Only the
-    /// sub-cell remainder is centered; there is no mandatory margin. The grid is bounded by
+    /// Normal layouts use native 1:1 pixels (`scale == 1`) inside the default 5% safe area:
+    /// 8x16 at 1024x600 produces 115x33 at origin 52,36; 12x24 at 1920x1080 produces 144x40 at
+    /// origin 96,60; 16x32 at 3840x2160 produces 216x60 at origin 192,120. The grid is bounded by
     /// [`MAX_WIDTH`], [`MAX_HEIGHT`] and [`MAX_CELLS`] for bounded early static cell storage.
     #[must_use]
     pub fn new(width: u32, height: u32) -> Option<Self> {
@@ -58,8 +59,10 @@ impl ConsoleLayout {
         if cell_width == 0 || cell_height == 0 {
             return None;
         }
-        let logical_width = (width.min(MAX_WIDTH) / cell_width) * cell_width;
-        let logical_height = (height.min(MAX_HEIGHT) / cell_height) * cell_height;
+        let safe_width = width.checked_sub(width.div_ceil(20).checked_mul(2)?)?;
+        let safe_height = height.checked_sub(height.div_ceil(20).checked_mul(2)?)?;
+        let logical_width = (safe_width.min(MAX_WIDTH) / cell_width) * cell_width;
+        let logical_height = (safe_height.min(MAX_HEIGHT) / cell_height) * cell_height;
         if logical_width == 0 || logical_height == 0 {
             return None;
         }

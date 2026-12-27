@@ -72,6 +72,8 @@ pub enum TextError {
     ScreenTooSmall,
     /// Heap-backed cell storage could not be allocated.
     OutOfMemory,
+    /// The bounded staging scratch buffer is too small for one cell row band.
+    ScratchTooSmall,
 }
 
 /// Inclusive pixel-row range changed by a console operation.
@@ -621,6 +623,42 @@ impl TextConsole {
                     layout,
                 },
                 target,
+                &mut on_rect,
+            )?
+        };
+        self.screen.clear_dirty();
+        self.rendered_cursor = cursor;
+        Ok(changed)
+    }
+
+    /// Rasterise dirty cells through bounded scanline staging in `scratch`.
+    ///
+    /// The scratch buffer needs one complete text-row band
+    /// (`layout.width * layout.scale * font.height() * layout.scale * bpp`). Complete
+    /// scanlines are composed before they are written to `target`, and `on_rect` is called
+    /// once per committed horizontal run on that scanline.
+    pub fn render_dirty_staged(
+        &mut self,
+        target: &mut ScreenBuffer<'_>,
+        layout: ConsoleLayout,
+        scratch: &mut [u8],
+        mut on_rect: impl FnMut(DirtyRect, &[u8]),
+    ) -> Result<bool, TextError> {
+        let columns = self.columns;
+        let rows = self.rows;
+        let cursor = self.cursor_overlay();
+        let changed = {
+            let changes = self.screen.dirty_iter();
+            super::cell::render_cell_changes_staged(
+                changes,
+                CellSurface {
+                    columns,
+                    rows,
+                    cursor,
+                    layout,
+                },
+                target,
+                scratch,
                 &mut on_rect,
             )?
         };

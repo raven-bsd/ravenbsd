@@ -145,8 +145,10 @@ impl Color {
 /// A linear display-buffer pixel format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PixelFormat {
-    /// 32 bits per pixel, one padding byte plus 8 bits per primary.
+    /// 32 bits per pixel, one padding byte plus 8 bits per primary, RGB byte order.
     Rgb888,
+    /// 32 bits per pixel, one padding byte plus 8 bits per primary, BGR byte order.
+    Bgr888,
     /// 16 bits per pixel, 5-6-5 primaries.
     Rgb565,
     /// 8 bits per pixel, indexed by the firmware palette.
@@ -165,11 +167,29 @@ impl PixelFormat {
         }
     }
 
+    /// Map a firmware depth and pixel-order response to a supported format.
+    #[must_use]
+    pub const fn from_depth_order(depth: u32, pixel_order: u32) -> Option<Self> {
+        match (depth, pixel_order) {
+            (32, super::mailbox::PIXEL_ORDER_RGB) => Some(Self::Rgb888),
+            (32, super::mailbox::PIXEL_ORDER_BGR) => Some(Self::Bgr888),
+            (16, _) => Some(Self::Rgb565),
+            (8, _) => Some(Self::Indexed8),
+            _ => None,
+        }
+    }
+
+    /// Whether the format is a 32-bit channel-ordered surface (RGB or BGR).
+    #[must_use]
+    pub const fn is_32bpp_ordered(self) -> bool {
+        matches!(self, Self::Rgb888 | Self::Bgr888)
+    }
+
     /// Bytes occupied by one pixel.
     #[must_use]
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
-            Self::Rgb888 => 4,
+            Self::Rgb888 | Self::Bgr888 => 4,
             Self::Rgb565 => 2,
             Self::Indexed8 => 1,
         }
@@ -177,13 +197,17 @@ impl PixelFormat {
 
     /// The packed value written for `color`.
     ///
-    /// `Rgb888` is emitted little-endian in RGB byte order (byte 0 is red), matching the
-    /// `PIXEL_ORDER_RGB` firmware request. White remains `0x00ff_ffff` and black `0`.
+    /// `Rgb888` is emitted little-endian in RGB byte order (byte 0 is red), matching
+    /// `PIXEL_ORDER_RGB`; `Bgr888` matches `PIXEL_ORDER_BGR` (byte 0 is blue). White remains
+    /// `0x00ff_ffff` and black `0` in both 32-bit orders.
     #[must_use]
     pub const fn encode(self, color: Color) -> u32 {
         match self {
             Self::Rgb888 => {
                 (color.red() as u32) | ((color.green() as u32) << 8) | ((color.blue() as u32) << 16)
+            }
+            Self::Bgr888 => {
+                (color.blue() as u32) | ((color.green() as u32) << 8) | ((color.red() as u32) << 16)
             }
             Self::Rgb565 => {
                 (((color.red() >> 3) as u32) << 11)

@@ -245,11 +245,17 @@ fn check_source_invariants(root: &Path) -> Result<(), String> {
     let fb = read(&root.join("kernel/src/arch/aarch64/fb.rs"))?;
     for expected in [
         "fb: mailbox timeout; UART only",
-        "fb: response rejected: {error:?}; UART only",
+        "fb: display response rejected: {error:?}",
         "fb: depth {} unsupported; UART only",
         "fb: display buffer outside the mapped RAM window",
         "fb: property buffer outside SDRAM",
         "fb: encode failed: {error:?}",
+        "fb: modes firmware={}x{} edid={}x{}",
+        "fb: display physical={}x{} virtual={}x{} offset={},{} row_bytes={} order={} native={}",
+        "fb: display source={} pitch_exact={} allocation={} fw={}x{} edid={}x{} overscan={},{},{},{}",
+        "mailbox::recover_display_mode(",
+        "mailbox::encode_overscan_query(",
+        "mailbox::encode_overscan_request(",
     ] {
         if !fb.contains(expected) {
             return Err(format!("kernel fb.rs is missing fallback `{expected}`"));
@@ -317,6 +323,28 @@ fn check_mailbox() -> Result<(), String> {
     edid[127] = 0u8.wrapping_sub(sum);
     if mailbox::preferred_timing(&edid) != Some((1920, 1080)) {
         return Err("EDID preferred detailed timing did not decode to 1920x1080".to_string());
+    }
+    let overscan_len = mailbox::encode_overscan_query(&mut buffer)
+        .map_err(|error| format!("overscan query encode failed: {error:?}"))?;
+    if overscan_len != 40 {
+        return Err(format!("overscan query length {overscan_len} != 40"));
+    }
+    let zero_overscan_len = mailbox::encode_overscan_request(&mut buffer, [0; 4])
+        .map_err(|error| format!("overscan clear encode failed: {error:?}"))?;
+    if zero_overscan_len != 40 {
+        return Err(format!("overscan clear length {zero_overscan_len} != 40"));
+    }
+    if mailbox::recover_display_mode((928, 504), Some([48, 48, 48, 48]), Some([0; 4]))
+        != (1024, 600)
+        || mailbox::recover_display_mode((928, 504), Some([48, 48, 48, 48]), Some([48; 4]))
+            != (928, 504)
+    {
+        return Err("overscan raster recovery did not match the 1024x600 border case".to_string());
+    }
+    if PixelFormat::from_depth_order(32, mailbox::PIXEL_ORDER_BGR) != Some(PixelFormat::Bgr888)
+        || PixelFormat::Bgr888.encode(Color::Red).to_le_bytes() != [0, 0, 255, 0]
+    {
+        return Err("BGR pixel order/encoding mismatch".to_string());
     }
     Ok(())
 }

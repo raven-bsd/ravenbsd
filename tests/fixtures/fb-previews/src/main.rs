@@ -141,9 +141,10 @@ fn main() -> Result<(), String> {
          # RavenBSD framebuffer previews\n\n\
          Host-rendered framebuffer artifacts from the production `raven-fb` text renderer\n\
          and native Terminus 4.49.1 strikes (12x24 at 1920x1080, 8x16 at 1024x600,\n\
-         and 10x20 at 1280x720, all native 1:1 pixels). Each unscaled PNG is a lossless copy\n\
-         of the framebuffer layout pixels; `*-3x.png` files are exact integer nearest-neighbour\n\
-         crops of those same pixels. They are software previews, not physical HDMI monitor captures.\n\n\
+         and 10x20 at 1280x720, all native 1:1 pixels inside the 5% safe area). Each unscaled PNG\n\
+         is a lossless copy of the framebuffer layout pixels; `*-3x.png` files are exact integer\n\
+         nearest-neighbour crops of those same pixels. They are software previews, not physical\n\
+         HDMI monitor captures.\n\n\
          Regenerate with:\n\n\
          `cargo run --manifest-path tests/fixtures/fb-previews/Cargo.toml -- docs/previews/fb-console`\n",
     )

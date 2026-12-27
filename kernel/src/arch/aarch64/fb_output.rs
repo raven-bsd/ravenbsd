@@ -6,9 +6,9 @@
 //! Donor: FreeBSD sys/dev/vt/vt_core.c, vtterm_post_input, vt_flush, vt_timer (BSD-2-Clause).
 //! Like VT's snapshot-before-bitblt path, the parser owns cells rather than pixels and copies a
 //! bounded dirty-cell snapshot while holding the terminal lock, then drops the lock before
-//! rasterising changed cells directly into the physical framebuffer. Early boot uses bounded
-//! static cell grids before the heap exists. The 25-Hz active cadence and sleeping idle worker
-//! follow VT's flush timer lifecycle.
+//! composing changed cells in a bounded scratch band and committing complete scanline runs to the
+//! physical framebuffer. Early boot uses bounded static cell grids before the heap exists. The
+//! 25-Hz active cadence and sleeping idle worker follow VT's flush timer lifecycle.
 
 extern crate alloc;
 
@@ -64,6 +64,10 @@ struct EarlyCells(UnsafeCell<[PaintCell; present::MAX_CELLS * 2]>);
 unsafe impl Sync for EarlyCells {}
 static EARLY_CELLS: EarlyCells =
     EarlyCells(UnsafeCell::new([PaintCell::EMPTY; present::MAX_CELLS * 2]));
+struct StageScratch(UnsafeCell<[u8; present::MAX_SCRATCH_BYTES]>);
+// SAFETY: early synchronous paints hold STATE; after handoff the sole repaint worker owns it.
+unsafe impl Sync for StageScratch {}
+static STAGE_SCRATCH: StageScratch = StageScratch(UnsafeCell::new([0; present::MAX_SCRATCH_BYTES]));
 static STATE: IrqSpinLock<Option<Console>> = IrqSpinLock::new(None);
 static BATCHING: AtomicBool = AtomicBool::new(false);
 static DEFERRED: AtomicBool = AtomicBool::new(false);
@@ -142,7 +146,9 @@ pub unsafe fn init(
         pitch,
         format,
     };
-    let changed = text.render_dirty(&mut target, layout, |rect| {
+    // SAFETY: init is single-threaded and owns the staging scratch before the worker starts.
+    let scratch = unsafe { &mut *STAGE_SCRATCH.0.get() };
+    let changed = text.render_dirty_staged(&mut target, layout, scratch, |rect, _| {
         super::clean_region_lines(base, pitch, bytes_per_pixel, rect);
     })?;
     if changed {
@@ -232,9 +238,15 @@ pub fn write_text(bytes: &[u8]) {
             pitch,
             format,
         };
-        if let Ok(changed) = console.text.render_dirty(&mut target, layout, |rect| {
-            super::clean_region_lines(base, pitch, format.bytes_per_pixel(), rect);
-        }) {
+        // SAFETY: synchronous paints hold STATE before the deferred worker starts.
+        let scratch = unsafe { &mut *STAGE_SCRATCH.0.get() };
+        if let Ok(changed) =
+            console
+                .text
+                .render_dirty_staged(&mut target, layout, scratch, |rect, _| {
+                    super::clean_region_lines(base, pitch, format.bytes_per_pixel(), rect);
+                })
+        {
             if changed {
                 super::barrier();
             }
@@ -393,7 +405,9 @@ fn repaint_worker() {
             format: frame.format,
         };
         let mut clean_changed = false;
-        let result = super::cell::render_cell_changes_filtered(
+        // SAFETY: after DEFERRED the repaint worker is the sole scratch and scanout owner.
+        let scratch = unsafe { &mut *STAGE_SCRATCH.0.get() };
+        let result = super::cell::render_cell_changes_staged_filtered(
             images.changes.iter().copied(),
             CellSurface {
                 columns: frame.layout.columns(),
@@ -404,7 +418,8 @@ fn repaint_worker() {
             images.baseline_valid.then_some(images.presented.as_slice()),
             images.presented_cursor,
             &mut target,
-            |region| {
+            scratch,
+            |region, _| {
                 clean_changed = true;
                 super::clean_region_lines(
                     frame.base,
