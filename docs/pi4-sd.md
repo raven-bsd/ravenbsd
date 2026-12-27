@@ -41,7 +41,8 @@ The utility requires positive SD identification, a writable removable whole
 disk and 512-byte logical sectors. It supports native SD with a CID and a
 small set of SD readers (`05e3:0727`, `05ac:8403`, `0bda:0129`) with matching
 udev classification and serial. Unsupported readers, unresolved host storage,
-mounts, swap, holders, layered devices, unknown partitions, EFI partitions and
+mounts, swap, holders, duplicate serials, layered devices, flagged partitions,
+unknown partition types, EFI partitions and
 protected signatures cause refusal. This can exclude previously imaged cards
 with an ESP, including a previous RavenBSD image. No mappings or mounts are
 changed. Do not override a refusal.

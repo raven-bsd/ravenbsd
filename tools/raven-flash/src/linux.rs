@@ -347,6 +347,58 @@ fn inspect(name: &str) -> Result<Card> {
     Ok(card)
 }
 
+fn unique(cards: &[Card]) -> Result<()> {
+    let mut serials = BTreeSet::new();
+    for card in cards {
+        ensure!(
+            serials.insert(&card.serial),
+            "duplicate card or reader serial; cannot distinguish media"
+        );
+    }
+    Ok(())
+}
+
+// For refusals, show only information already exported by the kernel and
+// udev. Never open an excluded device to obtain a signature.
+fn excluded(name: &str, sys: &Path, reason: &anyhow::Error) {
+    eprintln!("Excluded /dev/{name}: {reason:#}");
+    let value = |key| attr(sys, key).unwrap_or_else(|_| "unknown".into());
+    let (vendor, model, serial) = if sys.join("device/cid").is_file() {
+        (
+            value("device/manfid"),
+            value("device/name"),
+            value("device/serial"),
+        )
+    } else {
+        let usb = sys.ancestors().find(|p| p.join("idVendor").is_file());
+        let prop = |key| {
+            usb.and_then(|p| attr(p, key).ok())
+                .unwrap_or_else(|| "unknown".into())
+        };
+        (prop("manufacturer"), value("device/model"), prop("serial"))
+    };
+    eprintln!(
+        "   manufacturer={vendor:?} model={model:?} serial={serial:?} sectors={:?} (512 bytes each)",
+        value("size")
+    );
+    if let Ok(entries) = fs::read_dir(sys) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.join("partition").is_file() {
+                match node(&path, true) {
+                    Ok(n) => eprintln!(
+                        "   /dev/{} start={} sectors={} udev signature={:?}",
+                        n.name, n.start, n.len, n.signature
+                    ),
+                    Err(_) => {
+                        eprintln!("   {:?}: partition details unavailable", entry.file_name())
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn discover() -> Result<Vec<Card>> {
     let mut cards = Vec::new();
     for entry in fs::read_dir("/sys/class/block")? {
@@ -367,15 +419,16 @@ pub(super) fn discover() -> Result<Vec<Card>> {
         }
         match inspect(&name) {
             Ok(mut card) => match card.probe() {
-                Ok(()) => {
-                    print!("{}: ", cards.len() + 1);
-                    card.display();
-                    cards.push(card);
-                }
-                Err(e) => eprintln!("Excluded /dev/{name}: {e:#}"),
+                Ok(()) => cards.push(card),
+                Err(e) => excluded(&name, &path, &e),
             },
-            Err(e) => eprintln!("Excluded /dev/{name}: {e:#}"),
+            Err(e) => excluded(&name, &path, &e),
         }
+    }
+    unique(&cards)?;
+    for (i, card) in cards.iter().enumerate() {
+        print!("{}: ", i + 1);
+        card.display();
     }
     Ok(cards)
 }
@@ -498,6 +551,7 @@ unsafe extern "C" {
     fn blkid_partition_get_start(part: Probe) -> i64;
     fn blkid_partition_get_size(part: Probe) -> i64;
     fn blkid_partition_get_type(part: Probe) -> i32;
+    fn blkid_partition_get_flags(part: Probe) -> u64;
     fn blkid_partition_get_type_string(part: Probe) -> *const libc::c_char;
     fn blkid_probe_lookup_value(
         p: Probe,
@@ -538,6 +592,10 @@ fn partitions(file: &File, children: &[Node]) -> Result<String> {
             for i in 0..count {
                 let part = blkid_partlist_get_partition(list, i);
                 ensure!(!part.is_null(), "missing partition");
+                ensure!(
+                    blkid_partition_get_flags(part) == 0,
+                    "bootable or protected partition flags"
+                );
                 if ty == "dos" {
                     ensure!(
                         matches!(

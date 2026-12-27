@@ -2,6 +2,20 @@
 use super::*;
 
 #[test]
+fn manifest_layout_must_match_scanned_partitions() {
+    let part = raven_proto_block::gpt::Partition {
+        index: 1,
+        start_lba: 2048,
+        last_lba: 4095,
+        name: "BOOT".into(),
+    };
+    let mut meta = serde_json::json!([{"index":1,"name":"BOOT","start_lba":2048,"sectors":2048}]);
+    assert!(layout_matches(std::slice::from_ref(&part), &meta));
+    meta[0]["sectors"] = 2049.into();
+    assert!(!layout_matches(&[part], &meta));
+}
+
+#[test]
 fn exact_confirmation_only() {
     let token = "ERASE /dev/sdb 1001 23";
     assert!(confirmed("ERASE /dev/sdb 1001 23\n", token));
@@ -28,8 +42,9 @@ fn refuse_empty_implicit_or_ambiguous_selection() {
 
 #[test]
 fn bad_hash_cannot_reach_discovery() {
-    assert!(validate(b"not an image", &"0".repeat(64)).is_err());
-    assert!(validate(b"not an image", &hash(b"not an image")).is_err());
+    let layout = serde_json::Value::Null;
+    assert!(validate(b"not an image", &"0".repeat(64), &layout).is_err());
+    assert!(validate(b"not an image", &hash(b"not an image"), &layout).is_err());
 }
 
 #[test]

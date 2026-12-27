@@ -40,6 +40,13 @@ fn compare_kernel_partitions_with_regular_file_and_reject_efi() {
     file.write_all_at(&sector, 0).unwrap();
     assert!(partitions(&file, &[]).is_err());
     assert!(partitions(&file, &card().children).is_ok());
+    sector[446] = 0x80;
+    file.write_all_at(&sector, 0).unwrap();
+    assert!(
+        partitions(&file, &card().children).is_err(),
+        "active boot partition"
+    );
+    sector[446] = 0;
     sector[450] = 0xef;
     file.write_all_at(&sector, 0).unwrap();
     assert!(partitions(&file, &card().children).is_err());
@@ -158,4 +165,14 @@ fn identity_change_or_removal_invalidates_confirmation() {
     replacement.serial.push('2');
     assert!(same(&selected, Some(&replacement)).is_err());
     assert!(same(&selected, None).is_err());
+}
+
+#[test]
+fn refuse_ambiguous_reader_identity() {
+    let first = card();
+    let mut other = first.clone();
+    other.name = "mmcblk2".into();
+    other.seq += 1;
+    assert!(unique(&[first.clone(), other]).is_err());
+    assert!(unique(&[first]).is_ok());
 }

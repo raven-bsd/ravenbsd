@@ -15,7 +15,19 @@ fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn validate(bytes: &[u8], expected: &str) -> Result<()> {
+fn layout_matches(parts: &[raven_proto_block::gpt::Partition], layout: &serde_json::Value) -> bool {
+    layout.as_array().is_some_and(|rows| {
+        rows.len() == parts.len()
+            && rows.iter().zip(parts).all(|(row, p)| {
+                row["index"] == p.index
+                    && row["name"] == p.name
+                    && row["start_lba"] == p.start_lba
+                    && row["sectors"] == p.sectors()
+            })
+    })
+}
+
+fn validate(bytes: &[u8], expected: &str, layout: &serde_json::Value) -> Result<()> {
     ensure!(hash(bytes) == expected, "image SHA-256 mismatch");
     let gpt = raven_proto_block::gpt::scan(bytes)
         .map_err(|e| anyhow::anyhow!("invalid image GPT: {e:?}"))?;
@@ -24,6 +36,18 @@ fn validate(bytes: &[u8], expected: &str) -> Result<()> {
     };
     ensure!(
         gpt.noncanonical_backup_lba.is_none()
+            && layout_matches(&gpt.partitions, layout)
+            && bytes[584..592] == 2u64.to_le_bytes()
+            && bytes[1024..1040]
+                == [
+                    0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0, 0xa0, 0xc9,
+                    0x3e, 0xc9, 0x3b
+                ]
+            && bytes[1152..1168]
+                == [
+                    0xb6, 0x7c, 0x6e, 0x51, 0xcf, 0x6e, 0xd6, 0x11, 0x8f, 0xf8, 0, 2, 0x2d, 9,
+                    0x71, 0x2b
+                ]
             && boot.index == 1
             && root.index == 2
             && boot.name == "BOOT"
@@ -85,7 +109,7 @@ fn load(path: &Path) -> Result<Vec<u8>> {
         bytes.len() as u64 == meta.len(),
         "image changed while reading"
     );
-    validate(&bytes, sha)?;
+    validate(&bytes, sha, &info["partitions"])?;
     println!(
         "{name:?}: RavenBSD {} / {} · {} bytes\nSHA-256 verified: {sha}",
         info["version"],
@@ -186,7 +210,7 @@ fn flash(image: &[u8]) -> Result<()> {
     let cards = linux::discover()?;
     ensure!(
         !cards.is_empty(),
-        "no verified removable SD media; use an independently selected raw writer if unsupported"
+        "no verified removable SD media; operation cancelled"
     );
     let selected = &cards[selection(
         &prompt("Select a card by number (no default): ")?,
