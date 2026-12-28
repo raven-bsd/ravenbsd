@@ -73,8 +73,11 @@ class ProfileCompositionTest(unittest.TestCase):
             link = extended_dir / name
             target = link.resolve()
             self.assertTrue(target.is_file(), f"{link} does not resolve")
-            self.assertIn(
-                f"/profiles/0.1.0-ufs.d/{name}", str(target),
+            # The base fragment may itself link to a shared Pi/QEMU definition.
+            direct = link.parent / link.readlink()
+            self.assertEqual(
+                direct.parent.resolve() / direct.name,
+                root / "profiles" / "0.1.0-ufs.d" / name,
                 f"{link} must point at the qualified release fragment",
             )
 

@@ -106,7 +106,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/bin/ls /bin\n"
+send = "/usr/bin/ls /usr/bin\n"
 delay_ms = 100
 
 [[step]]
@@ -122,7 +122,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/libexec/mount\n"
+send = "/usr/bin/mount\n"
 delay_ms = 100
 
 [[step]]

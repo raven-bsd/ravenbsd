@@ -174,7 +174,7 @@ send = "ps --wait\n"
 delay_ms = 250
 
 [[step]]
-wait = '^\d+ \d+ S sleep 1 (?:/bin/)?sleep(?: 20)?$'
+wait = '^\d+ \d+ S sleep 1 (?:/usr/bin/)?sleep(?: 20)?$'
 timeout_secs = 10
 
 [[step]]
@@ -193,7 +193,7 @@ wait = '^raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/usr/libexec/poweroff\n"
+send = "/usr/bin/poweroff\n"
 
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|command not found|bad ELF'

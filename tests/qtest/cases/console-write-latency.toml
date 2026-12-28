@@ -58,7 +58,7 @@ wait = '^raven# $'
 timeout_secs = 5
 
 [[step]]
-send = "ls /bin\n"
+send = "ls /usr/bin\n"
 delay_ms = 100
 
 [[step]]

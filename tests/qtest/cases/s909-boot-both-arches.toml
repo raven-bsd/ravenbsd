@@ -2,12 +2,12 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # S909: the final both-architecture image boot gate. This case boots the real 0.1.0-ufs
-# product image pair (ESP plus writable UFS root) with the dynamic `/bin` userland, logs in
+# product image pair (ESP plus writable UFS root) with the dynamic `/usr/bin` userland, logs in
 # as root over the serial console, runs the dynamic uutils tools through the loader, and
 # powers off. The default arch is x86_64; `cargo xtask qtest --case s909-boot-both-arches
 # --arch aarch64` re-runs the same contract on the aarch64 build of the same profile.
 #
-# The `pre` step stages the pair under `build/qtest/` and verifies that the staged `/bin`
+# The `pre` step stages the pair under `build/qtest/` and verifies that the staged `/usr/bin`
 # artifacts are dynamic PIEs whose PT_INTERP is `/usr/libexec/ld-elf.so.1` and whose DT_NEEDED
 # includes `libc.so.1`, so a static image cannot pass by reaching the prompt.
 
@@ -136,7 +136,7 @@ wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/usr/libexec/poweroff\n"
+send = "/usr/bin/poweroff\n"
 delay_ms = 100
 
 [[step]]

@@ -72,7 +72,7 @@ timeout_secs = 25
 wait = '^raven# '
 timeout_secs = 15
 [[step]]
-send = "/usr/libexec/poweroff\n"
+send = "/usr/bin/poweroff\n"
 
 [[expect]]
 regex = 'brush-wait: prompt reclaimed'

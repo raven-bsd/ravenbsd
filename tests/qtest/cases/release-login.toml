@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # REL2b: the QEMU release gate. Boots the `release` profile, logs in as root with the
-# development password, asserts the brush root prompt, lists /bin and pings the QEMU
+# development password, asserts the brush root prompt, lists /usr/bin and pings the QEMU
 # user-network gateway. The kernel/loader lines remain in the captured transcript.
 #
 # S130: the release loader contract is --image-base=0x1000. The pre-step is K131's release loader
@@ -122,7 +122,7 @@ wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
-send = "ls /bin\n"
+send = "ls /usr/bin\n"
 delay_ms = 100
 
 [[step]]

@@ -101,7 +101,7 @@ timeout_secs = 30
 
 # Second child: proves the shell survives the first one and starts another image.
 [[step]]
-send = "ls /bin\n"
+send = "ls /usr/bin\n"
 delay_ms = 100
 
 [[step]]

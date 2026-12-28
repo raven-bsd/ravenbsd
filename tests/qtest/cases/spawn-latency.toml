@@ -69,7 +69,7 @@ wait = '^spawn-latency median=[0-9]+ us PASS$'
 timeout_secs = 120
 
 [[step]]
-send = "s=${EPOCHREALTIME/./}; /usr/bin/ls -lah /bin; e=${EPOCHREALTIME/./}; echo ls-lah=$((e - s))\n"
+send = "s=${EPOCHREALTIME/./}; /usr/bin/ls -lah /usr/bin; e=${EPOCHREALTIME/./}; echo ls-lah=$((e - s))\n"
 delay_ms = 100
 
 [[step]]

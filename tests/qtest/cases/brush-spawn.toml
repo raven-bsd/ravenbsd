@@ -72,7 +72,7 @@ wait = '^rsh-true:0$'
 timeout_secs = 60
 
 [[step]]
-send = "/usr/bin/brush -c '/usr/bin/true; echo brush-spawn:true:$?; /usr/bin/ls /bin; echo brush-spawn:ls:$?'\n"
+send = "/usr/bin/brush -c '/usr/bin/true; echo brush-spawn:true:$?; /usr/bin/ls /usr/bin; echo brush-spawn:ls:$?'\n"
 delay_ms = 100
 
 [[step]]

@@ -986,6 +986,31 @@ fn a_disabled_service_needs_no_pin() {
 }
 
 #[test]
+fn qemu_ufs_stages_the_pi_release_commands_under_usr() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let paths = |name| {
+        let profile = Profile::load_relaxed(root, name).unwrap();
+        profile
+            .initfs
+            .programs
+            .into_iter()
+            .map(|p| p.path)
+            .chain(profile.initfs.files.into_iter().map(|f| f.path))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let pi = paths("rpi4-0.1-release");
+    let guest = paths("0.1.0-ufs");
+    for path in pi.iter().filter(|p| p.starts_with("/usr/bin/")) {
+        assert!(guest.contains(path), "QEMU UFS missing {path}");
+    }
+    for path in guest.union(&pi) {
+        for legacy in ["/bin", "/sbin", "/lib", "/lib64"] {
+            assert!(!Path::new(path).starts_with(legacy), "legacy path: {path}");
+        }
+    }
+}
+
+#[test]
 fn production_profiles_stage_the_public_raven_executable() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     for name in ["0.1.0-ufs", "pi4-rootfs", "rpi4-0.1-release"] {

@@ -228,7 +228,7 @@ wait = 'raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/usr/libexec/poweroff\n"
+send = "/usr/bin/poweroff\n"
 delay_ms = 100
 
 [[step]]

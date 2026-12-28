@@ -91,7 +91,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "export PATH=/usr/bin:/sbin\n"
+send = "export PATH=/usr/bin\n"
 delay_ms = 100
 
 [[step]]

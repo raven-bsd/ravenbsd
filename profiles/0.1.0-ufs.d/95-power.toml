@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K235: stage the power commands into the UFS-root payload at /sbin.
+# K235: stage the power commands into the UFS-root payload at /usr/bin.
 
 [[initfs.programs]]
 package = "raven-shutdown"

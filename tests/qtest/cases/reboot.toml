@@ -69,7 +69,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/usr/libexec/reboot\n"
+send = "/usr/bin/reboot\n"
 delay_ms = 100
 
 [[step]]
@@ -97,7 +97,7 @@ wait = '^raven# $'
 timeout_secs = 120
 
 [[step]]
-send = "/usr/libexec/poweroff\n"
+send = "/usr/bin/poweroff\n"
 delay_ms = 100
 
 [[step]]

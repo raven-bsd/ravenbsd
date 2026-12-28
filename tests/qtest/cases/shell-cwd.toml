@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K160: shell cwd semantics in the release image. `cd bin` must move both the shell state and the
-# process cwd, so the external `ls` child lists /bin; a failed cd reports an error and keeps the
+# K160: shell cwd semantics in the release image. `cd usr/bin` must move both the shell state and the
+# process cwd, so the external `ls` child lists /usr/bin; a failed cd reports an error and keeps the
 # previous cwd; an absolute cd to /tmp makes child commands see /tmp.
 #
 # K165: the first external command after login can spend several seconds starting while svcd is
@@ -36,7 +36,7 @@ regex = '(?i)^password: ?$'
 regex = '^/$'
 
 [[expect]]
-regex = '^/bin$'
+regex = '^/usr/bin$'
 
 [[expect]]
 regex = '^ls$'
@@ -89,7 +89,7 @@ wait = '^raven# $'
 timeout_secs = 10
 
 [[step]]
-send = "cd bin\n"
+send = "cd usr/bin\n"
 delay_ms = 100
 
 [[step]]
@@ -101,7 +101,7 @@ send = "pwd\n"
 delay_ms = 100
 
 [[step]]
-wait = '^/bin$'
+wait = '^/usr/bin$'
 timeout_secs = 10
 
 [[step]]
@@ -137,7 +137,7 @@ send = "pwd\n"
 delay_ms = 100
 
 [[step]]
-wait = '^/bin$'
+wait = '^/usr/bin$'
 timeout_secs = 10
 
 [[step]]

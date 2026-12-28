@@ -93,7 +93,7 @@ wait = '^first-login-net-ok$'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/libexec/mount\n"
+send = "/usr/bin/mount\n"
 delay_ms = 100
 
 [[step]]
@@ -269,7 +269,7 @@ wait = '^write-ok$'
 timeout_secs = 60
 
 [[step]]
-send = "/usr/libexec/reboot\n"
+send = "/usr/bin/reboot\n"
 delay_ms = 100
 
 [[step]]
@@ -309,7 +309,7 @@ wait = '^raven# $'
 timeout_secs = 30
 
 [[step]]
-send = "/usr/libexec/poweroff\n"
+send = "/usr/bin/poweroff\n"
 delay_ms = 100
 
 [[step]]
