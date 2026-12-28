@@ -30,7 +30,7 @@ soak-24h|Owner 24 h soak/freeze run (timeout 90000)
 world|Build the libc-world test set
 posix-gaps|List POSIX conformance gaps
 posix-check|Run the POSIX conformance profile
-toolchain|Rebuild the pinned Rust toolchain
+toolchain|Build target/toolchain-<version>/raven-toolchain-<version>.tgz without installing
 group:Maintenance
 provenance|SPDX, donor and dependency provenance check
 info|Code statistics: Rust code lines, files and the language mix

@@ -5,20 +5,13 @@
 # usage: toolchain/build.sh [--dry-run] [--stage 1|2]
 #
 # Fetch the pinned Rust source tarball, verify its SHA-256, apply the reviewed
-# RavenBSD patch series, build the compiler for the host and install it under
-# build/toolchain, then register it with rustup as `ravenbsd`.
-#
-# The script is idempotent: a verified archive, source stamp and installed
-# prefix are reused.  A missing prerequisite, a wrong stage0 compiler or a hash
-# mismatch fails with a clear message and never falls back to another release.
+# RavenBSD patch series and package the distribution images without installing.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 TOOLCHAIN=$ROOT/toolchain
 BUILD=$ROOT/build
 SRC=$BUILD/toolchain-src
-PREFIX=$BUILD/toolchain
-STAMP_NAME=.raven-toolchain
 
 stage=${TOOLCHAIN_STAGE:-1}
 dry_run=0
@@ -60,6 +53,8 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$TOOLCHAIN/rust-version")
 hash=$(sed -n 's/^sha256 = "\(.*\)"/\1/p' "$TOOLCHAIN/rust-version")
 archive=rustc-$version-src.tar.xz
 url=https://static.rust-lang.org/dist/$archive
+out=$ROOT/target/toolchain-$version
+bundle=$out/raven-toolchain-$version.tgz
 
 show() {
 	printf '+ %s\n' "$*"
@@ -84,32 +79,27 @@ manifest() {
 	} | sha256sum | awk '{print $1}'
 }
 
-link_toolchain() {
-	if rustup toolchain list 2>/dev/null | grep -q '^ravenbsd'; then
-		rustup toolchain unlink ravenbsd >/dev/null 2>&1 || true
-	fi
-	rustup toolchain link ravenbsd "$PREFIX"
-}
+fingerprint=$(manifest)
+if [ -e "$SRC" ] && [ "$(cat "$SRC/.raven-toolchain-source" 2>/dev/null || true)" != "$fingerprint" ]; then
+	SRC=$BUILD/toolchain-src-$fingerprint
+fi
 
 if [ "$dry_run" -eq 1 ]; then
 	show "download $url (sha256 $hash)"
 	show "verify sha256 of $BUILD/$archive"
-	show "rm -rf $SRC (when the source stamp does not match)"
-	show "tar -xJf $BUILD/$archive -C $BUILD"
-	show "mv $BUILD/rustc-$version-src $SRC"
+	show "extract $BUILD/$archive into $SRC if needed"
 	for patch in "$TOOLCHAIN"/patches/*.patch; do
 		show "patch -d $SRC -p1 --forward < $patch"
 	done
-	show "cp $TOOLCHAIN/bootstrap.toml $SRC/bootstrap.toml"
-	show "(cd $SRC && BOOTSTRAP_SKIP_TARGET_SANITY=1 ./x.py --set install.prefix=$PREFIX install --stage $stage)"
-	show "rustup toolchain link ravenbsd $PREFIX"
+	show "(cd $SRC && BOOTSTRAP_SKIP_TARGET_SANITY=1 ./x.py --config $TOOLCHAIN/bootstrap.toml dist --stage $stage rustc cargo rust-std)"
+	show "package $bundle"
 	exit 0
 fi
 
 # Host prerequisites.  The toolchain build uses the host's standard Rust
 # bootstrap and host C toolchain; neither becomes part of the RavenBSD scaffold.
 require rustc
-require rustup
+require gzip
 require sha256sum
 require tar
 require xz
@@ -129,32 +119,21 @@ if [ "$stage0" != "$version" ]; then
 	exit 1
 fi
 
-fingerprint=$(manifest)
-stamp="$PREFIX/$STAMP_NAME"
-
-if [ -x "$PREFIX/bin/rustc" ] && [ -f "$stamp" ] \
-	&& [ "$(cat "$stamp")" = "$fingerprint stage=$stage" ]; then
-	printf 'toolchain: %s already installed at %s (stage %s)\n' \
-		"$version" "$PREFIX" "$stage"
-	link_toolchain
-	exit 0
-fi
-
 mkdir -p "$BUILD"
 
 if [ ! -f "$BUILD/$archive" ]; then
 	printf 'toolchain: downloading %s\n' "$url"
+	download=$(mktemp "$BUILD/$archive.XXXXXX")
 	if command -v curl >/dev/null 2>&1; then
-		curl -fL --output "$BUILD/$archive.part" "$url"
+		curl -fL --output "$download" "$url"
 	else
-		wget -O "$BUILD/$archive.part" "$url"
+		wget -O "$download" "$url"
 	fi
-	mv "$BUILD/$archive.part" "$BUILD/$archive"
+	mv "$download" "$BUILD/$archive"
 fi
 
 actual=$(sha256sum "$BUILD/$archive" | awk '{print $1}')
 if [ "$actual" != "$hash" ]; then
-	rm -f "$BUILD/$archive"
 	printf 'error: sha256 mismatch for %s: expected %s, got %s\n' \
 		"$archive" "$hash" "$actual" >&2
 	exit 1
@@ -166,15 +145,14 @@ if [ -f "$src_stamp" ] && [ "$(cat "$src_stamp")" = "$fingerprint" ] \
 	&& [ -d "$SRC/library" ]; then
 	printf 'toolchain: reusing patched source at %s\n' "$SRC"
 else
-	rm -rf "$SRC"
-	tar -xJf "$BUILD/$archive" -C "$BUILD"
-	mv "$BUILD/rustc-$version-src" "$SRC"
+	fresh=$(mktemp -d "$BUILD/toolchain-src.XXXXXX")
+	tar -xJf "$BUILD/$archive" --strip-components=1 -C "$fresh"
 	for patch in "$TOOLCHAIN"/patches/*.patch; do
 		printf 'toolchain: applying %s\n' "${patch##*/}"
-		patch -d "$SRC" -p1 --forward < "$patch"
+		patch -d "$fresh" -p1 --forward < "$patch"
 	done
-	cp "$TOOLCHAIN/bootstrap.toml" "$SRC/bootstrap.toml"
-	printf '%s\n' "$fingerprint" > "$src_stamp"
+	printf '%s\n' "$fingerprint" > "$fresh/.raven-toolchain-source"
+	mv -T "$fresh" "$SRC"
 fi
 
 # The aarch64 std build also compiles compiler-rt C sources. Bootstrap passes the
@@ -192,26 +170,44 @@ if [ -z "${CC_aarch64_unknown_ravenbsd:-}" ]; then
 	done
 fi
 
-# A prefix from an older stage or a failed install must not be mixed with the
-# new component set; the build tree stays incremental.
-rm -rf "$PREFIX"
-
 # The stage0 compiler does not know the target that the patched source adds;
 # the stage1 compiler built from this tree does, so only the sanity pre-check
 # is skipped.
-printf 'toolchain: building stage %s into %s\n' "$stage" "$PREFIX"
+printf 'toolchain: building stage %s for %s\n' "$stage" "$bundle"
 (
 	cd "$SRC"
-	BOOTSTRAP_SKIP_TARGET_SANITY=1 ./x.py --set "install.prefix=$PREFIX" \
-		install --stage "$stage"
+	BOOTSTRAP_SKIP_TARGET_SANITY=1 ./x.py --config "$TOOLCHAIN/bootstrap.toml" \
+		dist --stage "$stage" rustc cargo rust-std
 )
 
-if [ ! -x "$PREFIX/bin/rustc" ]; then
-	printf 'error: install finished but %s/bin/rustc is missing\n' "$PREFIX" >&2
+# Pinned Rust's dist step prepares relocatable component trees before compression.
+images=$SRC/build/tmp/tarball
+host=$(rustc -vV | sed -n 's/^host: //p')
+compiler=$images/rustc/$host/image
+cargo=$images/cargo/$host/image
+if [ ! -x "$compiler/bin/rustc" ] || [ ! -x "$cargo/bin/cargo" ]; then
+	printf 'error: missing rustc or cargo distribution image for %s\n' "$host" >&2
 	exit 1
 fi
-printf '%s stage=%s\n' "$fingerprint" "$stage" > "$stamp"
-link_toolchain
+set -- -C "$compiler" . -C "$cargo" .
+for target in "$host" x86_64-unknown-ravenbsd aarch64-unknown-ravenbsd; do
+	image=$images/rust-std/$target/image
+	if ! ls "$image/lib/rustlib/$target/lib"/libstd-*.rlib >/dev/null 2>&1; then
+		printf 'error: missing rust-std distribution image for %s\n' "$target" >&2
+		exit 1
+	fi
+	set -- "$@" -C "$image" .
+done
 
-printf 'RavenBSD toolchain %s installed at %s (rustup toolchain link ravenbsd)\n' \
-	"$version" "$PREFIX"
+mkdir -p "$out"
+part=$(mktemp "$out/.raven-toolchain.XXXXXX")
+tar -czf "$part" "$@"
+gzip -t "$part"
+chmod 644 "$part"
+if [ -e "$bundle" ]; then
+	previous=$(mktemp -d "$BUILD/previous-toolchain.XXXXXX")
+	cp -p "$bundle" "$previous/"
+	printf 'toolchain: previous archive preserved in %s\n' "$previous"
+fi
+mv -T "$part" "$bundle"
+printf '%s\n' "$bundle"

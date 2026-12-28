@@ -36,8 +36,7 @@ bootstrap configuration and the build wrapper for `make toolchain` (ticket K19).
   patches applied, the CI LLVM was downloaded and the stage-1 `x.py install` finished in 6:11 on
   20 logical CPUs. The installed toolchain reports `rustc 1.97.1 (8bab26f4f 2026-07-14) (built
   from a source tarball)` and contains `cargo`, rustc, host std and the
-  `x86_64-unknown-ravenbsd` std rlibs. A reinstall from the cached build tree takes 0:10; a second
-  `make toolchain` with a matching stamp skips the build entirely.
+  `x86_64-unknown-ravenbsd` std rlibs. These measurements predate archive-only builds.
 * 2026-11-16: the bootstrap target list includes `aarch64-unknown-ravenbsd` and the stage-1
   install now ships `lib/rustlib/aarch64-unknown-ravenbsd` std (`manifest-rust-std-aarch64-
   unknown-ravenbsd`). The compiler-rt C sources are compiled with the host's
@@ -52,11 +51,11 @@ bootstrap configuration and the build wrapper for `make toolchain` (ticket K19).
 | Path | What |
 |---|---|
 | `rust-version` | pinned release `1.97.1` and the SHA-256 of `rustc-1.97.1-src.tar.xz` |
-| `bootstrap.toml` | bootstrap config: host + `x86_64-unknown-ravenbsd`, stable channel, CI LLVM, `build/toolchain` prefix |
+| `bootstrap.toml` | stable host compiler, both RavenBSD targets, CI LLVM and distribution settings |
 | `patches/0001-add-ravenbsd-targets.patch` | target specs, `Os::Ravenbsd`, supported-target registration, std cfg changes |
 | `patches/0002-libc-ravenbsd.patch` | vendored `libc` 0.2.185 with a `ravenbsd` unix module, plus `library/Cargo.toml`/`Cargo.lock` |
 | `patches/0003-posix-spawn-ravenbsd.patch` | selects std's `posix_spawn` path for `ravenbsd` and adds the target-libc `posix_spawn*` ABI (K91) |
-| `build.sh` | POSIX wrapper: download, verify, extract, patch, `x.py install`, `rustup toolchain link` |
+| `build.sh` | Download, verify, extract, patch, run `x.py dist` and package the component images |
 | `audit-errno.py` | repeatable errno audit against `raven-abi` and the musl donor oracle |
 | `libc-0.2.185-provenance.md` | exact registry/donor identities, license texts and modified file groups |
 | `licenses/` | libc 0.2.185 and Rust 1.97.1 MIT/Apache license texts |
@@ -82,7 +81,7 @@ make the two edits, then run `diff -u --label a/<path> --label b/<path>` for eac
 patch contains no timestamps, host paths or temporary file names. SHA-256:
 `c734f6bb2e05ed5137231300c54063979456cf5bed5f0d3f98245bcb47192e13`.
 
-`make toolchain` hashes every file under `toolchain/patches/` into the source/prefix stamp, so
+`make toolchain` hashes every file under `toolchain/patches/` into the source stamp, so
 adding this patch forces one re-extract and rebuild; later runs with the same series reuse the
 stamped tree. `docs/toolchain-posix-spawn.md` records the K91 build and runtime evidence.
 
@@ -154,29 +153,23 @@ Additions outside the 48 Redox sites:
   `rust-libc` donor checkout at `7631ff2...` (`1.0.0-alpha.5`). Exact identities, license texts
   and modified file groups are recorded in `libc-0.2.185-provenance.md`.
 
-## K19 result
+## Build the toolchain archive
 
-`make toolchain` is implemented in `build.sh` and builds stage 1 by default. It checks the host
-prerequisites, rejects a stage0 compiler other than the pinned 1.97.1, verifies the tarball hash,
-stamps the patched source and installed prefix, and registers the result with
-`rustup toolchain link ravenbsd build/toolchain`. A stage-2 build is available with
-`make toolchain TOOLCHAIN_STAGE=2` but is not required by the K19 gate.
+`make toolchain` publishes one file:
+`target/toolchain-<version>/raven-toolchain-<version>.tgz`.
+The archive contains `bin/rustc`, `bin/cargo`, host libraries and the x86_64 and AArch64
+RavenBSD standard libraries. It has no enclosing directory. The build leaves `build/toolchain`
+and rustup registrations untouched. The lead owns the shared `ravenbsd` link.
 
-`rustc +ravenbsd --target x86_64-unknown-ravenbsd --emit=metadata` compiles a minimal `no_main`
-crate. The target std rlibs are installed, but the runtime (ralibc and the userland ABI) is still
-K20-K22 work; the K19 gate only proves the compiler and metadata emission. ralibc implementation
-work for std is separate (K20-K22).
+The wrapper verifies the pinned Rust source, applies the patch series and runs `x.py dist`
+using CI LLVM. Stage 1 is the default; `make toolchain TOOLCHAIN_STAGE=2` selects stage 2.
+Source trees and intermediate distribution images stay under `build/`. An existing release
+archive is saved under `build/previous-toolchain.*/` before replacement.
 
-## Shared toolchain link (do not relink from a minion clone)
+Host prerequisites include the pinned stock Rust compiler, `sha256sum tar gzip xz patch
+python3 cc git`, curl or wget, and `gcc-aarch64-linux-gnu` for AArch64.
 
-`make toolchain` installs into the clone's `build/toolchain` and then relinks the global
-`rustup` toolchain `ravenbsd` to that path. Doing this from a minion clone changes the sysroot
-path in every cached rmeta and makes unrelated builds fail with E0460 (`found possibly newer
-version of crate std`). The lead owns the link; minions use `rustc +ravenbsd` as already linked
-and do not run `make toolchain`. A toolchain patch is reviewed and installed by the lead only.
-
-
-## Distributable toolchain (K548 rev351)
+## Legacy packaging from an existing installation (K548 rev351)
 
 The installed prefix under `build/toolchain` is relocatable (the `rustc`/`cargo` launchers resolve
 `$ORIGIN/../lib`), so a `tar.xz` of the prefix is the distributable.
@@ -193,10 +186,4 @@ Test: `make toolchain-dist-test`. It unlinks the local `build/toolchain`, instal
 temporary prefix, builds `toolchain/smoke --target x86_64-unknown-ravenbsd` with only that prefix,
 and restores the local link. The local `build/toolchain` must not be needed for the smoke build.
 
-From source (the route next to the artifact): `make toolchain` runs `toolchain/build.sh`, which
-downloads and verifies `rustc-1.97.1-src.tar.xz` (SHA-256 in `rust-version`), applies
-`patches/0001..0003`, copies `bootstrap.toml`, runs `x.py install` with the CI LLVM, and links the
-prefix. Host prerequisites: rustup, the stock rustc 1.97.1, `sha256sum tar xz patch python3 cc git
-curl`, about 10 GB of disk for the source/build tree, and `gcc-aarch64-linux-gnu` for the aarch64
-std. Measured on 20 logical CPUs: 6:11 for the stage-1 install; 0:10 for a reinstall from the cached
-tree.
+These legacy targets operate separately from `make toolchain`.
