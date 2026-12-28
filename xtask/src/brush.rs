@@ -233,10 +233,8 @@ fn build(root: &Path, options: BuildOptions) -> Result<u8> {
     }
     let staged = root.join(staged_for(options.arch));
     copy(&artifact, &staged)?;
-    // The precompiled aarch64 std carries text relocations; the shared build path rewrites them
-    // the same way for every dynamic user program, because the loader rejects `DF_TEXTREL`.
     if options.arch == Arch::Aarch64 {
-        crate::build::patch_aarch64_textrel(&staged)?;
+        crate::build::verify_aarch64_pie(&staged)?;
     }
     verify_load_plan(&staged, options.arch)?;
     println!("{}", staged.display());

@@ -120,6 +120,12 @@ fn dynamic_supported_is_x86_64_and_aarch64() {
 #[test]
 fn aarch64_dynamic_user_rustflags_are_pie() {
     let flags = rustflags_for(Component::User, Arch::Aarch64, Path::new("/r"), None, true);
+    assert!(!flags.iter().any(|arg| arg == "link-arg=notext"));
+    assert!(
+        flags
+            .windows(3)
+            .any(|w| w == ["link-arg=-z", "-C", "link-arg=text"])
+    );
     assert!(
         flags
             .windows(2)
@@ -377,6 +383,7 @@ fn textrel_elf(machine: u16) -> Vec<u8> {
     data[0..4].copy_from_slice(b"\x7fELF");
     data[4] = 2;
     data[5] = 1;
+    put16(&mut data, 16, 3);
     put16(&mut data, 18, machine);
     put64(&mut data, 0x20, 64);
     put16(&mut data, 0x36, 56);
@@ -417,7 +424,7 @@ fn textrel_elf(machine: u16) -> Vec<u8> {
     );
     // One R_AARCH64_RELATIVE-shaped RELA entry at vaddr 0x400010.
     put64(&mut data, 0x210, 0x400010);
-    put64(&mut data, 0x218, 0);
+    put64(&mut data, 0x218, 1027);
     put_i64(&mut data, 0x220, 0);
     // Dynamic table: RELA at 0x400010, size 24, TEXTREL + DF_TEXTREL, NULL.
     let dynamic = 0x400;
@@ -447,63 +454,55 @@ fn temp_elf(data: &[u8]) -> PathBuf {
 }
 
 #[test]
-fn aarch64_textrel_patch_makes_the_rodata_segment_writable() {
-    let path = temp_elf(&textrel_elf(EM_AARCH64));
-    patch_aarch64_textrel(&path).unwrap();
-    let data = fs::read(&path).unwrap();
-    assert_eq!(read_u32(&data, 64 + 4), Some(PF_R | PF_W));
-    assert_eq!(read_u32(&data, 64 + 56 + 4), Some(PF_R | PF_X));
-    let mut tags = Vec::new();
-    let mut flags = 0;
-    for index in 0..6 {
-        let offset = 0x400 + index * 16;
-        let tag = read_i64(&data, offset).unwrap_or(-1);
-        tags.push(tag);
-        if tag == DT_FLAGS {
-            flags = read_u64(&data, offset + 8).unwrap_or(0);
+fn aarch64_rejects_each_textrel_marker_even_with_writable_slots() {
+    for marker in [DT_FLAGS, DT_TEXTREL] {
+        let mut data = textrel_elf(EM_AARCH64);
+        put64(&mut data, 0x210, 0x402080);
+        if marker == DT_FLAGS {
+            put_i64(&mut data, 0x440, DT_NULL);
+        } else {
+            put64(&mut data, 0x438, 0);
         }
+        let path = temp_elf(&data);
+        assert!(
+            verify_aarch64_pie(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("TEXTREL")
+        );
+        assert_eq!(fs::read(path).unwrap(), data);
     }
-    assert!(!tags.contains(&DT_TEXTREL));
-    assert_eq!(flags & DF_TEXTREL, 0);
-    fs::remove_file(&path).ok();
 }
 
 #[test]
-fn aarch64_textrel_patch_is_idempotent() {
-    let path = temp_elf(&textrel_elf(EM_AARCH64));
-    patch_aarch64_textrel(&path).unwrap();
-    let once = fs::read(&path).unwrap();
-    patch_aarch64_textrel(&path).unwrap();
-    let twice = fs::read(&path).unwrap();
-    assert_eq!(once, twice);
-    fs::remove_file(&path).ok();
+fn aarch64_rejects_unmarked_read_only_and_executable_relocations() {
+    for target in [0x400010, 0x401010] {
+        let mut data = textrel_elf(EM_AARCH64);
+        put_i64(&mut data, 0x430, DT_NULL);
+        put64(&mut data, 0x210, target);
+        let path = temp_elf(&data);
+        assert!(verify_aarch64_pie(&path).is_err());
+        assert_eq!(fs::read(path).unwrap(), data);
+    }
 }
 
 #[test]
-fn aarch64_textrel_patch_clears_flags_when_relocations_are_already_writable() {
+fn aarch64_accepts_writable_slots_without_rewriting() {
     let mut data = textrel_elf(EM_AARCH64);
-    // Move the relocation and DT_RELA into the RW segment; no segment flag needs changing.
-    put64(&mut data, 0x210, 0x402010);
-    put64(&mut data, 0x400 + 8, 0x402010);
+    put_i64(&mut data, 0x430, DT_NULL);
+    put64(&mut data, 0x210, 0x402080);
     let path = temp_elf(&data);
-    patch_aarch64_textrel(&path).unwrap();
-    let data = fs::read(&path).unwrap();
-    assert_eq!(read_u32(&data, 64 + 4), Some(PF_R));
-    let mut tags = Vec::new();
-    for index in 0..6 {
-        tags.push(read_i64(&data, 0x400 + index * 16).unwrap_or(-1));
-    }
-    assert!(!tags.contains(&DT_TEXTREL));
-    fs::remove_file(&path).ok();
+    verify_aarch64_pie(&path).unwrap();
+    assert_eq!(fs::read(path).unwrap(), data);
 }
 
 #[test]
-fn textrel_patch_ignores_non_aarch64_objects() {
-    let path = temp_elf(&textrel_elf(62));
-    patch_aarch64_textrel(&path).unwrap();
-    let data = fs::read(&path).unwrap();
-    assert_eq!(read_u32(&data, 64 + 4), Some(PF_R));
-    fs::remove_file(&path).ok();
+fn aarch64_rejects_writable_executable_segments() {
+    let mut data = textrel_elf(EM_AARCH64);
+    put_i64(&mut data, 0x430, DT_NULL);
+    put64(&mut data, 0x210, 0x402080);
+    put32(&mut data, 64 + 56 + 4, PF_R | PF_X | PF_W);
+    assert!(verify_aarch64_pie(&temp_elf(&data)).is_err());
 }
 
 #[test]

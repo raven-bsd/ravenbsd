@@ -182,9 +182,7 @@ if [ "$dynamic" = 1 ]; then
         -z max-page-size=4096 -z common-page-size=4096 --gc-sections \
         $sysroot/usr/lib/Scrt1.o $sysroot/usr/lib/crti.o"
     if [ "$driver" = bwfm ] && [ "$arch" = aarch64 ]; then
-        # Precompiled aarch64 libcore is non-PIC; xtask::build::patch_aarch64_textrel
-        # clears DF_TEXTREL after linking when relocations are confined to rodata.
-        ldflags="-z notext $ldflags"
+        ldflags="-z text $ldflags"
     fi
     libc_link=-l:libc.so.1
 fi
@@ -239,6 +237,11 @@ if [ "$driver" = bwfm ]; then
     fi
     if [ "$dynamic" = 1 ]; then
         rust_flags="$rust_flags -C relocation-model=pic"
+        if [ "$arch" = aarch64 ]; then
+            # Generate core's linked code as PIC from its bitcode. The bare-metal
+            # archive's native objects use absolute pointers in .rodata.
+            export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+        fi
     fi
     rust_flags="$rust_flags --remap-path-prefix=$root=/ravenbsd"
     if [ -n "${RAVEN_REMAP_CARGO:-}" ]; then

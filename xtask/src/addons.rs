@@ -52,7 +52,7 @@ pub(crate) fn build_rtop(root: &Path, arch: Arch) -> Result<()> {
     fs::copy(target_dir.join(target).join("release/rtop"), &stage)
         .with_context(|| format!("stage rtop at {}", stage.display()))?;
     if arch == Arch::Aarch64 {
-        crate::build::patch_aarch64_textrel(&stage)?;
+        crate::build::verify_aarch64_pie(&stage)?;
     }
     crate::brush::verify_load_plan(&stage, arch)
 }
@@ -90,7 +90,7 @@ pub(crate) fn build_setup_tui(root: &Path, arch: Arch, release: bool) -> Result<
     fs::copy(target_dir.join(target).join(profile).join("raven"), &staged)
         .with_context(|| format!("stage raven at {}", staged.display()))?;
     if arch == Arch::Aarch64 {
-        crate::build::patch_aarch64_textrel(&staged)?;
+        crate::build::verify_aarch64_pie(&staged)?;
     }
     crate::brush::verify_load_plan(&staged, arch)
 }
@@ -183,7 +183,7 @@ pub(crate) fn build_setup_modules(root: &Path, arch: Arch, release: bool) -> Res
         fs::copy(target_dir.join(target).join(profile).join(package), &staged)
             .with_context(|| format!("stage {package} at {}", staged.display()))?;
         if arch == Arch::Aarch64 {
-            crate::build::patch_aarch64_textrel(&staged)?;
+            crate::build::verify_aarch64_pie(&staged)?;
         }
         crate::brush::verify_load_plan(&staged, arch)?;
         let manifest = root

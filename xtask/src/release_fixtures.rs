@@ -129,7 +129,7 @@ pub(crate) fn build(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
         fs::copy(directory.join(target).join("release/postchild-std"), &out)
             .context("cannot stage dynamic postchild-std")?;
         if arch == Arch::Aarch64 {
-            build::patch_aarch64_textrel(&out)?;
+            build::verify_aarch64_pie(&out)?;
         }
     }
     Ok(())

@@ -68,7 +68,8 @@ fn brush_link_plan_selects_each_arch_dynamic_sysroot() {
     assert!(x86.contains("-C code-model=small"), "{x86}");
     assert!(x86.contains("build/x86_64/sysroot/lib"), "{x86}");
     let aarch64 = link_plan(root, Arch::Aarch64);
-    assert!(aarch64.contains("link-arg=notext"), "{aarch64}");
+    assert!(aarch64.contains("link-arg=text"), "{aarch64}");
+    assert!(!aarch64.contains("link-arg=notext"), "{aarch64}");
     assert!(aarch64.contains("build/aarch64/sysroot/lib"), "{aarch64}");
 }
 

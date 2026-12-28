@@ -576,7 +576,7 @@ fn ensure_rump_host(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
         }
         if driver == "bwfm" {
             let bin = root.join("build/rump-host-aarch64-bwfm-dynamic/bin/rump-host");
-            build::patch_aarch64_textrel(&bin)?;
+            build::verify_aarch64_pie(&bin)?;
         }
     }
     Ok(())

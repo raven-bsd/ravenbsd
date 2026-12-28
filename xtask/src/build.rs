@@ -145,15 +145,11 @@ pub(crate) fn rustflags_for(
                 flags.push("-C".to_string());
                 flags.push(format!("link-arg={arg}"));
             }
-            // The precompiled aarch64 `libcore` is not PIC: its anonymous rodata carries
-            // `R_AARCH64_ABS64` records. lld accepts those in a PIE only with `notext`, which
-            // leaves `DF_TEXTREL` set. The loader rejects text relocations, so this is a build
-            // proof only until a PIC libcore or an equivalent build-side fix lands (K97a report).
             if arch == Arch::Aarch64 {
                 flags.push("-C".to_string());
                 flags.push("link-arg=-z".to_string());
                 flags.push("-C".to_string());
-                flags.push("link-arg=notext".to_string());
+                flags.push("link-arg=text".to_string());
             }
             for path in ["sysroot/lib", "sysroot/usr/lib"] {
                 flags.push("-C".to_string());
@@ -628,6 +624,9 @@ pub(crate) fn run_with_features(
             "CARGO_PROFILE_RELEASE_LTO",
             release_lto_for(component, arch),
         );
+    } else if component == Component::User && dynamic && arch == Arch::Aarch64 {
+        // As in release, generate the bare-metal core bitcode with the PIE's PIC model.
+        spec = spec.env("CARGO_PROFILE_DEV_LTO", "fat");
     }
 
     let details = if release {
@@ -675,7 +674,7 @@ pub(crate) fn run_with_features(
                 let destination = artifact_path(&workspace.root, arch, Component::User, package);
                 copy_artifact(&artifact_dir.join(&binary), &destination)?;
                 if dynamic && arch == Arch::Aarch64 {
-                    patch_aarch64_textrel(&destination)?;
+                    verify_aarch64_pie(&destination)?;
                 }
             }
         }
@@ -726,7 +725,7 @@ pub(crate) fn build_dynamic_admin(root: &Path, arch: Arch) -> Result<()> {
     fs::create_dir_all(output.parent().unwrap())?;
     copy_artifact(&directory.join(target).join("release/raven"), &output)?;
     if arch == Arch::Aarch64 {
-        patch_aarch64_textrel(&output)?;
+        verify_aarch64_pie(&output)?;
     }
     Ok(())
 }
@@ -894,7 +893,7 @@ fn copy_artifact(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-/// ELF program-header types and flags used by the aarch64 textrel post-link pass.
+/// ELF fields checked before staging an AArch64 dynamic executable.
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const PF_X: u32 = 1;
@@ -911,7 +910,6 @@ const EM_AARCH64: u16 = 183;
 
 #[derive(Clone, Copy)]
 struct ProgramHeader {
-    offset: usize,
     kind: u32,
     flags: u32,
     file_offset: u64,
@@ -944,45 +942,15 @@ fn read_i64(data: &[u8], offset: usize) -> Option<i64> {
     ))
 }
 
-fn write_u32(data: &mut [u8], offset: usize, value: u32) -> Option<()> {
-    data.get_mut(offset..offset.checked_add(4)?)?
-        .copy_from_slice(&value.to_le_bytes());
-    Some(())
-}
-
-fn write_u64(data: &mut [u8], offset: usize, value: u64) -> Option<()> {
-    data.get_mut(offset..offset.checked_add(8)?)?
-        .copy_from_slice(&value.to_le_bytes());
-    Some(())
-}
-
-fn write_i64(data: &mut [u8], offset: usize, value: i64) -> Option<()> {
-    data.get_mut(offset..offset.checked_add(8)?)?
-        .copy_from_slice(&value.to_le_bytes());
-    Some(())
-}
-
-/// Rewrite an aarch64 PIE so the segment holding the non-PIC core's relative relocations is
-/// writable, and drop `DT_TEXTREL`/`DF_TEXTREL`.
-///
-/// The precompiled `aarch64-unknown-none-softfloat` `libcore` is `RelocModel::Static`; linking
-/// a PIE needs `-z notext`, which leaves `DF_TEXTREL` and makes the loader reject the object
-/// (`DigestError::TextRel`). The relocations are in the read-only data segment, not code, so
-/// marking that segment `R|W` (the text segment stays `R|E`) removes the text-relocation
-/// condition without weakening the loader's W^X or genuine-textrel checks.
-pub(crate) fn patch_aarch64_textrel(path: &Path) -> Result<()> {
-    let mut data = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    if data.len() < 64 || data.get(..4) != Some(b"\x7fELF") {
-        return Ok(());
-    }
-    let class = *data.get(4).unwrap_or(&0);
-    let encoding = *data.get(5).unwrap_or(&0);
-    if class != 2 || encoding != 1 {
-        return Ok(());
-    }
-    let machine = read_u16(&data, 18).unwrap_or(0);
-    if machine != EM_AARCH64 {
-        return Ok(());
+/// Enforce the linker/loader contract without modifying the linked file.
+pub(crate) fn verify_aarch64_pie(path: &Path) -> Result<()> {
+    let data = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    if data.len() < 64
+        || data.get(..6) != Some(b"\x7fELF\x02\x01")
+        || read_u16(&data, 16) != Some(3)
+        || read_u16(&data, 18) != Some(EM_AARCH64)
+    {
+        bail!("expected an AArch64 PIE at {}", path.display());
     }
     let phoff = read_u64(&data, 0x20).unwrap_or(0);
     let phentsize = usize::from(read_u16(&data, 0x36).unwrap_or(0));
@@ -996,14 +964,21 @@ pub(crate) fn patch_aarch64_textrel(path: &Path) -> Result<()> {
         let offset = phoff
             .checked_add(index.checked_mul(phentsize).context("program header")?)
             .context("program header")?;
+        if offset.checked_add(56).is_none_or(|end| end > data.len()) {
+            bail!("truncated program header in {}", path.display());
+        }
         let kind = read_u32(&data, offset).unwrap_or(0);
         let flags = read_u32(&data, offset + 4).unwrap_or(0);
         let file_offset = read_u64(&data, offset + 8).unwrap_or(0);
+        if kind == PT_LOAD
+            && ((file_offset == 0 && flags != PF_R) || flags & (PF_W | PF_X) == (PF_W | PF_X))
+        {
+            bail!("invalid load permissions in {}", path.display());
+        }
         let vaddr = read_u64(&data, offset + 16).unwrap_or(0);
         let filesz = read_u64(&data, offset + 32).unwrap_or(0);
         let memsz = read_u64(&data, offset + 40).unwrap_or(0);
         headers.push(ProgramHeader {
-            offset,
             kind,
             flags,
             file_offset,
@@ -1013,7 +988,7 @@ pub(crate) fn patch_aarch64_textrel(path: &Path) -> Result<()> {
         });
     }
     let Some(dynamic) = headers.iter().find(|header| header.kind == PT_DYNAMIC) else {
-        return Ok(());
+        bail!("missing PT_DYNAMIC in {}", path.display());
     };
     let dynamic_offset = usize::try_from(dynamic.file_offset).context("dynamic offset")?;
     let dynamic_len = usize::try_from(dynamic.filesz).context("dynamic size")?;
@@ -1023,7 +998,7 @@ pub(crate) fn patch_aarch64_textrel(path: &Path) -> Result<()> {
         .checked_add(dynamic_len)
         .context("dynamic range")?;
     loop {
-        if cursor.checked_add(16).is_none_or(|next| next > end) {
+        if end > data.len() || cursor.checked_add(16).is_none_or(|next| next > end) {
             bail!(
                 "aarch64 ELF {} has an unterminated dynamic table",
                 path.display()
@@ -1041,8 +1016,8 @@ pub(crate) fn patch_aarch64_textrel(path: &Path) -> Result<()> {
         || entries
             .iter()
             .any(|(tag, value)| *tag == DT_FLAGS && value & DF_TEXTREL != 0);
-    if !textrel {
-        return Ok(());
+    if textrel {
+        bail!("TEXTREL in {}; rebuild the inputs as PIC", path.display());
     }
     let mut rela = None;
     let mut relasz = 0u64;
@@ -1056,110 +1031,49 @@ pub(crate) fn patch_aarch64_textrel(path: &Path) -> Result<()> {
         }
     }
     let Some(rela) = rela else {
-        bail!(
-            "aarch64 ELF {} has a textrel flag but no DT_RELA",
-            path.display()
-        );
+        if relasz != 0 {
+            bail!("missing DT_RELA in {}", path.display());
+        }
+        return Ok(());
     };
-    if relaent < 24 {
-        bail!("aarch64 ELF {} has a short RELA entry", path.display());
+    if relaent != 24 || !relasz.is_multiple_of(relaent) {
+        bail!("invalid RELA size in {}", path.display());
     }
     let relaent = usize::try_from(relaent).context("rela entry")?;
     let relasz = usize::try_from(relasz).context("rela size")?;
     let rela_offset = file_offset(&headers, rela)
         .with_context(|| format!("aarch64 ELF {} has no RELA segment", path.display()))?;
-    let mut targets = std::collections::BTreeSet::new();
+    if rela_offset
+        .checked_add(relasz)
+        .is_none_or(|end| end > data.len())
+    {
+        bail!("truncated RELA table in {}", path.display());
+    }
     for index in 0..relasz / relaent {
         let offset = rela_offset
             .checked_add(index.checked_mul(relaent).context("rela entry")?)
             .context("rela entry")?;
-        let target = read_u64(&data, offset).unwrap_or(0);
-        for header in &headers {
-            if header.kind != PT_LOAD
-                || target < header.vaddr
-                || target >= header.vaddr.saturating_add(header.memsz)
-            {
-                continue;
-            }
-            if header.flags & PF_R != 0 && (header.flags & (PF_W | PF_X)) == 0 {
-                targets.insert(header.offset);
-            }
-            break;
+        let target = read_u64(&data, offset).context("missing relocation target")?;
+        if !headers.iter().any(|header| {
+            header.kind == PT_LOAD
+                && header.flags & PF_W != 0
+                && target >= header.vaddr
+                && target - header.vaddr < header.memsz
+        }) {
+            bail!(
+                "relocation outside writable memory at {target:#x} in {}",
+                path.display()
+            );
         }
     }
-    // Some objects (e.g. `raven-uname`) have all RELATIVE slots in `.data.rel.ro`; the textrel
-    // flag is then spurious and only the dynamic flags need clearing.
-    for offset in &targets {
-        let flags = read_u32(&data, offset + 4).unwrap_or(0) | PF_W;
-        if write_u32(&mut data, offset + 4, flags).is_none() {
-            bail!("cannot set segment flags in {}", path.display());
-        }
-    }
-    let mut rewritten = Vec::new();
-    for (tag, value) in entries {
-        if tag == DT_TEXTREL {
-            continue;
-        }
-        let value = if tag == DT_FLAGS {
-            value & !DF_TEXTREL
-        } else {
-            value
-        };
-        rewritten.push((tag, value));
-    }
-    let needed = rewritten
-        .len()
-        .checked_add(1)
-        .and_then(|count| count.checked_mul(16))
-        .context("dynamic table size")?;
-    if needed > dynamic_len {
-        bail!(
-            "aarch64 ELF {} dynamic table is too small after patch",
-            path.display()
-        );
-    }
-    let mut write = dynamic_offset;
-    for (tag, value) in &rewritten {
-        if write_i64(&mut data, write, *tag).is_none()
-            || write_u64(&mut data, write + 8, *value).is_none()
-        {
-            bail!("cannot rewrite dynamic table in {}", path.display());
-        }
-        write += 16;
-    }
-    if write_i64(&mut data, write, DT_NULL).is_none()
-        || write_u64(&mut data, write + 8, 0).is_none()
-    {
-        bail!("cannot terminate dynamic table in {}", path.display());
-    }
-    write += 16;
-    while write < end {
-        if write_i64(&mut data, write, DT_NULL).is_none()
-            || write_u64(&mut data, write + 8, 0).is_none()
-        {
-            bail!("cannot clear dynamic table tail in {}", path.display());
-        }
-        write += 16;
-    }
-    fs::write(path, data).with_context(|| format!("cannot write {}", path.display()))?;
-    println!(
-        "    patched aarch64 textrel: {} ({} segment(s) made writable)",
-        path.display(),
-        targets.len()
-    );
     Ok(())
 }
 
 fn file_offset(headers: &[ProgramHeader], address: u64) -> Option<usize> {
     headers.iter().find_map(|header| {
-        let size = if header.kind == PT_LOAD {
-            header.memsz
-        } else {
-            header.filesz
-        };
         if header.kind == PT_LOAD
             && address >= header.vaddr
-            && address < header.vaddr.saturating_add(size)
+            && address < header.vaddr.saturating_add(header.filesz)
         {
             usize::try_from(header.file_offset.saturating_add(address - header.vaddr)).ok()
         } else {

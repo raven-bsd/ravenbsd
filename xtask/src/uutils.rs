@@ -250,10 +250,8 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<u8> {
                 destination.display()
             )
         })?;
-        // The precompiled aarch64 std carries text relocations; the loader rejects
-        // `DF_TEXTREL`, so the staged copy is rewritten the same way brush is.
         if arch == Arch::Aarch64 {
-            crate::build::patch_aarch64_textrel(&destination)?;
+            crate::build::verify_aarch64_pie(&destination)?;
         }
         println!("    {}", destination.display());
     }
