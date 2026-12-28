@@ -92,6 +92,8 @@ if [ "$dry_run" -eq 1 ]; then
 		show "patch -d $SRC -p1 --forward < $patch"
 	done
 	show "(cd $SRC && BOOTSTRAP_SKIP_TARGET_SANITY=1 ./x.py --config $TOOLCHAIN/bootstrap.toml dist --stage $stage rustc cargo rust-std)"
+	show "build private x86_64 and aarch64 sysroots with libc-pack and libc-link"
+	show "verify relocated Cargo links for both RavenBSD targets"
 	show "package $bundle"
 	exit 0
 fi
@@ -99,6 +101,8 @@ fi
 # Host prerequisites.  The toolchain build uses the host's standard Rust
 # bootstrap and host C toolchain; neither becomes part of the RavenBSD scaffold.
 require rustc
+require cargo
+require readelf
 require gzip
 require sha256sum
 require tar
@@ -180,29 +184,21 @@ printf 'toolchain: building stage %s for %s\n' "$stage" "$bundle"
 		dist --stage "$stage" rustc cargo rust-std
 )
 
-# Pinned Rust's dist step prepares relocatable component trees before compression.
-images=$SRC/build/tmp/tarball
-host=$(rustc -vV | sed -n 's/^host: //p')
-compiler=$images/rustc/$host/image
-cargo=$images/cargo/$host/image
-if [ ! -x "$compiler/bin/rustc" ] || [ ! -x "$cargo/bin/cargo" ]; then
-	printf 'error: missing rustc or cargo distribution image for %s\n' "$host" >&2
-	exit 1
-fi
-set -- -C "$compiler" . -C "$cargo" .
-for target in "$host" x86_64-unknown-ravenbsd aarch64-unknown-ravenbsd; do
-	image=$images/rust-std/$target/image
-	if ! ls "$image/lib/rustlib/$target/lib"/libstd-*.rlib >/dev/null 2>&1; then
-		printf 'error: missing rust-std distribution image for %s\n' "$target" >&2
-		exit 1
-	fi
-	set -- "$@" -C "$image" .
+# Use stock Rust's bare-metal targets to produce the matching application ABI.
+# Separate output directories keep the OS image's sysroots and stamps untouched.
+cd "$ROOT"
+runtime=$(mktemp -d "$BUILD/toolchain-runtime.XXXXXX")
+for arch in x86_64 aarch64; do
+	for step in libc-pack libc-link; do
+		cargo run --locked -q -p xtask -- "$step" --arch "$arch" --out "$runtime/$arch"
+		cargo run --locked -q -p xtask -- "$step" --arch "$arch" --out "$runtime/$arch" --verify
+	done
 done
 
 mkdir -p "$out"
-part=$(mktemp "$out/.raven-toolchain.XXXXXX")
-tar -czf "$part" "$@"
-gzip -t "$part"
+part=$runtime/raven-toolchain-$version.tgz
+sh "$TOOLCHAIN/package.sh" "$SRC/build/tmp/tarball" "$runtime" "$part"
+sh "$TOOLCHAIN/test-package.sh" "$part" "$runtime"
 chmod 644 "$part"
 if [ -e "$bundle" ]; then
 	previous=$(mktemp -d "$BUILD/previous-toolchain.XXXXXX")

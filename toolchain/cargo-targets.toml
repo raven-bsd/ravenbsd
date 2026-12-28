@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Cargo resolves linker paths relative to the parent of the config directory.
+[target.aarch64-unknown-ravenbsd]
+linker = "lib/rustlib/aarch64-unknown-ravenbsd/bin/raven-ld"
+rustflags = ["-Ctarget-feature=-crt-static", "-Crelocation-model=pic", "-Clinker-flavor=ld.lld"]
+
+[target.x86_64-unknown-ravenbsd]
+linker = "lib/rustlib/x86_64-unknown-ravenbsd/bin/raven-ld"
+rustflags = ["-Ctarget-feature=-crt-static", "-Crelocation-model=pic", "-Clinker-flavor=ld.lld"]

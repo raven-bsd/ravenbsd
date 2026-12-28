@@ -173,7 +173,7 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<u8> {
     write_loader_manifest(root, options.arch.short(), &loader)?;
     println!(
         "libc-link: loader manifest: {}",
-        loader_manifest_path(root, options.arch.short()).display()
+        loader.with_file_name(LOADER_MANIFEST).display()
     );
     stage_sysroot(&out, &libc, &loader)?;
     println!("libc-link: sysroot: ok");
@@ -403,7 +403,7 @@ pub(crate) fn write_loader_manifest(root: &Path, arch: &str, loader: &Path) -> R
     let bytes =
         std::fs::read(loader).with_context(|| format!("cannot read {}", loader.display()))?;
     let text = loader_manifest_text(arch, &source_revision(root), &bytes, &sha256_file(loader));
-    let path = loader_manifest_path(root, arch);
+    let path = loader.with_file_name(LOADER_MANIFEST);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
@@ -647,6 +647,8 @@ fn link_libc(
         LINKER_FLAVOR.to_string(),
         "gnu".to_string(),
         "-shared".to_string(),
+        "-z".to_string(),
+        "defs".to_string(),
         "--image-base=0x100000".to_string(),
         "--soname=libc.so.1".to_string(),
         "-z".to_string(),
@@ -688,22 +690,7 @@ fn link_libc(
         args.push(path.display().to_string());
     }
     args.push(archive.display().to_string());
-    args.insert(3, "-z".to_string());
-    args.insert(4, "defs".to_string());
-    let first = run_link(linker, &args, root)?;
-    if first == 0 {
-        return Ok(true);
-    }
-    println!("LINK-FINDING: libc.so.1 needs undefined symbols; retrying without -z defs");
-    let filtered: Vec<String> = args
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| *index < 3 || *index >= 5)
-        .map(|(_, value)| value.clone())
-        .collect();
-    let second = run_link(linker, &filtered, root)?;
-    let _ = options;
-    Ok(second == 0)
+    Ok(run_link(linker, &args, root)? == 0)
 }
 
 fn link_loader(root: &Path, options: &Options, linker: &Path, output: &Path) -> Result<bool> {

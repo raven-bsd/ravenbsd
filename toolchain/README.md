@@ -166,8 +166,31 @@ using CI LLVM. Stage 1 is the default; `make toolchain TOOLCHAIN_STAGE=2` select
 Source trees and intermediate distribution images stay under `build/`. An existing release
 archive is saved under `build/previous-toolchain.*/` before replacement.
 
-Host prerequisites include the pinned stock Rust compiler, `sha256sum tar gzip xz patch
-python3 cc git`, curl or wget, and `gcc-aarch64-linux-gnu` for AArch64.
+Host prerequisites include the pinned stock Rust compiler, Cargo, the targets and LLVM
+tools in `rust-toolchain.toml`, `sha256sum tar gzip xz patch python3 cc git readelf`,
+curl or wget, and `gcc-aarch64-linux-gnu` for AArch64.
+
+The build runs `libc-pack` and `libc-link` in private per-architecture directories
+and verifies their stamps. Each `lib/rustlib/<target>/sysroot/usr` contains C
+headers, startup objects, static and dynamic libc, linker scripts and the loader.
+The `bin/cargo` launcher selects the bundled rustc and `etc/ravenbsd.toml`, whose
+target drivers use the bundled `rust-lld`. Both targets produce dynamic PIEs with
+`/usr/libexec/ld-elf.so.1`. Native dependencies may need additional cross compilers
+or libraries; this archive does not supply a C++ toolchain.
+
+On an x86_64 GNU/Linux host, extract into a new directory and run from an
+application checkout:
+
+```sh
+mkdir "$HOME/raven-1.97.1"
+tar -xzf /path/to/raven-toolchain-1.97.1.tgz -C "$HOME/raven-1.97.1"
+"$HOME/raven-1.97.1/bin/cargo" build --release --target aarch64-unknown-ravenbsd
+```
+
+Use `x86_64-unknown-ravenbsd` for x86_64. No rustup registration or OS source tree
+is needed. Before publication `toolchain/test-package.sh` extracts the archive
+to a different prefix, links an offline Rust application with both targets and
+checks the resulting ELF headers, interpreter, libc dependency and permissions.
 
 ## Legacy packaging from an existing installation (K548 rev351)
 

@@ -282,6 +282,16 @@ fn loader_manifest_renders_and_parses_the_contract() {
 }
 
 #[test]
+fn custom_loader_output_keeps_its_manifest_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = dir.path().join("ld-elf.so.1");
+    std::fs::write(&loader, b"private loader").unwrap();
+    write_loader_manifest(dir.path(), "aarch64", &loader).unwrap();
+    assert!(dir.path().join(LOADER_MANIFEST).is_file());
+    assert!(!loader_manifest_path(dir.path(), "aarch64").exists());
+}
+
+#[test]
 fn a_stale_loader_or_manifest_does_not_match() {
     let root = std::env::temp_dir().join(format!("k131-manifest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
