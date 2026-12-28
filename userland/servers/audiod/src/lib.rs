@@ -15,6 +15,14 @@ extern crate alloc;
 
 pub mod mixer;
 
+/// Only an intentionally absent device selects the null sink.
+pub fn connect_sink<T, E>(
+    path: Option<&str>,
+    open: impl FnOnce(&str) -> Result<T, E>,
+) -> Result<Option<T>, E> {
+    path.map(open).transpose()
+}
+
 pub use mixer::{
     DEVICE_CHANNELS, DEVICE_RATE, MAX_BUFFER_SECONDS, Mixer, PERIOD_FRAMES, Stream, StreamView,
 };

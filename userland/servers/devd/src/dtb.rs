@@ -22,6 +22,68 @@ use raven_pi4::bluetooth::ShutdownGpio;
 /// Deepest node nesting the walk accepts; real trees are far shallower.
 const MAX_DEPTH: usize = 32;
 
+/// Only legacy full channels have independent SPIs on BCM2711.
+pub(crate) fn audio_channel(mask: u32, irqs: &[GicInterrupt]) -> Option<u8> {
+    (0u8..7).rev().find(|&n| {
+        mask & (1 << n) != 0
+            && irqs.get(n as usize)
+                == Some(&GicInterrupt {
+                    kind: InterruptKind::Spi,
+                    number: 80 + u32::from(n),
+                    trigger: 4,
+                })
+    })
+}
+
+/// Require the firmware's live PWM1 overlay and exclusive use of the shared PWM clock.
+pub fn pi4_audio(blob: &[u8]) -> Option<u8> {
+    let fdt = Fdt::parse(blob).ok()?;
+    if fdt.root()?.property_str("compatible")? != raven_pi4::radio::PI4_B
+        || fdt.find_node("/soc/sound")?.property_str("status")? != "disabled"
+        || fdt.find_node("/soc/pwm@7e20c000")?.property_str("status")? != "disabled"
+    {
+        return None;
+    }
+    let dma_path = "/soc/dma-controller@7e007000";
+    for (path, compat, base, size) in [
+        ("/soc/pwm@7e20c800", "brcm,bcm2835-pwm", 0xfe20_c800, 0x28),
+        (
+            "/soc/cprman@7e101000",
+            "brcm,bcm2711-cprman",
+            0xfe10_1000,
+            0x2000,
+        ),
+        (dma_path, "brcm,bcm2835-dma", 0xfe00_7000, 0xb00),
+    ] {
+        let node = fdt.find_node(path)?;
+        if !matches!(node.property_str("status"), None | Some("ok" | "okay"))
+            || !node.compatible_with(compat)
+            || decode_regs(node).ok()? != [RegWindow { base, size }]
+        {
+            return None;
+        }
+    }
+    let pwm = fdt.find_node("/soc/pwm@7e20c800")?;
+    let pins = find_phandle(&fdt, pwm.u32_property("pinctrl-0")?)?;
+    if pins.property("brcm,pins")? != [0, 0, 0, 40, 0, 0, 0, 41]
+        || pins.u32_property("brcm,function")? != 4
+    {
+        return None;
+    }
+    if !decode_dma(&fdt, dma_path).contains(&DmaWindow {
+        bus_base: 0xc000_0000,
+        cpu_base: 0,
+        size: 0x4000_0000,
+    }) {
+        return None;
+    }
+    let dma = fdt.find_node(dma_path)?;
+    audio_channel(
+        dma.u32_property("brcm,dma-channel-mask")?,
+        &decode_interrupts(&fdt, dma).ok()?,
+    )
+}
+
 /// One MMIO window in the CPU physical address space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RegWindow {

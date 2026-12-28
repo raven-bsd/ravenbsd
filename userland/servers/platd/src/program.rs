@@ -64,7 +64,11 @@ fn main(args: raven_rt::Args) -> i32 {
         "platd: ready backend={}",
         if fake { "fake" } else { "hardware" }
     );
-    let mut handler = PlatHandler::new(backend);
+    let channel = args
+        .iter()
+        .find_map(|s| s.strip_prefix("audio-channel=")?.parse::<u8>().ok())
+        .filter(|c| !fake && *c < 7);
+    let mut handler = PlatHandler::new(backend, channel);
     while let Some(thread) = aux_thread.as_ref() {
         if thread.is_finished() {
             if let Some(thread) = aux_thread.take() {
@@ -81,7 +85,12 @@ fn hardware_backend(
     args: &raven_rt::Args,
 ) -> Result<(PiPlatform, Option<raven_rt::thread::Thread>), Errno> {
     // `devd` passes the driver name as argv[0]; the capability plan starts at argv[1].
-    let args: Vec<&str> = args.iter().skip(1).collect();
+    let audio = args.iter().any(|arg| arg.starts_with("audio-channel="));
+    let args: Vec<&str> = args
+        .iter()
+        .skip(1)
+        .filter(|s| !s.starts_with("audio-channel="))
+        .collect();
     let resources = resources::parse(&args).map_err(|error| {
         console_println!("platd: resource plan: {error}");
         Errno::EINVAL
@@ -91,7 +100,14 @@ fn hardware_backend(
         resources.mailbox.len,
         resources.mailbox_offset,
     )?;
-    let gpio = map_mmio(resources.gpio.handle, resources.gpio.len)?;
+    let gpio = map_mmio(
+        resources.gpio.handle,
+        if audio {
+            resources.gpio.len.max(0xf0)
+        } else {
+            resources.gpio.len
+        },
+    )?;
     if let (Ok(one), Ok(three)) = (gpio.read_u32(4), gpio.read_u32(12)) {
         let (console, aux, sdio) = raven_platd::pi4_pin_state(one, three);
         console_println!("platd: pinmux PL011={console} AUX={aux} SDIO={sdio}");

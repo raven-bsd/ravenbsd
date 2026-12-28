@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "audiod"
+description = "Pi 4 analogue audio output."
+exec = "/usr/libexec/audiod"
+needs = ["vfsd", "scheme:pwm"]
+provides = ["scheme:audio"]
+readiness = "scheme"
+restart = "on-failure"
+max_restarts = 3
+ready_timeout_ms = 5000
+
+[env]
+RAVEN_AUDIO_SINK = "pwm:out0"

@@ -95,6 +95,10 @@ pub trait Seam {
     fn dma_len(&self) -> usize;
     /// Claim GPIO40/41 through `platd`.
     fn claim_pwm_pins(&mut self) -> Result<(), SeamError>;
+    /// A platform-owned pinmux must never be remapped into the driver.
+    fn pins_configured(&self) -> bool {
+        false
+    }
     /// Return the PWM clock rate granted by `platd`.
     fn pwm_clock_hz(&mut self) -> Result<u32, SeamError>;
     /// Wait between bounded register polls.
@@ -206,6 +210,14 @@ pub struct PwmAudio<S: Seam> {
 impl<S: Seam> PwmAudio<S> {
     /// Build the driver from a board seam and a configuration.
     pub fn new(seam: S, config: PwmConfig) -> Result<Self, DriverError> {
+        Self::with_dma_periods(seam, config, config.period_count)
+    }
+
+    /// Keep the shared PCM queue independent of the private cyclic DMA buffer.
+    pub fn with_dma_periods(seam: S, config: PwmConfig, slots: u16) -> Result<Self, DriverError> {
+        if slots == 1 {
+            return Err(DriverError::Layout);
+        }
         if config.format.channels != 2 || config.format.sample != SampleFormat::S16Le {
             return Err(DriverError::UnsupportedFormat);
         }
@@ -232,7 +244,7 @@ impl<S: Seam> PwmAudio<S> {
             config.cb_offset,
             config.duty_offset,
             config.period_frames,
-            config.period_count,
+            slots,
             config.dma_channel,
         )?;
         Ok(Self {
@@ -276,7 +288,9 @@ impl<S: Seam> PwmAudio<S> {
             return Err(DriverError::UnsupportedClock(clock));
         }
         self.program_clock()?;
-        self.program_pins()?;
+        if !self.seam.pins_configured() {
+            self.program_pins()?;
+        }
         self.program_pwm()?;
         self.program_duty_buffer()?;
         self.program_control_blocks()?;
@@ -338,6 +352,10 @@ impl<S: Seam> PwmAudio<S> {
             & !self.geometry.enable_bit();
         self.seam
             .write32(Window::Dma, RingGeometry::enable_register(), enable)?;
+        let current = self.seam.read32(Window::Clock, CM_PWMCTL)?;
+        self.seam
+            .write32(Window::Clock, CM_PWMCTL, clock_stop_value(current))?;
+        self.wait_clock(false)?;
         self.state = State::Stopped;
         Ok(())
     }
@@ -367,7 +385,7 @@ impl<S: Seam> PwmAudio<S> {
         }
         self.seam.write32(Window::Dma, base, cs)?;
         let active = self.seam.read32(Window::Dma, base + 4)?;
-        let next = (self.duty_index + 1) % self.config.period_count;
+        let next = (self.duty_index + 1) % self.geometry.period_count;
         if next == self.duty_index || self.geometry.cb_bus(next) != Some(active) {
             self.stop()?;
             return Err(DriverError::CompletionFault);
@@ -446,7 +464,7 @@ impl<S: Seam> PwmAudio<S> {
             .ok_or(DriverError::Dma(DmaError::RegionTooSmall))?;
         self.seam
             .dma_write_u32(offset, &self.duty_period[..words])?;
-        self.duty_index = if self.duty_index + 1 >= self.config.period_count {
+        self.duty_index = if self.duty_index + 1 >= self.geometry.period_count {
             0
         } else {
             self.duty_index + 1
@@ -511,7 +529,7 @@ impl<S: Seam> PwmAudio<S> {
     fn program_duty_buffer(&mut self) -> Result<(), DriverError> {
         let words = self.config.period_frames as usize * 2;
         self.duty_period[..words].fill(self.config.range / 2);
-        for index in 0..self.config.period_count {
+        for index in 0..self.geometry.period_count {
             let offset = self
                 .geometry
                 .duty_offset
@@ -524,7 +542,7 @@ impl<S: Seam> PwmAudio<S> {
     }
 
     fn program_control_blocks(&mut self) -> Result<(), DriverError> {
-        for index in 0..self.config.period_count {
+        for index in 0..self.geometry.period_count {
             let block = self
                 .geometry
                 .control_block(index)

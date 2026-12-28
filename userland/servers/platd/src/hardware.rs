@@ -138,6 +138,14 @@ impl HardwareGpio {
     }
 
     fn set_pull(&mut self, pin: u8, pull: Pull) -> Result<(), Errno> {
+        if matches!(pin, 40 | 41) && self.registers.len() >= 0xf0 {
+            let shift = 2 * (pin % 16);
+            let old = self.registers.read_u32(0xec).map_err(|_| Errno::EIO)?;
+            return self
+                .registers
+                .write_u32(0xec, (old & !(3 << shift)) | (pull.bits() << shift))
+                .map_err(|_| Errno::EIO);
+        }
         self.registers
             .write_u32(GPPUD, pull.bits())
             .map_err(|_| Errno::EIO)?;

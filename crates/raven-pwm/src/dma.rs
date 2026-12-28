@@ -16,8 +16,8 @@ use crate::registers::{
 pub const CONTROL_BLOCK_LEN: usize = 32;
 /// Alignment of a control block in DMA memory.
 pub const CONTROL_BLOCK_ALIGN: usize = 32;
-/// Transfer-info word for the audio path.
-pub const TI_AUDIO: u32 = 0x0405_2149;
+/// BCM2711 ARM Peripherals §4.2.1.3: PWM1 uses PERMAP 1 with PACTL_CS bit 23 set.
+pub const TI_AUDIO: u32 = 0x0401_2149;
 /// Maximum number of control blocks in one ring.
 pub const MAX_PERIODS: u16 = 16;
 /// PWM FIFO destination bus address.

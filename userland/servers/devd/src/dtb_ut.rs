@@ -527,3 +527,25 @@ fn truncated_blob_is_an_fdt_error() {
         DtbError::Fdt(FdtError::TooShort)
     );
 }
+#[test]
+#[ignore = "requires a firmware-expanded Pi 4 audio DTB"]
+fn pi4_audio_live_tree() {
+    let bytes = std::fs::read(std::env::var("RAVEN_AUDIO_DTB").unwrap()).unwrap();
+    assert!(pi4_audio(&bytes).is_some());
+}
+
+#[test]
+fn pwm_channel_requires_firmware_permission_and_dedicated_spi() {
+    let mut irqs: Vec<_> = (0..7)
+        .map(|i| GicInterrupt {
+            kind: InterruptKind::Spi,
+            number: 80 + i,
+            trigger: 4,
+        })
+        .collect();
+    assert_eq!(audio_channel(0x780, &irqs), None);
+    assert_eq!(audio_channel(1 << 4, &irqs), Some(4));
+    irqs[4].number = 87;
+    assert_eq!(audio_channel(1 << 4, &irqs), None);
+    assert_eq!(audio_channel(0x7f5, &irqs), Some(6));
+}

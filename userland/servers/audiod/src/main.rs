@@ -3,11 +3,8 @@
 
 //! RavenBSD audio server (`audio:` scheme).
 //!
-//! `audio:out0` is a null sink: the mixer consumes PCM through plain `WRITE` (or the protocol's
-//! `WRITE` call) and the server exposes the `CALL` operations from `raven-proto-audio`. The null
-//! sink pulls a period only when every running stream has one, so a cooperative client pair is
-//! deterministic and never underruns. The driver ring (`SET_BUFFER`) is the HDA path and is
-//! reported `ENOTSUP` here.
+//! A configured hardware sink must attach before the audio scheme is published.
+//! The deterministic null sink is used by test profiles without a device.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
@@ -98,7 +95,9 @@ mod program {
         }
 
         fn idle(&mut self) {
-            if self.producer.state() != StreamState::Stopped {
+            if self.producer.available_frames() == 0
+                && self.producer.state() != StreamState::Stopped
+            {
                 self.producer.stop();
                 raven_rt::console_println!("audiod: sink idle");
             }
@@ -123,7 +122,7 @@ mod program {
                     Ok(device) => {
                         *sink = Some(device);
                         with_mixer(|mixer| mixer.set_auto_pump(false));
-                        raven_rt::console_println!("audiod: hda sink connected");
+                        raven_rt::console_println!("audiod: {path} connected");
                     }
                     Err(_) => continue,
                 }
@@ -138,7 +137,7 @@ mod program {
                 Err(_) => {
                     let _ = sink.take();
                     with_mixer(|mixer| mixer.set_auto_pump(false));
-                    raven_rt::console_eprintln!("audiod: hda sink stopped");
+                    raven_rt::console_eprintln!("audiod: hardware sink stopped");
                 }
             }
         }
@@ -323,13 +322,6 @@ mod program {
     }
 
     fn main(args: raven_rt::Args) -> i32 {
-        let mut server = match Server::register("audio") {
-            Ok(server) => server,
-            Err(error) => {
-                raven_rt::console_eprintln!("audiod: {}", error.description());
-                return 1;
-            }
-        };
         match raven_rt::fs::open("file:/etc/audio.master", 0) {
             Ok(mut file) => {
                 let mut record = [0; 3];
@@ -346,30 +338,40 @@ mod program {
                 let _ = with_mixer(|m| m.set_master(&[0, 1]));
             }
         }
+        let path = args.env_get("RAVEN_AUDIO_SINK");
         let mut sink_name = "null sink";
-        if let Some(path) = args.env_get("RAVEN_AUDIO_SINK") {
+        let device = match audiod::connect_sink(path, HdaSink::open) {
+            Ok(device) => device,
+            Err(error) => {
+                raven_rt::console_eprintln!(
+                    "audiod: {path:?} unavailable: {}",
+                    error.description()
+                );
+                return 1;
+            }
+        };
+        if let Some(path) = path {
             *SINK_PATH.lock() = Some(alloc::string::String::from(path));
             with_mixer(|mixer| mixer.set_auto_pump(false));
-            sink_name = "hda sink";
-            match HdaSink::open(path) {
-                Ok(sink) => {
-                    *SINK.lock() = Some(sink);
-                    raven_rt::console_println!("audiod: hda sink connected");
-                }
-                Err(error) => {
-                    raven_rt::console_eprintln!(
-                        "audiod: hda sink unavailable: {} (retrying)",
-                        error.description()
-                    );
-                }
-            }
+            sink_name = if path == "pwm:out0" {
+                "pwm sink"
+            } else {
+                "hda sink"
+            };
+            *SINK.lock() = device;
             if let Err(error) = thread::spawn(pump, 0, 64 * 1024) {
                 raven_rt::console_eprintln!("audiod: pump thread: {}", error.description());
                 let _ = SINK.lock().take();
-                with_mixer(|mixer| mixer.set_auto_pump(true));
-                sink_name = "null sink";
+                return 1;
             }
         }
+        let mut server = match Server::register("audio") {
+            Ok(server) => server,
+            Err(error) => {
+                raven_rt::console_eprintln!("audiod: {}", error.description());
+                return 1;
+            }
+        };
         raven_rt::console_println!("audiod: ready ({sink_name}, {PERIOD_FRAMES} frames/period)");
         let mut handler = AudioHandler;
         server.run(&mut handler);

@@ -485,6 +485,30 @@ fn stop_is_allowed_before_start() {
 }
 
 #[test]
+fn audiod_ring_feeds_four_dma_slots_across_wrap() {
+    let mut cfg = config();
+    cfg.period_frames = 480;
+    cfg.period_count = 17;
+    cfg.pcm_len = 32768;
+    let seam = FakeSeam::new();
+    let handle = seam.handle();
+    let mut driver = PwmAudio::with_dma_periods(seam, cfg, 4).unwrap();
+    let mut region = std::vec![0; cfg.pcm_len];
+    driver.ring().write_header(&mut region, 0).unwrap();
+    driver.prepare().unwrap();
+    driver.start().unwrap();
+    let base = driver.geometry().channel_base().unwrap();
+    for i in 0..18 {
+        let mut state = handle.borrow_mut();
+        state.dma_regs[base / 4] = CS_ACTIVE | raven_pwm::registers::DMA_CS_INT;
+        state.dma_regs[base / 4 + 1] = driver.geometry().cb_bus((i + 1) % 4).unwrap();
+        drop(state);
+        assert!(driver.complete(&mut region).unwrap().is_some());
+        assert_eq!(handle.borrow().dma_word(usize::from(i % 4) * 3840), 1041);
+    }
+}
+
+#[test]
 fn completion_refills_only_the_retired_block() {
     use raven_pwm::registers::DMA_CS_INT;
     let (mut driver, handle, mut region) = running_driver();

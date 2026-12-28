@@ -401,9 +401,17 @@ fn verify_radio_fat(bytes: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn boot_config(cmdline: Option<&str>) -> Result<(String, [&'static str; 2])> {
-    let mut overlays = OVERLAY_FILES;
+pub(crate) fn boot_config(cmdline: Option<&str>) -> Result<(String, Vec<&'static str>)> {
+    let mut overlays = OVERLAY_FILES.to_vec();
     let mut config = CONFIG_TXT.to_owned();
+    if cmdline
+        .unwrap_or_default()
+        .split_ascii_whitespace()
+        .any(|arg| arg == "pi4-audio=pwm")
+    {
+        config.push_str("dtparam=audio=off\ndtoverlay=pwm1,pins_40_41,pull_off\n");
+        overlays.push("overlays/pwm1.dtbo");
+    }
     let mut bt = cmdline
         .unwrap_or_default()
         .split_ascii_whitespace()

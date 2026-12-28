@@ -463,3 +463,12 @@ fn an_invalid_client_ring_geometry_is_einval() {
         .expect_err("geometry");
     assert_eq!(error, Errno::EINVAL);
 }
+#[test]
+fn configured_sink_failure_prevents_readiness() {
+    let result = crate::connect_sink(Some("pwm:out0"), |_| Err::<(), _>("unavailable"));
+    assert_eq!(result, Err("unavailable"));
+    assert_eq!(
+        crate::connect_sink(None, |_| Err::<(), _>("unexpected")),
+        Ok(None)
+    );
+}

@@ -464,6 +464,14 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
     if !plan.libc.is_empty() || manifest_stale || sources_stale || dso_stale {
         ensure_libc(root, arch, dynamic)?;
     }
+    if profile
+        .initfs
+        .files
+        .iter()
+        .any(|f| f.path == "/usr/libexec/pwm-audio")
+    {
+        build_pwm_audio(root, arch)?;
+    }
     let transfer = profile
         .initfs
         .files
@@ -525,6 +533,43 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
     {
         build::build_dynamic_admin(root, arch)?;
     }
+    Ok(())
+}
+
+fn build_pwm_audio(root: &Path, arch: Arch) -> Result<()> {
+    if arch != Arch::Aarch64 {
+        bail!("PWM1 requires aarch64");
+    }
+    let bsp = std::env::var_os("RAVEN_RPI_BSP")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("../ravenbsd-rpi"));
+    let target = build::target_for(Component::User, arch)?;
+    let out = root.join("build/cargo/pi4-pwm");
+    let status = std::process::Command::new("cargo")
+        .current_dir(&bsp)
+        .args([
+            "build",
+            "--release",
+            "-p",
+            "pi4-pwm-audio",
+            "--target",
+            target,
+            "--target-dir",
+        ])
+        .arg(&out)
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env(
+            "RUSTFLAGS",
+            build::rustflags_string(Component::User, arch, root, None, true),
+        )
+        .status()
+        .with_context(|| format!("build PWM1 driver in {}", bsp.display()))?;
+    if !status.success() {
+        bail!("Pi 4 PWM1 BSP build failed: {status}");
+    }
+    let binary = out.join(target).join("release/pi4-pwm-audio");
+    require_dynamic_application(arch, "/usr/libexec/pwm-audio", &fs::read(&binary)?)?;
+    fs::copy(binary, root.join("build/aarch64/pwm-audio"))?;
     Ok(())
 }
 

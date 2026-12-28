@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[[initfs.files]]
+src = "build/{arch}/pwm-audio"
+path = "/usr/libexec/pwm-audio"
+mode = 0o755
+generated = true

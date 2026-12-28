@@ -218,6 +218,15 @@ fn mini_uart_rejects_unknown_wiring_inputs() {
 }
 
 #[test]
+fn pi4_audio_uses_both_jack_pins_without_firmware_audio() {
+    let (config, overlays) = boot_config(Some("pi4-audio=pwm pi4-bt=mini")).unwrap();
+    assert!(config.contains("dtparam=audio=off\ndtoverlay=pwm1,pins_40_41,pull_off\n"));
+    assert!(overlays.contains(&"overlays/pwm1.dtbo"));
+    assert!(overlays.contains(&"overlays/miniuart-bt.dtbo"));
+    assert!(!boot_config(None).unwrap().0.contains("pwm1"));
+}
+
+#[test]
 fn pi4_bluetooth_keeps_pl011_console() {
     let dir = temporary_dir("bluetooth");
     fake_firmware(&dir);

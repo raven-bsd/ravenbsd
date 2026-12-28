@@ -8,12 +8,13 @@ use super::*;
 #[test]
 fn an_audio_control_block_encodes_the_documented_words() {
     let block = ControlBlock::audio(0x0010_0000, 8192, 0x0010_0020);
-    assert_eq!(block.ti, 0x0405_2149);
+    // BCM2711 ARM Peripherals §4.2.1.3: PWM1 uses DREQ 1; DREQ 5 is PWM0.
+    assert_eq!((block.ti >> 16) & 31, 1);
     assert_eq!(block.dest, 0x7e20_c818);
     assert_eq!(block.stride, 0);
     let bytes = block.encode();
     assert_eq!(bytes.len(), 32);
-    assert_eq!(&bytes[0..4], &0x0405_2149u32.to_le_bytes());
+    assert_eq!(&bytes[0..4], &0x0401_2149u32.to_le_bytes());
     assert_eq!(&bytes[4..8], &0x0010_0000u32.to_le_bytes());
     assert_eq!(&bytes[8..12], &0x7e20_c818u32.to_le_bytes());
     assert_eq!(&bytes[12..16], &8192u32.to_le_bytes());

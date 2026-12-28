@@ -11,11 +11,27 @@
 
 extern crate alloc;
 
+#[cfg(test)]
+#[path = "audio_ut.rs"]
+mod audio_ut;
 #[cfg(target_os = "none")]
 pub mod aux;
 pub mod pins;
 pub mod recovery;
 pub mod resources;
+
+/// The PWM clock and granted channel share a lifetime with the jack pin pair.
+pub fn claim_audio(
+    pins: &mut raven_plat::GpioArbiter,
+    owner: u64,
+) -> Result<(), raven_abi::errno::Errno> {
+    pins.claim(40, owner)?;
+    if let Err(error) = pins.claim(41, owner) {
+        let _ = pins.release(40, owner);
+        return Err(error);
+    }
+    Ok(())
+}
 #[cfg(target_os = "none")]
 pub mod sdio_probe;
 
