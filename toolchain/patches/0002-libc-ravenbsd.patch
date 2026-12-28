@@ -110632,7 +110632,7 @@ index 00000000..59e16a0f
 +}
 diff --git a/library/libc-ravenbsd/src/unix/mod.rs b/library/libc-ravenbsd/src/unix/mod.rs
 new file mode 100644
-index 00000000..f83b1dfd
+index 00000000..14a5f903
 --- /dev/null
 +++ b/library/libc-ravenbsd/src/unix/mod.rs
 @@ -0,0 +1,2517 @@
@@ -110684,7 +110684,7 @@ index 00000000..f83b1dfd
 +
 +// Raven libc writes the entire sys/resource.h record, including its reserved tail.
 +#[cfg(target_os = "ravenbsd")]
-+const _: () = assert!(
++const _: () = core::assert!(
 +    core::mem::size_of::<rusage>() == 272 && core::mem::offset_of!(rusage, ru_nivcsw) == 136
 +);
 +
@@ -120408,7 +120408,7 @@ index 00000000..150dc435
 +}
 diff --git a/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs b/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs
 new file mode 100644
-index 0000000..87ab3cc551a9a0df6aeaac7329201b3ce44d3b0d
+index 0000000..97b8c613c71218fb52296ffacf855b5c32a9ac7c
 --- /dev/null
 +++ b/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs
 @@ -0,0 +1,2997 @@
@@ -120934,13 +120934,13 @@ index 0000000..87ab3cc551a9a0df6aeaac7329201b3ce44d3b0d
 +// release shell's mio/tokio waker token is either read back at the C offset or the whole
 +// I/O driver dispatches a junk token, so each target build measures the record here.
 +#[cfg(target_arch = "x86_64")]
-+const _: () = assert!(
++const _: () = core::assert!(
 +    core::mem::size_of::<epoll_event>() == 12
 +        && core::mem::align_of::<epoll_event>() == 1
 +        && core::mem::offset_of!(epoll_event, u64) == 4
 +);
 +#[cfg(not(target_arch = "x86_64"))]
-+const _: () = assert!(
++const _: () = core::assert!(
 +    core::mem::size_of::<epoll_event>() == 16
 +        && core::mem::align_of::<epoll_event>() == 8
 +        && core::mem::offset_of!(epoll_event, u64) == 8

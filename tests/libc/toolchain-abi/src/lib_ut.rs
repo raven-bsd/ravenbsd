@@ -337,10 +337,9 @@ fn apply_spawn_patch(module: &str) -> String {
     patched
 }
 
-#[test]
-fn vendored_module_is_the_patched_toolchain_module() {
-    let marker = "+++ b/library/libc-ravenbsd/src/unix/ravenbsd/mod.rs\n";
-    let start = PATCH.find(marker).expect("module hunk") + marker.len();
+fn patched_module(path: &str) -> String {
+    let marker = format!("+++ b/library/libc-ravenbsd/src/{path}\n");
+    let start = PATCH.find(&marker).expect("module hunk") + marker.len();
     let end = PATCH[start..]
         .find("\ndiff --git ")
         .map_or(PATCH.len(), |offset| start + offset);
@@ -351,7 +350,26 @@ fn vendored_module_is_the_patched_toolchain_module() {
             module.push('\n');
         }
     }
-    let patched = apply_spawn_patch(&module);
+    module
+}
+
+#[test]
+fn libc_layout_assertions_work_without_the_standard_prelude() {
+    // rustc-dep-of-std builds libc with no_core. Ordinary application builds
+    // supply assert! through the prelude and cannot catch this regression.
+    let unix = include_str!("../../../../toolchain/vendor/libc/src/unix/mod.rs");
+    let vendor = unix.splitn(4, '\n').nth(3).expect("vendor header");
+    assert_eq!(patched_module("unix/mod.rs"), vendor);
+    for (source, record, count) in [(unix, "rusage", 1), (TOOLCHAIN_LIBC, "epoll_event", 2)] {
+        let compact: String = strip_comments(source).split_whitespace().collect();
+        let assertion = format!("const_:()=core::assert!(core::mem::size_of::<{record}>()");
+        assert_eq!(compact.matches(&assertion).count(), count, "{record}");
+    }
+}
+
+#[test]
+fn vendored_module_is_the_patched_toolchain_module() {
+    let patched = apply_spawn_patch(&patched_module("unix/ravenbsd/mod.rs"));
     let module: String = patched.lines().map(|line| format!("{line}\n")).collect();
     let vendor: String = TOOLCHAIN_LIBC
         .lines()

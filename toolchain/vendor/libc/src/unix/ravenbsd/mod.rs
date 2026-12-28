@@ -531,13 +531,13 @@ s! {
 // release shell's mio/tokio waker token is either read back at the C offset or the whole
 // I/O driver dispatches a junk token, so each target build measures the record here.
 #[cfg(target_arch = "x86_64")]
-const _: () = assert!(
+const _: () = core::assert!(
     core::mem::size_of::<epoll_event>() == 12
         && core::mem::align_of::<epoll_event>() == 1
         && core::mem::offset_of!(epoll_event, u64) == 4
 );
 #[cfg(not(target_arch = "x86_64"))]
-const _: () = assert!(
+const _: () = core::assert!(
     core::mem::size_of::<epoll_event>() == 16
         && core::mem::align_of::<epoll_event>() == 8
         && core::mem::offset_of!(epoll_event, u64) == 8

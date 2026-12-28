@@ -49,7 +49,7 @@ pub type locale_t = *mut c_void;
 
 // Raven libc writes the entire sys/resource.h record, including its reserved tail.
 #[cfg(target_os = "ravenbsd")]
-const _: () = assert!(
+const _: () = core::assert!(
     core::mem::size_of::<rusage>() == 272 && core::mem::offset_of!(rusage, ru_nivcsw) == 136
 );
 
