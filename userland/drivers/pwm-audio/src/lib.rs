@@ -108,6 +108,8 @@ pub enum DriverError {
     Seam(SeamError),
     /// A DMA geometry or control block was invalid.
     Dma(DmaError),
+    /// DMA reported a fault or advanced past the expected control block.
+    CompletionFault,
     /// The PCM ring layout or header was invalid.
     Layout,
     /// The format is not stereo S16LE.
@@ -338,6 +340,56 @@ impl<S: Seam> PwmAudio<S> {
             .write32(Window::Dma, RingGeometry::enable_register(), enable)?;
         self.state = State::Stopped;
         Ok(())
+    }
+
+    /// Acknowledge one DMA interrupt and refill only the block that just retired.
+    /// The BCM2835 CS and DEBUG registers have separate write-one-to-clear bits.
+    pub fn complete(&mut self, pcm_region: &mut [u8]) -> Result<Option<PeriodReport>, DriverError> {
+        use raven_pwm::registers::{DMA_CS_ERROR, DMA_CS_INT};
+        if self.state != State::Running {
+            return Err(DriverError::NotRunning);
+        }
+        let base = self
+            .geometry
+            .channel_base()
+            .ok_or(DmaError::InvalidChannel)?;
+        let cs = self.seam.read32(Window::Dma, base)?;
+        let errors = self.seam.read32(Window::Dma, base + 0x20)? & 7;
+        if errors != 0 {
+            self.seam.write32(Window::Dma, base + 0x20, errors)?;
+        }
+        if errors != 0 || cs & (DMA_CS_ERROR | CS_ACTIVE) != CS_ACTIVE {
+            self.stop()?;
+            return Err(DriverError::CompletionFault);
+        }
+        if cs & DMA_CS_INT == 0 {
+            return Ok(None);
+        }
+        self.seam.write32(Window::Dma, base, cs)?;
+        let active = self.seam.read32(Window::Dma, base + 4)?;
+        let next = (self.duty_index + 1) % self.config.period_count;
+        if next == self.duty_index || self.geometry.cb_bus(next) != Some(active) {
+            self.stop()?;
+            return Err(DriverError::CompletionFault);
+        }
+        let result = self.service(pcm_region).and_then(|report| {
+            // Even while idle DMA continues cycling. Replace old audio with silence.
+            if report == PeriodReport::default() {
+                let frames = self.config.period_frames as usize;
+                silence_period(
+                    self.config.range,
+                    frames,
+                    &mut self.duty_period[..frames * 2],
+                )?;
+                self.write_period(0, false)
+            } else {
+                Ok(report)
+            }
+        });
+        if result.is_err() {
+            self.stop()?;
+        }
+        result.map(Some)
     }
 
     /// Consume one PCM period and write its duty words to the DMA ring.

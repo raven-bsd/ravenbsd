@@ -8,11 +8,15 @@
 extern crate alloc;
 
 use alloc::string::{String, ToString};
+use raven_abi::errno::Errno;
+
+mod decode;
+pub use decode::decode;
 
 /// Parsed `play` options.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Options {
-    /// WAV path.
+    /// WAV or MP3 path.
     pub path: String,
 }
 
@@ -21,23 +25,23 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut path = None;
     for arg in args {
         if arg == "--help" || arg == "-h" {
-            return Err("usage: play <file.wav>".to_string());
+            return Err("usage: play <file.wav|file.mp3>".to_string());
         }
         if arg.starts_with('-') {
             return Err(alloc::format!("play: unknown option `{arg}`"));
         }
         if path.is_some() {
-            return Err("usage: play <file.wav>".to_string());
+            return Err("usage: play <file.wav|file.mp3>".to_string());
         }
         path = Some(arg.clone());
     }
     let Some(path) = path else {
-        return Err("usage: play <file.wav>".to_string());
+        return Err("usage: play <file.wav|file.mp3>".to_string());
     };
     Ok(Options { path })
 }
 
-/// Human summary of a parsed WAV.
+/// Human summary of the decoded audio.
 #[must_use]
 pub fn summary(frames: usize, rate: u32, channels: u16) -> String {
     alloc::format!(

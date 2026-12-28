@@ -164,6 +164,18 @@ mod program {
         Ok(unsafe { core::slice::from_raw_parts_mut(address as *mut u8, len) })
     }
 
+    const MASTER: u64 = u64::MAX;
+
+    fn wait_for_drain(file: u64) -> Result<(), Errno> {
+        for _ in 0..300 {
+            if with_mixer(|m| m.view(file))?.state == StreamState::Stopped {
+                return Ok(());
+            }
+            raven_rt::nanosleep(DEVICE_PERIOD_NS)?;
+        }
+        Err(Errno::EIO)
+    }
+
     struct AudioHandler;
 
     impl Handler for AudioHandler {
@@ -178,6 +190,12 @@ mod program {
                 // svcd's scheme readiness probe opens `audio:` with no path.
                 return Ok(Opened::File(0));
             }
+            if path == "master" {
+                return Ok(Opened::File(MASTER));
+            }
+            if path == "dsp" {
+                return Ok(Opened::File(with_mixer(Mixer::open_dsp)));
+            }
             if path != DEVICE {
                 return Err(Errno::ENOENT.into());
             }
@@ -185,7 +203,22 @@ mod program {
             Ok(Opened::File(id))
         }
 
+        fn read(&mut self, file: u64, offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
+            if file != MASTER {
+                return Err(Errno::EBADF.into());
+            }
+            let record = with_mixer(|mixer| mixer.master());
+            let data = &record[offset.min(2) as usize..];
+            let len = data.len().min(buffer.len());
+            buffer[..len].copy_from_slice(&data[..len]);
+            Ok(len)
+        }
+
         fn write(&mut self, file: u64, _offset: u64, buffer: &[u8]) -> HandlerResult<usize> {
+            if file == MASTER {
+                with_mixer(|mixer| mixer.set_master(buffer))?;
+                return Ok(buffer.len());
+            }
             with_mixer(|mixer| {
                 let written = mixer.write(file, buffer)?;
                 mixer.pump_if_null();
@@ -194,6 +227,19 @@ mod program {
         }
 
         fn call(&mut self, file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
+            if let Some(body) = request.strip_prefix(b"OSS\0") {
+                if body.len() != 8 || response.len() < 4 {
+                    return Err(Errno::EINVAL.into());
+                }
+                let op = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+                let arg = i32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+                let value = with_mixer(|m| m.oss(file, op, arg))?;
+                if op == 0x2000_5001 {
+                    wait_for_drain(file)?;
+                }
+                response[..4].copy_from_slice(&value.to_le_bytes());
+                return Ok(4);
+            }
             let decoded = match StreamRequest::decode(request) {
                 Ok(decoded) => decoded,
                 Err(_) => {
@@ -247,10 +293,17 @@ mod program {
         }
 
         fn close(&mut self, file: u64) -> HandlerResult<()> {
-            if file == 0 {
+            if file == 0 || file == MASTER {
                 return Ok(());
             }
-            with_mixer(|mixer| mixer.close(file)).map_err(Into::into)
+            let drain = if with_mixer(|m| m.stream(file).is_ok_and(|s| s.dsp)) {
+                with_mixer(|m| m.oss(file, 0x2000_5001, 0)).and_then(|_| wait_for_drain(file))
+            } else {
+                Ok(())
+            };
+            drain
+                .and(with_mixer(|mixer| mixer.close(file)))
+                .map_err(Into::into)
         }
 
         fn fstat(&mut self, _file: u64) -> HandlerResult<Stat> {
@@ -277,7 +330,22 @@ mod program {
                 return 1;
             }
         };
-        let _ = with_mixer(|mixer| mixer.pump_if_null());
+        match raven_rt::fs::open("file:/etc/audio.master", 0) {
+            Ok(mut file) => {
+                let mut record = [0; 3];
+                if !matches!(file.read(&mut record), Ok(2))
+                    || with_mixer(|m| m.set_master(&record[..2])).is_err()
+                {
+                    raven_rt::console_eprintln!("audiod: invalid master settings, muted");
+                    let _ = with_mixer(|m| m.set_master(&[0, 1]));
+                }
+            }
+            Err(Errno::ENOENT) => {}
+            Err(_) => {
+                raven_rt::console_eprintln!("audiod: cannot read master settings, muted");
+                let _ = with_mixer(|m| m.set_master(&[0, 1]));
+            }
+        }
         let mut sink_name = "null sink";
         if let Some(path) = args.env_get("RAVEN_AUDIO_SINK") {
             *SINK_PATH.lock() = Some(alloc::string::String::from(path));

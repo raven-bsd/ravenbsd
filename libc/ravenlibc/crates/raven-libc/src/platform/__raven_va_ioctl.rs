@@ -31,7 +31,10 @@ enum Argument {
 /// Classify the third argument from the request before the variadic list is touched.
 fn argument(request: u32) -> Option<Argument> {
     match request {
-        TIOCSCTTY | FIOCLEX | FIONCLEX => Some(Argument::None),
+        TIOCSCTTY | FIOCLEX | FIONCLEX | 0x2000_5000 | 0x2000_5001 => Some(Argument::None),
+        0xc004_5002..=0xc004_5006 | 0x4004_500b | 0x4004_4dfe | 0x4004_4d00 | 0xc004_4d00 => {
+            Some(Argument::Pointer)
+        }
         TIOCGETA | TIOCSETA | TIOCSETAW | TIOCSETAF | TIOCGWINSZ | TIOCSWINSZ | TIOCGPGRP
         | TIOCSPGRP | FIONBIO => Some(Argument::Pointer),
         FIONREAD => Some(Argument::UnsupportedPointer),
@@ -66,6 +69,51 @@ pub unsafe extern "C" fn __raven_va_ioctl(fd: c_int, request: c_int, list: *mut 
 /// Route one classified request to the scalar, typed or kernel-session entry.
 fn dispatch(fd: c_int, request: u32, argument: usize) -> Result<i32, Errno> {
     match request {
+        0x2000_5000
+        | 0x2000_5001
+        | 0xc004_5002..=0xc004_5006
+        | 0x4004_500b
+        | 0x4004_4dfe
+        | 0x4004_4d00
+        | 0xc004_4d00 => {
+            use raven_libc_platform::SysBackend;
+            let platform = crate::ffi::platform::global();
+            let reference = platform.get(fd)?;
+            if !matches!(
+                reference.path().as_deref(),
+                Some(b"/dev/dsp" | b"/dev/mixer")
+            ) {
+                return Err(Errno::ENOTTY);
+            }
+            let pointer = argument as *mut i32;
+            let output = request & 0x4000_0000 != 0;
+            if output && pointer.is_null() {
+                return Err(Errno::EFAULT);
+            }
+            // GETBLKSIZE is IOWR for historical reasons; its input is uninitialized.
+            let value = if request & 0x8000_0000 != 0 && request != 0xc004_5004 {
+                // SAFETY: the classified OSS input is a caller-provided int.
+                unsafe { pointer.read_unaligned() }
+            } else {
+                0
+            };
+            let mut message = *b"OSS\0\0\0\0\0\0\0\0\0";
+            message[4..8].copy_from_slice(&request.to_le_bytes());
+            message[8..].copy_from_slice(&value.to_le_bytes());
+            let mut result = [0; 4];
+            if platform
+                .backend()
+                .call(reference.handle(), &message, &mut result)?
+                != 4
+            {
+                return Err(Errno::EIO);
+            }
+            if output {
+                // SAFETY: the classified OSS output is a writable int.
+                unsafe { pointer.write_unaligned(i32::from_le_bytes(result)) };
+            }
+            Ok(0)
+        }
         TIOCGETA => {
             if argument == 0 {
                 return Err(Errno::EFAULT);

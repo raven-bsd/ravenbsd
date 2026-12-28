@@ -110,9 +110,22 @@ mod program {
             written = written.saturating_add(count);
         }
         expect_ok(&client, handle, Call::Drain)?;
+        for _ in 0..300 {
+            match call(&client, handle, Call::GetStatus)? {
+                StreamResponse::Status(status)
+                    if status.state == raven_proto_audio::StreamState::Stopped =>
+                {
+                    client.close(handle)?;
+                    raven_rt::println!("{}", summary(options));
+                    return Ok(());
+                }
+                StreamResponse::Status(_) => raven_rt::nanosleep(10_000_000)?,
+                StreamResponse::Err(error) => return Err(error),
+                _ => return Err(Errno::EPROTO),
+            }
+        }
         let _ = client.close(handle);
-        raven_rt::println!("{}", summary(options));
-        Ok(())
+        Err(Errno::EIO)
     }
 
     fn main(args: raven_rt::Args) -> i32 {

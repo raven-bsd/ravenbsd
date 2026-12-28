@@ -35,14 +35,6 @@ mod program {
         StreamResponse::decode(&response[..length]).map_err(|_| Errno::EPROTO)
     }
 
-    fn expect_ok(client: &Client, handle: Handle, call: Call) -> Result<(), Errno> {
-        match self::call(client, handle, call)? {
-            StreamResponse::Ok => Ok(()),
-            StreamResponse::Err(error) => Err(error),
-            _ => Err(Errno::EPROTO),
-        }
-    }
-
     fn state_name(state: StreamState) -> &'static str {
         match state {
             StreamState::Stopped => "stopped",
@@ -54,26 +46,44 @@ mod program {
 
     fn run(command: Command) -> Result<(), Errno> {
         let client = Client::new();
-        let handle = client.open("audio:out0", 3)?;
+        let master = command != Command::Status;
+        let handle = client.open(if master { "audio:master" } else { "audio:out0" }, 3)?;
+        let result = execute(&client, handle, command);
+        result.and(client.close(handle))
+    }
+
+    fn execute(client: &Client, handle: Handle, command: Command) -> Result<(), Errno> {
+        let write = |record: [u8; 2]| {
+            if client.write(handle, 0, &record)? != 2 {
+                return Err(Errno::EIO);
+            }
+            Ok(())
+        };
+        let read = || {
+            let mut record = [0; 2];
+            if client.read(handle, 0, &mut record)? != 2 {
+                return Err(Errno::EIO);
+            }
+            Ok(record)
+        };
         match command {
+            Command::Master(value) => {
+                if let Some(record) = value {
+                    write(record)?;
+                }
+                let [level, mute] = read()?;
+                raven_rt::println!("{level} {mute}");
+            }
             Command::Volume(percent) => {
-                let gain = raven_mixer::percent_to_gain(percent);
-                expect_ok(
-                    &client,
-                    handle,
-                    Call::SetVolume {
-                        left: gain,
-                        right: gain,
-                    },
-                )?;
+                write([percent as u8, 0])?;
                 raven_rt::println!("{}", volume_line(percent));
             }
             Command::Mute => {
-                expect_ok(&client, handle, Call::SetVolume { left: 0, right: 0 })?;
+                write([read()?[0], 1])?;
                 raven_rt::println!("{}", mute_line());
             }
             Command::Status => {
-                let response = call(&client, handle, Call::GetStatus)?;
+                let response = call(client, handle, Call::GetStatus)?;
                 match response {
                     StreamResponse::Status(status) => raven_rt::println!(
                         "{}",
@@ -84,17 +94,14 @@ mod program {
                         )
                     ),
                     StreamResponse::Err(error) => {
-                        let _ = client.close(handle);
                         return Err(error);
                     }
                     _ => {
-                        let _ = client.close(handle);
                         return Err(Errno::EPROTO);
                     }
                 }
             }
         }
-        let _ = client.close(handle);
         Ok(())
     }
 

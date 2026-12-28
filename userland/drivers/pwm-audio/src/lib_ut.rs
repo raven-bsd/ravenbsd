@@ -485,6 +485,53 @@ fn stop_is_allowed_before_start() {
 }
 
 #[test]
+fn completion_refills_only_the_retired_block() {
+    use raven_pwm::registers::DMA_CS_INT;
+    let (mut driver, handle, mut region) = running_driver();
+    let base = driver.geometry().channel_base().unwrap();
+    write_period(&mut region, 1000, -1000);
+    let before = handle.borrow().dma_writes.len();
+    assert_eq!(driver.complete(&mut region), Ok(None));
+    assert_eq!(handle.borrow().dma_writes.len(), before);
+    {
+        let mut state = handle.borrow_mut();
+        state.dma_regs[base / 4] = CS_ACTIVE | DMA_CS_INT;
+        state.dma_regs[base / 4 + 1] = driver.geometry().cb_bus(1).unwrap();
+    }
+    assert_eq!(
+        driver.complete(&mut region).unwrap().unwrap().frames,
+        PERIOD_FRAMES as usize
+    );
+    assert_eq!(
+        handle.borrow().dma_word(0),
+        sample_to_duty(-1000, 2083).unwrap()
+    );
+    assert_eq!(
+        handle.borrow().last_register_write(Window::Dma, base),
+        Some(CS_ACTIVE | DMA_CS_INT)
+    );
+    // A repeated interrupt with an unchanged active CB must never overwrite that CB.
+    handle.borrow_mut().dma_regs[base / 4] = CS_ACTIVE | DMA_CS_INT;
+    assert!(driver.complete(&mut region).is_err());
+    assert_eq!(handle.borrow().dma_writes.len(), before + 1);
+}
+
+#[test]
+fn dma_fault_acknowledges_only_error_bits_and_stops() {
+    let (mut driver, handle, mut region) = running_driver();
+    let base = driver.geometry().channel_base().unwrap();
+    handle.borrow_mut().dma_regs[(base + 0x20) / 4] = 0x1000_0002;
+    assert!(driver.complete(&mut region).is_err());
+    assert_eq!(
+        handle
+            .borrow()
+            .last_register_write(Window::Dma, base + 0x20),
+        Some(2)
+    );
+    assert_eq!(driver.state(), State::Stopped);
+}
+
+#[test]
 fn service_converts_a_pcm_period_into_right_then_left_duty_words() {
     let (mut driver, handle, mut region) = running_driver();
     write_period(&mut region, 1000, -1000);

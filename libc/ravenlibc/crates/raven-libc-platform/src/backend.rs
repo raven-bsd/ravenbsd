@@ -534,6 +534,11 @@ impl FakeSys {
     pub fn sys(&self, path: &[u8], value: &[u8]) -> &Self {
         let mut full = b"sys:".to_vec();
         full.extend_from_slice(path);
+        self.scheme_node(full, value)
+    }
+
+    /// Install a test endpoint by its full scheme name.
+    pub fn scheme_node(&self, full: Vec<u8>, value: &[u8]) -> &Self {
         self.world.borrow_mut().nodes.insert(
             full,
             FakeNode {

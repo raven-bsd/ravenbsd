@@ -12,6 +12,8 @@ use alloc::string::{String, ToString};
 /// One mixer operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Command {
+    /// Read or replace the master percentage and mute flag.
+    Master(Option<[u8; 2]>),
     /// Set the left and right volume to a percentage (0..=100).
     Volume(u32),
     /// Set both channels to silence.
@@ -23,6 +25,16 @@ pub enum Command {
 /// Parse the operands (without `argv[0]`).
 pub fn parse_args(args: &[String]) -> Result<Command, String> {
     match args.first().map(String::as_str) {
+        Some("master") => match args {
+            [_] => Ok(Command::Master(None)),
+            [_, level, mute]
+                if let (Ok(level @ 0..=100), Ok(mute @ 0..=1)) =
+                    (level.parse::<u8>(), mute.parse::<u8>()) =>
+            {
+                Ok(Command::Master(Some([level, mute])))
+            }
+            _ => Err("usage: mixer master [PERCENT 0|1]".to_string()),
+        },
         Some("--help" | "-h") => Err("usage: mixer volume PERCENT | mute | status".to_string()),
         Some("volume") => {
             let Some(value) = args.get(1) else {

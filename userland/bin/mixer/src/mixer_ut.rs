@@ -10,6 +10,18 @@ fn args(values: &[&str]) -> alloc::vec::Vec<String> {
 }
 
 #[test]
+fn master_reads_and_writes_validated_pairs() {
+    assert_eq!(parse_args(&args(&["master"])), Ok(Command::Master(None)));
+    assert_eq!(
+        parse_args(&args(&["master", "42", "1"])),
+        Ok(Command::Master(Some([42, 1])))
+    );
+    for bad in [["101", "0"], ["20", "2"], ["0", "no"]] {
+        assert!(parse_args(&args(&["master", bad[0], bad[1]])).is_err());
+    }
+}
+
+#[test]
 fn volume_parses() {
     assert_eq!(
         parse_args(&args(&["volume", "50"])).expect("volume"),

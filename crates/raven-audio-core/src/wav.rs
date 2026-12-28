@@ -169,6 +169,12 @@ fn parse_fmt(bytes: &[u8], declared: u32) -> Result<Fmt, WavError> {
     })
 }
 
+/// Validate the first 16 bytes of a streaming PCM format chunk.
+pub fn pcm_format(header: &[u8], declared: u32) -> Result<(u32, u16), WavError> {
+    let fmt = parse_fmt(header, declared)?;
+    Ok((fmt.rate, fmt.channels))
+}
+
 /// Parse a RIFF/WAVE PCM16 buffer.
 pub fn parse(bytes: &[u8]) -> Result<Wav, WavError> {
     if bytes.len() < 12 {

@@ -309,6 +309,7 @@ fn the_null_sink_holds_ten_seconds_without_underrun() {
 }
 
 struct FakeSink {
+    first: i16,
     periods: u32,
     position_frames: u64,
     underruns: u32,
@@ -317,6 +318,7 @@ struct FakeSink {
 impl FakeSink {
     fn new() -> Self {
         Self {
+            first: 0,
             periods: 0,
             position_frames: 0,
             underruns: 0,
@@ -326,6 +328,7 @@ impl FakeSink {
 
 impl DeviceSink for FakeSink {
     fn write(&mut self, period: &[i16]) -> Result<(), Errno> {
+        self.first = period[0];
         self.periods = self.periods.saturating_add(1);
         self.position_frames = self
             .position_frames
@@ -340,6 +343,61 @@ impl DeviceSink for FakeSink {
     fn underruns(&self) -> u32 {
         self.underruns
     }
+}
+
+#[test]
+fn oss_negotiates_pcm_and_shares_master() {
+    let mut m = Mixer::new();
+    let id = m.open_dsp();
+    assert_eq!(m.oss(id, 0x4004500b, 0), Ok(16));
+    assert_eq!(m.oss(id, 0xc0045005, 16), Ok(16));
+    assert_eq!(m.oss(id, 0xc0045003, 0), Ok(0));
+    assert_eq!(m.oss(id, 0xc0045002, 44100), Ok(44100));
+    assert_eq!(m.view(id).unwrap().format, mono(44100));
+    assert_eq!(m.oss(id, 0xc0044d00, 0x283c), Ok(0x3232));
+    assert_eq!(m.master(), [50, 0]);
+    assert_eq!(m.oss(id, 0x40044d00, 0), Ok(0x3232));
+    assert_eq!(m.oss(id, 0xdeadbeef, 0), Err(Errno::ENOTTY));
+    m.write(id, &pcm(&[400; 10])).unwrap();
+    assert_eq!(m.view(id).unwrap().state, StreamState::Running);
+    assert_eq!(m.oss(id, 0x20005001, 0), Ok(0));
+    assert_eq!(m.view(id).unwrap().state, StreamState::Stopped);
+}
+
+#[test]
+fn master_controls_an_existing_stream_without_changing_its_gain() {
+    let mut mixer = Mixer::new();
+    mixer.set_auto_pump(false);
+    let id = started(&mut mixer, cd());
+    let mut sink = FakeSink::new();
+    assert_eq!(mixer.master(), [100, 0]);
+    for (control, expected) in [([50, 0], 5000), ([50, 1], 0), ([50, 0], 5000)] {
+        mixer.set_master(&control).unwrap();
+        mixer
+            .write(id, &pcm(&[10000; PERIOD_FRAMES as usize * 2]))
+            .unwrap();
+        mixer.pump_device(&mut sink).unwrap();
+        assert_eq!(sink.first, expected);
+    }
+    for bad in [&[101, 0][..], &[50, 2], &[0]] {
+        assert_eq!(mixer.set_master(bad), Err(Errno::EINVAL));
+    }
+    mixer.close(id).unwrap();
+    assert_eq!(mixer.master(), [50, 0]);
+}
+
+#[test]
+fn hardware_drain_finishes_after_the_partial_period() {
+    let mut mixer = Mixer::new();
+    mixer.set_auto_pump(false);
+    let id = started(&mut mixer, cd());
+    mixer.write(id, &pcm(&[10000, 10000])).unwrap();
+    mixer.call(id, Call::Drain).unwrap();
+    let mut sink = FakeSink::new();
+    assert_eq!(mixer.pump_device(&mut sink), Ok(1));
+    assert_eq!(sink.first, 10000);
+    assert_eq!(mixer.view(id).unwrap().state, StreamState::Stopped);
+    assert_eq!(mixer.pump_device(&mut sink), Ok(0));
 }
 
 fn ring_region(period_frames: u32, period_count: u16) -> &'static mut [u8] {

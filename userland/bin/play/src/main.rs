@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! RavenBSD `play`: send a PCM16 WAV file to `audio:out0`.
+//! RavenBSD `play`: stream PCM16 WAV or MP3 to `audio:out0`.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
@@ -17,16 +17,15 @@ mod program {
 
     use raven_abi::errno::Errno;
     use raven_abi::types::Handle;
-    use raven_audio_core::wav;
-    use raven_proto_audio::{Call, Format, SampleFormat, StreamRequest, StreamResponse};
+    use raven_proto_audio::{
+        Call, Format, SampleFormat, StreamRequest, StreamResponse, StreamState,
+    };
     use raven_rt::entry;
     use raven_scheme::Client;
 
     use raven_play::{Options, parse_args, summary};
 
     entry!(main);
-
-    const CHUNK_SAMPLES: usize = 960;
 
     fn call(client: &Client, handle: Handle, call: Call) -> Result<StreamResponse, Errno> {
         let mut request = [0u8; 64];
@@ -48,22 +47,22 @@ mod program {
 
     fn write_all(client: &Client, handle: Handle, bytes: &[u8]) -> Result<(), Errno> {
         let mut offset = 0usize;
+        let mut stalled = 0;
         while offset < bytes.len() {
             match client.write(handle, 0, &bytes[offset..]) {
+                Ok(0) if stalled < 300 => {
+                    stalled += 1;
+                    raven_rt::nanosleep(10_000_000)?;
+                }
                 Ok(0) => return Err(Errno::EIO),
-                Ok(count) => offset = offset.saturating_add(count),
+                Ok(count) => {
+                    stalled = 0;
+                    offset += count;
+                }
                 Err(error) => return Err(error),
             }
         }
         Ok(())
-    }
-
-    fn pcm(samples: &[i16]) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(samples.len().saturating_mul(2));
-        for sample in samples {
-            bytes.extend_from_slice(&sample.to_le_bytes());
-        }
-        bytes
     }
 
     fn run(options: &Options) -> Result<(), Errno> {
@@ -73,50 +72,53 @@ mod program {
         } else {
             alloc::format!("file:{resolved}")
         };
-        let bytes = match raven_rt::fs::read_to_vec(&full) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                raven_rt::eprintln!("play: read: {}", error.description());
-                return Err(error);
-            }
-        };
-        let wave = match wav::parse(&bytes) {
-            Ok(wave) => wave,
-            Err(error) => {
-                raven_rt::eprintln!("play: wav: {error:?}");
-                return Err(Errno::EINVAL);
-            }
-        };
-        if wave.channels == 0 || wave.channels > 2 {
-            return Err(Errno::EOPNOTSUPP);
-        }
-        let channels = u8::try_from(wave.channels).map_err(|_| Errno::EINVAL)?;
+        let mut file = raven_rt::fs::open(&full, 0)?;
         let client = Client::new();
         let handle = client.open("audio:out0", 3)?;
-        let format = Format {
-            rate: wave.rate,
-            channels,
-            sample: SampleFormat::S16Le,
-        };
-        if let Err(error) = expect_ok(&client, handle, Call::SetFormat { format }) {
-            let _ = client.close(handle);
-            return Err(error);
-        }
-        let _ = expect_ok(
-            &client,
-            handle,
-            Call::SetVolume {
-                left: 32_768,
-                right: 32_768,
+        let mut active = None;
+        let mut frames = 0;
+        let result = raven_play::decode(
+            |buf| file.read(buf),
+            |rate, channels, bytes| {
+                if let Some(previous) = active {
+                    if previous != (rate, channels) {
+                        return Err(Errno::EOPNOTSUPP);
+                    }
+                } else {
+                    let format = Format {
+                        rate,
+                        channels,
+                        sample: SampleFormat::S16Le,
+                    };
+                    expect_ok(&client, handle, Call::SetFormat { format })?;
+                    expect_ok(&client, handle, Call::Start)?;
+                    active = Some((rate, channels));
+                }
+                for chunk in bytes.chunks(1920) {
+                    write_all(&client, handle, chunk)?;
+                }
+                frames += bytes.len() / (2 * usize::from(channels));
+                Ok(())
             },
-        );
-        expect_ok(&client, handle, Call::Start)?;
-        for chunk in wave.samples.chunks(CHUNK_SAMPLES) {
-            write_all(&client, handle, &pcm(chunk))?;
-        }
-        expect_ok(&client, handle, Call::Drain)?;
-        let _ = client.close(handle);
-        raven_rt::println!("{}", summary(wave.frames(), wave.rate, wave.channels));
+        )
+        .and_then(|()| {
+            expect_ok(&client, handle, Call::Drain)?;
+            // audiod queues at most two seconds. Allow another second for scheduling.
+            for _ in 0..300 {
+                match call(&client, handle, Call::GetStatus)? {
+                    StreamResponse::Status(status) if status.state == StreamState::Stopped => {
+                        return Ok(());
+                    }
+                    StreamResponse::Status(_) => raven_rt::nanosleep(10_000_000)?,
+                    StreamResponse::Err(error) => return Err(error),
+                    _ => return Err(Errno::EPROTO),
+                }
+            }
+            Err(Errno::EIO)
+        });
+        result.and(client.close(handle))?;
+        let (rate, channels) = active.ok_or(Errno::EINVAL)?;
+        raven_rt::println!("{}", summary(frames, rate, u16::from(channels)));
         Ok(())
     }
 

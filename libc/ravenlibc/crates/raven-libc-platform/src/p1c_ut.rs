@@ -26,6 +26,19 @@ fn chown_family_uses_the_root_handle() {
 }
 
 #[test]
+fn oss_paths_open_audio_endpoints() {
+    let fake = FakeSys::new();
+    fake.scheme_node(b"audio:dsp".to_vec(), b"");
+    fake.scheme_node(b"audio:master".to_vec(), b"");
+    let platform = Platform::new(fake);
+    for path in [b"/dev/dsp".as_slice(), b"/dev/mixer"] {
+        let fd = platform.open(path, 2, 0).expect("audio endpoint");
+        assert_eq!(platform.get(fd).unwrap().path().as_deref(), Some(path));
+        platform.close(fd).unwrap();
+    }
+}
+
+#[test]
 fn dev_tty_opens_the_controlling_terminal_handle() {
     // `/dev/tty` names the process's controlling terminal, not a VFS node. The backend supplies
     // the live terminal handle; the public path stays on the OFD for `ttyname`.

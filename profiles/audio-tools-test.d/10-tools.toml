@@ -28,9 +28,24 @@ mode = 0o644
 generated = true
 
 [[initfs.files]]
+src = "userland/bin/play/src/tone.mp3"
+path = "/etc/tone440.mp3"
+mode = 0o644
+
+[[initfs.files]]
 src = "etc/svcd.conf"
 path = "/etc/svcd.conf"
 
 [[initfs.files]]
 src = "profiles/shell-test.d/rc.conf"
 path = "/etc/rc.conf"
+
+[[initfs.file_overrides]]
+src = "profiles/shell-test.d/rsh.manifest"
+path = "/etc/services.d/rsh.toml"
+
+[[initfs.files]]
+src = "build/fixtures/audio-tools/oss-probe"
+path = "/usr/bin/oss-probe"
+mode = 0o755
+generated = true

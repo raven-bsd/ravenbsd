@@ -47,6 +47,8 @@ pub struct StreamView {
 
 /// One client stream.
 pub struct Stream {
+    /// OSS playback begins with the first write.
+    pub dsp: bool,
     /// Numeric id (assigned by [`Mixer::open`]).
     pub id: u64,
     /// Format selected by `SET_FORMAT`.
@@ -69,6 +71,7 @@ impl Stream {
     fn new(id: u64) -> Self {
         Self {
             id,
+            dsp: false,
             format: Format {
                 rate: DEVICE_RATE,
                 channels: DEVICE_CHANNELS,
@@ -253,6 +256,7 @@ pub trait DeviceSink {
 
 /// The `audio:out0` device state.
 pub struct Mixer {
+    master: [u8; 2],
     streams: BTreeMap<u64, Stream>,
     next_id: u64,
     auto_pump: bool,
@@ -270,8 +274,35 @@ impl Mixer {
     pub fn new() -> Self {
         Self {
             streams: BTreeMap::new(),
+            master: [100, 0],
             next_id: 1,
             auto_pump: true,
+        }
+    }
+
+    /// `audio:master` contains a percentage and an independent mute flag.
+    pub fn master(&self) -> [u8; 2] {
+        self.master
+    }
+
+    /// Reject malformed records without changing the last valid settings.
+    pub fn set_master(&mut self, data: &[u8]) -> Result<(), Errno> {
+        let &[level @ 0..=100, muted @ 0..=1] = data else {
+            return Err(Errno::EINVAL);
+        };
+        self.master = [level, muted];
+        Ok(())
+    }
+
+    fn apply_master(&self, out: &mut [i16]) {
+        match self.master {
+            [_, 1] | [0, _] => out.fill(0),
+            [100, _] => {}
+            [level, _] => {
+                for sample in out {
+                    *sample = clamp_i16(i64::from(*sample) * i64::from(level) / 100);
+                }
+            }
         }
     }
 
@@ -295,6 +326,64 @@ impl Mixer {
         self.next_id = self.next_id.saturating_add(1);
         self.streams.insert(id, Stream::new(id));
         id
+    }
+
+    /// Open an OSS stream with the same buffering and conversion as native clients.
+    pub fn open_dsp(&mut self) -> u64 {
+        let id = self.open();
+        if let Some(stream) = self.streams.get_mut(&id) {
+            stream.dsp = true;
+        }
+        id
+    }
+
+    /// OSS integer requests from sys/soundcard.h. Only master gain and S16LE playback.
+    pub fn oss(&mut self, id: u64, request: u32, arg: i32) -> Result<i32, Errno> {
+        if id != u64::MAX && !self.stream(id)?.dsp {
+            return Err(Errno::ENOTTY);
+        }
+        match request {
+            0x4004_4dfe => return Ok(1), // SOUND_MASK_VOLUME
+            0xc004_4d00 | 0x4004_4d00 => {
+                if request == 0xc004_4d00 {
+                    let [l, r, _, _] = arg.to_le_bytes();
+                    // The analogue output has one master slider.
+                    self.set_master(&[(l.min(100) + r.min(100)) / 2, 0])?;
+                }
+                let [level, mute] = self.master();
+                return Ok(if mute == 0 { i32::from(level) * 257 } else { 0 });
+            }
+            _ if id == u64::MAX => return Err(Errno::ENOTTY),
+            _ => {}
+        }
+        let stream = self.streams.get_mut(&id).ok_or(Errno::EBADF)?;
+        let mut format = stream.format;
+        match request {
+            0x2000_5000 => {
+                stream.samples.clear();
+                stream.state = StreamState::Stopped;
+                return Ok(0);
+            }
+            0x2000_5001 => {
+                if stream.state != StreamState::Stopped {
+                    self.call(id, Call::Drain)?;
+                }
+                return Ok(0);
+            }
+            0x4004_500b | 0xc004_5005 => return Ok(16), // AFMT_S16_LE
+            0xc004_5004 => return Ok(1920),             // one 48 kHz stereo period
+            0xc004_5002 if arg == 0 => return Ok(format.rate as i32),
+            0xc004_5002 => format.rate = u32::try_from(arg).map_err(|_| Errno::EINVAL)?,
+            0xc004_5003 if (0..=1).contains(&arg) => format.channels = arg as u8 + 1,
+            0xc004_5006 if (1..=2).contains(&arg) => format.channels = arg as u8,
+            0xc004_5003 | 0xc004_5006 => return Err(Errno::EINVAL),
+            _ => return Err(Errno::ENOTTY),
+        }
+        if !stream.samples.is_empty() {
+            return Err(Errno::EBUSY);
+        }
+        self.call(id, Call::SetFormat { format })?;
+        Ok(arg)
     }
 
     /// Close a stream.
@@ -410,6 +499,7 @@ impl Mixer {
             .map(|buffer| mix::Stream::new(buffer, GAIN_UNITY))
             .collect();
         mix::mix(&streams, &mut mixed);
+        self.apply_master(&mut mixed);
         sink.write(&mixed)?;
         Ok(1)
     }
@@ -423,7 +513,21 @@ impl Mixer {
         if stream.state == StreamState::Draining {
             return Err(Errno::EIO);
         }
-        Ok(stream.write(bytes))
+        if stream.dsp
+            && !bytes
+                .len()
+                .is_multiple_of(usize::from(stream.format.channels) * 2)
+        {
+            return Err(Errno::EINVAL);
+        }
+        let written = stream.write(bytes);
+        if stream.dsp && !bytes.is_empty() {
+            if written == 0 {
+                return Err(Errno::EAGAIN);
+            }
+            stream.state = StreamState::Running;
+        }
+        Ok(written)
     }
 
     /// Apply one typed operation.
@@ -526,6 +630,7 @@ impl Mixer {
             .map(|buffer| mix::Stream::new(buffer, GAIN_UNITY))
             .collect();
         mix::mix(&streams, out);
+        self.apply_master(out);
         for id in &ids {
             if let Some(stream) = self.streams.get_mut(id)
                 && stream.state == StreamState::Draining

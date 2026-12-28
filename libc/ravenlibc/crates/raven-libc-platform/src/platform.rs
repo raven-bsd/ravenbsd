@@ -1090,7 +1090,12 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         let pty = pty_wire(&resolved.abs);
         let is_pty = pty.is_some();
         let master = pty.as_deref().is_some_and(is_pty_master_wire);
-        let wire_path = pty.unwrap_or_else(|| file_path(&resolved.abs));
+        let wire_path = match resolved.abs.as_slice() {
+            b"/dev/dsp" | b"/dev/mixer" if resolved.must_be_dir => return Err(Errno::ENOTDIR),
+            b"/dev/dsp" => b"audio:dsp".to_vec(),
+            b"/dev/mixer" => b"audio:master".to_vec(),
+            _ => pty.unwrap_or_else(|| file_path(&resolved.abs)),
+        };
         let handle = crate::intr::cancellable(|| {
             crate::intr::run(
                 crate::intr::CallClass::Restartable,
@@ -1369,7 +1374,22 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 crate::intr::run(
                     crate::intr::CallClass::Restartable,
                     crate::intr::restart_wanted(),
-                    || self.backend.write(handle, buf),
+                    || {
+                        let mut result = self.backend.write(handle, buf);
+                        if blocking
+                            && result == Err(Errno::EAGAIN)
+                            && reference.path().as_deref() == Some(b"/dev/dsp")
+                        {
+                            for _ in 0..300 {
+                                self.backend.nanosleep(10_000_000)?;
+                                result = self.backend.write(handle, buf);
+                                if result != Err(Errno::EAGAIN) {
+                                    break;
+                                }
+                            }
+                        }
+                        result
+                    },
                 )
             })?
         };

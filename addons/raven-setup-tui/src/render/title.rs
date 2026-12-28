@@ -476,6 +476,7 @@ fn browser_selection_opens_page(app: &App) -> bool {
 fn navigation_bindings(opens_page: bool) -> Vec<Binding> {
     let mut bindings = vec![
         bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
+        bind(&["s"], "s", "Sound"),
         bind(&["pageup", "pagedown"], "PgUp/PgDn", "page scroll"),
     ];
     if opens_page {
