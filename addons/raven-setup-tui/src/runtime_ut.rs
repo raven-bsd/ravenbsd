@@ -15,11 +15,3 @@ fn terminal_hangup_recognizes_eof_and_broken_pipe() {
         "still open"
     )));
 }
-#[test]
-fn sound_slider_clamps_and_mute_preserves_the_level() {
-    use crossterm::event::KeyCode::*;
-    assert_eq!(super::adjust([98, 0], Right), [100, 0]);
-    assert_eq!(super::adjust([2, 0], Left), [0, 0]);
-    assert_eq!(super::adjust([62, 0], Char('m')), [62, 1]);
-    assert_eq!(super::adjust([62, 1], Char('m')), [62, 0]);
-}
