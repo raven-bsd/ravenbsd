@@ -143,6 +143,34 @@ fn only_subcell_remainders_are_centered() {
 }
 
 #[test]
+fn every_native_advance_places_the_final_value_in_the_last_two_cells() {
+    for font in fonts() {
+        let (w, h) = (font.width(), font.height());
+        let width = (120 * w + w - 1) as u32;
+        let layout =
+            ConsoleLayout::select(width, 600, None, FontPreference::Explicit(w, h)).unwrap();
+        assert_eq!(layout.columns(), 120);
+        assert_eq!(layout.width as usize, 120 * w);
+        let mut pixels = vec![0; (layout.width * layout.height * 4) as usize];
+        let mut screen = buffer(&mut pixels, layout.width, layout.height, layout.width * 4);
+        let mut console = TextConsole::with_font(&screen, layout.font).unwrap();
+        let mut out = std::string::String::new();
+        raven_boot_console::Console::with_columns(layout.columns() as usize)
+            .diagnostic(
+                &mut out,
+                3430,
+                format!("genet0: {}idle-errors=0", "x".repeat(81)).as_bytes(),
+            )
+            .unwrap();
+        console.write(&mut screen, out.as_bytes()).unwrap();
+        assert_eq!(console.cursor(), (0, 1), "{w}x{h}");
+        let mut cells = vec![crate::cell::PaintCell::EMPTY; 120 * layout.rows() as usize];
+        assert!(console.copy_cells(&mut cells));
+        assert_eq!((cells[118].character, cells[119].character), ('=', '0'));
+    }
+}
+
+#[test]
 fn boot_enclosure_uses_the_usable_grid_without_extra_autowrap_rows() {
     for (width, height, columns) in [
         (1024, 600, 102),

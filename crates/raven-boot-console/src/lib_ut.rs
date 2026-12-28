@@ -72,6 +72,25 @@ fn diagnostic_rows_have_elapsed_component_and_message() {
 }
 
 #[test]
+fn diagnostic_fits_the_visible_grid_without_splitting_the_final_value() {
+    let message = "BMCR=1000 GTCR-write=0300 resets=2 starts=1 AUX=ff3c(current) GTSR=3800(current) idle-errors=0";
+    let body = std::format!("genet0: {message}");
+    for columns in [80, 102, 108, 119, 120, 121, 122, 128] {
+        let mut out = String::new();
+        Console::with_columns(columns)
+            .diagnostic(&mut out, 3430, body.as_bytes())
+            .unwrap();
+        let text = plain(&out);
+        assert!(text.lines().all(|l| l.len() <= columns));
+        assert!(text.ends_with("idle-errors=0\r\n"), "{columns}: {text:?}");
+        if columns >= 110 {
+            assert_eq!(text.lines().count(), 1);
+            assert!(text.contains(message));
+        }
+    }
+}
+
+#[test]
 fn long_messages_wrap_without_exceeding_eighty_columns() {
     let mut out = String::new();
     Console::new()

@@ -51,6 +51,15 @@ fn parse_bdf_preserves_exact_terminus_pixels_and_metrics() {
 }
 
 #[test]
+fn each_glyph_must_advance_one_full_native_cell() {
+    let source = fs::read_to_string(font_dir().join("bdf/ter-u20n.bdf")).unwrap();
+    for replacement in ["DWIDTH 12 0", "DWIDTH 10 1", "", "DWIDTH 10 0\nDWIDTH 10 0"] {
+        let changed = source.replacen("DWIDTH 10 0", replacement, 1);
+        assert!(parse_bdf(&changed).is_err(), "{replacement}");
+    }
+}
+
+#[test]
 fn parse_bdf_rejects_truncated_or_malformed_glyphs() {
     let source = fs::read_to_string(font_dir().join("bdf/ter-u12n.bdf")).expect("BDF text");
     let truncated = source.replace("CHARS 1356", "CHARS 1355");

@@ -13,8 +13,9 @@ pub mod tx;
 
 /// Width used when a sink has not supplied usable terminal geometry.
 pub const DEFAULT_COLUMNS: usize = 80;
-/// Timestamp, component field and separators occupy this many visible columns.
-const PREFIX_COLUMNS: usize = 28;
+const COMPONENT_COLUMNS: usize = 18;
+/// Six timestamp cells and two two-cell separators around the component.
+const PREFIX_COLUMNS: usize = 6 + 2 + COMPONENT_COLUMNS + 2;
 
 /// Console presentation state, protected by the caller's console lock.
 pub struct Console {
@@ -99,7 +100,7 @@ impl Console {
         let color = status_color(level);
         for line in body.split(|byte| *byte == b'\n') {
             let (name, message) = match line.iter().position(|byte| *byte == b':') {
-                Some(index) if index > 0 && index <= 18 => (
+                Some(index) if index > 0 && index <= COMPONENT_COLUMNS => (
                     line.get(..index).unwrap_or_default(),
                     line.get(index.saturating_add(1)..).unwrap_or_default(),
                 ),
@@ -108,14 +109,33 @@ impl Console {
             let message = message.strip_prefix(b" ").unwrap_or(message);
             // Sanitized bytes are exactly one terminal column each. The retained log is never
             // sanitized or truncated; only its boot presentation is bounded.
-            let width = if self.wrap {
+            let mut width = if self.wrap {
                 self.columns - PREFIX_COLUMNS
             } else {
                 message.len().max(1)
             };
-            let mut chunks = message.chunks(width).peekable();
+            // Only borrow component padding when that keeps the whole record
+            // on one line. Preserve both separators and all serial spacing.
+            let mut component = COMPONENT_COLUMNS;
+            let excess = message.len().saturating_sub(width);
+            if excess <= component.saturating_sub(name.len()) {
+                component -= excess;
+                width += excess;
+            }
+            let mut remaining = message;
             loop {
-                let part = chunks.next().unwrap_or_default();
+                // Prefer a boundary between fields. A single overlong field
+                // still advances by the available number of complete cells.
+                let mut count = remaining.len().min(width);
+                if remaining.len() > width
+                    && remaining.get(width) != Some(&b' ')
+                    && let Some(space) = remaining
+                        .get(..width)
+                        .and_then(|s| s.iter().rposition(|b| *b == b' '))
+                {
+                    count = space + 1;
+                }
+                let (part, tail) = remaining.split_at(count);
                 let cs = ms.min(999_990) / 10;
                 write!(
                     out,
@@ -126,7 +146,7 @@ impl Console {
                 for byte in name {
                     out.write_char(printable(*byte))?;
                 }
-                for _ in name.len()..18 {
+                for _ in name.len()..component {
                     out.write_char(' ')?;
                 }
                 out.write_str("\x1b[0m  ")?;
@@ -138,9 +158,10 @@ impl Console {
                     out.write_str("\x1b[0m")?;
                 }
                 out.write_str("\r\n")?;
-                if chunks.peek().is_none() {
+                if tail.is_empty() {
                     break;
                 }
+                remaining = tail;
             }
         }
         Ok(())

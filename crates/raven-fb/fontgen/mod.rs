@@ -112,6 +112,7 @@ pub fn parse_bdf(text: &str) -> Result<BdfFace, String> {
     let mut glyphs = BTreeMap::new();
 
     let mut encoding: Option<i64> = None;
+    let mut advance = None;
     let mut bbx: Option<(u16, u16)> = None;
     let mut bitmap: Option<Vec<Vec<u8>>> = None;
 
@@ -134,7 +135,7 @@ pub fn parse_bdf(text: &str) -> Result<BdfFace, String> {
         } else if let Some(rest) = line.strip_prefix("CHARS ") {
             declared_chars = Some(parse_u16(rest.trim(), line_number)?);
         } else if line.starts_with("STARTCHAR ") {
-            if encoding.is_some() || bbx.is_some() || bitmap.is_some() {
+            if encoding.is_some() || advance.is_some() || bbx.is_some() || bitmap.is_some() {
                 return Err(format!("line {}: nested STARTCHAR", line_number + 1));
             }
         } else if let Some(rest) = line.strip_prefix("ENCODING ") {
@@ -143,6 +144,18 @@ pub fn parse_bdf(text: &str) -> Result<BdfFace, String> {
                     .parse::<i64>()
                     .map_err(|_| format!("line {}: invalid ENCODING", line_number + 1))?,
             );
+        } else if let Some(rest) = line.strip_prefix("DWIDTH ") {
+            let mut fields = rest.split_whitespace();
+            let dx = parse_u16(fields.next().unwrap_or_default(), line_number)?;
+            if advance.replace(dx).is_some()
+                || fields.next() != Some("0")
+                || fields.next().is_some()
+            {
+                return Err(format!(
+                    "line {}: invalid horizontal DWIDTH",
+                    line_number + 1
+                ));
+            }
         } else if let Some(rest) = line.strip_prefix("BBX ") {
             let fields: Vec<_> = rest.split_whitespace().collect();
             if fields.len() != 4 {
@@ -174,6 +187,14 @@ pub fn parse_bdf(text: &str) -> Result<BdfFace, String> {
                 encoding.ok_or_else(|| format!("line {}: missing ENCODING", line_number + 1))?;
             let (glyph_width, glyph_height) =
                 bbx.ok_or_else(|| format!("line {}: missing BBX", line_number + 1))?;
+            // The console uses fixed cells. Device advance must equal the
+            // full bitmap width, independent of ink coverage or byte padding.
+            if advance.take() != Some(font_width) {
+                return Err(format!(
+                    "line {}: expected DWIDTH {font_width} 0",
+                    line_number + 1
+                ));
+            }
             if glyph_width != font_width || glyph_height != font_height {
                 return Err(format!(
                     "line {}: BBX {glyph_width}x{glyph_height} differs from font {font_width}x{font_height}",
@@ -233,7 +254,7 @@ pub fn parse_bdf(text: &str) -> Result<BdfFace, String> {
         }
     }
 
-    if encoding.is_some() || bbx.is_some() || bitmap.is_some() {
+    if encoding.is_some() || advance.is_some() || bbx.is_some() || bitmap.is_some() {
         return Err(String::from("unterminated glyph at end of BDF"));
     }
     let width = width.ok_or("missing FONTBOUNDINGBOX width")?;
@@ -366,8 +387,8 @@ pub fn generate(font_dir: &Path, out_dir: &Path) -> io::Result<()> {
              }};\n",
             id = spec.id,
             lower = lower,
-            width = spec.width,
-            height = spec.height,
+            width = regular.width,
+            height = regular.height,
             ascent = ascent,
             descent = descent,
             row_bytes = row_bytes,
@@ -383,8 +404,8 @@ pub fn generate(font_dir: &Path, out_dir: &Path) -> io::Result<()> {
              }};\n\n",
             id = spec.id,
             lower = lower,
-            width = spec.width,
-            height = spec.height,
+            width = bold.width,
+            height = bold.height,
             ascent = ascent,
             descent = descent,
             row_bytes = row_bytes,
