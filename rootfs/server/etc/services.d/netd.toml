@@ -4,6 +4,7 @@
 # netd over the persistent `nic:` frame service. devd launches virtio-net in
 # `serve` mode; the driver registers `nic:` before netd starts.
 name = "netd"
+description = "Network stack server. Owns the socket table and NIC integration and serves the net: scheme."
 exec = "/usr/libexec/netd"
 args = ["netd", "nic"]
 needs = ["logd", "scheme:nic"]
