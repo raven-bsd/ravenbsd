@@ -81,6 +81,16 @@ fn property<const N: usize>(
     tag: u32,
     words: [u32; N],
 ) -> Option<[u32; N]> {
+    transaction(exchange, tag, words).map(|(data, _)| data)
+}
+
+// Keep list completion distinct from a tag acknowledgement. FKMS sends
+// SET_TIMING via rpi_firmware_property_list, which checks list status only.
+fn transaction<const N: usize>(
+    exchange: &mut impl FnMut(&mut [u8]) -> bool,
+    tag: u32,
+    words: [u32; N],
+) -> Option<([u32; N], bool)> {
     let mut buffer = [0; 60];
     let bytes = u32::try_from(N * 4).ok()?;
     let size = bytes + 24;
@@ -95,9 +105,16 @@ fn property<const N: usize>(
         || get_u32(msg, 4).ok()? != RESPONSE_SUCCESS
         || get_u32(msg, 8).ok()? != tag
         || get_u32(msg, 12).ok()? != bytes
-        || !(get_u32(msg, 16).ok()? == RESPONSE_BIT | bytes
-            || (tag == SET && get_u32(msg, 16).ok()? == RESPONSE_BIT))
         || get_u32(msg, msg.len() - 4).ok()? != 0
+    {
+        return None;
+    }
+    let response = get_u32(msg, 16).ok()?;
+    // Newer firmware advertises a longer display configuration. Only read
+    // the two clock limits that fit our requested prefix.
+    if response != RESPONSE_BIT | bytes
+        && !(tag == LIMITS && response == RESPONSE_BIT | 16)
+        && !(tag == SET && matches!(response, 0 | RESPONSE_BIT))
     {
         return None;
     }
@@ -105,7 +122,7 @@ fn property<const N: usize>(
     for (i, word) in result.iter_mut().enumerate() {
         *word = get_u32(msg, 20 + i * 4).ok()?;
     }
-    Some(result)
+    Some((result, response != 0))
 }
 
 /// Firmware timing, with readback evidence kept separate from a SET acknowledgement.
@@ -118,15 +135,23 @@ pub struct Signal {
 
 // An unsupported query or zeroed timing is distinct from a contradictory signal.
 fn read(exchange: &mut impl FnMut(&mut [u8]) -> bool, id: u32) -> Result<Option<[u32; 9]>, ()> {
+    read_status(exchange, id).map(|(timing, _)| timing)
+}
+
+// The second value distinguishes a valid zero-clock reply from an ignored GET.
+fn read_status(
+    exchange: &mut impl FnMut(&mut [u8]) -> bool,
+    id: u32,
+) -> Result<(Option<[u32; 9]>, bool), ()> {
     let mut query = [0; 9];
     query[0] = id;
     let Some(t) = property(exchange, GET, query) else {
-        return Ok(None);
+        return Ok((None, false));
     };
     // vc4_fkms_get_fw_mode uses a zero clock as the no-mode sentinel.
     // Display/VIC and flags may still be populated.
     if t[1] == 0 {
-        return Ok(None);
+        return Ok((None, t[0] & 255 == id));
     }
     let axis =
         |active, start, end, total| 0 < active && active <= start && start < end && end <= total;
@@ -134,7 +159,7 @@ fn read(exchange: &mut impl FnMut(&mut [u8]) -> bool, id: u32) -> Result<Option<
         && t[1] <= 600_000
         && axis(t[2] & 65535, t[2] >> 16, t[3] & 65535, t[3] >> 16)
         && axis(t[4] >> 16, t[5] & 65535, t[5] >> 16, t[6] & 65535))
-    .then_some(Some(t))
+    .then_some((Some(t), true))
     .ok_or(())
 }
 
@@ -157,12 +182,12 @@ impl Signal {
         (u64::from(clock) * 1_000_000 + pixels / 2) / pixels
     }
 
-    /// Whether a non-default timing was verified.
+    /// Whether the requested or observed timing differs from boot.
     pub fn changed(self) -> bool {
         Some(self.current) != self.original
     }
 
-    /// False on firmware which acknowledges SET but exposes no GET timing.
+    /// False when the requested timing has no confirming readback.
     pub fn verified(self) -> bool {
         self.verified
     }
@@ -301,14 +326,20 @@ impl<F: FnMut(&mut [u8]) -> bool> DisplayDriver for VideoCore<'_, F> {
                 verified: true,
             });
         }
-        let acknowledged = property(exchange, SET, target).is_some();
-        match read(exchange, id) {
-            Ok(Some(current)) if Some(current) == original || matches(&current) => Some(Signal {
-                original,
-                current,
-                verified: true,
-            }),
-            Ok(None) if original.is_none() && acknowledged => Some(requested),
+        let set = transaction(exchange, SET, target);
+        match read_status(exchange, id) {
+            Ok((Some(current), _)) if Some(current) == original || matches(&current) => {
+                Some(Signal {
+                    original,
+                    current,
+                    verified: true,
+                })
+            }
+            Ok((None, answered))
+                if original.is_none() && set.is_some_and(|(_, ack)| ack || answered) =>
+            {
+                Some(requested)
+            }
             _ => requested.restore(exchange),
         }
     }

@@ -295,7 +295,11 @@ fn configure(offset: u64, monitor: Option<display::Monitor>, runtime: bool) {
             crate::kprintln!("fb: HDMI post-allocation transport failed; UART only");
             return;
         }
-        if signal.is_none() {
+        if signal.is_none() && !active.verified() {
+            crate::kprintln!("fb: HDMI provisional mode failed; retrying firmware framebuffer");
+            selected = firmware_full
+                .and_then(|(w, h)| request_display(offset, w, h).map(|info| (info, "firmware")));
+        } else if signal.is_none() {
             crate::kprintln!("fb: HDMI allocation or readback failed; restoring boot timing");
             signal = active.restore(&mut exchange);
             let Some(restored) = signal else {
@@ -322,7 +326,7 @@ fn configure(offset: u64, monitor: Option<display::Monitor>, runtime: bool) {
             active.changed()
         );
     } else if signal.is_some() {
-        crate::kprintln!("fb: HDMI SET acknowledged; signal readback unavailable");
+        crate::kprintln!("fb: HDMI timing requested; signal readback unavailable");
     } else {
         crate::kprintln!("fb: HDMI timing unavailable; using firmware framebuffer geometry");
     }

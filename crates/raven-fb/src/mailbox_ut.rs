@@ -383,6 +383,48 @@ fn malformed_current_signal_is_not_an_absent_readback() {
 }
 
 #[test]
+fn hdmi_pi4_extended_limits_and_unanswered_set_are_provisional() {
+    for (limit, status, expected) in [
+        (300_000_000, RESPONSE_SUCCESS, true),
+        (48_000_000, RESPONSE_SUCCESS, false),
+        (300_000_000, 0x80000001, false),
+    ] {
+        let mut writes = 0;
+        let signal = hdmi::select(
+            &mut |msg| {
+                let size = read_u32(msg, 12);
+                put_u32(msg, 4, RESPONSE_SUCCESS);
+                put_u32(msg, 16, RESPONSE_BIT | size);
+                match read_u32(msg, 8) {
+                    0x40013 => put_u32(msg, 20, 1),
+                    0x40016 => put_u32(msg, 20, 2),
+                    0x40017 => assert_eq!(read_u32(msg, 24), 0),
+                    0x40018 => {
+                        put_u32(msg, 16, RESPONSE_BIT | 16);
+                        put_u32(msg, 20, limit);
+                        put_u32(msg, 24, 300_000_000);
+                    }
+                    0x48017 => {
+                        writes += 1;
+                        assert_eq!(read_u32(msg, 24), 49000);
+                        put_u32(msg, 4, status);
+                        put_u32(msg, 16, 0);
+                    }
+                    _ => panic!(),
+                }
+                true
+            },
+            Some(&panel_monitor()),
+        );
+        assert_eq!(writes, usize::from(limit >= 49_000_000));
+        assert_eq!(
+            signal.map(|s| (s.geometry(), s.verified())),
+            expected.then_some(((1024, 600), false))
+        );
+    }
+}
+
+#[test]
 fn hdmi_programs_valid_dtd_when_get_timing_is_unavailable() {
     let monitor = panel_monitor();
     for ack in [false, true] {

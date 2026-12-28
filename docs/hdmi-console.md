@@ -35,8 +35,10 @@ The current path differs from the original HDMI1 design described below:
   allocation and attempts rollback on failure. As in Raspberry Pi Linux
   `vc4_fkms_get_fw_mode`, a zero pixel clock means no mode was returned, even if
   firmware filled in other fields. A malformed nonzero timing stops the switch.
-  The kernel retries missing readback after allocation. A successful SET acknowledgement alone
-  permits requesting the matching framebuffer but leaves `native=false`. A signal
+  The kernel retries missing readback after allocation. A SET acknowledgement or
+  a successful SET property list followed by a zero-clock reply for that port
+  permits trying the matching framebuffer but leaves `native=false`. If the
+  provisional allocation fails, the kernel retries the firmware geometry. A signal
   without readback cannot be confirmed or restored by the driver.
 * **Display changes.** The Pi monitor worker samples firmware EDID once per second.
   Two consecutive identical samples confirm a change. It waits for any in-flight
