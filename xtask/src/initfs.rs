@@ -558,6 +558,12 @@ fn build_pwm_audio(root: &Path, arch: Arch) -> Result<()> {
         ])
         .arg(&out)
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        // Recompile bare-metal libcore bitcode with the user PIE's relocation model.
+        .env(
+            "CARGO_PROFILE_RELEASE_LTO",
+            build::release_lto_for(Component::User, arch),
+        )
+        .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
         .env(
             "RUSTFLAGS",
             build::rustflags_string(Component::User, arch, root, None, true),
@@ -568,6 +574,7 @@ fn build_pwm_audio(root: &Path, arch: Arch) -> Result<()> {
         bail!("Pi 4 PWM1 BSP build failed: {status}");
     }
     let binary = out.join(target).join("release/pi4-pwm-audio");
+    build::verify_aarch64_pie(&binary)?;
     require_dynamic_application(arch, "/usr/libexec/pwm-audio", &fs::read(&binary)?)?;
     fs::copy(binary, root.join("build/aarch64/pwm-audio"))?;
     Ok(())
