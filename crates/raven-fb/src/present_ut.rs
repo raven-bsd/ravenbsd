@@ -17,7 +17,7 @@ fn buffer(pixels: &mut [u8], width: u32, height: u32, pitch: u32) -> ScreenBuffe
 }
 
 #[test]
-fn readable_native_cells_inside_safe_area_at_common_modes() {
+fn native_strikes_fill_the_framebuffer_with_complete_cells() {
     for (width, height, font_width, font_height) in [
         (1024u32, 600u32, 8usize, 16usize),
         (1280u32, 720u32, 10usize, 20usize),
@@ -34,8 +34,8 @@ fn readable_native_cells_inside_safe_area_at_common_modes() {
             (font_width, font_height),
             "{width}x{height} native strike"
         );
-        assert_eq!(layout.columns(), layout.width / font_width as u32);
-        assert_eq!(layout.rows(), layout.height / font_height as u32);
+        assert_eq!(layout.columns(), width / font_width as u32);
+        assert_eq!(layout.rows(), height / font_height as u32);
         assert!(layout.columns() >= 80, "{width}x{height} columns");
         assert!(layout.rows() >= 25, "{width}x{height} rows");
         assert_eq!(layout.x, (width - layout.width) / 2);
@@ -57,41 +57,31 @@ fn readable_native_cells_inside_safe_area_at_common_modes() {
 }
 
 #[test]
-fn physical_default_geometry_restores_five_percent_safe_area() {
-    for (width, height, font_width, font_height, columns, rows, x, y) in [
-        (1024u32, 600u32, 8u32, 16u32, 115u32, 33u32, 52u32, 36u32),
-        (1920, 1080, 12, 24, 144, 40, 96, 60),
-        (1280, 720, 10, 20, 115, 32, 65, 40),
-        (1024, 768, 10, 20, 92, 34, 52, 44),
-        (800, 600, 8, 16, 90, 33, 40, 36),
-        (640, 480, 6, 12, 96, 36, 32, 24),
-        (3840, 2160, 16, 32, 216, 60, 192, 120),
-    ] {
-        let layout = ConsoleLayout::new(width, height).expect("layout");
-        assert_eq!(
-            (layout.font.width(), layout.font.height()),
-            (font_width as usize, font_height as usize),
-            "{width}x{height} font"
-        );
-        assert_eq!(
-            (layout.columns(), layout.rows()),
-            (columns, rows),
-            "{width}x{height} grid"
-        );
-        assert_eq!((layout.x, layout.y), (x, y), "{width}x{height} safe origin");
-        assert!(layout.x >= width.div_ceil(20));
-        assert!(layout.y >= height.div_ceil(20));
-        assert!(layout.x + layout.width <= width - width.div_ceil(20));
-        assert!(layout.y + layout.height <= height - height.div_ceil(20));
-        assert_eq!(layout.width, columns * font_width);
-        assert_eq!(layout.height, rows * font_height);
-        assert_eq!(layout.scale, 1);
+fn only_subcell_remainders_are_centered() {
+    let panel = ConsoleLayout::new(1024, 600).unwrap();
+    assert_eq!((panel.columns(), panel.rows()), (128, 37));
+    assert_eq!(
+        (panel.width, panel.height, panel.x, panel.y),
+        (1024, 592, 0, 4)
+    );
+    for (w, h) in [(6, 12), (1024, 600), (1031, 607), (1366, 768), (1920, 1080)] {
+        let layout = ConsoleLayout::new(w, h).unwrap();
+        let right = w - layout.width - layout.x;
+        let bottom = h - layout.height - layout.y;
+        assert!(layout.x.abs_diff(right) <= 1 && layout.y.abs_diff(bottom) <= 1);
+        assert!(layout.x + right < layout.font.width() as u32);
+        assert!(layout.y + bottom < layout.font.height() as u32);
     }
 }
 
 #[test]
 fn boot_enclosure_uses_the_usable_grid_without_extra_autowrap_rows() {
-    for (width, height, columns) in [(1280, 720, 115), (1920, 1080, 144), (3840, 2160, 216)] {
+    for (width, height, columns) in [
+        (1024, 600, 128),
+        (1280, 720, 128),
+        (1920, 1080, 160),
+        (3840, 2160, 240),
+    ] {
         let layout = ConsoleLayout::new(width, height).unwrap();
         assert_eq!(layout.columns(), columns);
         let mut pixels = vec![0; (layout.width * layout.height * 4) as usize];
@@ -123,7 +113,7 @@ fn boot_enclosure_uses_the_usable_grid_without_extra_autowrap_rows() {
 
 #[test]
 fn pixel_exact_scaling_keeps_borders_padding_and_last_cell_intact() {
-    let (width, height, pitch) = (1920, 1080, 1920 * 4 + 64);
+    let (width, height, pitch) = (1024, 600, 1024 * 4 + 64);
     let layout = ConsoleLayout::new(width, height).expect("layout");
     let mut shadow = vec![0; (layout.width * layout.height * 4) as usize];
     let mut scanout = vec![0x42; (pitch * height) as usize];

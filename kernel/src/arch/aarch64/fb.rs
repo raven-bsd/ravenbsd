@@ -19,7 +19,7 @@
 //! before the mailbox write and the firmware owns the display buffer after it is handed over, so
 //! the glue cleans the property buffer before the doorbell, invalidates it after the response, and
 //! keeps authoritative logical cells whose native Terminus bitmap pixels are rasterised 1:1
-//! inside the 5% safe-area whole-cell grid. Synchronized updates survive arbitrary transport
+//! inside the centered whole-cell grid. Synchronized updates survive arbitrary transport
 //! splits. Changed cells are composed in a bounded scratch band and committed as complete scanline
 //! runs cleaned before VideoCore reads them. This is a text console; there is no GPU command
 //! stream or DRM. After the boot enclosure drains,
@@ -133,7 +133,7 @@ pub fn geometry() -> Option<Geometry> {
     })
 }
 
-/// Usable text columns for the native Terminus strike and 5% safe-area cell grid.
+/// Usable text columns for the native Terminus strike and framebuffer width.
 pub fn columns() -> Option<u32> {
     let mode = geometry()?;
     Some(ConsoleLayout::new(mode.width, mode.height)?.columns())

@@ -149,7 +149,7 @@ mod program {
                 );
                 return Err(SessionError);
             }
-            // Size the session PTY to the native Terminus safe-area text grid shared with the
+            // Size the session PTY to the native Terminus whole-cell grid shared with the
             // kernel console, not the raw physical scanout. The shell redraws and wraps at the
             // cells actually shown on HDMI. Without a framebuffer on another platform, use the
             // conventional 80x24 size.

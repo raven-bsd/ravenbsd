@@ -34,14 +34,10 @@ The current path differs from the original HDMI1 design described below:
   `edid` or `fallback`), physical/virtual geometry, virtual offsets, allocation size, pitch,
   row bytes, `pitch_exact`, RGB/BGR order, `native`, the EDID-preference mismatch (if any), and
   the selected console grid/font/origin. UART mirroring remains unconditional.
-* **5% safe area restored by default.** `raven_fb::present::ConsoleLayout` selects a native
-  Terminus strike from the physical geometry and places the largest whole-cell native 1:1 grid
-  inside the default 5% per-edge safe area, then centers only the unavoidable remainder:
-  1024x600 selects 8x16 (115x33 cells, 920x528 at origin 52,36), 1920x1080 selects 12x24
-  (144x40 cells, 1728x960 at origin 96,60), 1280x720 selects 10x20 (115x32 cells, 1150x640 at
-  origin 65,40), 1024x768 selects 10x20 (92x34, origin 52,44), 800x600 selects 8x16 (90x33,
-  origin 40,36), 640x480 selects 6x12 (96x36, origin 32,24), and 3840x2160 selects 16x32
-  (216x60 cells, 3456x1920 at origin 192,120). Every glyph bitmap pixel maps directly to one
+* **Full-cell layout.** `raven_fb::present::ConsoleLayout` selects a native Terminus strike,
+  divides the framebuffer dimensions by the cell dimensions and centers the complete cells.
+  At 1024x600, 8x16 glyphs fill 128x37 cells (1024x592 pixels at origin 0,4).
+  Every glyph bitmap pixel maps directly to one
   framebuffer pixel: no anti-aliasing, blending, bilinear/bicubic resampling, synthetic
   stretching or fractional placement is used. Optional explicit inset layouts remain available
   (`x`/`y`), and the generic pixel presenter still supports explicit integer replication for
@@ -80,14 +76,14 @@ The current path differs from the original HDMI1 design described below:
   not discard dirty neighboring kernel state.
 
 Regression checks include native pixel-exact glyph rows, intact remainder/pitch padding/last
-cell, 5% safe-area geometry, full-cell 1:1 selection, golden pixel agreement with the previous
+cell, centered remainders, full-cell 1:1 selection, golden pixel agreement with the previous
 renderer at identical geometry, dirty-cell snapshots and scrolling/cursor/alternate-screen
 restoration, the real boot timestamp formatter and complete greeting, and no intermediate
 erased frame for 1-, 7-, 256- and 4096-byte transport splits. Presentation-behaviour tests also
 verify complete monotonic scanline commits, untouched future scanlines before commit, static
 output presented once with no idle rewrites, continuous scrolling that never repaints unchanged
 trailing cells, whole-cell cursor recomposition/restoration, synchronized rtop-style redraws
-that clean only changed cells, alternate-screen restore and safe-area borders, and the bounded
+that clean only changed cells, alternate-screen restore and unused borders, and the bounded
 scratch budget across normal native layouts. Mailbox tests cover overscan encode/decode and
 malformed replies, full-raster recovery, RGB/BGR order and pixel bytes, and display-response
 virtual/offset validation. Font tests cover BDF conversion, lookup, regular/bold selection,
@@ -103,13 +99,13 @@ The host checker emits synthetic 720p, 1080p and UHD PPMs.
 The preview generator (`tests/fixtures/fb-previews`) emits lossless unscaled PNGs and exact
 integer nearest-neighbour 3x crops of actual boot/login, Raven Setup, rtop and Unicode coverage
 frames at 1920x1080, 1024x600 and 1280x720 under `docs/previews/fb-console/`, with the grid
-placed inside the 5% safe area. These are host-rendered software previews, not
+centered in the framebuffer. These are host-rendered software previews, not
 monitor captures. Physical readability, HDMI/display scaling, cropping and UART integrity still
 require board acceptance. Keep previous images and failed-board reports as evidence.
 
 **Sections below record the original HDMI1 implementation and donor research; where they
-describe fixed 8x16 physical cells, EDID-query display selection, a direct blitter, a
-no-margin full-frame console or a caret cursor, the current behavior above supersedes them.**
+describe fixed 8x16 physical cells, EDID-query display selection, a direct blitter or a
+caret cursor, the current behavior above supersedes them.**
 
 ## 1. Scope and boundary
 
@@ -280,7 +276,7 @@ layout and presentation rows below list the current coverage):
 | pixels | depth→format, bytes per pixel, black/white per depth, xterm 256-colour expansion, truecolour channels |
 | font | all printable ASCII cells, known glyph, `?` replacement |
 | text | clear, glyph, newline, scroll, wrap, backspace, extended SGR foreground/background pixel values, visible caret/underline cursor movement, 16/8-bit white, short screen |
-| presentation | complete monotonic scanline commits, untouched future scanlines, no unchanged-cell/idle rewrites, continuous scroll, cursor whole-cell recompose/restore, synchronized rtop-style redraw, alternate-screen restore, safe-area borders, bounded scratch budget |
+| presentation | complete monotonic scanline commits, untouched future scanlines, no unchanged-cell/idle rewrites, continuous scroll, cursor whole-cell recompose/restore, synchronized rtop-style redraw, alternate-screen restore, unused borders, bounded scratch budget |
 
 The Pi 4 kernel (`RAVEN_PI4=1 cargo check -p raven-kernel --target
 aarch64-unknown-none-softfloat`) compiles the shared crate sources through `#[path]`, so the kernel
@@ -297,7 +293,7 @@ has no new Cargo dependency and the host tests exercise the same files.
    ... order=... native=...`, `fb: display source=... pitch_exact=... ... edid=... overscan=...`
    and `fb: console ... cells=... origin=...` lines. On a 1024x600 panel that the firmware
    negotiates at its native EDID mode, expect `firmware=1024x600`, `edid=1024x600`,
-   `native=true`, `pitch_exact=true`, zero overscan and a `115x33` cell grid at origin `52,36`.
+   `native=true`, `pitch_exact=true`, zero overscan and a `128x37` cell grid at origin `0,4`.
    If `native=false` or a `fb: display mode ... differs from EDID preferred ...` line appears,
    record the firmware-negotiated mode, EDID preference and overscan values: the mailbox cannot
    change HDMI timing, and the firmware/config.txt mode selection needs board-specific
