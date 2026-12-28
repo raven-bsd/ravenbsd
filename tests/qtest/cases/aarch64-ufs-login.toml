@@ -119,10 +119,10 @@ timeout_secs = 30
 wait = '^[0-9]+ \(consd\) '
 timeout_secs = 30
 
-# The staged /bin tools are the dynamic uutils slice; the shell has no ls/cat builtin, so
+# The staged /usr/bin tools are the dynamic uutils slice; the shell has no ls/cat builtin, so
 # these must exec the dynamic images and return to the prompt.
 [[step]]
-send = "ls /bin\n"
+send = "ls -1 /usr/bin\n"
 delay_ms = 100
 
 [[step]]
