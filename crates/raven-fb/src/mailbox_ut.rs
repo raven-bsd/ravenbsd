@@ -305,6 +305,66 @@ fn panel_monitor() -> Monitor {
 }
 
 #[test]
+fn hdmi_zero_clock_with_metadata_allows_set_and_delayed_readback() {
+    let mut target = None;
+    let mut reads = 0;
+    let mut exchange = |msg: &mut [u8]| {
+        let size = read_u32(msg, 12);
+        put_u32(msg, 4, RESPONSE_SUCCESS);
+        put_u32(msg, 16, RESPONSE_BIT | size);
+        match read_u32(msg, 8) {
+            0x40013 => put_u32(msg, 20, 1),
+            0x40016 => put_u32(msg, 20, 7),
+            0x40018 => put_u32(msg, 24, 297_000_000),
+            0x40017 => {
+                assert_eq!(read_u32(msg, 20), 7);
+                reads += 1;
+                if reads <= 2 {
+                    put_u32(msg, 20, 7 | (16 << 16));
+                    put_u32(msg, 52, 3);
+                } else {
+                    msg[20..56].copy_from_slice(&target.unwrap_or([0; 36]));
+                }
+            }
+            0x48017 => {
+                assert_eq!(read_u32(msg, 20), 7);
+                assert_eq!(read_u32(msg, 24), 49000);
+                assert!(target.replace(msg[20..56].try_into().unwrap()).is_none());
+                put_u32(msg, 16, RESPONSE_BIT);
+            }
+            _ => panic!(),
+        }
+        true
+    };
+    let signal = hdmi::select(&mut exchange, Some(&panel_monitor())).unwrap();
+    assert!(!signal.verified());
+    let active = signal.after_allocation(&mut exchange).unwrap();
+    assert!(active.verified());
+    assert_eq!(active.geometry(), (1024, 600));
+    assert_eq!(reads, 3);
+}
+
+#[test]
+fn hdmi_trace_identifies_unanswered_enumeration() {
+    let mut log = std::string::String::new();
+    {
+        let mut exchange = hdmi::traced(
+            |msg| {
+                put_u32(msg, 4, RESPONSE_SUCCESS);
+                true
+            },
+            |line| {
+                use core::fmt::Write;
+                writeln!(log, "{line}").unwrap();
+            },
+        );
+        assert!(hdmi::select(&mut exchange, Some(&panel_monitor())).is_none());
+    }
+    assert!(log.contains("GET_NUM_DISPLAYS"));
+    assert!(log.contains("status=80000000 response=00000000"));
+}
+
+#[test]
 fn malformed_current_signal_is_not_an_absent_readback() {
     let monitor = panel_monitor();
     let mut exchange = |msg: &mut [u8]| {

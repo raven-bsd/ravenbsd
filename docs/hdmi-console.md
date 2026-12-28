@@ -32,7 +32,10 @@ The current path differs from the original HDMI1 design described below:
   The backend uses the firmware port clock limit or a conservative 165 MHz limit when
   absent. It keeps matching timing, otherwise requests `SET_TIMING` (0x48017). When
   `GET_DISPLAY_TIMING` works, it verifies the result before and after framebuffer
-  allocation and attempts rollback on failure. A successful SET acknowledgement alone
+  allocation and attempts rollback on failure. As in Raspberry Pi Linux
+  `vc4_fkms_get_fw_mode`, a zero pixel clock means no mode was returned, even if
+  firmware filled in other fields. A malformed nonzero timing stops the switch.
+  The kernel retries missing readback after allocation. A successful SET acknowledgement alone
   permits requesting the matching framebuffer but leaves `native=false`. A signal
   without readback cannot be confirmed or restored by the driver.
 * **Display changes.** The Pi monitor worker samples firmware EDID once per second.
@@ -41,7 +44,11 @@ The current path differs from the original HDMI1 design described below:
   reconnect. A replacement framebuffer must lie inside the mapped VideoCore region.
   Reattaching starts a fresh console; existing PTYs retain their session size. UART
   remains available. Detection depends on firmware supplying updated EDID.
-* **Boot diagnostics expose the actual pipeline.** The kernel logs the firmware/EDID modes,
+* **Boot diagnostics expose the actual pipeline.** `fb: HDMI` records identify the
+  display count, port ID, timing queries, clock limits and timing writes as attempted.
+  `status` and `response` are the hexadecimal mailbox and tag status words; `data`
+  shows the first two payload words in decimal (display/VIC and kHz for a timing).
+  An unanswered tag can still contain the original request. The kernel logs the firmware/EDID modes,
   overscan transition/final values, final requested/returned mode, mode source (`firmware`
   or `edid`), physical/virtual geometry, virtual offsets, allocation size, pitch,
   row bytes, `pitch_exact`, RGB/BGR order, `native`, the EDID-preference mismatch (if any), and

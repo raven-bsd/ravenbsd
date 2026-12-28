@@ -166,7 +166,7 @@ pub fn init(memory: &[raven_bootinfo::MemoryRegion], font: Option<&str>) {
         crate::kprintln!("fb: no Pi 4 kernel offset; UART only");
         return;
     }
-    if let Some((base, len)) = mailbox::hdmi::video_memory(&mut |m| timing_property(offset, m))
+    if let Some((base, len)) = mailbox::hdmi::video_memory(&mut hdmi_exchange(offset))
         && !memory
             .iter()
             .any(|r| r.base < base.saturating_add(len) && r.base.saturating_add(r.len) > base)
@@ -223,6 +223,15 @@ fn watch_display() {
     }
 }
 
+fn hdmi_exchange(offset: u64) -> impl FnMut(&mut [u8]) -> bool {
+    mailbox::hdmi::traced(
+        move |msg| timing_property(offset, msg),
+        |line| {
+            crate::kprintln!("fb: HDMI {line}");
+        },
+    )
+}
+
 fn configure(offset: u64, monitor: Option<display::Monitor>, runtime: bool) {
     let edid = monitor
         .as_ref()
@@ -253,8 +262,11 @@ fn configure(offset: u64, monitor: Option<display::Monitor>, runtime: bool) {
     );
     // A timed-out request may still own the DMA buffer. Do not submit a
     // second timing request or a framebuffer allocation through it.
-    let mut exchange = |msg: &mut [u8]| timing_property(offset, msg);
+    let mut exchange = hdmi_exchange(offset);
     let clear = overscan_after == Some([0; 4]);
+    if !clear {
+        crate::kprintln!("fb: HDMI mode switch disabled: zero overscan unconfirmed");
+    }
     let mut signal = mailbox::hdmi::select(&mut exchange, monitor.as_ref().filter(|_| clear));
     if MAILBOX_FAILED.load(Ordering::Acquire) {
         crate::kprintln!("fb: HDMI mailbox transport failed; UART only");
@@ -275,18 +287,24 @@ fn configure(offset: u64, monitor: Option<display::Monitor>, runtime: bool) {
     };
     let mut selected =
         request_display(offset, primary_width, primary_height).map(|info| (info, primary_source));
-    if let Some(active) = signal
-        && active.changed()
-        && (selected.is_none() || (active.verified() && !active.verify(&mut exchange)))
-    {
-        crate::kprintln!("fb: HDMI allocation or readback failed; restoring boot timing");
-        signal = active.restore(&mut exchange);
-        let Some(restored) = signal else {
-            crate::kprintln!("fb: HDMI rollback unverified; UART only");
+    if let Some(active) = signal.filter(|s| s.changed()) {
+        signal = selected
+            .as_ref()
+            .and_then(|_| active.after_allocation(&mut exchange));
+        if MAILBOX_FAILED.load(Ordering::Acquire) {
+            crate::kprintln!("fb: HDMI post-allocation transport failed; UART only");
             return;
-        };
-        let (w, h) = restored.geometry();
-        selected = request_display(offset, w, h).map(|info| (info, "firmware"));
+        }
+        if signal.is_none() {
+            crate::kprintln!("fb: HDMI allocation or readback failed; restoring boot timing");
+            signal = active.restore(&mut exchange);
+            let Some(restored) = signal else {
+                crate::kprintln!("fb: HDMI rollback unverified; UART only");
+                return;
+            };
+            let (w, h) = restored.geometry();
+            selected = request_display(offset, w, h).map(|info| (info, "firmware"));
+        }
     }
     if let Some(active) = signal.filter(|s| s.verified()) {
         let (w, h) = active.geometry();

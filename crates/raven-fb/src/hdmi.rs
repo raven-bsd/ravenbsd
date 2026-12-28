@@ -14,6 +14,60 @@ const LIMITS: u32 = 0x40018;
 const INTERLACE: u32 = 4;
 const DOUBLE_CLOCK: u32 = 1 << 10;
 
+/// Trace each single-tag transaction, including ignored tags and failed
+/// transports. Keep periodic EDID polling outside this adapter.
+pub fn traced(
+    mut exchange: impl FnMut(&mut [u8]) -> bool,
+    mut log: impl FnMut(core::fmt::Arguments<'_>),
+) -> impl FnMut(&mut [u8]) -> bool {
+    move |msg| {
+        let word = |data: &[u8], offset| get_u32(data, offset).unwrap_or_default();
+        let op = match word(msg, 8) {
+            COUNT => "GET_NUM_DISPLAYS",
+            ID => "GET_DISPLAY_ID",
+            GET => "GET_DISPLAY_TIMING",
+            SET => "SET_TIMING",
+            LIMITS => "GET_DISPLAY_CFG",
+            0x10006 => "GET_VC_MEMORY",
+            _ => "unknown",
+        };
+        let arg = word(msg, 20);
+        if word(msg, 8) == SET {
+            log(format_args!(
+                "SET_TIMING id={} clock_khz={} raster={}x{}",
+                arg & 255,
+                word(msg, 24),
+                word(msg, 28) & 65535,
+                word(msg, 36) >> 16
+            ));
+        }
+        let ok = exchange(msg);
+        if ok {
+            log(format_args!(
+                "{op} arg={arg:x} status={:08x} response={:08x} data={},{}",
+                word(msg, 4),
+                word(msg, 16),
+                word(msg, 20),
+                word(msg, 24)
+            ));
+            if word(msg, 8) == GET && word(msg, 24) != 0 {
+                log(format_args!(
+                    "timing h={:08x}/{:08x} v={:08x}/{:08x}/{:08x} flags={:x}",
+                    word(msg, 28),
+                    word(msg, 32),
+                    word(msg, 36),
+                    word(msg, 40),
+                    word(msg, 44),
+                    word(msg, 52)
+                ));
+            }
+        } else {
+            log(format_args!("{op} transport failed"));
+        }
+        ok
+    }
+}
+
 /// Firmware-reserved SDRAM from GET_VC_MEMORY, in ARM physical addresses.
 pub fn video_memory(exchange: &mut impl FnMut(&mut [u8]) -> bool) -> Option<(u64, u64)> {
     let [base, len] = property(exchange, 0x10006, [0, 0])?;
@@ -69,13 +123,14 @@ fn read(exchange: &mut impl FnMut(&mut [u8]) -> bool, id: u32) -> Result<Option<
     let Some(t) = property(exchange, GET, query) else {
         return Ok(None);
     };
-    if t == query || t == [0; 9] {
+    // vc4_fkms_get_fw_mode uses a zero clock as the no-mode sentinel.
+    // Display/VIC and flags may still be populated.
+    if t[1] == 0 {
         return Ok(None);
     }
     let axis =
         |active, start, end, total| 0 < active && active <= start && start < end && end <= total;
     (t[0] & 255 == id
-        && t[1] > 0
         && t[1] <= 600_000
         && axis(t[2] & 65535, t[2] >> 16, t[3] & 65535, t[3] >> 16)
         && axis(t[4] >> 16, t[5] & 65535, t[5] >> 16, t[6] & 65535))
@@ -112,9 +167,23 @@ impl Signal {
         self.verified
     }
 
-    /// Recheck after the firmware has allocated the framebuffer.
+    /// Check the exact saved firmware record.
     pub fn verify(self, exchange: &mut impl FnMut(&mut [u8]) -> bool) -> bool {
         read(exchange, self.current[0] & 255) == Ok(Some(self.current))
+    }
+
+    /// Retry an unavailable readback after allocation. A missing reply
+    /// cannot establish native output or supersede earlier verified timing.
+    pub fn after_allocation(self, exchange: &mut impl FnMut(&mut [u8]) -> bool) -> Option<Self> {
+        match read(exchange, self.current[0] & 255) {
+            Ok(Some(current)) if same_timing(&current, &self.current) => Some(Self {
+                current,
+                verified: true,
+                ..self
+            }),
+            Ok(None) if !self.verified => Some(self),
+            _ => None,
+        }
     }
 
     /// Restore the previous timing if display allocation or verification failed.
@@ -128,6 +197,11 @@ impl Signal {
         };
         old.verify(exchange).then_some(old)
     }
+}
+
+// Firmware may fill in VIC and rounded refresh metadata on readback.
+fn same_timing(t: &[u32; 9], target: &[u32; 9]) -> bool {
+    t[1..7] == target[1..7] && (t[8] ^ target[8]) & (7 | DOUBLE_CLOCK) == 0
 }
 
 /// Probe a single HDMI pipeline. The mailbox interface is the Pi firmware
@@ -214,8 +288,7 @@ impl<F: FnMut(&mut [u8]) -> bool> DisplayDriver for VideoCore<'_, F> {
         ];
         // SET may return an empty acknowledgement. Read the actual signal even
         // on an error, since firmware may have applied the request.
-        let matches =
-            |t: &[u32; 9]| t[1..7] == target[1..7] && t[8] & (7 | DOUBLE_CLOCK) == flags & 7;
+        let matches = |t: &[u32; 9]| same_timing(t, &target);
         let requested = Signal {
             original,
             current: target,
