@@ -10,7 +10,7 @@
 //! The generic `present` functions remain as pixel blitters for callers that already own a
 //! logical pixel image. No full-screen software pixel buffer is allocated by the kernel console.
 
-use super::font::{ConsoleFont, font_for_display_height};
+use super::font::{ConsoleFont, fonts};
 use super::text::{DirtyRows, ScreenBuffer, TextError};
 
 /// Maximum logical width of the early console layout.
@@ -25,6 +25,54 @@ pub const MAX_HEIGHT: u32 = 2160;
 pub const MAX_CELLS: usize = 32_768;
 /// Maximum bytes for one bounded text-row staging band (32 bpp and the tallest 32-pixel strike).
 pub const MAX_SCRATCH_BYTES: usize = (MAX_WIDTH as usize) * 4 * 32;
+
+/// Console appearance preference, independent of the display transport.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontPreference {
+    /// Normal grid with a physical readability floor when size is credible.
+    #[default]
+    Automatic,
+    /// One native strike smaller than normal.
+    Compact,
+    /// Optimize for text density using the framebuffer alone.
+    Normal,
+    /// One native strike larger than normal, preserving 80x25 where possible.
+    Large,
+    /// Exact native pixel dimensions, overriding the grid preference.
+    Explicit(usize, usize),
+}
+
+impl FontPreference {
+    /// Parse an administrator's `console_font` value.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" | "automatic" => Some(Self::Automatic),
+            "compact" => Some(Self::Compact),
+            "normal" => Some(Self::Normal),
+            "large" => Some(Self::Large),
+            _ => {
+                let (w, h) = value.split_once('x')?;
+                let size = (w.parse().ok()?, h.parse().ok()?);
+                fonts()
+                    .iter()
+                    .any(|f| (f.width(), f.height()) == size)
+                    .then_some(Self::Explicit(size.0, size.1))
+            }
+        }
+    }
+}
+
+// Reject implausible density (outside 35–600 dpi) or pixel pitches that
+// disagree by more than 10%. Convert inches to tenths of a millimetre.
+fn reliable_size(width: u32, height: u32, (w, h): (u32, u32)) -> bool {
+    let plausible = |px: u32, mm: u32| {
+        let mm = u64::from(mm);
+        mm > 0 && (350 * mm..=6000 * mm).contains(&(254 * u64::from(px)))
+    };
+    let a = u64::from(width) * u64::from(h);
+    let b = u64::from(height) * u64::from(w);
+    plausible(width, w) && plausible(height, h) && a.abs_diff(b) <= a.max(b) / 10
+}
 
 /// Logical text area and its placement in physical scanout pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +98,66 @@ impl ConsoleLayout {
     /// An odd remainder leaves one extra pixel on the right or bottom.
     #[must_use]
     pub fn new(width: u32, height: u32) -> Option<Self> {
-        let font = font_for_display_height(width.min(height));
+        Self::select(width, height, None, FontPreference::Automatic)
+    }
+
+    /// Rank complete native grids. A row is worth about three columns at
+    /// the preferred aspect (110 columns by 35 rows). Break ties upward.
+    pub fn select(
+        width: u32,
+        height: u32,
+        mm: Option<(u32, u32)>,
+        preference: FontPreference,
+    ) -> Option<Self> {
+        let candidates = || {
+            fonts()
+                .iter()
+                .filter_map(|font| Self::fit(width, height, font))
+        };
+        if let FontPreference::Explicit(w, h) = preference
+            && let Some(l) = candidates().find(|l| (l.font.width(), l.font.height()) == (w, h))
+        {
+            return Some(l);
+        }
+        let physical = mm.filter(|&size| {
+            matches!(
+                preference,
+                FontPreference::Automatic | FontPreference::Explicit(..)
+            ) && reliable_size(width, height, size)
+        });
+        let best = candidates().min_by_key(|l| {
+            let (cols, rows) = (l.columns(), l.rows());
+            let deficit = 80u32.saturating_sub(cols) + 3 * 25u32.saturating_sub(rows);
+            // Compare cell height against 4 mm without rounding DPI or scaling.
+            let shortfall = physical.map_or(0, |(_, h)| {
+                (4 * u64::from(height)).saturating_sub(l.font.height() as u64 * u64::from(h))
+            });
+            let distance =
+                cols.abs_diff(cols.clamp(100, 120)) + 3 * rows.abs_diff(rows.clamp(30, 40));
+            (
+                deficit,
+                shortfall,
+                distance,
+                core::cmp::Reverse(l.font.height()),
+            )
+        })?;
+        let adjacent = match preference {
+            FontPreference::Compact => candidates().rfind(|l| l.font.height() < best.font.height()),
+            FontPreference::Large => candidates().find(|l| {
+                l.font.height() > best.font.height() && l.columns() >= 80 && l.rows() >= 25
+            }),
+            _ => None,
+        };
+        Some(adjacent.unwrap_or(best))
+    }
+
+    /// BSD window size: rows, columns, usable pixel width and height.
+    pub fn winsize(self) -> [u16; 4] {
+        [self.rows(), self.columns(), self.width, self.height]
+            .map(|n| u16::try_from(n).unwrap_or(u16::MAX))
+    }
+
+    fn fit(width: u32, height: u32, font: &'static ConsoleFont) -> Option<Self> {
         let cell_width = u32::try_from(font.width()).ok()?;
         let cell_height = u32::try_from(font.height()).ok()?;
         let columns = width.min(MAX_WIDTH).checked_div(cell_width)?;

@@ -153,22 +153,8 @@ mod program {
             // kernel console, not the raw physical scanout. The shell redraws and wraps at the
             // cells actually shown on HDMI. Without a framebuffer on another platform, use the
             // conventional 80x24 size.
-            let layout = raven_rt::sys::fb_info()
-                .ok()
-                .and_then(|info| raven_fb::present::ConsoleLayout::new(info.width, info.height));
-            let (row, col, xpixel, ypixel) = match layout {
-                Some(layout) => {
-                    let cols = u16::try_from(layout.columns()).unwrap_or(u16::MAX).max(1);
-                    let rows = u16::try_from(layout.rows()).unwrap_or(u16::MAX).max(1);
-                    (
-                        rows,
-                        cols,
-                        u16::try_from(layout.width * layout.scale).unwrap_or(u16::MAX),
-                        u16::try_from(layout.height * layout.scale).unwrap_or(u16::MAX),
-                    )
-                }
-                _ => (24, 80, 0, 0),
-            };
+            let [row, col, xpixel, ypixel] =
+                raven_rt::sys::fb_console_size().unwrap_or([24, 80, 0, 0]);
             let _ = pair.set_winsize(row, col, xpixel, ypixel);
             // The session pty owns line editing and echo for the shell; a program that reads
             // `/dev/tty` disables it on the same terminal. The console is only the byte

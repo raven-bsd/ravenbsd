@@ -33,7 +33,10 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
         }
     };
     #[cfg(raven_pi4)]
-    crate::arch::aarch64::fb::init(data.memory_map);
+    crate::arch::aarch64::fb::init(
+        data.memory_map,
+        CmdLine::parse(data.cmdline).get("console_font"),
+    );
     // The DTB lives in loader-owned memory that paging reclaims, so read it now.
     let platform = fdt::platform(data.info.dtb.base, data.info.dtb.len);
     kprintln!(

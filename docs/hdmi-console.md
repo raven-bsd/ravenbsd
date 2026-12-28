@@ -48,14 +48,26 @@ The current path differs from the original HDMI1 design described below:
   the selected console grid/font/origin. UART mirroring remains unconditional.
 * **Full-cell layout.** `raven_fb::present::ConsoleLayout` selects a native Terminus strike,
   divides the framebuffer dimensions by the cell dimensions and centers the complete cells.
-  At 1024x600, 8x16 glyphs fill 128x37 cells (1024x592 pixels at origin 0,4).
+  At 1024x600 on a 10.1-inch panel, 10x20 glyphs fill 102x30 cells
+  (1020x600 pixels at origin 2,0).
   Every glyph bitmap pixel maps directly to one
   framebuffer pixel: no anti-aliasing, blending, bilinear/bicubic resampling, synthetic
   stretching or fractional placement is used. Optional explicit inset layouts remain available
   (`x`/`y`), and the generic pixel presenter still supports explicit integer replication for
-  callers that request it. The kernel console, `getty` PTY sizing and boot formatter all use
-  this same layout, so rows, columns and text area agree. The bounded native cell grid covers
+  callers that request it. The boot formatter uses the selected column count and `getty`
+  reads the kernel's `FB_CONSOLE_SIZE` snapshot for each new PTY. The bounded native cell grid covers
   up to 3840x2160 and 32,768 cells per screen.
+* **Readability.** Automatic selection evaluates all native strikes, preserving 80x25
+  where possible. It aims for a cell height of at least 4 mm when EDID dimensions
+  are credible, then minimizes distance from 100–120 columns and 30–40 rows.
+  Ties favor the larger strike. Conflicting sizes, implausible density or mismatched
+  aspect ratios disable the physical-size adjustment.
+* **Administrator preference.** Append `console_font=large` or `console_font=10x20`
+  to the existing line in `cmdline.txt`. `auto` is the default. `normal` uses only
+  the grid targets; `compact` and `large` step one native size down or up from normal.
+  Explicit sizes (`6x12`, `8x16`, `10x20`, `12x24`, `16x32`) may go below 80x25.
+  Unknown sizes or strikes that cannot fit the framebuffer or cell storage fall back
+  to automatic selection. The preference persists across display changes.
 * **Bounded scanline staging eliminates direct scanout rasterisation.** Logical terminal cells
   are authoritative. The console retains primary and alternate cell grids, tracks dirty cells
   selectively, and uses bounded static early cell storage before the heap exists. The deferred
@@ -291,7 +303,8 @@ has no new Cargo dependency and the host tests exercise the same files.
    ... order=... native=...`, `fb: display source=... pitch_exact=... ... edid=... overscan=...`
    and `fb: console ... cells=... origin=...` lines. On a 1024x600 panel that the firmware
    negotiates at its native EDID mode, expect `firmware=1024x600`, `edid=1024x600`,
-   `native=true`, `pitch_exact=true`, zero overscan and a `128x37` cell grid at origin `0,4`.
+   `native=true`, `pitch_exact=true`, zero overscan and, on the 10.1-inch panel
+   with automatic sizing, a `102x30` cell grid at origin `2,0`.
    If `native=false` or a `fb: display mode ... differs from EDID preferred ...` line appears,
    record the firmware-negotiated mode, EDID preference and overscan values: the mailbox cannot
    change HDMI timing, and the firmware/config.txt mode selection needs board-specific

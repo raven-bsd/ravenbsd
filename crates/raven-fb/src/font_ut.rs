@@ -102,18 +102,6 @@ fn selected_strikes_are_native_regular_and_bold_faces_with_shared_lookup() {
         assert!(font.has_glyph('?'));
         assert!(!font.has_glyph('中'));
     }
-    let sizes = all
-        .iter()
-        .map(|font| (font.width(), font.height()))
-        .collect::<Vec<_>>();
-    assert_eq!(font_for_display_height(1080).width(), 12);
-    assert_eq!(font_for_display_height(1080).height(), 24);
-    assert_eq!(font_for_display_height(720).width(), 10);
-    assert_eq!(font_for_display_height(720).height(), 20);
-    assert_eq!(font_for_display_height(600).width(), 8);
-    assert_eq!(font_for_display_height(480).width(), 6);
-    assert_eq!(font_for_display_height(2160).width(), 16);
-    assert_eq!(sizes.len(), 5);
 }
 
 #[test]

@@ -336,28 +336,6 @@ pub fn fonts() -> &'static [ConsoleFont] {
     &generated::FONTS
 }
 
-/// Select the native strike for a display height without any runtime configuration.
-///
-/// The selected strikes are 6x12 for small displays, 8x16 for ~800x600, 10x20 for
-/// 1280x720 and similar, 12x24 for 1920x1080 and similar, and 16x32 for UHD-class
-/// displays. All strikes use native 1:1 pixels; no strike is stretched.
-#[must_use]
-pub fn font_for_display_height(height: u32) -> &'static ConsoleFont {
-    let fonts = fonts();
-    let index = if height >= 1600 {
-        4
-    } else if height >= 1000 {
-        3
-    } else if height >= 700 {
-        2
-    } else if height >= 500 {
-        1
-    } else {
-        0
-    };
-    fonts.get(index).unwrap_or(&DEFAULT_FONT)
-}
-
 /// Return the byte-oriented default glyph for `character`.
 ///
 /// Bytes outside printable ASCII use the consistent `?` replacement glyph.

@@ -17,11 +17,79 @@ fn buffer(pixels: &mut [u8], width: u32, height: u32, pitch: u32) -> ScreenBuffe
 }
 
 #[test]
+fn automatic_readability_accounts_for_density_only_when_plausible() {
+    let panel = |mm| ConsoleLayout::select(1024, 600, mm, FontPreference::Automatic).unwrap();
+    let normal = panel(Some((221, 130)));
+    assert_eq!(normal.winsize(), [30, 102, 1020, 600]);
+    assert_eq!((normal.font.width(), normal.font.height()), (10, 20));
+    let small = panel(Some((154, 90)));
+    assert_eq!(small.winsize(), [25, 85, 1020, 600]);
+    for mm in [
+        None,
+        Some((0, 0)),
+        Some((20, 12)),
+        Some((150, 50)),
+        Some((9999, 6000)),
+    ] {
+        assert_eq!(panel(mm), normal);
+    }
+}
+
+#[test]
+fn font_preferences_and_explicit_sizes_use_native_cells() {
+    for (name, width) in [
+        ("auto", 10),
+        ("compact", 8),
+        ("normal", 10),
+        ("large", 12),
+        ("6x12", 6),
+        ("16x32", 16),
+    ] {
+        let pref = FontPreference::parse(name).unwrap();
+        let layout = ConsoleLayout::select(1024, 600, None, pref).unwrap();
+        assert_eq!(layout.font.width(), width);
+        assert_eq!(layout.scale, 1);
+        assert_eq!(layout.columns(), 1024 / width as u32);
+    }
+    for bad in ["10x21", "0x0", "12", "large!", "999x999"] {
+        assert!(FontPreference::parse(bad).is_none());
+    }
+    let huge = ConsoleLayout::select(3840, 2160, None, FontPreference::parse("6x12").unwrap());
+    assert_eq!(huge, ConsoleLayout::new(3840, 2160));
+}
+
+#[test]
+fn all_profiles_keep_minimum_when_possible_and_use_full_cells() {
+    for (w, h) in [
+        (480, 300),
+        (639, 400),
+        (800, 600),
+        (1024, 600),
+        (1179, 661),
+        (1920, 1080),
+        (3840, 2160),
+    ] {
+        for pref in [
+            FontPreference::Automatic,
+            FontPreference::Compact,
+            FontPreference::Normal,
+            FontPreference::Large,
+        ] {
+            let l = ConsoleLayout::select(w, h, None, pref).unwrap();
+            assert!(l.columns() >= 80 && l.rows() >= 25);
+            assert_eq!(l.columns(), w / l.font.width() as u32);
+            assert_eq!(l.rows(), h / l.font.height() as u32);
+            assert_eq!((l.x, l.y), ((w - l.width) / 2, (h - l.height) / 2));
+        }
+    }
+}
+
+#[test]
 fn native_strikes_fill_the_framebuffer_with_complete_cells() {
     for (width, height, font_width, font_height) in [
-        (1024u32, 600u32, 8usize, 16usize),
-        (1280u32, 720u32, 10usize, 20usize),
-        (1920, 1080, 12, 24),
+        (1024u32, 600u32, 10usize, 20usize),
+        (1280u32, 720u32, 12usize, 24usize),
+        (1920, 1080, 16, 32),
         (3840, 2160, 16, 32),
         (1024, 768, 10, 20),
         (800, 600, 8, 16),
@@ -59,10 +127,10 @@ fn native_strikes_fill_the_framebuffer_with_complete_cells() {
 #[test]
 fn only_subcell_remainders_are_centered() {
     let panel = ConsoleLayout::new(1024, 600).unwrap();
-    assert_eq!((panel.columns(), panel.rows()), (128, 37));
+    assert_eq!((panel.columns(), panel.rows()), (102, 30));
     assert_eq!(
         (panel.width, panel.height, panel.x, panel.y),
-        (1024, 592, 0, 4)
+        (1020, 600, 2, 0)
     );
     for (w, h) in [(6, 12), (1024, 600), (1031, 607), (1366, 768), (1920, 1080)] {
         let layout = ConsoleLayout::new(w, h).unwrap();
@@ -77,9 +145,9 @@ fn only_subcell_remainders_are_centered() {
 #[test]
 fn boot_enclosure_uses_the_usable_grid_without_extra_autowrap_rows() {
     for (width, height, columns) in [
-        (1024, 600, 128),
-        (1280, 720, 128),
-        (1920, 1080, 160),
+        (1024, 600, 102),
+        (1280, 720, 106),
+        (1920, 1080, 120),
         (3840, 2160, 240),
     ] {
         let layout = ConsoleLayout::new(width, height).unwrap();

@@ -57,7 +57,7 @@ mod text;
 
 use mailbox::DisplayRequest;
 use pixel::PixelFormat;
-use present::ConsoleLayout;
+use present::{ConsoleLayout, FontPreference};
 #[path = "fb_output.rs"]
 mod output;
 pub use output::{begin_batch, end_batch, write_text};
@@ -103,6 +103,7 @@ static KERNEL_OFFSET: AtomicU64 = AtomicU64::new(0);
 static FRAMEBUFFER_PHYS: AtomicU64 = AtomicU64::new(0);
 static FRAMEBUFFER_LEN: AtomicU64 = AtomicU64::new(0);
 static GEOMETRY: IrqSpinLock<Option<Geometry>> = IrqSpinLock::new(None);
+static FONT: IrqSpinLock<FontPreference> = IrqSpinLock::new(FontPreference::Automatic);
 
 /// Active HDMI framebuffer geometry reported by the firmware.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +116,8 @@ pub struct Geometry {
     pub pitch: u32,
     /// Bits per pixel.
     pub depth: u32,
+    /// Actual selected grid in BSD winsize order, including usable pixels.
+    pub winsize: raven_abi::fb::ConsoleSize,
 }
 
 /// Return the live framebuffer geometry, or `None` when the HDMI console is not active.
@@ -124,8 +127,8 @@ pub fn geometry() -> Option<Geometry> {
 
 /// Usable text columns for the native Terminus strike and framebuffer width.
 pub fn columns() -> Option<u32> {
-    let mode = geometry()?;
-    Some(ConsoleLayout::new(mode.width, mode.height)?.columns())
+    let [_, columns, ..] = geometry()?.winsize;
+    Some(u32::from(columns))
 }
 
 /// Reserved VideoCore aperture, or just the initial buffer when the firmware
@@ -150,7 +153,14 @@ pub fn set_kernel_offset(offset: u64) {
 
 /// Probe once before paging. Map the reserved VideoCore hole so a later
 /// allocation may move within it without dereferencing an unmapped address.
-pub fn init(memory: &[raven_bootinfo::MemoryRegion]) {
+pub fn init(memory: &[raven_bootinfo::MemoryRegion], font: Option<&str>) {
+    if let Some(value) = font {
+        if let Some(pref) = FontPreference::parse(value) {
+            *FONT.lock() = pref;
+        } else {
+            crate::kprintln!("fb: invalid console_font; using automatic selection");
+        }
+    }
     let offset = KERNEL_OFFSET.load(Ordering::Acquire);
     if offset == 0 {
         crate::kprintln!("fb: no Pi 4 kernel offset; UART only");
@@ -355,7 +365,9 @@ fn configure(offset: u64, monitor: Option<display::Monitor>, runtime: bool) {
     let pixels = unsafe { core::slice::from_raw_parts_mut(base, length) };
     pixels.fill(0);
     clean_rows(base, info.pitch, 0, info.height.saturating_sub(1));
-    let Some(layout) = ConsoleLayout::new(info.width, info.height) else {
+    let mm = monitor.as_ref().and_then(display::Monitor::physical_mm);
+    let preference = *FONT.lock();
+    let Some(layout) = ConsoleLayout::select(info.width, info.height, mm, preference) else {
         crate::kprintln!("fb: no usable console area; UART only");
         return;
     };
@@ -379,6 +391,7 @@ fn configure(offset: u64, monitor: Option<display::Monitor>, runtime: bool) {
         height: info.height,
         pitch: info.pitch,
         depth: info.depth,
+        winsize: layout.winsize(),
     });
     let order = if info.pixel_order == mailbox::PIXEL_ORDER_RGB {
         "RGB"

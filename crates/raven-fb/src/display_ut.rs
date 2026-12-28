@@ -38,6 +38,25 @@ impl DisplayDriver for Driver {
 }
 
 #[test]
+fn physical_size_prefers_dtd_millimetres_and_rejects_conflicting_reports() {
+    let mut b = base();
+    assert_eq!(Monitor::parse(&b).unwrap().physical_mm(), None);
+    b[21..23].copy_from_slice(&[22, 13]);
+    checksum(&mut b);
+    assert_eq!(Monitor::parse(&b).unwrap().physical_mm(), Some((220, 130)));
+    b[66..69].copy_from_slice(&[221, 129, 0]);
+    checksum(&mut b);
+    assert_eq!(Monitor::parse(&b).unwrap().physical_mm(), Some((221, 129)));
+    b[21] = 45;
+    checksum(&mut b);
+    assert_eq!(Monitor::parse(&b).unwrap().physical_mm(), None);
+    b[21..23].copy_from_slice(&[0, 0]);
+    b[66..69].copy_from_slice(&[0x13, 0x2a, 0x21]);
+    checksum(&mut b);
+    assert_eq!(Monitor::parse(&b).unwrap().physical_mm(), Some((531, 298)));
+}
+
+#[test]
 fn del_tld1280_is_derived_from_descriptor_alone() {
     let mut d = Driver {
         limit: 49_000_000,

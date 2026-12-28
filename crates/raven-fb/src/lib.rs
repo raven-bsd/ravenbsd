@@ -34,8 +34,7 @@ pub mod present;
 pub mod text;
 
 pub use font::{
-    BitmapFont, ConsoleFont, FONT_HEIGHT, FONT_WIDTH, Glyph, default_font, font_for_display_height,
-    fonts, glyph,
+    BitmapFont, ConsoleFont, FONT_HEIGHT, FONT_WIDTH, Glyph, default_font, fonts, glyph,
 };
 pub use mailbox::{
     ALPHA_MODE_IGNORED, DisplayInfo, DisplayRequest, MailboxError, PIXEL_ORDER_BGR,

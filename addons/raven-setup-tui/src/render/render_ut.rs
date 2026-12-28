@@ -2525,7 +2525,7 @@ fn footer_replays_through_native_terminus_and_redraws_without_stale_cells() {
     use raven_fb::{PixelFormat, ScreenBuffer, TextConsole, present::ConsoleLayout};
 
     let (mut app, _root, _theme) = demo_app();
-    let (cols, rows) = (128u16, 36u16);
+    let (cols, rows) = (106u16, 30u16);
     let layout = ConsoleLayout::new(1280, 720).expect("native 720p layout");
     assert_eq!(
         (layout.columns(), layout.rows()),

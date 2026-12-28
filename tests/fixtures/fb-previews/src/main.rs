@@ -7,7 +7,7 @@
 //! * boot/login: `raven-boot-console` text -> `raven-fb::TextConsole` -> `present`;
 //! * Raven Setup: `raven_setup_tui::render::draw` -> Crossterm ANSI -> `raven-fb::TextConsole`;
 //! * rtop: `rtop::preview_ansi_frame` (production `ui::render`) -> `raven-fb::TextConsole`;
-//! * Unicode coverage: `TextConsole` with the native Terminus 12x24 / 8x16 / 10x20 strikes.
+//! * Unicode coverage: `TextConsole` with the automatically selected native Terminus strikes.
 //!
 //! The PNGs are lossless framebuffer pixels. Enlarged files are exact integer
 //! nearest-neighbour crops of the same pixels. They are host artifacts, not monitor captures.
@@ -140,8 +140,8 @@ fn main() -> Result<(), String> {
          <!-- Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors -->\n\n\
          # RavenBSD framebuffer previews\n\n\
          Host-rendered framebuffer artifacts from the production `raven-fb` text renderer\n\
-         and native Terminus 4.49.1 strikes (12x24 at 1920x1080, 8x16 at 1024x600,\n\
-         and 10x20 at 1280x720, all native 1:1 pixels in a centered whole-cell grid). Each unscaled PNG\n\
+         and automatically selected Terminus 4.49.1 strikes (native 1:1 pixels in\n\
+         a centered whole-cell grid, without physical EDID dimensions). Each unscaled PNG\n\
          is a lossless copy of the framebuffer layout pixels; `*-3x.png` files are exact integer\n\
          nearest-neighbour crops of those same pixels. They are software previews, not physical\n\
          HDMI monitor captures.\n\n\

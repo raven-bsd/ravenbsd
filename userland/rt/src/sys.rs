@@ -517,6 +517,19 @@ pub fn fb_info() -> Result<raven_abi::fb::FbInfo, Errno> {
     Ok(info)
 }
 
+/// Read the kernel console's selected text grid and usable pixel dimensions.
+pub fn fb_console_size() -> Result<raven_abi::fb::ConsoleSize, Errno> {
+    let mut size = raven_abi::fb::ConsoleSize::default();
+    // SAFETY: FB_CONSOLE_SIZE writes exactly one live ConsoleSize.
+    checked(unsafe {
+        syscall1(
+            raven_abi::syscall::FB_CONSOLE_SIZE,
+            size.as_mut_ptr() as usize,
+        )
+    })?;
+    Ok(size)
+}
+
 /// Append one bounded record to native system logging, including before logd exists.
 pub fn log_write(bytes: &[u8]) -> Result<usize, Errno> {
     // SAFETY: SYSTEM_LOG op 0 reads exactly the live slice.

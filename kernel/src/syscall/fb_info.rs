@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! `FB_INFO` (`0x98`): active linear framebuffer geometry for console session sizing.
+//! Read the active framebuffer geometry or the selected console window size.
 
 use raven_abi::errno::Errno;
 #[cfg(raven_pi4)]
@@ -13,7 +13,7 @@ use crate::syscall::SyscallFrame;
 #[cfg(raven_pi4)]
 use crate::usercopy::copy_to_user;
 
-/// `fb_info(out: *mut FbInfo) -> 0`.
+/// Copy a single geometry snapshot in the requested ABI format.
 pub fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
     #[cfg(not(raven_pi4))]
     {
@@ -23,6 +23,12 @@ pub fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
     #[cfg(raven_pi4)]
     {
         let geometry = crate::arch::aarch64::fb::geometry().ok_or(Errno::EOPNOTSUPP)?;
+        if frame.rax == raven_abi::syscall::FB_CONSOLE_SIZE as u64 {
+            let size = geometry.winsize.map(u16::to_ne_bytes);
+            let bytes = size.as_flattened();
+            copy_to_user(UserSlice::new(frame.rdi, bytes.len() as u64)?, bytes)?;
+            return Ok(0);
+        }
         let info = FbInfo {
             width: geometry.width,
             height: geometry.height,

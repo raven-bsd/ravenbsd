@@ -1184,9 +1184,9 @@ fn screen32_white() -> u32 {
 #[test]
 fn selected_native_font_drives_console_grid_damage_and_ui_fallback_pixels() {
     let layout = crate::present::ConsoleLayout::new(1280, 720).unwrap();
-    assert_eq!((layout.font.width(), layout.font.height()), (10, 20));
-    assert_eq!(layout.columns(), 128);
-    assert_eq!(layout.rows(), 36);
+    assert_eq!((layout.font.width(), layout.font.height()), (12, 24));
+    assert_eq!(layout.columns(), 106);
+    assert_eq!(layout.rows(), 30);
     let mut pixels = vec![0u8; (layout.width * layout.height * 4) as usize];
     let mut screen = ScreenBuffer {
         pixels: &mut pixels,
@@ -1196,12 +1196,12 @@ fn selected_native_font_drives_console_grid_damage_and_ui_fallback_pixels() {
         format: PixelFormat::Rgb888,
     };
     let mut console = TextConsole::with_font(&screen, layout.font).unwrap();
-    assert_eq!((console.columns(), console.rows()), (128, 36));
+    assert_eq!((console.columns(), console.rows()), (106, 30));
     console.clear(&mut screen).unwrap();
     console.write(&mut screen, b"\x1b[?25l").unwrap();
-    let damage = console.write(&mut screen, b"\x1b[36;128HZ").unwrap();
-    assert_eq!(damage.first, 35 * 20);
-    assert_eq!(damage.last, 36 * 20 - 1);
+    let damage = console.write(&mut screen, b"\x1b[30;106HZ").unwrap();
+    assert_eq!(damage.first, 29 * 24);
+    assert_eq!(damage.last, 30 * 24 - 1);
     let empty_damage = console.write_damage(&mut screen, b"").unwrap();
     let mut bands = empty_damage.ranges();
     assert!(bands.next().is_none());
@@ -1213,8 +1213,8 @@ fn selected_native_font_drives_console_grid_damage_and_ui_fallback_pixels() {
         pitch: layout.width * 4,
         format: PixelFormat::Rgb888,
     };
-    let cell_x = 127 * 10;
-    let cell_y = 35 * 20;
+    let cell_x = 105 * 12;
+    let cell_y = 29 * 24;
     for y in 0..layout.font.height() {
         let bits = layout.font.glyph_row('Z', y, false);
         for x in 0..layout.font.width() {

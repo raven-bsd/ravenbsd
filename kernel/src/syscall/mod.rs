@@ -428,7 +428,10 @@ fn dispatch_inner(
         return observe::get(frame);
     }
     // Active linear framebuffer geometry (Pi 4 HDMI console session sizing).
-    if number == raven_abi::syscall::FB_INFO {
+    if matches!(
+        number,
+        raven_abi::syscall::FB_INFO | raven_abi::syscall::FB_CONSOLE_SIZE
+    ) {
         return fb_info::get(frame);
     }
     // DMA1-R01: raw 0x77 DMA_SYNC (contract C22) before the enum dispatch.

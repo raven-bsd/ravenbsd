@@ -335,9 +335,12 @@ pub const SYSINFO: usize = 0x0A;
 
 /// `fb_info(out: *mut crate::fb::FbInfo) -> 0` reports the active linear framebuffer geometry.
 ///
-/// Pi 4 HDMI uses this after `fb::init` so the console session can size its PTY to the
-/// framebuffer's 8x16 text grid. Platforms without a linear framebuffer return `EOPNOTSUPP`.
+/// Platforms without a linear framebuffer return `EOPNOTSUPP`.
 pub const FB_INFO: usize = 0x98;
+
+/// `fb_console_size(out: *mut crate::fb::ConsoleSize) -> 0` reports the active
+/// text grid and usable pixels. Kept separate to preserve the 16-byte FB_INFO ABI.
+pub const FB_CONSOLE_SIZE: usize = 0x9a;
 
 /// `proc_chroot(path: *const u8, len: usize) -> 0` sets the calling process's root.
 ///

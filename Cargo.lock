@@ -2108,7 +2108,6 @@ version = "0.1.0"
 dependencies = [
  "login",
  "raven-abi",
- "raven-fb",
  "raven-initfs",
  "raven-proto-fs",
  "raven-rt",

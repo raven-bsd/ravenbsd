@@ -119,6 +119,26 @@ impl Monitor {
         self.base[126]
     }
 
+    /// Physical image size. EDID 1.4 may encode aspect alone when one
+    /// centimetre field is zero. Prefer a preferred DTD's millimetres,
+    /// allowing for rounding in the coarser base fields.
+    pub fn physical_mm(&self) -> Option<(u32, u32)> {
+        let b = &self.base;
+        let cm = (b[21] != 0 && b[22] != 0).then(|| (u32::from(b[21]) * 10, u32::from(b[22]) * 10));
+        if !self.preferred || self.progressive.is_none() {
+            return cm;
+        }
+        let w = u32::from(b[66]) | (u32::from(b[68] & 0xf0) << 4);
+        let h = u32::from(b[67]) | (u32::from(b[68] & 15) << 8);
+        if w == 0 || h == 0 {
+            return cm;
+        }
+        if cm.is_some_and(|(x, y)| x.abs_diff(w) > 10 || y.abs_diff(h) > 10) {
+            return None;
+        }
+        Some((w, h))
+    }
+
     /// Ignore malformed or unsupported extensions without losing the base.
     pub fn add_cta(&mut self, bytes: &[u8]) -> bool {
         let Some(b) = checked_block(bytes) else {
