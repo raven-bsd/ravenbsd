@@ -332,6 +332,9 @@ version = "0.1.0"
 [[package]]
 name = "raven-usb-hid"
 version = "0.1.0"
+dependencies = [
+ "raven-tty-core",
+]
 
 [[package]]
 name = "raven-wpa"
