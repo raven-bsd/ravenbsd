@@ -60,6 +60,57 @@ pub const TABS_EXTENSION: &str = "x-setup-tabs";
 pub const DROPDOWN_EXTENSION: &str = "x-setup-dropdown";
 /// Presentation feature required by dropdown Choice nodes.
 pub const DROPDOWN_FEATURE: &str = "view.choice.dropdown";
+/// Render an integer Numeric node as a bounded slider.
+pub const SLIDER_EXTENSION: &str = "x-setup-slider";
+/// Presentation feature required by slider nodes.
+pub const SLIDER_FEATURE: &str = "view.numeric.slider";
+/// Request a temporary preview for this bound field or action, never a draft mutation.
+pub const PREVIEW_EXTENSION: &str = "x-setup-preview";
+/// Frontend supports reversible live previews on bound controls.
+pub const PREVIEW_FEATURE: &str = "view.preview";
+
+/// Portable numeric slider metadata, shared by modules and frontends.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Slider {
+    /// Inclusive lower bound.
+    pub min: i32,
+    /// Inclusive upper bound.
+    pub max: i32,
+    /// Positive keyboard increment.
+    pub step: i32,
+    /// Readout unit, excluded from the numeric binding.
+    #[serde(default)]
+    pub suffix: String,
+}
+
+impl Slider {
+    /// Decode and check both the presentation and its initial numeric value.
+    pub fn from_node(node: &ViewNode) -> Result<(Self, i32), ProtocolError> {
+        let invalid = || usage(format!("invalid slider on `{}`", node.id));
+        let settings: Self = serde_json::from_value(
+            node.extensions
+                .get(SLIDER_EXTENSION)
+                .ok_or_else(invalid)?
+                .clone(),
+        )
+        .map_err(|_| invalid())?;
+        let value = node
+            .value
+            .as_ref()
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(invalid)?;
+        if node.kind != ViewNodeKind::Numeric
+            || !node.required.iter().flatten().any(|f| f == SLIDER_FEATURE)
+            || !(settings.min..=settings.max).contains(&value)
+            || settings.step <= 0
+            || settings.suffix.chars().any(char::is_control)
+        {
+            return Err(invalid());
+        }
+        Ok((settings, value))
+    }
+}
 /// Render a Choice node as a vertical selectable list instead of a radio group.
 ///
 /// Shape: `true`. The node must carry options through `x-setup-options` (an array or an
@@ -330,6 +381,16 @@ fn validate_node(
     }
     if let Some(abilities) = node.extensions.get(ABILITIES_EXTENSION) {
         validate_abilities(abilities)?;
+    }
+    if node.extensions.contains_key(SLIDER_EXTENSION) {
+        Slider::from_node(node)?;
+    }
+    if let Some(flag) = node.extensions.get(PREVIEW_EXTENSION)
+        && (flag.as_bool() != Some(true)
+            || !node.required.iter().flatten().any(|f| f == PREVIEW_FEATURE)
+            || !(node.action.is_some() || node.extensions.contains_key(BINDING_EXTENSION)))
+    {
+        return Err(usage(format!("invalid preview binding on `{}`", node.id)));
     }
     for (extension, label) in [
         (DROPDOWN_EXTENSION, "dropdown"),

@@ -36,6 +36,25 @@ fn numeric_node(id: &str, value: &str) -> ViewNode {
 }
 
 #[test]
+fn slider_uses_declared_step_and_range() {
+    use crossterm::event::KeyCode;
+    let mut node = numeric_node("level", "25");
+    node.value = Some(json!(25));
+    node.required = Some(vec!["view.numeric.slider".into()]);
+    node.extensions.insert(
+        "x-setup-slider".into(),
+        json!({"min":0,"max":100,"step":5,"suffix":"%"}),
+    );
+    let mut field = FormField::from_node(&node, &[]).unwrap();
+    field.control.handle_key(&KeyCode::Right.into());
+    assert_eq!(field.control.text(), "30");
+    field.control.handle_key(&KeyCode::Home.into());
+    assert_eq!(field.control.text(), "0");
+    field.control.handle_key(&KeyCode::End.into());
+    assert_eq!(field.control.text(), "100");
+}
+
+#[test]
 fn schema_form_validates_required_integer_enum_and_json_before_submit() {
     let schema = json!({
         "type": "object",

@@ -245,6 +245,9 @@ pub enum FieldValue {
 
 /// Stateful glamour input control for one form field.
 pub enum FieldControl {
+    Slider {
+        slider: ratatui_glamour::widgets::slider::Model,
+    },
     Text {
         input: TextInputModel,
     },
@@ -321,6 +324,18 @@ impl FieldControl {
             ViewNodeKind::Multiline => Some(Self::Multiline {
                 input: textarea(&text),
             }),
+            ViewNodeKind::Numeric
+                if node
+                    .extensions
+                    .contains_key(raven_setup::sdk::view::SLIDER_EXTENSION) =>
+            {
+                let (spec, value) = raven_setup::sdk::view::Slider::from_node(node).ok()?;
+                let mut slider =
+                    ratatui_glamour::widgets::slider::Model::new(spec.min, spec.max, value);
+                slider.set_step(spec.step);
+                slider.suffix = spec.suffix;
+                Some(Self::Slider { slider })
+            }
             ViewNodeKind::Numeric => Some(Self::Numeric {
                 input: textinput(&text),
             }),
@@ -408,6 +423,7 @@ impl FieldControl {
     pub fn text(&self) -> String {
         match self {
             Self::Text { input } | Self::Numeric { input } => input.value(),
+            Self::Slider { slider } => slider.value().to_string(),
             Self::Secret { input } => input.value(),
             Self::Multiline { input } | Self::Json { input } => input.value(),
             Self::Boolean { checkbox } => checkbox.checked.to_string(),
@@ -429,6 +445,11 @@ impl FieldControl {
     pub fn set_text(&mut self, value: &str) {
         match self {
             Self::Text { input } | Self::Numeric { input } => input.set_value(value),
+            Self::Slider { slider } => {
+                if let Ok(value) = value.parse() {
+                    slider.set_value(value);
+                }
+            }
             Self::Secret { input } => input.set_value(value),
             Self::Multiline { input } | Self::Json { input } => input.set_value(value),
             Self::Boolean { checkbox } => {
@@ -598,6 +619,7 @@ impl FieldControl {
     pub fn focus(&mut self) {
         match self {
             Self::Text { input } | Self::Numeric { input } => input.focus(),
+            Self::Slider { .. } => {}
             Self::Secret { input } => input.focus(),
             Self::Multiline { input } | Self::Json { input } => input.focus(),
             Self::Boolean { .. }
@@ -611,6 +633,7 @@ impl FieldControl {
     pub fn blur(&mut self) {
         match self {
             Self::Text { input } | Self::Numeric { input } => input.blur(),
+            Self::Slider { .. } => {}
             Self::Secret { input } => input.blur(),
             Self::Multiline { input } | Self::Json { input } => input.blur(),
             Self::Boolean { .. }
@@ -624,6 +647,7 @@ impl FieldControl {
     pub fn handle_key(&mut self, key: &KeyEvent) -> bool {
         match self {
             Self::Text { input } | Self::Numeric { input } => input.handle_key(key),
+            Self::Slider { slider } => return slider.handle_key(key),
             Self::Secret { input } => input.handle_key(key),
             Self::Multiline { input } | Self::Json { input } => input.handle_key(key),
             Self::Boolean { checkbox } => return checkbox.handle_key(key),
@@ -670,6 +694,7 @@ impl FieldControl {
                 input.render(area, buf);
             }
             Self::Boolean { checkbox } => checkbox.render(area, buf),
+            Self::Slider { slider } => slider.render(area, buf),
             Self::Choice { radio } => radio.render(area, buf),
             Self::ChoiceList { .. } => {
                 let _ = area;

@@ -605,6 +605,19 @@ impl Registry {
             .view(draft, page)
     }
 
+    pub(crate) fn preview_class(
+        &mut self,
+        class: &str,
+        session: &str,
+        change: Option<(&str, &Value)>,
+    ) -> Result<(), ProtocolError> {
+        self.class_entry_mut(class)?
+            .backend
+            .as_mut()
+            .ok_or_else(not_active)?
+            .preview(session, change)
+    }
+
     /// Validate arguments and invoke one capability on a class.
     pub fn invoke_class(
         &mut self,

@@ -41,6 +41,22 @@ pub struct ModuleApplied {
 
 /// Domain provider contract implemented by preset modules and test doubles.
 pub trait SetupModule {
+    /// Advertise reversible preview support during the executable module handshake.
+    fn supports_preview(&self) -> bool {
+        false
+    }
+
+    /// Preview a validated change without persistence. None releases the session's preview.
+    fn preview(
+        &mut self,
+        _session: &str,
+        _change: Option<(&str, &Value)>,
+    ) -> Result<(), ProtocolError> {
+        Err(ProtocolError::new(
+            crate::wire::ErrorCode::Unavailable,
+            "module does not support preview",
+        ))
+    }
     /// Return the validated class descriptor.
     fn descriptor(&self) -> Result<ClassDescriptor, ProtocolError>;
     /// Observe authoritative state and opaque revision.

@@ -1187,6 +1187,64 @@ fn optional_fallback_view_uses_declared_fallback() {
 }
 
 #[test]
+fn opt_in_slider_previews_without_applying_and_releases_on_discard() {
+    use raven_setup::sdk::view::{
+        PREVIEW_EXTENSION, PREVIEW_FEATURE, SLIDER_EXTENSION, SLIDER_FEATURE,
+    };
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities(
+            "fixture",
+            false,
+            json!({"type":"object","properties":{"level":{"type":"integer"}}}),
+        ),
+        json!({"level":20}),
+        |draft, _| {
+            let mut field = node(
+                "level",
+                ViewNodeKind::Numeric,
+                "Level",
+                draft["level"].clone(),
+            );
+            field.required = Some(vec![SLIDER_FEATURE.into(), PREVIEW_FEATURE.into()]);
+            field
+                .extensions
+                .insert(SLIDER_EXTENSION.into(), json!({"min":0,"max":100,"step":5}));
+            field
+                .extensions
+                .insert(PREVIEW_EXTENSION.into(), json!(true));
+            field.extensions.insert(
+                BINDING_EXTENSION.into(),
+                json!({"capability":"fixture.set","argument":"level"}),
+            );
+            simple_view("Main", vec![field])
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("live-field");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").unwrap();
+    press(&mut app, KeyCode::Right);
+    assert_eq!(page(&app).fields["level"].control.text(), "25");
+    assert_eq!(fixture.call_count("preview"), 1);
+    assert_eq!(fixture.call_count("apply"), 0);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(fixture.call_count("release"), 1);
+    assert_eq!(page(&app).fields["level"].control.text(), "20");
+}
+
+#[test]
 fn form_editing_is_local_until_apply_and_never_reloads_the_module() {
     let schema = json!({
         "type": "object",

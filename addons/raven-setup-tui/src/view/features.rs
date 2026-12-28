@@ -44,6 +44,10 @@ impl ClientCapabilities {
             caps.features.insert(view_kind_feature(kind).to_owned());
         }
         caps.features.insert(DROPDOWN_FEATURE.to_owned());
+        caps.features
+            .insert(raven_setup::sdk::view::SLIDER_FEATURE.to_owned());
+        caps.features
+            .insert(raven_setup::sdk::view::PREVIEW_FEATURE.to_owned());
         caps.features.insert(CHOICE_LIST_FEATURE.to_owned());
         caps
     }

@@ -1345,6 +1345,13 @@ impl App {
                 Some(FocusItem::Discard) => self.discard_active_page(),
                 None => {}
             },
+            KeyCode::Home | KeyCode::End
+                if matches!(&self.screen, Screen::Page(page)
+                if matches!(self.current_focus(), Some(FocusItem::Field(id))
+                    if page.fields.get(&id).is_some_and(|f| matches!(f.control, FieldControl::Slider { .. })))) =>
+            {
+                self.forward_focus_key(&key)
+            }
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
                 if let Some(FocusItem::Selection(id)) = self.current_focus() {
                     match key.code {
@@ -2143,7 +2150,30 @@ impl App {
         };
         if let Some(field) = page.fields.get_mut(&id) {
             field.error = None;
-            field.control.handle_key(key);
+            let live = find_node(&page.view, &id).is_some_and(|node| {
+                node.extensions
+                    .get(raven_setup::sdk::view::PREVIEW_EXTENSION)
+                    == Some(&Value::Bool(true))
+            });
+            let before = live.then(|| field.control.text());
+            if !field.control.handle_key(key) {
+                return;
+            }
+            if let Some(previous) = before
+                && previous != field.control.text()
+            {
+                let Ok(Some((capability, args))) = field.commit_arguments() else {
+                    field.control.set_text(&previous);
+                    return;
+                };
+                if let Err(error) =
+                    self.plane
+                        .preview(&self.caller, &page.session, &capability, &args)
+                {
+                    field.control.set_text(&previous);
+                    self.show_error(&error);
+                }
+            }
         }
     }
 
@@ -2733,6 +2763,21 @@ impl App {
             ));
             return;
         };
+        if let Screen::Page(page) = &self.screen
+            && find_node(&page.view, id).is_some_and(|node| {
+                node.extensions
+                    .get(raven_setup::sdk::view::PREVIEW_EXTENSION)
+                    == Some(&Value::Bool(true))
+            })
+        {
+            if let Err(error) =
+                self.plane
+                    .preview(&self.caller, &page.session, &capability, &arguments)
+            {
+                self.show_error(&error);
+            }
+            return;
+        }
         let kind = match &self.screen {
             Screen::Page(page) => capability_kind(&page.capabilities, &capability),
             Screen::Browser => None,

@@ -10,6 +10,30 @@ use crate::session::{AccessibilityMetadata, View, ViewNodeKind};
 use crate::wire::ErrorCode;
 
 #[test]
+fn slider_requires_bounded_integer_metadata_and_feature() {
+    let mut node = view_node("level", ViewNodeKind::Numeric).unwrap();
+    node.value = Some(json!(25));
+    node.extensions.insert(
+        "x-setup-slider".into(),
+        json!({"min":0,"max":100,"step":5,"suffix":"%"}),
+    );
+    let mut view = View {
+        title: None,
+        nodes: vec![node],
+    };
+    assert!(validate_view(&view).is_err());
+    view.nodes[0].required = Some(vec!["view.numeric.slider".into()]);
+    validate_view(&view).unwrap();
+    for (field, value) in [("min", 101), ("max", 20), ("step", 0)] {
+        let mut bad = view.clone();
+        bad.nodes[0].extensions.get_mut("x-setup-slider").unwrap()[field] = json!(value);
+        assert!(validate_view(&bad).is_err());
+    }
+    view.nodes[0].kind = ViewNodeKind::Text;
+    assert!(validate_view(&view).is_err());
+}
+
+#[test]
 fn view_builder_constructs_and_validates_nested_views() {
     let text = text_node("hostname", "Hostname", json!("raven")).expect("text");
     let action = action_node(

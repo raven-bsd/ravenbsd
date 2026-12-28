@@ -80,6 +80,7 @@ impl Drop for ProcessIo {
 pub struct ProcessModuleBackend {
     io: RefCell<ProcessIo>,
     manifest: ModuleManifest,
+    supports_preview: bool,
 }
 
 impl ProcessModuleBackend {
@@ -124,7 +125,8 @@ impl ProcessModuleBackend {
             .stdout
             .take()
             .ok_or_else(|| protocol_error("module process stdout is unavailable"))?;
-        let backend = Self {
+        let mut backend = Self {
+            supports_preview: false,
             io: RefCell::new(ProcessIo {
                 child,
                 stdin,
@@ -149,6 +151,9 @@ impl ProcessModuleBackend {
                 ),
             ));
         }
+        backend.supports_preview = hello
+            .features
+            .is_some_and(|features| features.contains(crate::sdk::view::PREVIEW_FEATURE));
         Ok(backend)
     }
 
@@ -220,6 +225,24 @@ impl ProcessModuleBackend {
 }
 
 impl SetupModule for ProcessModuleBackend {
+    fn supports_preview(&self) -> bool {
+        self.supports_preview
+    }
+
+    fn preview(
+        &mut self,
+        session: &str,
+        change: Option<(&str, &Value)>,
+    ) -> Result<(), ProtocolError> {
+        if !self.supports_preview {
+            return Err(protocol_error("module does not advertise preview support"));
+        }
+        self.request(ModuleRequest::Preview {
+            session: session.to_owned(),
+            change: change.map(|(id, args)| (id.to_owned(), args.clone())),
+        })
+        .map(|_| ())
+    }
     fn descriptor(&self) -> Result<crate::catalog::ClassDescriptor, ProtocolError> {
         self.request_as(ModuleRequest::Descriptor)
     }

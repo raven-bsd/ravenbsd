@@ -3675,6 +3675,12 @@ fn style_control(
             .bg(field_bg),
     };
     match control {
+        FieldControl::Slider { slider } => {
+            slider.filled_style = Style::new().fg(theme.primary).bg(field_bg);
+            slider.track_style = Style::new().fg(theme.muted).bg(field_bg);
+            slider.thumb_style = Style::new().fg(theme.fg).bg(field_bg);
+            slider.value_style = text_state(focused).text;
+        }
         FieldControl::Text { input } | FieldControl::Numeric { input } => {
             input.set_styles(textinput::Styles {
                 focused: text_state(focused),

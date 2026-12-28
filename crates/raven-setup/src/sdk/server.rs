@@ -25,6 +25,13 @@ pub enum ModuleRequest {
     },
     /// Return the validated class descriptor.
     Descriptor,
+    /// Temporary, session-scoped changes independent of the persistent draft.
+    Preview {
+        /// Owner of the temporary state.
+        session: String,
+        /// Capability and arguments, or None to discard.
+        change: Option<(String, Value)>,
+    },
     /// Observe authoritative state and opaque revision.
     Probe,
     /// Render one declarative page view.
@@ -140,6 +147,13 @@ impl<'a> ModuleServer<'a> {
         let result = match request {
             ModuleRequest::Hello { protocol_range } => self.hello(protocol_range),
             ModuleRequest::Descriptor => encode(self.module.descriptor()),
+            ModuleRequest::Preview { session, change } => self
+                .module
+                .preview(
+                    &session,
+                    change.as_ref().map(|(id, args)| (id.as_str(), args)),
+                )
+                .map(|()| json!({})),
             ModuleRequest::Probe => encode(self.module.probe()),
             ModuleRequest::View { draft, page } => encode(self.module.view(&draft, &page)),
             ModuleRequest::Invoke {
@@ -175,7 +189,11 @@ impl<'a> ModuleServer<'a> {
         to_value(
             HelloResult {
                 protocol: selected,
-                features: None,
+                features: self.module.supports_preview().then(|| {
+                    let mut features = crate::wire::FeatureSet::new();
+                    features.insert(crate::sdk::view::PREVIEW_FEATURE);
+                    features
+                }),
                 server: self.manifest.id.clone(),
             },
             "hello result",

@@ -193,6 +193,15 @@ impl FixtureModule {
 }
 
 impl SetupModule for FixtureModule {
+    fn preview(&mut self, _: &str, change: Option<(&str, &Value)>) -> Result<(), ProtocolError> {
+        self.record_call(if change.is_some() {
+            "preview"
+        } else {
+            "release"
+        });
+        Ok(())
+    }
+
     fn descriptor(&self) -> Result<ClassDescriptor, ProtocolError> {
         Ok(self.descriptor.clone())
     }

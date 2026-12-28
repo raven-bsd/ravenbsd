@@ -59,6 +59,7 @@ impl ControlConfig {
 
 #[derive(Clone)]
 pub(super) struct SessionState {
+    previewing: bool,
     pub(super) id: String,
     pub(super) class: String,
     pub(super) module_id: String,
@@ -406,6 +407,7 @@ impl ControlPlane {
                 None
             };
             let session = SessionState {
+                previewing: false,
                 id: session_id.clone(),
                 class: class.to_owned(),
                 module_id,
@@ -461,10 +463,26 @@ impl ControlPlane {
             let draft = probe.persistent.clone();
             let session_id = self.next_token("s");
             let draft_revision = self.next_token("draft-opaque");
-            let view = self.registry.view_class(class, &draft, page)?;
+            let mut view = self.registry.view_class(class, &draft, page)?;
+            // A live control starts at its running value, even if an external
+            // controller changed it since the last persistent apply.
+            fn has_preview(nodes: &[crate::session::ViewNode]) -> bool {
+                nodes.iter().any(|n| {
+                    n.extensions
+                        .contains_key(crate::sdk::view::PREVIEW_EXTENSION)
+                        || has_preview(&n.children)
+                })
+            }
+            let draft = if draft != probe.running && has_preview(&view.nodes) {
+                view = self.registry.view_class(class, &probe.running, page)?;
+                probe.running.clone()
+            } else {
+                draft
+            };
             let mut validation = self.registry.validate_class(class, &draft)?;
             validation.draft_revision = draft_revision.clone();
             let session = SessionState {
+                previewing: false,
                 id: session_id.clone(),
                 class: class.to_owned(),
                 module_id,
@@ -499,6 +517,70 @@ impl ControlPlane {
         result
     }
 
+    /// Preview one validated mutation without altering the draft, plan or persistent state.
+    pub fn preview(
+        &mut self,
+        caller: &Caller,
+        session_id: &str,
+        capability: &str,
+        arguments: &Value,
+    ) -> Result<(), ProtocolError> {
+        let class = self.session(session_id)?.class.clone();
+        let (owner, descriptor) = self.registry.capability(capability).ok_or_else(|| {
+            ProtocolError::new(ErrorCode::Unavailable, "preview capability unavailable")
+        })?;
+        if owner != class || descriptor.kind != CapabilityKind::Mutation {
+            return Err(ProtocolError::new(
+                ErrorCode::Usage,
+                "preview requires a mutation in the active class",
+            ));
+        }
+        for permission in [Permission::Invoke, Permission::Apply] {
+            self.authorize(
+                caller,
+                "preview",
+                permission,
+                Some(&class),
+                Some(capability),
+                Some(session_id),
+            )?;
+        }
+        crate::sdk::validate_arguments(&descriptor.schema, arguments)?;
+        let result = self
+            .registry
+            .preview_class(&class, session_id, Some((capability, arguments)));
+        match &result {
+            Ok(()) => {
+                self.session_mut(session_id)?.previewing = true;
+                self.audit_ok(
+                    caller,
+                    "preview",
+                    Some(&class),
+                    Some(session_id),
+                    Some(capability),
+                );
+            }
+            Err(error) => self.audit_error(
+                caller,
+                "preview",
+                Some(&class),
+                Some(session_id),
+                Some(capability),
+                error,
+            ),
+        }
+        result
+    }
+
+    fn release_preview(&mut self, session: &SessionState) -> Result<(), ProtocolError> {
+        if session.previewing {
+            self.registry
+                .preview_class(&session.class, &session.id, None)?;
+            self.session_mut(&session.id)?.previewing = false;
+        }
+        Ok(())
+    }
+
     /// Close a session and release its unstarted plans.
     pub fn close_session(
         &mut self,
@@ -514,6 +596,7 @@ impl ControlPlane {
             None,
             Some(session_id),
         )?;
+        self.release_preview(&session)?;
         self.sessions.remove(session_id);
         self.plans.retain(|_, plan| plan.session_id != session_id);
         self.audit_ok(
@@ -880,6 +963,7 @@ impl ControlPlane {
             None,
             Some(session_id),
         )?;
+        self.release_preview(&session)?;
         let draft_revision = self.next_token("draft-opaque");
         if let Some(session) = self.sessions.get_mut(session_id) {
             session.draft = draft;
