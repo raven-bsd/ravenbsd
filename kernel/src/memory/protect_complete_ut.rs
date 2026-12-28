@@ -41,6 +41,30 @@ fn confirmed_revocation_releases_the_frames() {
 }
 
 #[test]
+fn detached_tables_follow_the_same_completion_gate() {
+    assert_eq!(
+        table_retirement_disposition(true),
+        FrameDisposition::Release
+    );
+    assert_eq!(
+        table_retirement_disposition(false),
+        FrameDisposition::Quarantine
+    );
+}
+
+#[test]
+fn an_unreferenced_root_can_be_unwound_and_a_referenced_root_is_retained() {
+    assert_eq!(
+        root_retirement_disposition(false),
+        FrameDisposition::Release
+    );
+    assert_eq!(
+        root_retirement_disposition(true),
+        FrameDisposition::Quarantine
+    );
+}
+
+#[test]
 fn ack_wait_fails_terminally_after_the_release_bound() {
     let wait = TlbWait::new(1_000, 100, 1_000);
     assert!(!wait.released(1_999));

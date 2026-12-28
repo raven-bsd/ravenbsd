@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use raven_rmm::page::{PRESENT, USER, WRITABLE};
 use raven_rmm::{
-    FrameAllocator, MapError, Mapper, PageFlags, PageSize, PageTable, PhysAddr, PhysMemory,
-    TlbFlusher, VirtAddr, page_align_down, page_align_up,
+    DetachedTables, FrameAllocator, MapError, Mapper, PageFlags, PageSize, PageTable, PhysAddr,
+    PhysMemory, TlbFlusher, VirtAddr, page_align_down, page_align_up,
 };
 
 const FRAME: u64 = 4096;
@@ -288,7 +288,7 @@ fn unmap_2m_returns_physical_base() {
 }
 
 #[test]
-fn unmap_frees_empty_intermediate_tables() {
+fn unmap_defers_empty_table_release_until_completion() {
     let mut harness = Harness::new(64);
     let address = virt(0x0000_0000_5000_0000);
     harness.with(|mapper| {
@@ -297,8 +297,38 @@ fn unmap_frees_empty_intermediate_tables() {
             .map(address, phys(20), PageFlags::kernel_rw(), PageSize::Size4K)
             .unwrap();
         assert_eq!(mapper.allocator_mut().freed_count(), before);
-        mapper.unmap(address).unwrap();
+        let mut detached = DetachedTables::new();
+        mapper.unmap_retiring(address, &mut detached).unwrap();
+        assert_eq!(detached.len(), 3, "one table at each intermediate level");
+        assert_eq!(
+            mapper.allocator_mut().freed_count(),
+            before,
+            "detached table frames stay unavailable before completion"
+        );
+        // Simulate a successful architecture completion: only now do the frames become reusable.
+        for index in 0..detached.len() {
+            mapper.allocator_mut().free(detached.get(index).unwrap());
+        }
         assert_eq!(mapper.allocator_mut().freed_count(), before + 3);
+    });
+}
+
+#[test]
+fn default_unmap_keeps_empty_tables_attached() {
+    let mut harness = Harness::new(64);
+    let address = virt(0x0000_0000_5000_0000);
+    harness.with(|mapper| {
+        let before = mapper.allocator_mut().freed_count();
+        mapper
+            .map(address, phys(20), PageFlags::kernel_rw(), PageSize::Size4K)
+            .unwrap();
+        mapper.unmap(address).unwrap();
+        assert_eq!(
+            mapper.allocator_mut().freed_count(),
+            before,
+            "the default unmap must not bypass completion"
+        );
+        assert_eq!(mapper.translate(address), None);
     });
 }
 

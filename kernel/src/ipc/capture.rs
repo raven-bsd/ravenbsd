@@ -19,9 +19,10 @@ use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::prot;
-use raven_rmm::{MapError, PageFlags, PageList, PhysAddr, VirtAddr};
+use raven_rmm::{DetachedTables, MapError, PageFlags, PageList, PhysAddr, VirtAddr};
 
 use crate::memory::frame;
+use crate::memory::table_retire;
 use crate::memory::uspace::{ObjectMapping, capture_window, trace_s928};
 use crate::process::Process;
 
@@ -773,6 +774,7 @@ impl Drop for Capture {
         let mut server_root = 0u64;
         let mut released = true;
         let mut unmap = raven_rmm::UnmapRange::default();
+        let mut detached_tables = DetachedTables::new();
         if self.mapped && self.pages > 0 {
             let size = self.pages.saturating_mul(PAGE);
             let mut space = self.server.address_space.lock();
@@ -780,10 +782,12 @@ impl Drop for Capture {
                 server_root = space.root().0;
                 match space.mapper() {
                     Ok(mut mapper) => match VirtAddr::new(self.base) {
-                        Some(virt) => match mapper.unmap_range(virt, size) {
-                            Ok(result) => unmap = result,
-                            Err(_) => released = false,
-                        },
+                        Some(virt) => {
+                            match mapper.unmap_range_retiring(virt, size, &mut detached_tables) {
+                                Ok(result) => unmap = result,
+                                Err(_) => released = false,
+                            }
+                        }
                         None => released = false,
                     },
                     Err(_) => released = false,
@@ -801,6 +805,10 @@ impl Drop for Capture {
             // online peers keep their TLB untouched.
             let flushed =
                 crate::sched::smp::shootdown::flush_range_for_root(server_root, self.base, size);
+            // Detached intermediate tables are no longer reachable from the server tree. Release
+            // them only after the same completed shootdown; a failed completion quarantines them
+            // instead of returning them to the allocator.
+            let _ = table_retire::complete_tables(flushed, detached_tables);
             if !released || !flushed {
                 if trace_s40() {
                     crate::kprintln!(

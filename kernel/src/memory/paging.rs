@@ -28,8 +28,8 @@ use raven_abi::layout::aarch64::HHDM_BASE;
 use raven_abi::layout::x86_64::HHDM_BASE;
 use raven_bootinfo::{BootInfo, MemoryKind, MemoryRegion, PhysRange};
 use raven_rmm::{
-    FrameAllocator as RmmFrameAllocator, MapError, Mapper, PageFlags, PageSize, PageTable,
-    PhysAddr, PhysMemory, TlbFlusher, VirtAddr, page_align_down, page_align_up,
+    Encoding, Entry, FrameAllocator as RmmFrameAllocator, MapError, Mapper, PageFlags, PageSize,
+    PageTable, PhysAddr, PhysMemory, TlbFlusher, VirtAddr, page_align_down, page_align_up,
 };
 
 use crate::boot::BootData;
@@ -175,15 +175,58 @@ pub fn page_table_frames() -> u64 {
     PAGE_TABLE_FRAMES.load(Ordering::Acquire)
 }
 
-/// Release one page-table frame allocated through [`KernelFrameAllocator`].
+/// Page-table frames handed to the frame allocator in one bounded batch.
+const PAGE_TABLE_FREE_BATCH: usize = 32;
+
+static TABLE_RELEASE_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// Number of page-table frames the frame allocator refused to release (diagnostic).
+#[allow(dead_code)]
+pub fn table_release_failures() -> u64 {
+    TABLE_RELEASE_FAILURES.load(Ordering::Acquire)
+}
+
+/// Release completion-confirmed page-table frames in bounded batches.
 ///
-/// Address-space teardown frees the table frames directly instead of going through the mapper,
-/// so it must update the same live counter here; otherwise the metric only ever grows.
-fn release_page_table_frame(physical: PhysAddr) {
-    let _ = PAGE_TABLE_FRAMES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-        count.checked_sub(1)
-    });
-    let _ = frame::free_frame(frame_phys(physical));
+/// The live table counter is updated only for frames the allocator actually returned. A frame
+/// the allocator rejects stays owned/allocated and is counted as a failed release rather than
+/// being silently lost or double-freed. Address-space destruction and deferred completion both
+/// route table-frame release through this one entry point.
+pub(crate) fn release_page_table_frames(frames: &[PhysAddr]) -> usize {
+    if frames.is_empty() {
+        return 0;
+    }
+    let mut released = 0usize;
+    let mut batch = [frame::PhysAddr(0); PAGE_TABLE_FREE_BATCH];
+    for chunk in frames.chunks(PAGE_TABLE_FREE_BATCH) {
+        let mut count = 0usize;
+        for (slot, physical) in batch.iter_mut().zip(chunk.iter()) {
+            *slot = frame_phys(*physical);
+            count = count.saturating_add(1);
+        }
+        let Some(slice) = batch.get(..count) else {
+            let failed = u64::try_from(count).unwrap_or(u64::MAX);
+            TABLE_RELEASE_FAILURES.fetch_add(failed, Ordering::AcqRel);
+            continue;
+        };
+        let freed = frame::free_batch(slice);
+        if freed > 0 {
+            let freed_u64 = u64::try_from(freed).unwrap_or(u64::MAX);
+            let _ = PAGE_TABLE_FRAMES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                Some(count.saturating_sub(freed_u64))
+            });
+            released = released.saturating_add(freed);
+        }
+        let failed = count.saturating_sub(freed);
+        if failed > 0 {
+            let failed_u64 = u64::try_from(failed).unwrap_or(u64::MAX);
+            let first = TABLE_RELEASE_FAILURES.fetch_add(failed_u64, Ordering::AcqRel);
+            if first == 0 {
+                kprintln!("paging: {failed} page-table frames rejected by allocator");
+            }
+        }
+    }
+    released
 }
 
 /// A frame allocator backed by the kernel's own bitmap allocator.
@@ -704,80 +747,219 @@ pub fn selftest() {
     }
 }
 
+/// User-half root entries; the upper half is shared kernel state or unused for TTBR0.
+const USER_ROOT_ENTRIES: usize = 256;
+/// Frames accumulated by recursive root destruction before one batched release.
+const ROOT_FREE_BATCH: usize = 32;
+
+/// True when no online CPU currently runs or publishes `root`.
+///
+/// Address-space destruction reaches this check only after the scheduler has quiesced every
+/// thread of the process and, for an own-context exit, after switching the current CPU away.
+/// The x86-64 `mov cr3` and aarch64 TTBR0 write plus `isb` order the switch before the published
+/// root is observed here, so no CPU can still be walking the old root's tables. A root that
+/// remains installed is not released: its whole tree is moved to the fail-stop quarantine ledger.
+fn root_unreferenced(root: PhysAddr) -> bool {
+    let aligned = root.0 & !(frame::PAGE_SIZE - 1);
+    if aligned == 0 {
+        return false;
+    }
+    if kernel_root().is_some_and(|kernel| (kernel.0 & !(frame::PAGE_SIZE - 1)) == aligned) {
+        return false;
+    }
+    let online = crate::sched::smp::online_cpus();
+    let mut cpu = 0usize;
+    while cpu < online {
+        #[cfg(target_arch = "x86_64")]
+        let running = crate::sched::context::published_user_root(cpu);
+        #[cfg(target_arch = "aarch64")]
+        let running = crate::arch::mmu::current_user_root(cpu);
+        if (running & !(frame::PAGE_SIZE - 1)) == aligned {
+            return false;
+        }
+        cpu = cpu.saturating_add(1);
+    }
+    true
+}
+
+/// Count the attached user-half table frames rooted at `root`, including the root.
+fn count_user_table_tree<E: Encoding>(root: PhysAddr, memory: &KernelPhysMemory) -> u64 {
+    let root_table = PageTable::new(root, E::PAGE_LEVELS.saturating_sub(1) as u8);
+    let mut count = 1u64;
+    let mut index = 0usize;
+    while index < USER_ROOT_ENTRIES {
+        let Some(entry) = root_table.entry(memory, index) else {
+            index = index.saturating_add(1);
+            continue;
+        };
+        if entry_is_child::<E>(entry, root_table.level()) {
+            count = count.saturating_add(count_table_tree::<E>(
+                entry.address(),
+                root_table.level().saturating_sub(1),
+                memory,
+            ));
+        }
+        index = index.saturating_add(1);
+    }
+    count
+}
+
+fn count_table_tree<E: Encoding>(
+    table_phys: PhysAddr,
+    level: u8,
+    memory: &KernelPhysMemory,
+) -> u64 {
+    let table = PageTable::new(table_phys, level);
+    let mut count = 1u64;
+    if level == 0 {
+        return count;
+    }
+    let mut index = 0usize;
+    while index < raven_rmm::PAGE_ENTRIES {
+        let Some(entry) = table.entry(memory, index) else {
+            index = index.saturating_add(1);
+            continue;
+        };
+        if entry_is_child::<E>(entry, table.level()) {
+            count = count.saturating_add(count_table_tree::<E>(
+                entry.address(),
+                level.saturating_sub(1),
+                memory,
+            ));
+        }
+        index = index.saturating_add(1);
+    }
+    count
+}
+
+fn entry_is_child<E: Encoding>(entry: Entry, level: u8) -> bool {
+    E::is_present(entry.raw()) && E::is_table(entry.raw(), level)
+}
+
+/// Accumulates detached table frames for one bounded release batch during root destruction.
+struct RootReleaseBatch {
+    frames: [PhysAddr; ROOT_FREE_BATCH],
+    len: usize,
+}
+
+impl RootReleaseBatch {
+    const fn new() -> Self {
+        Self {
+            frames: [PhysAddr(0); ROOT_FREE_BATCH],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, frame: PhysAddr) {
+        if self.len >= ROOT_FREE_BATCH {
+            self.flush();
+        }
+        if let Some(slot) = self.frames.get_mut(self.len) {
+            *slot = frame;
+            self.len = self.len.saturating_add(1);
+        } else {
+            // Capacity was flushed immediately above; retain ownership if that invariant is
+            // ever broken by counting the frame as a failed release instead of dropping it.
+            TABLE_RELEASE_FAILURES.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.len == 0 {
+            return;
+        }
+        let slice = self.frames.get(..self.len).unwrap_or(&[]);
+        let _ = release_page_table_frames(slice);
+        self.len = 0;
+    }
+}
+
+/// Detach and release a user-subtree whose root completion is already confirmed.
+///
+/// Returns true when every child entry was cleared and its frame moved into `batch`; false means
+/// a parent entry could not be cleared and the tree rooted at this table must stay retained.
+fn detach_user_subtree<E: Encoding>(
+    table_phys: PhysAddr,
+    level: u8,
+    root_entries: usize,
+    memory: &KernelPhysMemory,
+    batch: &mut RootReleaseBatch,
+) -> bool {
+    let table = PageTable::new(table_phys, level);
+    if level == 0 {
+        return true;
+    }
+    let mut complete = true;
+    let mut index = 0usize;
+    while index < root_entries {
+        let Some(entry) = table.entry(memory, index) else {
+            index = index.saturating_add(1);
+            continue;
+        };
+        if entry_is_child::<E>(entry, level) {
+            let child = entry.address();
+            if table.set_entry(memory, index, Entry::from_raw(0)) {
+                let child_level = level.saturating_sub(1);
+                if detach_user_subtree::<E>(
+                    child,
+                    child_level,
+                    raven_rmm::PAGE_ENTRIES,
+                    memory,
+                    batch,
+                ) {
+                    batch.push(child);
+                } else {
+                    // Keep the child attached if its own subtree could not be fully detached.
+                    let _ = table.set_entry(memory, index, entry);
+                    complete = false;
+                }
+            } else {
+                complete = false;
+            }
+        }
+        index = index.saturating_add(1);
+    }
+    complete
+}
+
+fn free_user_tables_generic<E: Encoding>(root: PhysAddr, memory: &KernelPhysMemory) {
+    let disposition =
+        crate::memory::protect_complete::root_retirement_disposition(!root_unreferenced(root));
+    if disposition == crate::memory::protect_complete::FrameDisposition::Quarantine {
+        let tables = count_user_table_tree::<E>(root, memory);
+        crate::memory::table_retire::quarantine_root(root, tables);
+        return;
+    }
+    let mut batch = RootReleaseBatch::new();
+    let complete = detach_user_subtree::<E>(
+        root,
+        E::PAGE_LEVELS.saturating_sub(1) as u8,
+        USER_ROOT_ENTRIES,
+        memory,
+        &mut batch,
+    );
+    if complete {
+        batch.push(root);
+    } else {
+        let tables = count_user_table_tree::<E>(root, memory);
+        crate::memory::table_retire::quarantine_root(root, tables);
+    }
+    batch.flush();
+}
+
 /// Free the user half of an address-space root, including the root frame.
 ///
-/// Mapped data frames are not freed; their ownership belongs to the address space owner.
-#[cfg(target_arch = "x86_64")]
-#[allow(dead_code)] // Consumed by `AddressSpace::drop` in S08/S24.
-pub fn free_user_tables(root: PhysAddr) {
-    let memory = KernelPhysMemory;
-    let table = PageTable::new(root, 3);
-    for index in 0..256 {
-        let Some(entry) = table.entry(&memory, index) else {
-            continue;
-        };
-        if entry.is_present() && !entry.is_huge() {
-            free_table(entry.address(), 2, &memory);
-        }
-    }
-    release_page_table_frame(root);
-}
-
-#[cfg(target_arch = "x86_64")]
-#[allow(dead_code)] // Called by `free_user_tables`; reachable once S08/S24 use address spaces.
-fn free_table(table_phys: PhysAddr, level: u8, memory: &KernelPhysMemory) {
-    let table = PageTable::new(table_phys, level);
-    if level > 0 {
-        for index in 0..512 {
-            let Some(entry) = table.entry(memory, index) else {
-                continue;
-            };
-            if entry.is_present() && !entry.is_huge() {
-                free_table(entry.address(), level.saturating_sub(1), memory);
-            }
-        }
-    }
-    release_page_table_frame(table_phys);
-}
-
-/// Free the user half of an aarch64 address-space root (TTBR0), including the root frame.
-///
-/// Only the lower 256 L0 entries belong to the user space; TTBR1's kernel tables are a separate
-/// root and are never touched. Mapped data frames are owned elsewhere.
-#[cfg(target_arch = "aarch64")]
+/// Mapped data frames are not freed; their ownership belongs to the address space owner. A root
+/// that is still published on any CPU is retained in the quarantine ledger instead of freed.
+/// The child tables are detached under one cleared parent entry at a time and released only
+/// after the root-quiescence proof completed the architecture walk requirement.
 #[allow(dead_code)] // Consumed by `AddressSpace::drop`.
 pub fn free_user_tables(root: PhysAddr) {
-    use raven_rmm::Aarch64Encoding as E;
-    use raven_rmm::Encoding;
     let memory = KernelPhysMemory;
-    let table = PageTable::new(root, 3);
-    for index in 0..256 {
-        let Some(entry) = table.entry(&memory, index) else {
-            continue;
-        };
-        if E::is_present(entry.raw()) && E::is_table(entry.raw(), table.level()) {
-            free_table_aarch64(entry.address(), table.level().saturating_sub(1), &memory);
-        }
-    }
-    release_page_table_frame(root);
-}
-
-#[cfg(target_arch = "aarch64")]
-fn free_table_aarch64(table_phys: PhysAddr, level: u8, memory: &KernelPhysMemory) {
-    use raven_rmm::Aarch64Encoding as E;
-    use raven_rmm::Encoding;
-    let table = PageTable::new(table_phys, level);
-    if level > 0 {
-        for index in 0..512 {
-            let Some(entry) = table.entry(memory, index) else {
-                continue;
-            };
-            if E::is_present(entry.raw()) && E::is_table(entry.raw(), level) {
-                free_table_aarch64(entry.address(), level.saturating_sub(1), memory);
-            }
-        }
-    }
-    release_page_table_frame(table_phys);
+    #[cfg(target_arch = "x86_64")]
+    free_user_tables_generic::<raven_rmm::X86_64Encoding>(root, &memory);
+    #[cfg(target_arch = "aarch64")]
+    free_user_tables_generic::<raven_rmm::Aarch64Encoding>(root, &memory);
 }
 
 #[cfg(target_arch = "x86_64")]

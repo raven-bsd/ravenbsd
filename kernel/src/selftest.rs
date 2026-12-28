@@ -23,6 +23,7 @@ pub fn run(cmdline: &CmdLine) {
         Some("pagefault") => page_fault(),
         Some("doublefault") => double_fault(),
         Some(name @ ("heap" | "paging")) => memory(name),
+        Some("km01") => crate::memory::km01_selftest::run(),
         Some("timer") => timer_selftest(),
         Some("sched") => crate::sched::selftest::run(),
         Some("sched-saturation") => crate::sched::selftest::run_saturation(),

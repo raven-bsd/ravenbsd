@@ -362,6 +362,9 @@ pub mod shootdown {
         if len == 0 {
             return true;
         }
+        // ARMv8-A requires the page-table stores to be visible before TLBI (DSB ISHST is also
+        // inside tlb_flush_range_asid); keep the publication explicit at this boundary.
+        core::sync::atomic::fence(Ordering::SeqCst);
         let me = crate::sched::smp::percpu::this_cpu();
         let online = super::online_cpus();
         let local_root = crate::arch::mmu::local_user_root();
@@ -491,6 +494,11 @@ pub mod shootdown {
             cpu = cpu.saturating_add(1);
         }
         disable_local_interrupts();
+        if all_acked {
+            // Acquire the completed acknowledgements (each follows DSB ISH + ISB) before the
+            // caller can return detached frames to the physical allocator.
+            core::sync::atomic::fence(Ordering::SeqCst);
+        }
         all_acked
     }
 
@@ -519,6 +527,8 @@ pub mod shootdown {
         let len = LENGTH.load(Ordering::SeqCst);
         let asid = ROOT_ASID.load(Ordering::SeqCst) as u8;
         crate::arch::mmu::tlb_flush_range_asid(start, len, asid);
+        // Acknowledge only after TLBI completion (DSB ISH + ISB inside the flush helper).
+        core::sync::atomic::fence(Ordering::SeqCst);
         if let Some(counter) = FLUSHES.get(cpu) {
             counter.fetch_add(1, Ordering::SeqCst);
         }

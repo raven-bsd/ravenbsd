@@ -4,11 +4,12 @@
 
 //! Page-table entries, flags, tables, the descriptor encodings and the mapper.
 
-pub use self::{encoding::*, entry::*, flags::*, list::*, mapper::*, table::*};
+pub use self::{encoding::*, entry::*, flags::*, list::*, mapper::*, retire::*, table::*};
 
 mod encoding;
 mod entry;
 mod flags;
 mod list;
 mod mapper;
+mod retire;
 mod table;

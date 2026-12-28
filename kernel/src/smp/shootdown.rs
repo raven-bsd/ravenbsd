@@ -62,7 +62,7 @@
 
 #![allow(clippy::indexing_slicing)]
 
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 
 use crate::arch::x86_64::{ap_start, ipi};
 use crate::kprintln;
@@ -212,6 +212,9 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
     if len == 0 {
         return true;
     }
+    // Order the page-table stores (Intel SDM Vol. 3A 4.10.4: invalidations must follow the
+    // paging-structure updates) before the local invalidation and remote request publication.
+    fence(Ordering::SeqCst);
     let me = percpu::this_cpu();
     let online = super::online_cpus();
     ap_start::flush_range_local(addr, len);
@@ -372,6 +375,11 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
         cpu = cpu.saturating_add(1);
     }
     ap_start::disable_local_interrupts();
+    if all_acked {
+        // Acquire the completed acknowledgements and execution barriers before the caller can
+        // return detached page-table or data frames to the physical allocator.
+        fence(Ordering::SeqCst);
+    }
     if COST_REPORT.load(Ordering::Acquire) {
         report_cost(
             known_root,
@@ -490,6 +498,9 @@ pub fn handle_ipi() -> bool {
     let addr = ADDRESS.load(Ordering::SeqCst);
     let len = LENGTH.load(Ordering::SeqCst);
     ap_start::flush_range_local(addr, len);
+    // Do not publish the acknowledgement until the architectural invalidation has completed
+    // (Intel SDM Vol. 3A 4.10.4; INVLPG is ordered by the following fence).
+    fence(Ordering::SeqCst);
     FLUSHES[cpu].fetch_add(1, Ordering::SeqCst);
     LAST[cpu].store(sequence, Ordering::SeqCst);
     LAST_TIME[cpu].store(time::now_ns(), Ordering::SeqCst);

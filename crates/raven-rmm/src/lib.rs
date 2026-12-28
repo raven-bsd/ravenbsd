@@ -25,8 +25,9 @@ pub use arch::x86_64::{
     PHYS_ADDR_MASK, entry_address, entry_flags, is_canonical,
 };
 pub use page::{
-    Aarch64Encoding, Encoding, Entry, FreshMap, Mapper, MappingStats, PageFlags, PageList,
-    PageSize, PageTable, Publications, UnmapRange, X86_64Encoding, mapping_stats,
+    Aarch64Encoding, DETACHED_TABLES_CAPACITY, DetachedTables, Encoding, Entry, FreshMap, Mapper,
+    MappingStats, PageFlags, PageList, PageSize, PageTable, Publications, UnmapRange,
+    X86_64Encoding, mapping_stats,
 };
 
 use core::fmt;

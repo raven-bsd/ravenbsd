@@ -12,6 +12,7 @@ pub fn run(cmdline: &CmdLine) {
         Some("brk") => breakpoint(),
         // Behaves as on x86-64: allocate, free and grow, then report the heap statistics.
         Some("heap") => crate::memory::heap::selftest(),
+        Some("km01") => crate::memory::km01_selftest::run(),
         Some("timer") => crate::time::selftest(),
         Some("sched") => crate::sched::selftest::run(),
         Some("kernel-worker-exit") => crate::sched::selftest::kernel_exit::run(),

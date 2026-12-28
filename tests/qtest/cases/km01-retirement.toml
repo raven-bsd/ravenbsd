@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# KM-01: page-table retirement ownership on live kernel objects. A pinned kernel target on CPU 1
+# publishes a real user root so delayed and lost TLB acknowledgements exercise the real targeted
+# shootdown path; the local rows prove detached frames stay unavailable until completion.
+name = "km01-retirement"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+boot_cmdline = "console=ttyS0 test-exit=1 selftest=km01"
+qemu_extra = ["-smp", "2"]
+expect_exit = "success"
+
+[[expect]]
+regex = 'km01 +single-no-prune ok$'
+
+[[expect]]
+regex = 'km01 +pruning-gate ok tables=3$'
+
+[[expect]]
+regex = 'km01 +range-partial ok partial-detached=3 range-detached=4$'
+
+[[expect]]
+regex = 'km01 +replacement ok$'
+
+[[expect]]
+regex = 'km01 +capacity-conservation ok overflow-attached=1 released=16$'
+
+[[expect]]
+regex = 'km01 +remote-completion ok delayed_ms=[0-9]+$'
+
+[[expect]]
+regex = 'km01 +failed-quarantine data=1 tables=[1-9][0-9]*$'
+
+[[expect]]
+regex = 'km01 +root-quarantine ok roots=1 tables=[0-9]+$'
+
+[[expect]]
+regex = 'km01 +quarantine-capacity ok overflow=[1-9][0-9]* leaked-tables=50$'
+
+[[expect]]
+regex = 'km01 +ok$'
+
+[[forbid]]
+regex = '(?i)panic|exception|km01 +failed step'

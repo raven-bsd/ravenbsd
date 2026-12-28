@@ -420,7 +420,12 @@ fn fresh_range_rolls_back_installed_leaves_on_conflict() {
     let result = harness
         .with(|mapper| mapper.map_fresh_range(first, phys(16), 2 * FRAME, PageFlags::kernel_rw()));
     assert_eq!(result, Err(MapError::AlreadyMapped));
-    assert_eq!(harness.alloc.live(), baseline, "batch tables are freed");
+    // Rollback removes the leaf but leaves the fresh intermediate table attached: no table
+    // frame may return to the allocator without an architecture completion.
+    assert!(
+        harness.alloc.live() > baseline,
+        "batch tables stay attached"
+    );
     assert!(
         harness.with(|mapper| mapper.translate(first)).is_none(),
         "the installed leaf is removed"
@@ -451,7 +456,11 @@ fn fresh_pages_rolls_back_on_conflict() {
         mapper.map_fresh_pages(first, &[phys(16), phys(20)], PageFlags::kernel_rw())
     });
     assert_eq!(result, Err(MapError::AlreadyMapped));
-    assert_eq!(harness.alloc.live(), baseline, "batch tables are freed");
+    // Rollback keeps the fresh intermediate table attached until root destruction.
+    assert!(
+        harness.alloc.live() > baseline,
+        "batch tables stay attached"
+    );
     assert!(harness.with(|mapper| mapper.translate(first)).is_none());
     assert_eq!(
         harness.with(|mapper| mapper.translate(live)).unwrap().0,

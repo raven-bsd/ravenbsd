@@ -86,11 +86,29 @@ pub enum FrameDisposition {
 }
 
 /// The frames of a removed range may be released only after a confirmed invalidation.
+///
+/// This is the disposition for both data frames and detached page-table frames collected by the
+/// same unmap transaction.
 pub fn unmap_disposition(completed: bool) -> FrameDisposition {
     if completed {
         FrameDisposition::Release
     } else {
         FrameDisposition::Quarantine
+    }
+}
+
+/// A detached page-table collection follows the same completion gate as payload frames.
+pub fn table_retirement_disposition(completed: bool) -> FrameDisposition {
+    unmap_disposition(completed)
+}
+
+/// An address-space root may be unwound only after the quiescence proof established that no
+/// online CPU still publishes or runs it. A still-referenced root is retained (fail-stop).
+pub fn root_retirement_disposition(referenced: bool) -> FrameDisposition {
+    if referenced {
+        FrameDisposition::Quarantine
+    } else {
+        FrameDisposition::Release
     }
 }
 

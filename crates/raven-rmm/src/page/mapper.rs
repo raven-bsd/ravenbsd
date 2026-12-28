@@ -11,15 +11,36 @@
 //!
 //! Huge-page splitting is not implemented. Mapping a 4 KiB page over a 2 MiB/1 GiB page (or the
 //! reverse) returns [`MapError::HugePageConflict`]; callers must unmap the huge mapping first.
-//! Empty intermediate tables created by the mapper are freed on [`Mapper::unmap`]. That rule is
-//! only safe for tables owned by this mapper: a user address-space mapper must only unmap user
-//! addresses, because its kernel-half root entries are shared with the kernel root.
+//!
+//! # Page-table frame ownership
+//!
+//! Removing a parent entry is not permission to return the detached child frame to the physical
+//! allocator: a hardware page-table walker may still depend on that storage and translation
+//! invalidation may not have completed. [`Mapper::unmap`] and [`Mapper::unmap_range`] therefore
+//! leave empty intermediate tables attached by default. Callers that prune use
+//! [`Mapper::unmap_retiring`] or [`Mapper::unmap_range_retiring`] with a caller-owned
+//! [`DetachedTables`] collection; the frames stay retained there until the caller confirms
+//! architecture completion. This rule is only safe for tables owned by this mapper: a user
+//! address-space mapper must only unmap user addresses, because its kernel-half root entries
+//! are shared with the kernel root.
+//!
+//! A mapper operation never allocates retirement metadata. When [`DetachedTables`] is full, the
+//! mapper leaves further empty tables attached instead of detaching an unrecorded frame.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::page::encoding::{Encoding, X86_64Encoding};
+use crate::page::retire::DetachedTables;
 use crate::page::{Entry, PageFlags, PageSize, PageTable};
 use crate::{FrameAllocator, MapError, PhysAddr, PhysMemory, TlbFlusher, VirtAddr, page_align_up};
+
+/// How an unlink operation treats an intermediate table that became empty.
+enum PruneSink<'a> {
+    /// Leave the empty table attached to its parent.
+    Keep,
+    /// Unlink the empty table into the bounded detached collection.
+    Detach(&'a mut DetachedTables),
+}
 
 /// TLB publications issued by one mapper transaction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -206,8 +227,9 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
 
         let target_level = size.level();
         // New intermediate tables are allocated but not linked until the leaf is in place. If a
-        // later allocation or the leaf write fails, they are unlinked and freed, so an OOM does
-        // not leave empty tables reachable from the root.
+        // later allocation or the leaf write fails, they have never been reachable from the root
+        // and can be returned directly: they are never-linked allocations, not detached live
+        // tables.
         let mut new_tables: [Option<(PhysAddr, u8, usize, PhysAddr)>; 3] = [None; 3];
         let mut table = PageTable::new(self.root, (E::PAGE_LEVELS - 1) as u8);
         loop {
@@ -277,8 +299,24 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
             };
         }
 
+        // Preflight every directed table before any new table is linked. With a conforming
+        // PhysMemory the link stores below cannot fail; if one still does, the frames that were
+        // linked must not be freed without architecture completion. Keeping them retained is the
+        // safe failure disposition, while allocation failures above have already returned only
+        // never-linked frames.
+        for slot in new_tables.iter().flatten() {
+            let (parent_phys, _parent_level, parent_index, _frame) = *slot;
+            if parent_index >= crate::PAGE_ENTRIES
+                || self.memory.phys_to_virt(parent_phys).is_null()
+            {
+                self.free_unlinked(&new_tables);
+                return Err(MapError::OutOfFrames);
+            }
+        }
+
         // Link top-down after the leaf write. Nothing above the leaf can fail on a valid direct
-        // map; if it does, unlink what was linked and free the unlinked frames.
+        // map; if a broken PhysMemory still fails, unlink what was linked and retain every new
+        // frame instead of returning a possibly walked table frame to the allocator.
         let user = flags.is_user();
         for (linked, slot) in new_tables.iter().flatten().enumerate() {
             let (parent_phys, parent_level, parent_index, frame) = *slot;
@@ -288,14 +326,9 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
                 parent_index,
                 Entry::from_raw(E::table(frame, user)),
             ) {
-                let mut all_unlinked = true;
                 for previous in new_tables[..linked].iter().rev().flatten() {
                     let (pp, pl, pi, _) = *previous;
-                    all_unlinked &=
-                        PageTable::new(pp, pl).set_entry(self.memory, pi, Entry::from_raw(0));
-                }
-                if all_unlinked {
-                    self.free_unlinked(&new_tables);
+                    let _ = PageTable::new(pp, pl).set_entry(self.memory, pi, Entry::from_raw(0));
                 }
                 return Err(MapError::OutOfFrames);
             }
@@ -304,16 +337,43 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
     }
 
     /// Unmap the page at `virt` and return its physical base.
+    ///
+    /// Empty intermediate tables stay attached to their parent. This is the safe default for a
+    /// caller that has no completion context: no page-table frame is returned to the allocator
+    /// before translation invalidation and hardware page-table walk completion. Use
+    /// [`Mapper::unmap_retiring`] when empty tables should be pruned into a retained collection.
     pub fn unmap(&mut self, virt: VirtAddr) -> Result<PhysAddr, MapError> {
-        let phys = self.unmap_unflushed(virt)?;
+        let phys = self.unmap_unflushed(virt, &mut PruneSink::Keep)?;
         count(&REMOVED_LEAVES);
         count(&PAGE_INVALIDATIONS);
         self.tlb.flush(virt);
         Ok(phys)
     }
 
-    /// Remove one leaf and prune empty tables without publishing the removal.
-    fn unmap_unflushed(&mut self, virt: VirtAddr) -> Result<PhysAddr, MapError> {
+    /// Unmap the page at `virt`, detaching empty intermediate tables into `detached`.
+    ///
+    /// The detached frames remain allocated and owned by `detached`; the caller must retain
+    /// them until every applicable TLB invalidation and hardware page-table walk completion has
+    /// succeeded, then release them. If `detached` is full, further empty tables stay attached.
+    pub fn unmap_retiring(
+        &mut self,
+        virt: VirtAddr,
+        detached: &mut DetachedTables,
+    ) -> Result<PhysAddr, MapError> {
+        let mut sink = PruneSink::Detach(detached);
+        let phys = self.unmap_unflushed(virt, &mut sink)?;
+        count(&REMOVED_LEAVES);
+        count(&PAGE_INVALIDATIONS);
+        self.tlb.flush(virt);
+        Ok(phys)
+    }
+
+    /// Remove one leaf and optionally prune empty tables without publishing the removal.
+    fn unmap_unflushed(
+        &mut self,
+        virt: VirtAddr,
+        sink: &mut PruneSink<'_>,
+    ) -> Result<PhysAddr, MapError> {
         let (table, index, entry, _size) = self.locate(virt).ok_or(MapError::NotMapped)?;
         if !E::is_present(entry.raw()) {
             return Err(MapError::NotMapped);
@@ -322,7 +382,11 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         if !table.set_entry(self.memory, index, Entry::from_raw(0)) {
             return Err(MapError::NotMapped);
         }
-        self.prune_unflushed(PageTable::new(self.root, (E::PAGE_LEVELS - 1) as u8), virt);
+        self.prune_unflushed(
+            PageTable::new(self.root, (E::PAGE_LEVELS - 1) as u8),
+            virt,
+            sink,
+        );
         Ok(phys)
     }
 
@@ -332,9 +396,35 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
     /// removed first and the removed prefix is published with one [`TlbFlusher::flush_range`]
     /// call, matching DragonFly `pmap_inval_bulk_flush` accumulating a range before one targeted
     /// invalidation. A missing leaf still publishes the prefix removed before the error, so a
-    /// caller that keeps the frames never leaves a stale translation behind.
+    /// caller that keeps the frames never leaves a stale translation behind. Empty intermediate
+    /// tables stay attached, as with [`Mapper::unmap`]; use [`Mapper::unmap_range_retiring`] to
+    /// detach them into a retained collection.
     /// Returns the number of leaves removed.
     pub fn unmap_range(&mut self, virt: VirtAddr, len: u64) -> Result<UnmapRange, MapError> {
+        let mut sink = PruneSink::Keep;
+        self.unmap_range_with_sink(virt, len, &mut sink)
+    }
+
+    /// Remove a range and detach emptied intermediate tables into `detached`.
+    ///
+    /// Partial failure still publishes the removed prefix and leaves every table detached from
+    /// that prefix in `detached`; the caller owns those frames even when this returns an error.
+    pub fn unmap_range_retiring(
+        &mut self,
+        virt: VirtAddr,
+        len: u64,
+        detached: &mut DetachedTables,
+    ) -> Result<UnmapRange, MapError> {
+        let mut sink = PruneSink::Detach(detached);
+        self.unmap_range_with_sink(virt, len, &mut sink)
+    }
+
+    fn unmap_range_with_sink(
+        &mut self,
+        virt: VirtAddr,
+        len: u64,
+        sink: &mut PruneSink<'_>,
+    ) -> Result<UnmapRange, MapError> {
         if len == 0 {
             return Ok(UnmapRange::default());
         }
@@ -355,7 +445,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
                 result = Err(MapError::NotCanonical);
                 break;
             };
-            if let Err(error) = self.unmap_unflushed(page) {
+            if let Err(error) = self.unmap_unflushed(page, sink) {
                 result = Err(error);
                 break;
             }
@@ -689,9 +779,10 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         }
         let end = start.data().saturating_add(len);
         let mut address = start.data();
+        let mut sink = PruneSink::Keep;
         while address < end {
             if let Some(virt) = VirtAddr::new_raw(address) {
-                let _ = self.unmap_unflushed(virt);
+                let _ = self.unmap_unflushed(virt, &mut sink);
             }
             address = address.saturating_add(crate::PAGE_SIZE);
         }
@@ -765,7 +856,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         }
     }
 
-    fn prune_unflushed(&mut self, table: PageTable, virt: VirtAddr) {
+    fn prune_unflushed(&mut self, table: PageTable, virt: VirtAddr, sink: &mut PruneSink<'_>) {
         if table.level() == 0 {
             return;
         }
@@ -777,9 +868,32 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
             return;
         }
         let child = PageTable::new(entry.address(), table.level() - 1);
-        self.prune_unflushed(child, virt);
-        if child.is_empty(self.memory) && table.set_entry(self.memory, index, Entry::from_raw(0)) {
-            self.allocator.free(child.phys());
+        self.prune_unflushed(child, virt, sink);
+        if !child.is_empty(self.memory) {
+            return;
+        }
+        let capacity = match sink {
+            PruneSink::Keep => false,
+            PruneSink::Detach(detached) => !detached.is_full(),
+        };
+        if !capacity {
+            // Bounded refusal: the empty table stays attached, so its frame remains owned by the
+            // address space and can be reclaimed by later destruction.
+            return;
+        }
+        if !table.set_entry(self.memory, index, Entry::from_raw(0)) {
+            return;
+        }
+        let mut retained = false;
+        if let PruneSink::Detach(detached) = sink
+            && detached.push_within_capacity(child.phys())
+        {
+            retained = true;
+        }
+        if !retained {
+            // Capacity was checked immediately above; a failed push must not lose the frame.
+            // Restore the parent entry so it remains attached.
+            let _ = table.set_entry(self.memory, index, entry);
         }
     }
 

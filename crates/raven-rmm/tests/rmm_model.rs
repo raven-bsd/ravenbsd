@@ -20,8 +20,8 @@ use std::time::Instant;
 
 use raven_rmm::page::PRESENT;
 use raven_rmm::{
-    Aarch64Encoding, Encoding, FrameAllocator, MapError, Mapper, PageFlags, PageSize, PageTable,
-    PhysAddr, PhysMemory, TlbFlusher, VirtAddr, X86_64Encoding,
+    Aarch64Encoding, DetachedTables, Encoding, FrameAllocator, MapError, Mapper, PageFlags,
+    PageSize, PageTable, PhysAddr, PhysMemory, TlbFlusher, VirtAddr, X86_64Encoding,
 };
 
 const FRAME: u64 = 4096;
@@ -202,6 +202,22 @@ fn phys(frame: u64) -> PhysAddr {
     PhysAddr(frame * FRAME)
 }
 
+/// Host model of the architecture completion: detach into the retained collection, then simulate
+/// a successful completion that makes only the detached table frames reusable.
+fn unmap_completed<A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding>(
+    mapper: &mut Mapper<'_, A, M, T, E>,
+    address: VirtAddr,
+) -> Result<PhysAddr, MapError> {
+    let mut detached = DetachedTables::new();
+    let result = mapper.unmap_retiring(address, &mut detached);
+    for index in 0..detached.len() {
+        if let Some(frame) = detached.get(index) {
+            mapper.allocator_mut().free(frame);
+        }
+    }
+    result
+}
+
 fn model_ops() -> usize {
     std::env::var("RMM_MODEL_OPS")
         .ok()
@@ -308,30 +324,39 @@ fn run_model<E: Encoding>(seed: u64, base: u64, allow_user: bool, ops: usize) ->
                 let slot = state % SMALL_SLOTS;
                 let address = base + slot * FRAME;
                 if let Some((physical, _)) = huge.get(&base).copied() {
-                    assert_eq!(mapper.unmap(virt(address)), Ok(physical));
+                    assert_eq!(unmap_completed(&mut mapper, virt(address)), Ok(physical));
                     huge.remove(&base);
                 } else if let Some((physical, _)) = small.get(&address).copied() {
-                    assert_eq!(mapper.unmap(virt(address)), Ok(physical));
+                    assert_eq!(unmap_completed(&mut mapper, virt(address)), Ok(physical));
                     small.remove(&address);
                 } else {
-                    assert_eq!(mapper.unmap(virt(address)), Err(MapError::NotMapped));
+                    assert_eq!(
+                        unmap_completed(&mut mapper, virt(address)),
+                        Err(MapError::NotMapped)
+                    );
                 }
             }
             75..=84 => {
                 let slot = state % HUGE_SLOTS;
                 let address = base + slot * PageSize::Size2M.bytes();
                 if let Some((physical, _)) = huge.get(&address).copied() {
-                    assert_eq!(mapper.unmap(virt(address)), Ok(physical));
+                    assert_eq!(unmap_completed(&mut mapper, virt(address)), Ok(physical));
                     huge.remove(&address);
                 } else if slot == 0 {
                     if let Some((physical, _)) = small.get(&address).copied() {
-                        assert_eq!(mapper.unmap(virt(address)), Ok(physical));
+                        assert_eq!(unmap_completed(&mut mapper, virt(address)), Ok(physical));
                         small.remove(&address);
                     } else {
-                        assert_eq!(mapper.unmap(virt(address)), Err(MapError::NotMapped));
+                        assert_eq!(
+                            unmap_completed(&mut mapper, virt(address)),
+                            Err(MapError::NotMapped)
+                        );
                     }
                 } else {
-                    assert_eq!(mapper.unmap(virt(address)), Err(MapError::NotMapped));
+                    assert_eq!(
+                        unmap_completed(&mut mapper, virt(address)),
+                        Err(MapError::NotMapped)
+                    );
                 }
             }
             85..=94 => {
@@ -382,10 +407,10 @@ fn run_model<E: Encoding>(seed: u64, base: u64, allow_user: bool, ops: usize) ->
     }
 
     for (address, (physical, _)) in huge {
-        assert_eq!(mapper.unmap(virt(address)), Ok(physical));
+        assert_eq!(unmap_completed(&mut mapper, virt(address)), Ok(physical));
     }
     for (address, (physical, _)) in small {
-        assert_eq!(mapper.unmap(virt(address)), Ok(physical));
+        assert_eq!(unmap_completed(&mut mapper, virt(address)), Ok(physical));
     }
     assert_eq!(
         harness.alloc.allocated_count(),
@@ -579,7 +604,13 @@ fn tlb_flush_is_emitted_for_map_protect_unmap() {
         mapper
             .protect(address, PageFlags::kernel_ro())
             .expect("protected");
-        mapper.unmap(address).expect("unmapped");
+        let mut detached = DetachedTables::new();
+        mapper
+            .unmap_retiring(address, &mut detached)
+            .expect("unmapped");
+        for index in 0..detached.len() {
+            mapper.allocator_mut().free(detached.get(index).unwrap());
+        }
     });
     let flushed = &harness.tlb.flushed[before..];
     assert!(flushed.contains(&address.data()));

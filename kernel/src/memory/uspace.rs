@@ -23,7 +23,7 @@ use raven_pager::PageState;
 #[cfg(target_arch = "x86_64")]
 use raven_rmm::Mapper;
 use raven_rmm::page::{NO_EXECUTE, PRESENT};
-use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
+use raven_rmm::{DetachedTables, MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_vma::{Backing, PAGE_SIZE, Vma, VmaError, Vmas};
 
 use crate::initfs;
@@ -33,6 +33,7 @@ use crate::memory::aspace::AddressSpace;
 use crate::memory::frame;
 use crate::memory::paging;
 use crate::memory::program_break::{BreakAction, BreakChange};
+use crate::memory::table_retire;
 use crate::process::handle::MemObject;
 use spin::Mutex;
 
@@ -493,6 +494,9 @@ pub struct UnmapDeferred {
     // conflicting opens until the last CPU has discarded the old translation.
     mappings: Vec<ObjectMapping>,
     writes: DeferredWrites,
+    /// Detached intermediate-table frames. They stay owned here until the architecture
+    /// completion succeeds or the failure ledger quarantines them.
+    tables: DetachedTables,
 }
 
 /// Group consecutive writable leaves so that revoking a dense shared mapping
@@ -538,11 +542,11 @@ impl DeferredWrites {
 
 /// Frames whose cross-CPU revocation was never confirmed.
 ///
-/// A failed shootdown means the local and remote TLBs may still translate the range, so the
-/// frames must not return to the allocator. They stay here for the lifetime of the kernel and
-/// are exposed through [`quarantined_frames`] and [`quarantined_ranges`]; this is a deliberate
-/// fail-stop for the affected frames, not a retry counter. No policy can prove the stale entry
-/// is gone without a successful invalidation of the same range.
+/// A failed completion means the local or remote TLB may still translate the range, so data and
+/// page-table frames stay owned by the fail-stop quarantine ledger (see
+/// [`crate::memory::table_retire`]); this is a deliberate permanent retention, not a retry
+/// counter. No policy can prove the stale entry is gone without a successful invalidation of the
+/// same range.
 /// Monotonic address-space identity.
 static NEXT_SPACE_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_MAPPING_ID: AtomicU64 = AtomicU64::new(1);
@@ -555,29 +559,24 @@ fn next_mapping_id() -> u64 {
     NEXT_MAPPING_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-static QUARANTINE: spin::Mutex<Vec<u64>> = spin::Mutex::new(Vec::new());
-static QUARANTINED_MAPPINGS: spin::Mutex<Vec<ObjectMapping>> = spin::Mutex::new(Vec::new());
-static QUARANTINED_FRAMES: AtomicU64 = AtomicU64::new(0);
-static QUARANTINED_RANGES: AtomicU64 = AtomicU64::new(0);
-
-/// Number of frames retained because a revocation was unconfirmed.
+/// Number of data frames retained because a revocation was unconfirmed.
 pub fn quarantined_frames() -> u64 {
-    QUARANTINED_FRAMES.load(Ordering::Acquire)
+    table_retire::quarantined_frames()
+}
+
+/// Number of page-table frames retained because completion was unconfirmed.
+pub fn quarantined_tables() -> u64 {
+    table_retire::quarantined_tables()
 }
 
 /// Number of unmaps that ended in quarantine.
 pub fn quarantined_ranges() -> u64 {
-    QUARANTINED_RANGES.load(Ordering::Acquire)
+    table_retire::quarantined_ranges()
 }
 
-fn quarantine(frames: Vec<u64>) {
-    if frames.is_empty() {
-        return;
-    }
-    let count = frames.len() as u64;
-    QUARANTINE.lock().extend(frames);
-    QUARANTINED_FRAMES.fetch_add(count, Ordering::AcqRel);
-    QUARANTINED_RANGES.fetch_add(1, Ordering::AcqRel);
+/// Number of address-space roots retained because no quiescence proof existed.
+pub fn quarantined_roots() -> u64 {
+    table_retire::quarantined_roots()
 }
 
 impl UnmapDeferred {
@@ -601,6 +600,7 @@ impl UnmapDeferred {
             frames,
             mappings,
             writes,
+            tables,
         } = self;
         let completed = crate::sched::smp::shootdown::flush_range_for_root(root, start, len);
         match crate::memory::protect_complete::unmap_disposition(completed) {
@@ -614,23 +614,40 @@ impl UnmapDeferred {
                         let _ = frame::free_frame(physical);
                     }
                 }
+                // The same completion policy gates the detached table frames; ConfirmedTables is
+                // constructible only on the release branch and returns them exactly once.
+                let table_disposition =
+                    crate::memory::protect_complete::table_retirement_disposition(completed);
+                let table_completed =
+                    table_disposition == crate::memory::protect_complete::FrameDisposition::Release;
+                let _ = table_retire::complete_tables(table_completed, tables);
             }
             crate::memory::protect_complete::FrameDisposition::Quarantine => {
-                QUARANTINED_MAPPINGS.lock().extend(mappings);
-                quarantine(frames);
+                table_retire::quarantine_unmap(frames, mappings, tables);
                 return (false, Vec::new());
             }
         }
         (completed, mappings)
     }
 
-    /// Flush the replaced range without recycling the frames.
+    /// Flush the replaced range without recycling the data frames.
     ///
-    /// A failed `FILE_REPLACE` puts the saved leaves back, so the frames in this completion are
-    /// live again. Only the invalidation is required here; releasing them would free the private
-    /// copy-on-write pages the restore just remapped.
+    /// A failed `FILE_REPLACE` puts the saved leaves back, so the data frames in this completion
+    /// are live again. Only the invalidation is required for them; releasing them would free the
+    /// private copy-on-write pages the restore just remapped. Detached intermediate tables are no
+    /// longer reachable from the restored tree, so they follow the completion disposition: release
+    /// after confirmation, quarantine on failure.
     pub fn flush_without_release(self) -> bool {
-        crate::sched::smp::shootdown::flush_range_for_root(self.root, self.start, self.len)
+        let Self {
+            start,
+            len,
+            root,
+            tables,
+            ..
+        } = self;
+        let completed = crate::sched::smp::shootdown::flush_range_for_root(root, start, len);
+        let _ = table_retire::complete_tables(completed, tables);
+        completed
     }
 }
 
@@ -2272,6 +2289,7 @@ impl UserAddressSpace {
         let mut to_free: Vec<u64> = Vec::new();
         let mut writes = DeferredWrites::default();
         let mut mappings = Vec::new();
+        let mut tables = DetachedTables::new();
         let end = start.checked_add(len).ok_or(Errno::EINVAL)?;
         let first = self
             .objects
@@ -2336,7 +2354,13 @@ impl UserAddressSpace {
                     !in_device_range && private_frame(vma, &self.objects, virt.data(), physical.0);
                 let owns = private && page_owned(vma, &self.objects, virt.data(), physical.0);
                 let shared = private && frame::is_shared(frame::PhysAddr(physical.0));
-                mapper.unmap(virt).map_err(map_errno)?;
+                if let Err(error) = mapper.unmap_retiring(virt, &mut tables) {
+                    // The leaves removed before this failure are unreachable locally; retain
+                    // every collected data/table frame in quarantine rather than losing or
+                    // prematurely recycling ownership on the error path.
+                    table_retire::quarantine_unmap(to_free, mappings, tables);
+                    return Err(map_errno(error));
+                }
                 if owns || shared {
                     to_free.push(physical.0);
                 }
@@ -2374,6 +2398,7 @@ impl UserAddressSpace {
             frames: to_free,
             mappings,
             writes,
+            tables,
         })
     }
 
@@ -3421,6 +3446,7 @@ impl UserAddressSpace {
         let root = self.root().0;
         let mut frames = Vec::new();
         let mut mappings = Vec::new();
+        let mut tables = DetachedTables::new();
         let mut mapper = self.aspace.mapper().map_err(map_errno)?;
         for mapping in self
             .objects
@@ -3448,7 +3474,10 @@ impl UserAddressSpace {
                         mappings.push(mapping.clone());
                         retained = true;
                     }
-                    mapper.unmap(virt).map_err(map_errno)?;
+                    if let Err(error) = mapper.unmap_retiring(virt, &mut tables) {
+                        table_retire::quarantine_unmap(frames, mappings, tables);
+                        return Err(map_errno(error));
+                    }
                     if !mapping.shared && mapping.object.frame_at(page) != Some(physical.0) {
                         frames.push(physical.0);
                     }
@@ -3500,6 +3529,7 @@ impl UserAddressSpace {
             root,
             frames,
             mappings,
+            tables,
             // These page records disappear with their frames after all
             // aliases are retired. They cannot be made writable again.
             writes: DeferredWrites::default(),
@@ -3726,11 +3756,7 @@ impl Drop for ObjectMapping {
 /// address space is edited at a time; the lock is dropped before the root-scoped shootdown.
 pub fn revoke_backing_pages(object: &Arc<MemObject>, new_size: u64) -> Result<(), Errno> {
     let _lifecycle = BACKING_LIFECYCLE.write();
-    if QUARANTINED_MAPPINGS
-        .lock()
-        .iter()
-        .any(|m| Arc::ptr_eq(&m.object, object))
-    {
+    if table_retire::has_quarantined_mapping(object) {
         return Err(Errno::EIO);
     }
     // Close fault admission first. The object still owns all physical pages

@@ -841,6 +841,29 @@ pub fn spawn_kernel_on(cpu: usize, name: &str, entry: fn()) -> Result<Arc<Thread
     Ok(thread)
 }
 
+/// Spawn a pinned kernel thread that runs with `root` installed as its user root.
+///
+/// Used by the KM-01 page-table retirement self-test so an application processor publishes a
+/// real address-space root and can receive a real targeted TLB shootdown. Kernel code and data
+/// remain mapped through the shared kernel half, so the thread never touches user mappings.
+pub(crate) fn spawn_kernel_on_root(
+    cpu: usize,
+    name: &str,
+    entry: fn(),
+    root: u64,
+) -> Result<Arc<Thread>, Errno> {
+    if cpu >= smp::online_cpus() {
+        return Err(Errno::EINVAL);
+    }
+    let process = kernel_process().ok_or(Errno::EINVAL)?;
+    let thread = Thread::new_kernel(String::from(name), process, entry, root, PRIORITY_DEFAULT)?;
+    thread.pinned.store(true, Ordering::Release);
+    if !enqueue_on(cpu, Arc::clone(&thread)) {
+        return Err(Errno::EAGAIN);
+    }
+    Ok(thread)
+}
+
 fn new_kernel_thread(name: &str, entry: fn()) -> Result<Arc<Thread>, Errno> {
     let (process, cr3) = {
         let global = global().ok_or(Errno::EINVAL)?;
