@@ -187,3 +187,4 @@ base = "https://raw.githubusercontent.com/raspberrypi/firmware"
 
 [rpi-firmware.radio]
 "boot/overlays/miniuart-bt.dtbo" = "c38c12945f14ac0c71b609a48c94566b3c323a9cfd39d8cb286799e87e14197e"
+"boot/overlays/pwm1.dtbo" = "3b071bb81613444c17a2149dd8c725ada8fe0d5bb75b65c315ba5573e0de8157"
