@@ -545,8 +545,34 @@ fn build_pwm_audio(root: &Path, arch: Arch) -> Result<()> {
         .unwrap_or_else(|| root.join("../ravenbsd-rpi"));
     let target = build::target_for(Component::User, arch)?;
     let out = root.join("build/cargo/pi4-pwm");
+    // The distribution compiler only accepts tracked sources in its private
+    // checkout. Pin the BSP input and link against this checkout's OS crates.
+    const REV: &str = "d743a6ded00c3825998f24128a9aa9b4e2a23a4e";
+    let stage = root.join("build/pi4-bsp");
+    fs::create_dir_all(stage.join("apps/pwm-audio/src"))?;
+    for file in [
+        "Cargo.toml",
+        "apps/pwm-audio/Cargo.toml",
+        "apps/pwm-audio/src/main.rs",
+        "apps/pwm-audio/src/target.rs",
+    ] {
+        let source = std::process::Command::new("git")
+            .current_dir(&bsp)
+            .args(["show", &format!("{REV}:{file}")])
+            .output()?;
+        if !source.status.success() {
+            bail!("missing pinned PWM BSP {REV}:{file} in {}", bsp.display());
+        }
+        let mut text = String::from_utf8(source.stdout)?;
+        if file == "Cargo.toml" {
+            text = text.replace("[\"crates/*\", \"apps/*\"]", "[\"apps/pwm-audio\"]");
+        } else if file == "apps/pwm-audio/Cargo.toml" {
+            text = text.replace("../../../ravenbsd/", "../../../../");
+        }
+        fs::write(stage.join(file), text)?;
+    }
     let status = std::process::Command::new("cargo")
-        .current_dir(&bsp)
+        .current_dir(&stage)
         .args([
             "build",
             "--release",
