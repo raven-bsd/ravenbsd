@@ -536,6 +536,45 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
     Ok(())
 }
 
+/// Export the pinned BSP workspace with its original sibling layout. Cargo
+/// resolves Raven dependencies against this build's checkout, not the host master.
+fn stage_pwm_bsp(root: &Path, bsp: &Path, revision: &str) -> Result<PathBuf> {
+    let parent = root.join("build/pwm-workspace");
+    fs::create_dir_all(&parent)?;
+    let archive = parent.join("bsp.tar");
+    let status = std::process::Command::new("git")
+        .current_dir(bsp)
+        .args(["archive", "--format=tar", revision])
+        .stdout(fs::File::create(&archive)?)
+        .status()?;
+    if !status.success() {
+        bail!("missing pinned PWM BSP {revision} in {}", bsp.display());
+    }
+    let stage = parent.join("ravenbsd-rpi");
+    if stage.try_exists()? {
+        fs::remove_dir_all(&stage)?;
+    }
+    fs::create_dir(&stage)?;
+    let status = std::process::Command::new("tar")
+        .arg("-xf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&stage)
+        .status()?;
+    fs::remove_file(archive)?;
+    if !status.success() {
+        bail!("cannot unpack PWM BSP {revision}");
+    }
+    let os = parent.join("ravenbsd");
+    if !os.is_symlink() {
+        std::os::unix::fs::symlink("../..", &os)?;
+    }
+    if os.canonicalize()? != root.canonicalize()? {
+        bail!("PWM workspace points to a different OS checkout");
+    }
+    Ok(stage)
+}
+
 fn build_pwm_audio(root: &Path, arch: Arch) -> Result<()> {
     if arch != Arch::Aarch64 {
         bail!("PWM1 requires aarch64");
@@ -545,32 +584,8 @@ fn build_pwm_audio(root: &Path, arch: Arch) -> Result<()> {
         .unwrap_or_else(|| root.join("../ravenbsd-rpi"));
     let target = build::target_for(Component::User, arch)?;
     let out = root.join("build/cargo/pi4-pwm");
-    // The distribution compiler only accepts tracked sources in its private
-    // checkout. Pin the BSP input and link against this checkout's OS crates.
     const REV: &str = "d743a6ded00c3825998f24128a9aa9b4e2a23a4e";
-    let stage = root.join("build/pi4-bsp");
-    fs::create_dir_all(stage.join("apps/pwm-audio/src"))?;
-    for file in [
-        "Cargo.toml",
-        "apps/pwm-audio/Cargo.toml",
-        "apps/pwm-audio/src/main.rs",
-        "apps/pwm-audio/src/target.rs",
-    ] {
-        let source = std::process::Command::new("git")
-            .current_dir(&bsp)
-            .args(["show", &format!("{REV}:{file}")])
-            .output()?;
-        if !source.status.success() {
-            bail!("missing pinned PWM BSP {REV}:{file} in {}", bsp.display());
-        }
-        let mut text = String::from_utf8(source.stdout)?;
-        if file == "Cargo.toml" {
-            text = text.replace("[\"crates/*\", \"apps/*\"]", "[\"apps/pwm-audio\"]");
-        } else if file == "apps/pwm-audio/Cargo.toml" {
-            text = text.replace("../../../ravenbsd/", "../../../../");
-        }
-        fs::write(stage.join(file), text)?;
-    }
+    let stage = stage_pwm_bsp(root, &bsp, REV)?;
     let status = std::process::Command::new("cargo")
         .current_dir(&stage)
         .args([
@@ -594,8 +609,9 @@ fn build_pwm_audio(root: &Path, arch: Arch) -> Result<()> {
             "RUSTFLAGS",
             build::rustflags_string(Component::User, arch, root, None, true),
         )
-        .status()
-        .with_context(|| format!("build PWM1 driver in {}", bsp.display()))?;
+        .status();
+    fs::remove_file(stage.with_file_name("ravenbsd"))?;
+    let status = status.with_context(|| format!("build PWM1 driver in {}", bsp.display()))?;
     if !status.success() {
         bail!("Pi 4 PWM1 BSP build failed: {status}");
     }

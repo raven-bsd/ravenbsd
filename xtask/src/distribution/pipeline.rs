@@ -292,6 +292,15 @@ pub(super) fn build(
         .env("RAVEN_WORLD_TARBALLS", cache.join("world"))
         .env("CARGO_TARGET_DIR", checkout.join("target"))
         .env("VERBOSE", "1");
+    if p.payload == crate::rootfs::RADIO_PROFILE {
+        cmd.env(
+            "RAVEN_RPI_BSP",
+            std::env::var_os("RAVEN_RPI_BSP")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| root.join("../ravenbsd-rpi"))
+                .canonicalize()?,
+        );
+    }
     for input in inputs {
         let path = cache.join(&input.path);
         if input.path.starts_with("netbsd/") {

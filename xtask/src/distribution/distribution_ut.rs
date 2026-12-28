@@ -460,6 +460,7 @@ fn release_profile_selects_radio_inputs_only_for_the_versioned_image() {
         let files = sources(root, &profiles[profile]).unwrap();
         let has = |s: &str| files.iter().any(|f| f.path.ends_with(s));
         assert_eq!(has("overlays/miniuart-bt.dtbo"), radio);
+        assert_eq!(has("overlays/pwm1.dtbo"), radio);
         assert_eq!(has("overlays/disable-bt.dtbo"), !radio);
         assert_eq!(has("sys/dev/ic/bwfm.c"), radio);
         assert_eq!(has("wpa/dist/src/rsn_supp/wpa.c"), radio);
