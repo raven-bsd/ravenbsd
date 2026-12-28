@@ -42,8 +42,7 @@ const FIRMWARE_FILES: [&str; 5] = [
 /// The boot configuration: the K35 contract lines, the real-Pi UART setup from `docs/pi4.md`
 /// (free the PL011 from Bluetooth and pin its 48 MHz clock), and the HDMI1 pixel-to-pixel
 /// display setup. No fixed `hdmi_group`/`hdmi_mode` or framebuffer width/height is forced: the
-/// firmware selects scanout and the kernel queries its configured geometry, with 1280x720 as
-/// the kernel fallback. Console font scaling and safe margins do not change scanout.
+/// kernel selects an advertised display timing with firmware geometry as fallback.
 /// `enable_uart` stays on, so the UART boot/login gate is
 /// unchanged and remains the recovery console.
 pub(crate) const CONFIG_TXT: &str = "arm_64bit=1\n\
@@ -56,22 +55,7 @@ pub(crate) const CONFIG_TXT: &str = "arm_64bit=1\n\
     framebuffer_depth=32\n\
     framebuffer_ignore_alpha=1\n\
     hdmi_force_hotplug=1\n\
-    disable_overscan=1\n\
-    include hdmi.txt\n";
-
-/// Firmware reads this last, before the kernel starts. Keep automatic mode
-/// selection unless the administrator supplies a display-specific override.
-pub(crate) const HDMI_TXT: &str = "\
-# Default: firmware EDID auto-selection. Restore by commenting out all lines.
-# To keep a manual mode, append hdmi=firmware to the single line in cmdline.txt.
-# For one monitor, use its exact EDID name and supported timings from dmesg.
-# Replace placeholders before uncommenting. See docs/hdmi-console.md.
-# [EDID=MAN-Display_Name]
-# hdmi_group=2
-# hdmi_mode=87
-# hdmi_timings=<horizontal> <vertical> 0 0 0 <Hz> 0 <pixel_clock_Hz> <aspect>
-# [all]
-";
+    disable_overscan=1\n";
 /// Overlays referenced by `config.txt`. `disable-bt` frees the PL011 for the serial console;
 /// `overlay_map.dtb` is the firmware's overlay dependency map that newer start4.elf revisions
 /// read before applying an overlay.
@@ -442,7 +426,6 @@ fn build_esp(kernel8: &[u8], firmware: &Path, cmdline: Option<&str>) -> Result<V
     let mut fat = FatImageBuilder::new(size)?.with_epoch(source_date_epoch());
     let (config, overlays) = boot_config(cmdline)?;
     fat.add_file("config.txt", config.as_bytes())?;
-    fat.add_file("hdmi.txt", HDMI_TXT.as_bytes())?;
     fat.add_file("kernel8.img", kernel8)?;
     if let Some(cmdline) = cmdline {
         fat.add_file("cmdline.txt", format!("{cmdline}\n").as_bytes())?;

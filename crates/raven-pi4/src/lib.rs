@@ -29,6 +29,9 @@ pub mod fdt;
 #[cfg(feature = "bwfm")]
 pub mod firmware;
 pub mod init;
+pub mod mailbox;
+#[cfg(test)]
+mod mailbox_ut;
 pub mod radio;
 pub mod registers;
 pub mod response;

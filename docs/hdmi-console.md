@@ -21,17 +21,29 @@ The current path differs from the original HDMI1 design described below:
   pitch (`pitch >= width * bytes_per_pixel`) before mapping; the renderer uses the returned
   pitch and stride. On a single HDMI output the kernel separately queries the firmware's
   `GET_DISPLAY_TIMING` (0x40017). With zero overscan, that raster takes precedence.
-* **Automatic selection.** Keep an existing progressive mode at the preferred size. For a
-  mismatch, request the preferred progressive base-block detailed timing via `SET_TIMING`
-  (0x48017) only with separate sync, even horizontal timings and a sufficient firmware
-  pixel-clock limit. Check the clock, sync positions, polarities and totals by reading back
-  the signal, then recheck after framebuffer allocation. Attempt to restore the previous
-  timing on failure. Unsupported properties leave the original geometry path in place.
-  `fb: HDMI` reports firmware timing, `fb: EDID DTD` describes the sink, and `native=true`
-  indicates matching geometry. Only physical testing establishes sharpness and stability.
+* **Automatic selection.** `raven_fb::display` validates the EDID 1.x base block and
+  optional first CTA extension. It ranks supported progressive separate-sync detailed
+  timings: preferred base descriptor, native CTA descriptors, then other descriptors
+  in order. It derives sync edges, totals and refresh from the advertised pixel clock.
+  It does not synthesize timings from resolution codes. A backend implements
+  `DisplayDriver::supports` and `program`; `Capabilities` checks clock range, raster
+  bounds and horizontal granularity.
+* **Pi 4 programming.** A single identified HDMI output needs even horizontal timings.
+  The backend uses the firmware port clock limit or a conservative 165 MHz limit when
+  absent. It keeps matching timing, otherwise requests `SET_TIMING` (0x48017). When
+  `GET_DISPLAY_TIMING` works, it verifies the result before and after framebuffer
+  allocation and attempts rollback on failure. A successful SET acknowledgement alone
+  permits requesting the matching framebuffer but leaves `native=false`. A signal
+  without readback cannot be confirmed or restored by the driver.
+* **Display changes.** The Pi monitor worker samples firmware EDID once per second.
+  Two consecutive identical samples confirm a change. It waits for any in-flight
+  scanout write to finish, detaches the old console, and applies the same policy on
+  reconnect. A replacement framebuffer must lie inside the mapped VideoCore region.
+  Reattaching starts a fresh console; existing PTYs retain their session size. UART
+  remains available. Detection depends on firmware supplying updated EDID.
 * **Boot diagnostics expose the actual pipeline.** The kernel logs the firmware/EDID modes,
-  overscan transition/final values, final requested/returned mode, mode source (`firmware`,
-  `edid` or `fallback`), physical/virtual geometry, virtual offsets, allocation size, pitch,
+  overscan transition/final values, final requested/returned mode, mode source (`firmware`
+  or `edid`), physical/virtual geometry, virtual offsets, allocation size, pitch,
   row bytes, `pitch_exact`, RGB/BGR order, `native`, the EDID-preference mismatch (if any), and
   the selected console grid/font/origin. UART mirroring remains unconditional.
 * **Full-cell layout.** `raven_fb::present::ConsoleLayout` selects a native Terminus strike,
@@ -144,25 +156,10 @@ framebuffer_depth=32
 framebuffer_ignore_alpha=1
 hdmi_force_hotplug=1
 disable_overscan=1
-include hdmi.txt
 ```
 
-For a manual mode, back up `hdmi.txt` and `cmdline.txt` on BOOT. Append `hdmi=firmware`
-to the existing single command line to suppress timing changes. Use the commented
-template in `hdmi.txt` with the exact `[EDID=...]` from `dmesg` to limit the override
-to that monitor at boot. Each axis is active, polarity, front porch, sync width, back
-porch. Use the panel's supported progressive timing and clock in Hz; Pi 4 cannot
-use odd horizontal parameters. See the [firmware timing fields and aspect codes](https://www.raspberrypi.com/documentation/computers/legacy_config_txt.html#hdmi_timings).
-`hdmi_cvt` is an alternative only for displays accepting the generated timing.
-Restore both backups to return to automatic selection. No image rebuild is required.
-
-There is deliberately no fixed `framebuffer_width`, `framebuffer_height`, `hdmi_group` or
-`hdmi_mode`: forcing a mode such as 1280x720 makes the monitor scale the framebuffer to its
-native panel resolution, which blurs the 1-bit glyphs. The firmware selects the mode from the
-monitor's EDID; the kernel follows the firmware's negotiated geometry (clearing/recovering any
-overscan border) and uses the EDID preferred timing for native-mode diagnostics/validation and
-only as a geometry fallback when firmware geometry is unavailable; its final fallback is
-1280x720x32. `hdmi_force_hotplug=1` keeps the HDMI pipeline enabled when no monitor is sensed at
+The image leaves mode selection to firmware and the shared EDID policy. No monitor
+configuration file is required. `hdmi_force_hotplug=1` keeps the HDMI pipeline enabled when no monitor is sensed at
 power-on. The existing `enable_uart=1`, `uart_2ndstage=1`,
 `dtoverlay=disable-bt`, `init_uart_clock=48000000` and `core_freq=250` lines are unchanged: UART
 remains the primary boot and recovery console. `hdmi_safe=1` is deliberately not used because it
@@ -172,8 +169,10 @@ forces 640x480.
 
 The ARM core writes a 16-byte-aligned property buffer physical address to mailbox channel 8 and
 reads the same address from the channel-8 FIFO. The Pi 4 mailbox frame is at physical
-`0xFE00_B880`; the kernel uses `0x00` (read), `0x18` (status full/empty) and `0x20` (write) through
-the HHDM device window.
+`0xFE00_B880`. Boot uses the HHDM device window and runtime probes use a device
+MMIO mapping. `raven-pi4` checks write status at `0x38` and read status at `0x18`.
+The monitor worker and `platd` peek at `0x10` before popping `0x00` so each receives
+only the reply for its own DMA address on channel 8.
 
 Message layout (`crates/raven-fb/src/mailbox.rs`):
 
@@ -189,9 +188,8 @@ overscan border (`GET_OVERSCAN`). A nonzero border is cleared with `SET_OVERSCAN
 values are verified by a fresh query when available), and the original border is added back to
 recover the full raster for the new allocation. It also requests EDID block 0 (160-byte message,
 136-byte payload: block number, firmware status and the 128-byte EDID base block) and validates
-its signature/checksum and preferred detailed timing for diagnostics. The negotiated firmware
-mode is authoritative for the framebuffer request; EDID preferred `(width, height)` is used as
-a fallback only if firmware geometry is unavailable, and 1280x720 is the final fallback.
+its signature, checksum and detailed timings. Firmware geometry is the fallback
+when no usable timing is available. If neither source is available, UART remains active.
 
 | Tag | Id | Request | Response |
 |---|---|---|---|
@@ -219,8 +217,8 @@ A tag without bit 31 is a rejected tag; a malformed/duplicate/missing tag is rej
 documentation calls `GET_FRAMEBUFFER`. The decoder validates that physical and virtual sizes
 match, offsets are zero, alpha is ignored, and `pitch * height` fits the returned allocation;
 the kernel also requires `pitch >= width * bytes_per_pixel`. BGR responses are rendered with
-the matching byte order. The successful `fb:` logs include `mode=firmware`, `mode=edid` or
-`mode=fallback`, plus the full mode/overscan/pitch/order/native diagnostics described above.
+the matching byte order. The successful `fb:` logs include `mode=firmware` or `mode=edid`,
+plus the full mode/overscan/pitch/order/native diagnostics described above.
 
 ## 4. Address mapping and cache/barrier rules
 
@@ -254,7 +252,7 @@ skipped.
 |---|---|
 | Missing mailbox response / timeout | `fb: mailbox timeout; UART only`, no panic |
 | Non-success or malformed property response | `fb: response rejected: ...`, no panic |
-| EDID missing, malformed or without detailed timing | `fb: EDID preferred timing unavailable: ...; continuing without EDID`; firmware geometry is still used. If firmware geometry is also unavailable, 1280x720 `mode=fallback` |
+| EDID missing, malformed or without supported detailed timing | Keep firmware timing at boot. Without usable geometry, retain UART only. |
 | Unsupported depth | `fb: depth <n> unsupported`, no panic |
 | Buffer outside the HHDM RAM window | `fb: display buffer outside the mapped RAM window`, no panic |
 | Allocation smaller than pitch × height | `fb: response rejected: AllocationTooSmall`, no panic |
@@ -331,10 +329,8 @@ donors; no CDDL/GPL code was read or copied. Donor revision: NetBSD
   screen through the target probe's serial mirror (marked `hdmi-console: styled screen`) and the
   host PPM; the live init's concise boot report remains in the same transcript and is not an
   HDMI-console gap.
-* Real-panel native-mode/EDID evidence: the kernel follows the firmware's negotiated mode and
-  reports whether it matches the EDID preferred timing; a monitor whose EDID preferred timing is
-  not selected by the firmware shows `native=false` and the explicit mismatch line in the UART
-  log and still needs a board record/config decision; no fixed `hdmi_mode` is forced.
+* Real-panel native-mode/EDID evidence: compare the selected timing with firmware readback
+  and panel behavior, including disconnect and reconnect.
 * A real monitor photo, USB-keyboard login and panel/cable record belong to UI1; the K386 qtest
   never substitutes for them.
 
@@ -372,7 +368,7 @@ framebuffer capture. The honest chain is: the serial log is the byte stream that
 `arch::aarch64::serial::{write_str,write_bytes}` mirrors to `fb::write_text` on a Pi 4 build;
 the target probe prints the styled screen and runs the same `raven-fb` blitter and EDID parsing in
 the guest; and the host check renders that screen into `build/qtest/hdmi-console.ppm` at the
-1280x720x32 fallback geometry. The
+1280x720x32 fixture geometry. The
 `hdmi-console: styled screen` marker separates the probe's lines from the init's concise boot
 report; the real getty owns `login:`. The PPM is a synthetic blitter render, not a photo of a
 monitor. A real monitor and USB keyboard login remain UI1 board evidence, and no

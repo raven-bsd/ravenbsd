@@ -32,9 +32,8 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
             boot::exit_qemu(0x11);
         }
     };
-    // Read the administrator's timing policy only after validating the handoff.
     #[cfg(raven_pi4)]
-    crate::arch::aarch64::fb::init(CmdLine::parse(data.cmdline).get("hdmi") != Some("firmware"));
+    crate::arch::aarch64::fb::init(data.memory_map);
     // The DTB lives in loader-owned memory that paging reclaims, so read it now.
     let platform = fdt::platform(data.info.dtb.base, data.info.dtb.len);
     kprintln!(

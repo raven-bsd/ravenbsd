@@ -60,12 +60,13 @@ pub struct Stats {
 }
 
 struct EarlyCells(UnsafeCell<[PaintCell; present::MAX_CELLS * 2]>);
-// SAFETY: STATE serializes every access, including the repaint worker's snapshot.
+// SAFETY: init has exclusive ownership while detached; STATE serializes published access.
 unsafe impl Sync for EarlyCells {}
 static EARLY_CELLS: EarlyCells =
     EarlyCells(UnsafeCell::new([PaintCell::EMPTY; present::MAX_CELLS * 2]));
 struct StageScratch(UnsafeCell<[u8; present::MAX_SCRATCH_BYTES]>);
-// SAFETY: early synchronous paints hold STATE; after handoff the sole repaint worker owns it.
+// SAFETY: synchronous paints hold STATE. Detach excludes active worker snapshots
+// before ownership returns to init for a display change.
 unsafe impl Sync for StageScratch {}
 static STAGE_SCRATCH: StageScratch = StageScratch(UnsafeCell::new([0; present::MAX_SCRATCH_BYTES]));
 static STATE: IrqSpinLock<Option<Console>> = IrqSpinLock::new(None);
@@ -82,13 +83,27 @@ struct Images {
 }
 static IMAGES: IrqSpinLock<Option<Images>> = IrqSpinLock::new(None);
 
-/// Initialize the single firmware console during single-threaded boot.
+/// Withdraw scanout only between paints. A snapshot holds ownership until
+/// the worker clears `painting` under this same lock.
+pub fn detach() -> bool {
+    let mut state = STATE.lock();
+    if state.as_ref().is_some_and(|c| c.painting)
+        || (STARTED.load(Ordering::Acquire) && !DEFERRED.load(Ordering::Acquire))
+    {
+        return false;
+    }
+    READY.store(false, Ordering::Release);
+    *state = None;
+    true
+}
+
+/// Initialize the single firmware console at boot or after a successful detach.
 ///
 /// `base` must name a mapped, exclusively owned framebuffer of at least `pitch * height`
-/// bytes, retained for the lifetime of the kernel.
+/// bytes, retained until detach.
 ///
 /// # Safety
-/// The caller must guarantee the allocation and lifetime above and initialize only once.
+/// The caller must guarantee exclusive ownership and the lifetime above.
 pub unsafe fn init(
     base: usize,
     width: u32,
@@ -97,7 +112,17 @@ pub unsafe fn init(
     format: PixelFormat,
     layout: ConsoleLayout,
 ) -> Result<(), TextError> {
-    let mut state = STATE.lock();
+    let replacement = if DEFERRED.load(Ordering::Acquire) {
+        let cells = (layout.columns() as usize)
+            .checked_mul(layout.rows() as usize)
+            .ok_or(TextError::ScreenTooSmall)?;
+        Some(images_for(cells).map_err(|_| TextError::OutOfMemory)?)
+    } else {
+        None
+    };
+    if STATE.lock().is_some() {
+        return Err(TextError::ScreenTooSmall);
+    }
     let scanout_len = (pitch as usize)
         .checked_mul(height as usize)
         .ok_or(TextError::ScreenTooSmall)?;
@@ -112,7 +137,8 @@ pub unsafe fn init(
     if logical_len > scanout_len {
         return Err(TextError::ScreenTooSmall);
     }
-    // SAFETY: single-threaded init owns the early cell backing for the kernel lifetime.
+    // SAFETY: STATE stays empty until publication below. The single initializer
+    // owns the backing, and no previous console retains these slices.
     let storage = EARLY_CELLS.0.get() as *mut PaintCell;
     // SAFETY: the two slices cover disjoint halves of the static backing and live for the
     // kernel lifetime; `init` is the only owner before the console is published.
@@ -146,7 +172,7 @@ pub unsafe fn init(
         pitch,
         format,
     };
-    // SAFETY: init is single-threaded and owns the staging scratch before the worker starts.
+    // SAFETY: no active snapshot or published console can own scratch during init.
     let scratch = unsafe { &mut *STAGE_SCRATCH.0.get() };
     let changed = text.render_dirty_staged(&mut target, layout, scratch, |rect, _| {
         super::clean_region_lines(base, pitch, bytes_per_pixel, rect);
@@ -154,7 +180,13 @@ pub unsafe fn init(
     if changed {
         super::barrier();
     }
-    *state = Some(Console {
+    if let Some(mut images) = replacement {
+        images.baseline_valid = text.copy_cells(&mut images.presented);
+        images.presented_cursor = text.cursor_overlay();
+        let retired = IMAGES.lock().replace(images);
+        drop(retired);
+    }
+    *STATE.lock() = Some(Console {
         base,
         width,
         height,
@@ -278,21 +310,7 @@ pub fn start_deferred() -> Result<(), Errno> {
         return Ok(());
     }
     let result = (|| {
-        let mut changes = Vec::new();
-        changes
-            .try_reserve_exact(cells)
-            .map_err(|_| Errno::ENOMEM)?;
-        let mut presented = Vec::new();
-        presented
-            .try_reserve_exact(cells)
-            .map_err(|_| Errno::ENOMEM)?;
-        presented.resize(cells, PaintCell::BLANK);
-        *IMAGES.lock() = Some(Images {
-            changes,
-            presented,
-            presented_cursor: None,
-            baseline_valid: false,
-        });
+        *IMAGES.lock() = Some(images_for(cells)?);
         sched::spawn_kernel("fb-repaint", repaint_worker)?;
         Ok(())
     })();
@@ -301,6 +319,24 @@ pub fn start_deferred() -> Result<(), Errno> {
         STARTED.store(false, Ordering::Release);
     }
     result
+}
+
+fn images_for(cells: usize) -> Result<Images, Errno> {
+    let mut changes = Vec::new();
+    changes
+        .try_reserve_exact(cells)
+        .map_err(|_| Errno::ENOMEM)?;
+    let mut presented = Vec::new();
+    presented
+        .try_reserve_exact(cells)
+        .map_err(|_| Errno::ENOMEM)?;
+    presented.resize(cells, PaintCell::BLANK);
+    Ok(Images {
+        changes,
+        presented,
+        presented_cursor: None,
+        baseline_valid: false,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -316,9 +352,14 @@ struct Frame {
     bytes: u64,
 }
 
-fn snapshot(out: &mut Vec<CellChange>) -> Option<Frame> {
+fn snapshot(images: &mut Images) -> Option<Frame> {
+    let mut retired = None;
     let mut state = STATE.lock();
     let console = state.as_mut()?;
+    if let Some(replacement) = IMAGES.lock().take() {
+        retired = Some(core::mem::replace(images, replacement));
+    }
+    let out = &mut images.changes;
     if !console.text.presentation_ready() || BATCHING.load(Ordering::Acquire) {
         READY.store(false, Ordering::Release);
         return None;
@@ -341,7 +382,7 @@ fn snapshot(out: &mut Vec<CellChange>) -> Option<Frame> {
         .stats
         .snapshot_ns
         .saturating_add(crate::time::now_ns().saturating_sub(start));
-    Some(Frame {
+    let frame = Frame {
         base: console.base,
         width: console.width,
         height: console.height,
@@ -351,7 +392,10 @@ fn snapshot(out: &mut Vec<CellChange>) -> Option<Frame> {
         layout: console.layout,
         cursor,
         bytes: console.stats.bytes,
-    })
+    };
+    drop(state);
+    drop(retired);
+    Some(frame)
 }
 
 fn repaint_worker() {
@@ -389,7 +433,7 @@ fn repaint_worker() {
     loop {
         wait_for_update().unwrap_or_else(|error| panic!("fb repaint: wait failed: {error:?}"));
         let _ = sched::sleep::sleep_ns(FRAME_NS);
-        let Some(frame) = snapshot(&mut images.changes) else {
+        let Some(frame) = snapshot(&mut images) else {
             continue;
         };
         let start = crate::time::now_ns();

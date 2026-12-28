@@ -154,6 +154,7 @@ fn terminal_writers_progress_during_a_stalled_physical_paint_and_are_not_lost() 
     *PAUSE.0.lock().unwrap() = true;
     output::write_text(b"first frame");
     until(|| PAINTS.load(Ordering::SeqCst) == before + 1);
+    assert!(!output::detach(), "in-flight scanout is still owned");
     let first = scanout.image();
     let (sent, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -450,12 +451,14 @@ fn expected_full_screen(layout: &present::ConsoleLayout, bytes: &[u8]) -> Vec<u8
     let mut text = TextConsole::with_font(&screen, layout.font).unwrap();
     text.clear(&mut screen).unwrap();
     text.write(&mut screen, bytes).unwrap();
-    let mut pixels = vec![0u8; 1920 * 1080 * 4];
+    let width = layout.width + 2 * layout.x;
+    let height = layout.height + 2 * layout.y;
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
     let mut target = ScreenBuffer {
         pixels: &mut pixels,
-        width: 1920,
-        height: 1080,
-        pitch: 1920 * 4,
+        width,
+        height,
+        pitch: width * 4,
         format: PixelFormat::Rgb888,
     };
     present::present(
@@ -474,6 +477,29 @@ fn expected_full_screen(layout: &present::ConsoleLayout, bytes: &[u8]) -> Vec<u8
 fn wait_until_completed(bytes: u64) {
     until(|| output::stats().completed_bytes == bytes);
     until(|| sched::BLOCKS.load(Ordering::SeqCst) >= 2);
+}
+
+#[test]
+fn display_change_rebinds_worker_without_writing_old_scanout() {
+    let (old, _) = setup();
+    start();
+    assert!(output::detach());
+    let before = old.image();
+    output::write_text(b"disconnected");
+    let (w, h) = (1280, 720);
+    let len = (w * h * 4) as usize;
+    let base = Box::into_raw(vec![0u8; len].into_boxed_slice()) as *mut u8 as usize;
+    let layout = present::ConsoleLayout::new(w, h).unwrap();
+    // SAFETY: the previous console detached and the new allocation is leaked.
+    unsafe { output::init(base, w, h, w * 4, PixelFormat::Rgb888, layout) }.unwrap();
+    let bytes = b"\x1b[?25lreconnected";
+    output::write_text(bytes);
+    wait_until_completed(bytes.len() as u64);
+    assert_eq!(old.image(), before);
+    assert_eq!(
+        Scanout { base, len }.image(),
+        expected_full_screen(&layout, bytes)
+    );
 }
 
 #[test]

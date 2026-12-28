@@ -16,12 +16,10 @@ pub const MAX_PROPERTY_BYTES: usize = 160;
 pub const EDID_BLOCK_BYTES: usize = 128;
 /// EDID base-block tag payload: block number, status and 128 EDID bytes.
 const EDID_TAG_PAYLOAD_BYTES: u32 = 136;
-/// Offset of the first 18-byte descriptor in an EDID base block.
+#[cfg(test)]
 const EDID_DESCRIPTOR_START: usize = 54;
-/// Size of one EDID descriptor.
+#[cfg(test)]
 const EDID_DESCRIPTOR_BYTES: usize = 18;
-/// Number of 18-byte descriptors in an EDID base block.
-const EDID_DESCRIPTOR_COUNT: usize = 4;
 
 /// `GET_PHYSICAL_W_H` (request `0x00040003`); returns the firmware's current display size.
 pub const TAG_GET_PHYSICAL_WH: u32 = 0x0004_0003;
@@ -275,9 +273,7 @@ pub fn encode_edid_request(buffer: &mut [u8], block: u32) -> Result<usize, Mailb
     Ok(writer.cursor)
 }
 
-#[path = "monitor.rs"]
-mod monitor;
-pub use monitor::Monitor;
+pub use super::display::Monitor;
 #[path = "hdmi.rs"]
 pub mod hdmi;
 
@@ -290,41 +286,23 @@ pub mod hdmi;
 /// skipped.
 #[must_use]
 pub fn preferred_timing(edid: &[u8]) -> Option<(u32, u32)> {
-    monitor_info(edid).map(|display| display.geometry)
-}
-
-fn monitor_info(edid: &[u8]) -> Option<Monitor> {
-    const SIGNATURE: [u8; 8] = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00];
-    let block = edid.get(..EDID_BLOCK_BYTES)?;
-    if block.get(..SIGNATURE.len()) != Some(&SIGNATURE[..]) {
-        return None;
-    }
-    let checksum = block.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte));
-    if checksum != 0 {
-        return None;
-    }
-    for index in 0..EDID_DESCRIPTOR_COUNT {
-        let start = EDID_DESCRIPTOR_START + index * EDID_DESCRIPTOR_BYTES;
-        let descriptor = block.get(start..start + EDID_DESCRIPTOR_BYTES)?;
-        if descriptor[0] == 0 && descriptor[1] == 0 {
-            continue;
-        }
-        let width = u32::from(descriptor[2]) | (u32::from(descriptor[4] & 0xf0) << 4);
-        let height = u32::from(descriptor[5]) | (u32::from(descriptor[7] & 0xf0) << 4);
-        if width > 0 && height > 0 {
-            return Some(Monitor::new(block, descriptor, (width, height), index));
-        }
-    }
-    None
+    Monitor::parse(edid)
+        .map(|m| m.geometry)
+        .filter(|g| *g != (0, 0))
 }
 
 /// Decode an EDID block mailbox response into the monitor's preferred `(width, height)`.
 pub fn decode_edid_response(buffer: &[u8]) -> Result<(u32, u32), MailboxError> {
-    decode_monitor(buffer).map(|display| display.geometry)
+    preferred_timing(decode_block(buffer, 0)?).ok_or(MailboxError::MalformedResponse)
 }
 
 /// Decode the base block before the next property request reuses the buffer.
 pub fn decode_monitor(buffer: &[u8]) -> Result<Monitor, MailboxError> {
+    Monitor::parse(decode_block(buffer, 0)?).ok_or(MailboxError::MalformedResponse)
+}
+
+/// Validate the property envelope and the returned block index.
+pub fn decode_block(buffer: &[u8], index: u32) -> Result<&[u8], MailboxError> {
     let size = usize::try_from(get_u32(buffer, 0)?).map_err(|_| MailboxError::MalformedResponse)?;
     if size < HEADER_BYTES + 4 || size > buffer.len() || size > MAX_PROPERTY_BYTES {
         return Err(MailboxError::MalformedResponse);
@@ -367,7 +345,7 @@ pub fn decode_monitor(buffer: &[u8]) -> Result<Monitor, MailboxError> {
             return Err(MailboxError::MalformedResponse);
         }
         let status = get_u32(buffer, values + 4)?;
-        if get_u32(buffer, values)? != 0 {
+        if get_u32(buffer, values)? != index {
             return Err(MailboxError::MalformedResponse);
         }
         if status != 0 {
@@ -383,7 +361,7 @@ pub fn decode_monitor(buffer: &[u8]) -> Result<Monitor, MailboxError> {
         let edid = buffer
             .get(data_start..data_end)
             .ok_or(MailboxError::MalformedResponse)?;
-        timing = Some(monitor_info(edid).ok_or(MailboxError::MalformedResponse)?);
+        timing = Some(edid);
         cursor = end;
     }
     if cursor + 4 > size {

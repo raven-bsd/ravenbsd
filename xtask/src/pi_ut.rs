@@ -232,7 +232,7 @@ fn pi4_bluetooth_keeps_pl011_console() {
         .read_to_string(&mut config)
         .unwrap();
     assert!(config.contains("dtoverlay=miniuart-bt\n"));
-    assert!(config.ends_with("include hdmi.txt\n"));
+    assert!(!config.contains("hdmi.txt"));
     assert!(!config.contains("disable-bt"));
     assert!(config.contains("core_freq=250\n"));
     assert!(config.contains("enable_uart=1\n"));
@@ -365,14 +365,8 @@ fn boot_partition_contains_the_required_files() {
     let fs = fatfs::FileSystem::new(Cursor::new(esp.clone()), fatfs::FsOptions::new())
         .expect("fat filesystem");
     let root = fs.root_dir();
-    let mut hdmi = String::new();
-    root.open_file("hdmi.txt")
-        .unwrap()
-        .read_to_string(&mut hdmi)
-        .unwrap();
-    assert!(hdmi.contains("[EDID="));
-    assert!(hdmi.lines().all(|s| s.is_empty() || s.starts_with('#')));
-    assert!(CONFIG_TXT.ends_with("include hdmi.txt\n"));
+    assert!(root.open_file("hdmi.txt").is_err());
+    assert!(!CONFIG_TXT.contains("include hdmi.txt"));
     let mut names: Vec<String> = root
         .iter()
         .map(|entry| entry.expect("entry").file_name())

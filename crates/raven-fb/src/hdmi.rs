@@ -3,6 +3,7 @@
 //! firmware GET_DISPLAY_TIMING / SET_TIMING, 36-byte little-endian payload.
 //! Keep the original payload intact for rollback (including VIC and flags).
 
+use super::super::display::{Capabilities, DisplayDriver, Timing};
 use super::{Monitor, RESPONSE_BIT, RESPONSE_SUCCESS, Writer, get_u32};
 
 const COUNT: u32 = 0x40013;
@@ -12,6 +13,14 @@ const SET: u32 = 0x48017;
 const LIMITS: u32 = 0x40018;
 const INTERLACE: u32 = 4;
 const DOUBLE_CLOCK: u32 = 1 << 10;
+
+/// Firmware-reserved SDRAM from GET_VC_MEMORY, in ARM physical addresses.
+pub fn video_memory(exchange: &mut impl FnMut(&mut [u8]) -> bool) -> Option<(u64, u64)> {
+    let [base, len] = property(exchange, 0x10006, [0, 0])?;
+    let end = base.checked_add(len)?;
+    (base != 0 && len != 0 && (base | len) & 4095 == 0 && end <= super::VCBUS_SDRAM_WINDOW)
+        .then_some((u64::from(base), u64::from(len)))
+}
 
 fn property<const N: usize>(
     exchange: &mut impl FnMut(&mut [u8]) -> bool,
@@ -32,7 +41,8 @@ fn property<const N: usize>(
         || get_u32(msg, 4).ok()? != RESPONSE_SUCCESS
         || get_u32(msg, 8).ok()? != tag
         || get_u32(msg, 12).ok()? != bytes
-        || get_u32(msg, 16).ok()? != RESPONSE_BIT | bytes
+        || !(get_u32(msg, 16).ok()? == RESPONSE_BIT | bytes
+            || (tag == SET && get_u32(msg, 16).ok()? == RESPONSE_BIT))
         || get_u32(msg, msg.len() - 4).ok()? != 0
     {
         return None;
@@ -44,17 +54,24 @@ fn property<const N: usize>(
     Some(result)
 }
 
-/// One verified firmware timing and the value preceding any switch.
+/// Firmware timing, with readback evidence kept separate from a SET acknowledgement.
 #[derive(Clone, Copy)]
 pub struct Signal {
-    original: [u32; 9],
+    original: Option<[u32; 9]>,
     current: [u32; 9],
+    verified: bool,
 }
 
-fn read(exchange: &mut impl FnMut(&mut [u8]) -> bool, id: u32) -> Option<[u32; 9]> {
+// An unsupported query or zeroed timing is distinct from a contradictory signal.
+fn read(exchange: &mut impl FnMut(&mut [u8]) -> bool, id: u32) -> Result<Option<[u32; 9]>, ()> {
     let mut query = [0; 9];
     query[0] = id;
-    let t = property(exchange, GET, query)?;
+    let Some(t) = property(exchange, GET, query) else {
+        return Ok(None);
+    };
+    if t == query || t == [0; 9] {
+        return Ok(None);
+    }
     let axis =
         |active, start, end, total| 0 < active && active <= start && start < end && end <= total;
     (t[0] & 255 == id
@@ -62,7 +79,8 @@ fn read(exchange: &mut impl FnMut(&mut [u8]) -> bool, id: u32) -> Option<[u32; 9
         && t[1] <= 600_000
         && axis(t[2] & 65535, t[2] >> 16, t[3] & 65535, t[3] >> 16)
         && axis(t[4] >> 16, t[5] & 65535, t[5] >> 16, t[6] & 65535))
-    .then_some(t)
+    .then_some(Some(t))
+    .ok_or(())
 }
 
 impl Signal {
@@ -86,27 +104,34 @@ impl Signal {
 
     /// Whether a non-default timing was verified.
     pub fn changed(self) -> bool {
-        self.current != self.original
+        Some(self.current) != self.original
+    }
+
+    /// False on firmware which acknowledges SET but exposes no GET timing.
+    pub fn verified(self) -> bool {
+        self.verified
     }
 
     /// Recheck after the firmware has allocated the framebuffer.
     pub fn verify(self, exchange: &mut impl FnMut(&mut [u8]) -> bool) -> bool {
-        read(exchange, self.current[0] & 255) == Some(self.current)
+        read(exchange, self.current[0] & 255) == Ok(Some(self.current))
     }
 
     /// Restore the previous timing if display allocation or verification failed.
     pub fn restore(self, exchange: &mut impl FnMut(&mut [u8]) -> bool) -> Option<Self> {
-        let _ = property(exchange, SET, self.original);
+        let original = self.original?;
+        let _ = property(exchange, SET, original);
         let old = Self {
-            current: self.original,
+            current: original,
+            verified: true,
             ..self
         };
         old.verify(exchange).then_some(old)
     }
 }
 
-/// Only switch a single HDMI output with an unambiguous preferred EDID
-/// descriptor. No synthesized timings, rounding of porches or scaling.
+/// Probe a single HDMI pipeline. The mailbox interface is the Pi firmware
+/// ABI documented by Raspberry Pi's vc4_firmware_kms.c (set_timings).
 pub fn select(
     exchange: &mut impl FnMut(&mut [u8]) -> bool,
     monitor: Option<&Monitor>,
@@ -117,67 +142,101 @@ pub fn select(
     let [id @ (2 | 7)] = property(exchange, ID, [0])? else {
         return None;
     };
-    let original = read(exchange, id)?;
-    let old = Signal {
+    let original = read(exchange, id).ok()?;
+    let old = original.map(|current| Signal {
         original,
-        current: original,
-    };
-    let Some(display) = monitor.filter(|m| m.preferred) else {
-        return Some(old);
-    };
-    let Some(mode) = display.progressive.as_ref() else {
-        return Some(old);
-    };
-    if (old.geometry() == display.geometry && original[8] & INTERLACE == 0)
-        || !mode.even_horizontal()
-        || original[8] & DOUBLE_CLOCK != 0
-    {
-        return Some(old);
+        current,
+        verified: true,
+    });
+    let Some(display) = monitor else { return old };
+    if original.is_some_and(|t| t[8] & DOUBLE_CLOCK != 0) {
+        return old;
     }
-    let Some(limits) = property(exchange, LIMITS, [0, 0]) else {
-        return Some(old);
-    };
-    let limit = if id == 2 { limits[0] } else { limits[1] };
-    let [w, hp, hf, hs, hb] = mode.horizontal;
-    let [h, vp, vf, vs, vb] = mode.vertical;
-    let refresh = (mode.refresh_millihz() + 500) / 1000;
-    if mode.clock_hz > limit
-        || mode.clock_hz < 25_000_000
-        || w > 4096
-        || h > 2160
-        || refresh == 0
-        || refresh > u64::from(u16::MAX)
-        || hf == 0
-        || hb == 0
-        || vf == 0
-        || vb == 0
-    {
-        return Some(old);
+    // Older firmware may omit the per-port limit. Stay within single-link
+    // DVI bandwidth in that case, never overriding a smaller advertised cap.
+    let limit = property(exchange, LIMITS, [0, 0])
+        .map(|limits| if id == 2 { limits[0] } else { limits[1] })
+        .filter(|&hz| hz != 0)
+        .unwrap_or(165_000_000);
+    display
+        .configure(&mut VideoCore {
+            exchange,
+            id,
+            original,
+            limit,
+        })
+        .unwrap_or(old)
+}
+
+struct VideoCore<'a, F> {
+    exchange: &'a mut F,
+    id: u32,
+    original: Option<[u32; 9]>,
+    limit: u32,
+}
+
+impl<F: FnMut(&mut [u8]) -> bool> DisplayDriver for VideoCore<'_, F> {
+    type Output = Option<Signal>;
+
+    fn supports(&self, mode: &Timing) -> bool {
+        let refresh = (mode.refresh_millihz() + 500) / 1000;
+        let caps = Capabilities {
+            clock_hz: 25_000_000..=self.limit.min(600_000_000),
+            max_width: 4096,
+            max_height: 2160,
+            horizontal_step: 2,
+        };
+        caps.supports(mode) && (1..=u64::from(u16::MAX)).contains(&refresh)
     }
-    let pair = |lo, hi| lo | (hi << 16);
-    // Custom timing: no CEA VIC. Preserve RGB range and DVI signalling.
-    let flags = (original[8] & 0x300) | hp | (vp << 1);
-    let target = [
-        id,
-        mode.clock_hz / 1000,
-        pair(w, w + hf),
-        pair(w + hf + hs, w + hf + hs + hb),
-        pair(0, h),
-        pair(h + vf, h + vf + vs),
-        h + vf + vs + vb,
-        refresh as u32,
-        flags,
-    ];
-    // SET may return an empty acknowledgement. Read the actual signal even
-    // on an error, since firmware may have applied the request.
-    let _ = property(exchange, SET, target);
-    match read(exchange, id) {
-        Some(current) if current == original => Some(old),
-        Some(current)
-            if current[1..7] == target[1..7] && current[8] & (7 | DOUBLE_CLOCK) == flags & 7 =>
-        {
-            Some(Signal { original, current })
+
+    fn program(&mut self, mode: Timing) -> Self::Output {
+        let id = self.id;
+        let original = self.original;
+        let exchange = &mut self.exchange;
+        let [w, hp, ..] = mode.horizontal;
+        let [h, vp, ..] = mode.vertical;
+        let (hs, he, ht) = mode.horizontal_edges();
+        let (vs, ve, vt) = mode.vertical_edges();
+        let refresh = (mode.refresh_millihz() + 500) / 1000;
+        let pair = |lo, hi| lo | (hi << 16);
+        // Custom timing: no CEA VIC. Preserve RGB range and DVI signalling.
+        let flags = original.map_or(0, |t| t[8] & 0x300) | hp | (vp << 1);
+        let target = [
+            id,
+            mode.clock_hz / 1000,
+            pair(w, hs),
+            pair(he, ht),
+            pair(0, h),
+            pair(vs, ve),
+            vt,
+            refresh as u32,
+            flags,
+        ];
+        // SET may return an empty acknowledgement. Read the actual signal even
+        // on an error, since firmware may have applied the request.
+        let matches =
+            |t: &[u32; 9]| t[1..7] == target[1..7] && t[8] & (7 | DOUBLE_CLOCK) == flags & 7;
+        let requested = Signal {
+            original,
+            current: target,
+            verified: false,
+        };
+        if let Some(current) = original.filter(matches) {
+            return Some(Signal {
+                original,
+                current,
+                verified: true,
+            });
         }
-        _ => old.restore(exchange),
+        let acknowledged = property(exchange, SET, target).is_some();
+        match read(exchange, id) {
+            Ok(Some(current)) if Some(current) == original || matches(&current) => Some(Signal {
+                original,
+                current,
+                verified: true,
+            }),
+            Ok(None) if original.is_none() && acknowledged => Some(requested),
+            _ => requested.restore(exchange),
+        }
     }
 }

@@ -21,11 +21,8 @@ use raven_plat::mailbox::{
 };
 use raven_plat::{Mailbox, Platform};
 
-const MBOX_READ: usize = 0x00;
-const MBOX_STATUS: usize = 0x18;
 const MBOX_WRITE: usize = 0x20;
 const MBOX_FULL: u32 = 1 << 31;
-const MBOX_EMPTY: u32 = 1 << 30;
 const MBOX_CHANNEL: u32 = 8;
 const MBOX_RETRIES: usize = 1_000_000;
 
@@ -70,14 +67,13 @@ impl Mailbox for HardwareMailbox {
         let word = (self.buffer.bus_address() & !0xf) | u64::from(MBOX_CHANNEL);
         let word = u32::try_from(word).map_err(|_| Errno::EINVAL)?;
 
-        self.wait_status(MBOX_FULL, false)?;
+        self.wait_for_space()?;
         self.registers
             .write_u32(MBOX_WRITE, word)
             .map_err(|_| Errno::EIO)?;
-        self.wait_status(MBOX_EMPTY, false)?;
-        let reply = self.registers.read_u32(MBOX_READ).map_err(|_| Errno::EIO)?;
-        if reply & 0xf != MBOX_CHANNEL {
-            return Err(Errno::EPROTO);
+        if !raven_pi4::mailbox::receive(word, MBOX_RETRIES, |reg| self.registers.read_u32(reg).ok())
+        {
+            return Err(Errno::ETIMEDOUT);
         }
         raven_rt::dma_sync(self.handle, 0, size as u64, DMA_SYNC_FROM_DEVICE)
             .map_err(|_| Errno::EIO)?;
@@ -90,14 +86,14 @@ impl Mailbox for HardwareMailbox {
 }
 
 impl HardwareMailbox {
-    fn wait_status(&mut self, mask: u32, set: bool) -> Result<(), Errno> {
+    fn wait_for_space(&self) -> Result<(), Errno> {
         let mut attempt = 0usize;
         while attempt < MBOX_RETRIES {
             let status = self
                 .registers
-                .read_u32(MBOX_STATUS)
+                .read_u32(raven_pi4::mailbox::WRITE_STATUS)
                 .map_err(|_| Errno::EIO)?;
-            if (status & mask != 0) == set {
+            if status & MBOX_FULL == 0 {
                 return Ok(());
             }
             spin_loop();

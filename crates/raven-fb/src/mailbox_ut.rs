@@ -222,6 +222,7 @@ fn rejects_nonzero_virtual_offset_or_wrong_alpha() {
 
 fn edid_block_at(width: u32, height: u32, slot: usize) -> [u8; EDID_BLOCK_BYTES] {
     let mut block = [0u8; EDID_BLOCK_BYTES];
+    block[18..20].copy_from_slice(&[1, 4]);
     block[..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
     let start = EDID_DESCRIPTOR_START + slot * EDID_DESCRIPTOR_BYTES;
     let descriptor = &mut block[start..start + EDID_DESCRIPTOR_BYTES];
@@ -284,13 +285,90 @@ fn decodes_the_edid_preferred_timing_from_the_response() {
 }
 
 #[test]
+fn edid_extension_reply_must_match_requested_block() {
+    let mut buf = [0; MAX_PROPERTY_BYTES];
+    let len = encode_edid_request(&mut buf, 1).unwrap();
+    let block = edid_block(800, 600);
+    respond_edid(&mut buf, len, &block, 0);
+    assert!(decode_block(&buf, 1).is_err());
+    put_u32(&mut buf, 20, 1);
+    assert_eq!(decode_block(&buf, 1).unwrap(), block);
+}
+
+fn panel_monitor() -> Monitor {
+    let mut block = edid_block(1024, 600);
+    block[24] = 2;
+    block[54..66].copy_from_slice(&[0x24, 0x13, 0, 0x20, 0x41, 88, 24, 0x20, 40, 104, 0x36, 0]);
+    block[71] = 0x1a;
+    block[127] = block[..127].iter().fold(0u8, |s, b| s.wrapping_sub(*b));
+    Monitor::parse(&block).unwrap()
+}
+
+#[test]
+fn malformed_current_signal_is_not_an_absent_readback() {
+    let monitor = panel_monitor();
+    let mut exchange = |msg: &mut [u8]| {
+        let size = read_u32(msg, 12);
+        put_u32(msg, 4, RESPONSE_SUCCESS);
+        put_u32(msg, 16, RESPONSE_BIT | size);
+        match read_u32(msg, 8) {
+            0x40013 => put_u32(msg, 20, 1),
+            0x40016 => put_u32(msg, 20, 2),
+            0x40017 => put_u32(msg, 24, 49000), // nonzero clock but invalid totals
+            _ => panic!("must stop at malformed readback"),
+        }
+        true
+    };
+    assert!(hdmi::select(&mut exchange, Some(&monitor)).is_none());
+}
+
+#[test]
+fn hdmi_programs_valid_dtd_when_get_timing_is_unavailable() {
+    let monitor = panel_monitor();
+    for ack in [false, true] {
+        let mut writes = 0;
+        let signal = hdmi::select(
+            &mut |msg| {
+                let size = read_u32(msg, 12);
+                put_u32(msg, 4, RESPONSE_SUCCESS);
+                match read_u32(msg, 8) {
+                    0x40013 => put_u32(msg, 20, 1),
+                    0x40016 => put_u32(msg, 20, 2),
+                    0x40018 => put_u32(msg, 20, 297_000_000),
+                    0x40017 => return true,
+                    0x48017 => {
+                        writes += 1;
+                        assert_eq!(read_u32(msg, 24), 49_000);
+                        assert_eq!(read_u32(msg, 32), (1312 << 16) | 1168);
+                        assert_eq!(read_u32(msg, 44), 624);
+                        if ack {
+                            put_u32(msg, 16, RESPONSE_BIT);
+                        }
+                        return true;
+                    }
+                    _ => panic!(),
+                }
+                put_u32(msg, 16, RESPONSE_BIT | size);
+                true
+            },
+            Some(&monitor),
+        );
+        assert_eq!(writes, 1);
+        assert_eq!(
+            signal.map(|s| (s.geometry(), s.verified())),
+            ack.then_some(((1024, 600), false))
+        );
+    }
+}
+
+#[test]
 fn hdmi_switches_signal_only_after_validated_preference_and_checks_readback() {
     let mut block = edid_block(1024, 600);
     block[24] = 2;
     block[54..66].copy_from_slice(&[0x00, 0x14, 0, 0x40, 0x41, 88, 35, 0x20, 40, 80, 0x35, 0]);
     block[71] = 0x1a;
     block[127] = block[..127].iter().fold(0u8, |s, b| s.wrapping_sub(*b));
-    let monitor = monitor_info(&block).unwrap();
+    let monitor = Monitor::parse(&block).unwrap();
     let old = [
         2,
         148500,
@@ -393,7 +471,7 @@ fn edid_identifies_odd_pi4_horizontal_timings_without_rounding() {
     block[54..66].copy_from_slice(&[0x24, 0x13, 0, 0x20, 0x41, 88, 22, 0x20, 5, 13, 0x23, 0]);
     block[71] = 0x1c;
     block[127] = block[..127].iter().fold(0u8, |s, b| s.wrapping_sub(*b));
-    let display = monitor_info(&block).unwrap();
+    let display = Monitor::parse(&block).unwrap();
     assert!(!display.preferred);
     let mode = display.progressive.unwrap();
     assert_eq!(mode.horizontal, [1024, 0, 5, 13, 270]);

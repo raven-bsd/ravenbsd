@@ -8,9 +8,8 @@
 //! clears a nonzero border when the firmware permits it, and recovers the full raster before
 //! requesting a linear display buffer with virtual size equal to physical size, zero virtual
 //! offsets, ignored alpha and zero overscan over mailbox channel 8. Monitor EDID preferred timing
-//! may be requested through SET_TIMING with readback before allocating scanout. Overriding a
-//! different negotiated mode with the EDID preference would make the firmware scale the
-//! framebuffer. The buffer is mapped through the existing HHDM, and every kernel log line is
+//! may be requested through SET_TIMING before allocating scanout. The buffer
+//! is mapped through the existing HHDM, and every kernel log line is
 //! mirrored to it. The UART remains the primary/recovery console: a missing mailbox, a malformed
 //! property response or an unmapped buffer logs one fallback line and leaves serial output
 //! untouched.
@@ -26,8 +25,9 @@
 //! `fb_output` keeps parsing ordered while a sleeping worker snapshots bounded dirty cells and
 //! paints outside the terminal/IRQ lock, as in FreeBSD VT.
 
+use crate::sync::IrqSpinLock;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::HHDM_BASE;
 
@@ -36,6 +36,9 @@ use crate::arch::HHDM_BASE;
 #[path = "../../../../crates/raven-fb/src/cell.rs"]
 #[allow(dead_code, clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 mod cell;
+#[path = "../../../../crates/raven-fb/src/display.rs"]
+#[allow(dead_code, clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+mod display;
 #[path = "../../../../crates/raven-fb/src/font.rs"]
 #[allow(dead_code, clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 mod font;
@@ -57,20 +60,14 @@ use pixel::PixelFormat;
 use present::ConsoleLayout;
 #[path = "fb_output.rs"]
 mod output;
-pub use output::{begin_batch, end_batch, start_deferred, write_text};
+pub use output::{begin_batch, end_batch, write_text};
 
 /// Pi 4 mailbox register window (peripheral base `0xFE00_0000` + `0xB880`).
 const MAILBOX_PHYS: u64 = 0xFE00_B880;
-/// Mailbox 0 read register.
-const MAILBOX_READ: u64 = 0x00;
-/// Mailbox status register (full/empty bits).
-const MAILBOX_STATUS: u64 = 0x18;
 /// Mailbox 1 write register.
 const MAILBOX_WRITE: u64 = 0x20;
 /// Status bit: the interface cannot accept a write.
 const STATUS_FULL: u32 = 0x8000_0000;
-/// Status bit: no response is pending.
-const STATUS_EMPTY: u32 = 0x4000_0000;
 /// Property-buffer channel.
 const CHANNEL_PROPERTY: u32 = 8;
 /// First address outside the HHDM RAM window mapped by the Pi 4 entry stub.
@@ -78,7 +75,7 @@ const HHDM_RAM_END: u64 = 0x8000_0000;
 /// AArch64 cache-line size used for maintenance (Cortex-A72 is 64 bytes).
 const CACHE_LINE: usize = 64;
 /// Bounded mailbox polls; a stuck firmware interface falls back to UART.
-const MAILBOX_POLLS: u32 = 2_000_000;
+const MAILBOX_POLLS: usize = 2_000_000;
 
 /// Firmware requires 16-byte alignment, but cache invalidation requires exclusive cache lines.
 /// Padding this object to 64-byte boundaries prevents discarding adjacent dirty kernel state.
@@ -90,21 +87,22 @@ const _: () = assert!(core::mem::size_of::<AlignedBuffer>().is_multiple_of(CACHE
 
 struct BufferCell(UnsafeCell<AlignedBuffer>);
 
-// SAFETY: only single-threaded mailbox initialization accesses this buffer.
+// SAFETY: one boot producer hands off to one monitor thread. A timeout
+// permanently retires the buffer before any further CPU access.
 unsafe impl Sync for BufferCell {}
 
 static BUFFER: BufferCell = BufferCell(UnsafeCell::new(AlignedBuffer(
     [0; mailbox::MAX_PROPERTY_BYTES],
 )));
 
-static ACTIVE: AtomicBool = AtomicBool::new(false);
+static BOOT_MONITOR: IrqSpinLock<Option<display::Monitor>> = IrqSpinLock::new(None);
+static MAILBOX_FAILED: AtomicBool = AtomicBool::new(false);
+static MAILBOX_BASE: AtomicU64 = AtomicU64::new(HHDM_BASE.wrapping_add(MAILBOX_PHYS));
+static WATCHING: AtomicBool = AtomicBool::new(false);
 static KERNEL_OFFSET: AtomicU64 = AtomicU64::new(0);
 static FRAMEBUFFER_PHYS: AtomicU64 = AtomicU64::new(0);
 static FRAMEBUFFER_LEN: AtomicU64 = AtomicU64::new(0);
-static FRAMEBUFFER_WIDTH: AtomicU32 = AtomicU32::new(0);
-static FRAMEBUFFER_HEIGHT: AtomicU32 = AtomicU32::new(0);
-static FRAMEBUFFER_PITCH: AtomicU32 = AtomicU32::new(0);
-static FRAMEBUFFER_DEPTH: AtomicU32 = AtomicU32::new(0);
+static GEOMETRY: IrqSpinLock<Option<Geometry>> = IrqSpinLock::new(None);
 
 /// Active HDMI framebuffer geometry reported by the firmware.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,16 +119,7 @@ pub struct Geometry {
 
 /// Return the live framebuffer geometry, or `None` when the HDMI console is not active.
 pub fn geometry() -> Option<Geometry> {
-    let width = FRAMEBUFFER_WIDTH.load(Ordering::Acquire);
-    let height = FRAMEBUFFER_HEIGHT.load(Ordering::Acquire);
-    let pitch = FRAMEBUFFER_PITCH.load(Ordering::Acquire);
-    let depth = FRAMEBUFFER_DEPTH.load(Ordering::Acquire);
-    (width != 0 && height != 0 && pitch != 0 && depth != 0).then_some(Geometry {
-        width,
-        height,
-        pitch,
-        depth,
-    })
+    *GEOMETRY.lock()
 }
 
 /// Usable text columns for the native Terminus strike and framebuffer width.
@@ -139,7 +128,8 @@ pub fn columns() -> Option<u32> {
     Some(ConsoleLayout::new(mode.width, mode.height)?.columns())
 }
 
-/// Physical display-buffer range handed over by the firmware, once `init` has succeeded.
+/// Reserved VideoCore aperture, or just the initial buffer when the firmware
+/// cannot supply an exclusive aperture.
 ///
 /// The kernel's own page tables must map this range through the HHDM before the first logger
 /// write after the TTBR switch: the firmware may allocate the buffer inside the GPU memory hole
@@ -158,25 +148,79 @@ pub fn set_kernel_offset(offset: u64) {
     KERNEL_OFFSET.store(offset, Ordering::Release);
 }
 
-/// Query the firmware display buffer and start mirroring kernel log output to it.
-///
-/// Prefer verified HDMI timing; retain the firmware geometry path when the
-/// optional timing properties are unavailable. `hdmi=firmware` suppresses SET.
-///
-/// The requested response is validated against the requested physical/virtual geometry, depth,
-/// pixel order and pitch before the buffer is mapped. Any mailbox, geometry or validation
-/// failure is logged and leaves the UART-only path in place.
-pub fn init(auto: bool) {
-    if ACTIVE.load(Ordering::Acquire) {
-        return;
-    }
+/// Probe once before paging. Map the reserved VideoCore hole so a later
+/// allocation may move within it without dereferencing an unmapped address.
+pub fn init(memory: &[raven_bootinfo::MemoryRegion]) {
     let offset = KERNEL_OFFSET.load(Ordering::Acquire);
     if offset == 0 {
         crate::kprintln!("fb: no Pi 4 kernel offset; UART only");
         return;
     }
+    if let Some((base, len)) = mailbox::hdmi::video_memory(&mut |m| timing_property(offset, m))
+        && !memory
+            .iter()
+            .any(|r| r.base < base.saturating_add(len) && r.base.saturating_add(r.len) > base)
+    {
+        FRAMEBUFFER_PHYS.store(base, Ordering::Release);
+        FRAMEBUFFER_LEN.store(len, Ordering::Release);
+    }
     let monitor = query_edid(offset);
-    let edid = monitor.as_ref().map(|m| m.geometry);
+    configure(offset, monitor, false);
+    if geometry().is_some() {
+        *BOOT_MONITOR.lock() = monitor;
+    }
+}
+
+/// The boot producer hands the mailbox over to one sleeping probe thread.
+pub fn start_deferred() -> Result<(), raven_abi::errno::Errno> {
+    output::start_deferred()?;
+    if MAILBOX_FAILED.load(Ordering::Acquire) || WATCHING.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
+    // The early peripheral HHDM does not survive the TTBR switch.
+    if let Ok(base) = crate::memory::mmio::map_mmio(MAILBOX_PHYS, 0x40) {
+        MAILBOX_BASE.store(base as u64, Ordering::Release);
+        if crate::sched::spawn_kernel("fb-monitor", watch_display).is_err() {
+            crate::kprintln!("fb: display monitoring unavailable");
+        }
+    }
+    Ok(())
+}
+
+fn watch_display() {
+    let offset = KERNEL_OFFSET.load(Ordering::Acquire);
+    let mut changes = display::Changes::new(*BOOT_MONITOR.lock());
+    loop {
+        let _ = crate::sched::sleep::sleep_ns(1_000_000_000);
+        let monitor = query_edid(offset);
+        if MAILBOX_FAILED.load(Ordering::Acquire) {
+            return;
+        }
+        if !changes.observe(monitor) {
+            continue;
+        }
+        while !output::detach() {
+            let _ = crate::sched::sleep::sleep_ns(40_000_000);
+        }
+        *GEOMETRY.lock() = None;
+        if monitor.is_some() {
+            configure(offset, monitor, true);
+            // A stable unsupported sink must not trigger repeated mode sets.
+            if geometry().is_some() && output::start_deferred().is_err() {
+                crate::kprintln!("fb: using synchronous output after display change");
+            }
+        }
+    }
+}
+
+fn configure(offset: u64, monitor: Option<display::Monitor>, runtime: bool) {
+    let edid = monitor
+        .as_ref()
+        .map(|m| m.geometry)
+        .filter(|g| *g != (0, 0));
+    if let Some(m) = &monitor {
+        log_monitor(m);
+    }
     let firmware = query_geometry(offset);
     let overscan_before = query_overscan(offset);
     let overscan_after = settle_overscan(offset, overscan_before);
@@ -199,35 +243,31 @@ pub fn init(auto: bool) {
     );
     // A timed-out request may still own the DMA buffer. Do not submit a
     // second timing request or a framebuffer allocation through it.
-    let failed = core::cell::Cell::new(false);
-    let mut exchange = |msg: &mut [u8]| {
-        failed.set(failed.get() || !timing_property(offset, msg));
-        !failed.get()
-    };
+    let mut exchange = |msg: &mut [u8]| timing_property(offset, msg);
     let clear = overscan_after == Some([0; 4]);
-    let mut signal =
-        mailbox::hdmi::select(&mut exchange, monitor.as_ref().filter(|_| auto && clear));
-    if failed.get() {
+    let mut signal = mailbox::hdmi::select(&mut exchange, monitor.as_ref().filter(|_| clear));
+    if MAILBOX_FAILED.load(Ordering::Acquire) {
         crate::kprintln!("fb: HDMI mailbox transport failed; UART only");
         return;
     }
-    let default = DisplayRequest::default();
     let raster = signal
         .filter(|_| clear)
         .map(|s| s.geometry())
         .or(firmware_full);
-    let (primary_width, primary_height, primary_source) = match raster {
-        Some((width, height)) => (width, height, "firmware"),
-        None => match edid {
-            Some((width, height)) => (width, height, "edid"),
-            None => (default.width, default.height, "fallback"),
-        },
+    let Some((primary_width, primary_height)) = raster else {
+        crate::kprintln!("fb: no usable display geometry; UART only");
+        return;
+    };
+    let primary_source = if signal.is_some_and(|s| s.changed()) {
+        "edid"
+    } else {
+        "firmware"
     };
     let mut selected =
         request_display(offset, primary_width, primary_height).map(|info| (info, primary_source));
     if let Some(active) = signal
         && active.changed()
-        && (selected.is_none() || !active.verify(&mut exchange))
+        && (selected.is_none() || (active.verified() && !active.verify(&mut exchange)))
     {
         crate::kprintln!("fb: HDMI allocation or readback failed; restoring boot timing");
         signal = active.restore(&mut exchange);
@@ -238,7 +278,7 @@ pub fn init(auto: bool) {
         let (w, h) = restored.geometry();
         selected = request_display(offset, w, h).map(|info| (info, "firmware"));
     }
-    if let Some(active) = signal {
+    if let Some(active) = signal.filter(|s| s.verified()) {
         let (w, h) = active.geometry();
         let (clock, x, y, interlace) = active.timing();
         let rate = active.frame_millihz();
@@ -253,23 +293,10 @@ pub fn init(auto: bool) {
             interlace,
             active.changed()
         );
+    } else if signal.is_some() {
+        crate::kprintln!("fb: HDMI SET acknowledged; signal readback unavailable");
     } else {
         crate::kprintln!("fb: HDMI timing unavailable; using firmware framebuffer geometry");
-    }
-    if signal.is_none()
-        && selected.is_none()
-        && let Some((width, height)) = edid
-        && (width, height) != (primary_width, primary_height)
-    {
-        selected = request_display(offset, width, height).map(|info| (info, "edid"));
-    }
-    if signal.is_none()
-        && selected.is_none()
-        && (default.width, default.height) != (primary_width, primary_height)
-        && edid != Some((default.width, default.height))
-    {
-        selected =
-            request_display(offset, default.width, default.height).map(|info| (info, "fallback"));
     }
     let Some((info, mode_source)) = selected else {
         crate::kprintln!("fb: display request failed; UART only");
@@ -313,8 +340,16 @@ pub fn init(auto: bool) {
         crate::kprintln!("fb: display buffer too large");
         return;
     };
-    FRAMEBUFFER_PHYS.store(u64::from(physical), Ordering::Release);
-    FRAMEBUFFER_LEN.store(u64::try_from(length).unwrap_or(u64::MAX), Ordering::Release);
+    if !framebuffer_range().is_some_and(|(start, len)| {
+        u64::from(physical) >= start && end <= start.saturating_add(len)
+    }) {
+        if runtime {
+            crate::kprintln!("fb: new scanout outside mapped VideoCore region; UART only");
+            return;
+        }
+        FRAMEBUFFER_PHYS.store(u64::from(physical), Ordering::Release);
+        FRAMEBUFFER_LEN.store(required, Ordering::Release);
+    }
     // SAFETY: the display buffer is inside the HHDM RAM window and the firmware has handed ownership
     // of the allocation to the ARM core.
     let pixels = unsafe { core::slice::from_raw_parts_mut(base, length) };
@@ -324,8 +359,8 @@ pub fn init(auto: bool) {
         crate::kprintln!("fb: no usable console area; UART only");
         return;
     };
-    // SAFETY: the firmware allocation and mapped bounds were checked above. Init runs once
-    // before ACTIVE is published and the output module owns scanout for the kernel lifetime.
+    // SAFETY: bounds checked above. Boot or successful detach guarantees
+    // no previous console or painter owns the scanout or static cells.
     if let Err(error) = unsafe {
         output::init(
             base as usize,
@@ -339,20 +374,24 @@ pub fn init(auto: bool) {
         crate::kprintln!("fb: presentation rejected: {error:?}; UART only");
         return;
     }
-    FRAMEBUFFER_WIDTH.store(info.width, Ordering::Release);
-    FRAMEBUFFER_HEIGHT.store(info.height, Ordering::Release);
-    FRAMEBUFFER_PITCH.store(info.pitch, Ordering::Release);
-    FRAMEBUFFER_DEPTH.store(info.depth, Ordering::Release);
-    ACTIVE.store(true, Ordering::Release);
+    *GEOMETRY.lock() = Some(Geometry {
+        width: info.width,
+        height: info.height,
+        pitch: info.pitch,
+        depth: info.depth,
+    });
     let order = if info.pixel_order == mailbox::PIXEL_ORDER_RGB {
         "RGB"
     } else {
         "BGR"
     };
     let pitch_exact = info.pitch == row_bytes;
-    let preferred = edid == Some((info.width, info.height))
+    let preferred = monitor.is_some_and(|m| m.preferred && m.progressive.is_some())
+        && edid == Some((info.width, info.height))
         && raster == edid
-        && signal.is_none_or(|s| s.geometry() == (info.width, info.height) && !s.timing().3);
+        && signal.is_some_and(|s| {
+            s.verified() && s.geometry() == (info.width, info.height) && !s.timing().3
+        });
     let full_raster = overscan_after.is_none_or(|[top, bottom, left, right]| {
         top == 0 && bottom == 0 && left == 0 && right == 0
     });
@@ -415,7 +454,7 @@ pub fn init(auto: bool) {
         && (info.width, info.height) != (expected_width, expected_height)
     {
         crate::kprintln!(
-            "fb: framebuffer {}x{} differs from EDID {}x{}; check HDMI timing in BOOT/hdmi.txt",
+            "fb: framebuffer {}x{} differs from EDID {}x{}",
             info.width,
             info.height,
             expected_width,
@@ -438,14 +477,16 @@ pub fn init(auto: bool) {
 
 /// Encode and perform one validated display request.
 fn request_display(offset: u64, width: u32, height: u32) -> Option<mailbox::DisplayInfo> {
+    if MAILBOX_FAILED.load(Ordering::Acquire) {
+        return None;
+    }
     let request = DisplayRequest {
         width,
         height,
         ..DisplayRequest::default()
     };
     let length = {
-        // SAFETY: boot calls `init` once, before any other display-buffer user; the buffer is
-        // owned here and reused for the display allocation request.
+        // SAFETY: exclusive mailbox owner, either boot or the monitor worker.
         let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
         match mailbox::encode_request(buffer, &request) {
             Ok(length) => length,
@@ -520,73 +561,63 @@ fn request_display(offset: u64, width: u32, height: u32) -> Option<mailbox::Disp
     Some(info)
 }
 
-/// Ask the firmware for the first EDID block and return its preferred detailed timing.
+/// Poll silently: a missing display is normal. Copy each block before reuse.
 fn query_edid(offset: u64) -> Option<mailbox::Monitor> {
-    let length = {
-        // SAFETY: boot calls `init` once before any other display-buffer user.
-        let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
-        match mailbox::encode_edid_request(buffer, 0) {
-            Ok(length) => length,
-            Err(error) => {
-                crate::kprintln!("fb: EDID encode failed: {error:?}; continuing without EDID");
-                return None;
-            }
+    let read = |index| -> Option<[u8; 128]> {
+        let mut msg = [0; mailbox::MAX_PROPERTY_BYTES];
+        let len = mailbox::encode_edid_request(&mut msg, index).ok()?;
+        let data = msg.get_mut(..len)?;
+        if !timing_property(offset, data) {
+            return None;
         }
+        mailbox::decode_block(data, index).ok()?.try_into().ok()
     };
-    if let Err(message) = send_mailbox(offset, length) {
-        crate::kprintln!("fb: EDID query failed: {message}; continuing without EDID");
-        return None;
+    let mut display = display::Monitor::parse(&read(0)?)?;
+    if display.extensions() != 0
+        && let Some(ext) = read(1)
+    {
+        display.add_cta(&ext);
     }
-    // SAFETY: `send_mailbox` invalidated the property buffer after the firmware response.
-    let buffer = unsafe { &(*BUFFER.0.get()).0 };
-    let Some(response) = buffer.get(..length) else {
-        crate::kprintln!("fb: EDID property length out of range; continuing without EDID");
-        return None;
-    };
-    match mailbox::decode_monitor(response) {
-        Ok(display) => {
-            if let Some(name) = display.name() {
-                crate::kprintln!("fb: EDID filter [EDID={}]", name);
-            }
-            if let Some(mode) = &display.progressive {
-                let [w, hp, hf, hs, hb] = mode.horizontal;
-                let [h, vp, vf, vs, vb] = mode.vertical;
-                crate::kprintln!(
-                    "fb: EDID DTD progressive preferred={} clock_hz={} refresh_millihz={} even_horizontal={}",
-                    display.preferred,
-                    mode.clock_hz,
-                    mode.refresh_millihz(),
-                    mode.even_horizontal()
-                );
-                crate::kprintln!(
-                    "fb: EDID DTD horizontal={} {} {} {} {} vertical={} {} {} {} {}",
-                    w,
-                    hp,
-                    hf,
-                    hs,
-                    hb,
-                    h,
-                    vp,
-                    vf,
-                    vs,
-                    vb
-                );
-            }
-            Some(display)
-        }
-        Err(error) => {
-            crate::kprintln!(
-                "fb: EDID preferred timing unavailable: {error:?}; continuing without EDID"
-            );
-            None
-        }
+    Some(display)
+}
+
+fn log_monitor(display: &display::Monitor) {
+    if let Some(name) = display.name() {
+        crate::kprintln!("fb: EDID monitor {}", name);
+    }
+    if let Some(mode) = &display.progressive {
+        let [w, hp, hf, hs, hb] = mode.horizontal;
+        let [h, vp, vf, vs, vb] = mode.vertical;
+        crate::kprintln!(
+            "fb: EDID DTD progressive preferred={} clock_hz={} refresh_millihz={} even_horizontal={}",
+            display.preferred,
+            mode.clock_hz,
+            mode.refresh_millihz(),
+            mode.even_horizontal()
+        );
+        crate::kprintln!(
+            "fb: EDID DTD horizontal={} {} {} {} {} vertical={} {} {} {} {}",
+            w,
+            hp,
+            hf,
+            hs,
+            hb,
+            h,
+            vp,
+            vf,
+            vs,
+            vb
+        );
     }
 }
 
 /// Query the firmware's actual overscan values.
 fn query_overscan(offset: u64) -> Option<[u32; 4]> {
+    if MAILBOX_FAILED.load(Ordering::Acquire) {
+        return None;
+    }
     let length = {
-        // SAFETY: boot calls `init` once before any other display-buffer user.
+        // SAFETY: boot or the monitor worker exclusively owns the mailbox.
         let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
         match mailbox::encode_overscan_query(buffer) {
             Ok(length) => length,
@@ -617,8 +648,11 @@ fn query_overscan(offset: u64) -> Option<[u32; 4]> {
 
 /// Ask the firmware to clear the overscan border, returning the applied values.
 fn set_overscan_zero(offset: u64) -> Option<[u32; 4]> {
+    if MAILBOX_FAILED.load(Ordering::Acquire) {
+        return None;
+    }
     let length = {
-        // SAFETY: boot calls `init` once before any other display-buffer user.
+        // SAFETY: boot or the monitor worker exclusively owns the mailbox.
         let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
         match mailbox::encode_overscan_request(buffer, [0; 4]) {
             Ok(length) => length,
@@ -720,10 +754,13 @@ fn settle_overscan(offset: u64, before: Option<[u32; 4]>) -> Option<[u32; 4]> {
 /// Ask the firmware for its configured physical display geometry.
 ///
 /// FreeBSD `bcm2835_mbox_fb_get_w_h` treats a failed query as a probe failure; here it is
-/// non-fatal so the caller can fall back to 1280x720 and keep the UART console available.
+/// non-fatal so the caller can keep the UART console available.
 fn query_geometry(offset: u64) -> Option<(u32, u32)> {
+    if MAILBOX_FAILED.load(Ordering::Acquire) {
+        return None;
+    }
     let length = {
-        // SAFETY: boot calls `init` once before any other display-buffer user.
+        // SAFETY: boot or the monitor worker exclusively owns the mailbox.
         let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
         match mailbox::encode_geometry_request(buffer) {
             Ok(length) => length,
@@ -753,7 +790,10 @@ fn query_geometry(offset: u64) -> Option<(u32, u32)> {
 }
 
 fn timing_property(offset: u64, msg: &mut [u8]) -> bool {
-    // SAFETY: single-threaded boot owns BUFFER until send_mailbox takes over.
+    if MAILBOX_FAILED.load(Ordering::Acquire) {
+        return false;
+    }
+    // SAFETY: boot or the monitor worker exclusively owns the mailbox.
     let Some(dst) = (unsafe { &mut (*BUFFER.0.get()).0 }).get_mut(..msg.len()) else {
         return false;
     };
@@ -772,7 +812,7 @@ fn timing_property(offset: u64, msg: &mut [u8]) -> bool {
 
 /// Hand the encoded property buffer at `length` bytes to mailbox channel 8.
 fn send_mailbox(offset: u64, length: usize) -> Result<(), &'static str> {
-    // SAFETY: the property buffer is owned by the single-threaded boot init path.
+    // SAFETY: boot or the monitor worker exclusively owns the mailbox.
     let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
     let Some(buffer_phys) = (buffer.as_ptr() as u64).checked_sub(offset) else {
         return Err("fb: property buffer has no physical address");
@@ -790,6 +830,7 @@ fn send_mailbox(offset: u64, length: usize) -> Result<(), &'static str> {
     };
     clean_dcache(buffer.as_ptr() as usize, length);
     if !mailbox_call(buffer_bus) {
+        MAILBOX_FAILED.store(true, Ordering::Release);
         return Err("fb: mailbox timeout; UART only");
     }
     invalidate_dcache(buffer.as_ptr() as usize, length);
@@ -842,11 +883,14 @@ fn clean_rows(base: *mut u8, pitch: u32, first: u32, last: u32) {
 }
 
 fn mailbox_call(address: u32) -> bool {
-    let base = HHDM_BASE.wrapping_add(MAILBOX_PHYS);
+    let base = MAILBOX_BASE.load(Ordering::Acquire);
     let mut space = false;
     for _ in 0..MAILBOX_POLLS {
-        // SAFETY: the mailbox frame is mapped through the HHDM device window by the entry stub.
-        if unsafe { read32(base.wrapping_add(MAILBOX_STATUS)) } & STATUS_FULL == 0 {
+        // SAFETY: mapped by the entry stub or the runtime MMIO mapping.
+        if unsafe { read32(base.wrapping_add(raven_pi4::mailbox::WRITE_STATUS as u64)) }
+            & STATUS_FULL
+            == 0
+        {
             space = true;
             break;
         }
@@ -856,27 +900,17 @@ fn mailbox_call(address: u32) -> bool {
         return false;
     }
     barrier();
+    let word = (address & !0xf) | CHANNEL_PROPERTY;
     // SAFETY: the status register reported room and the buffer is clean and 16-byte aligned.
     unsafe {
-        write32(
-            base.wrapping_add(MAILBOX_WRITE),
-            (address & !0xf) | CHANNEL_PROPERTY,
-        );
+        write32(base.wrapping_add(MAILBOX_WRITE), word);
     }
-    for _ in 0..MAILBOX_POLLS {
-        // SAFETY: the mailbox frame is mapped; reading STATUS/READ is a register access.
-        if unsafe { read32(base.wrapping_add(MAILBOX_STATUS)) } & STATUS_EMPTY == 0 {
-            // SAFETY: the status register reported a pending response; READ is the mailbox 0 data
-            // register and pops one channel message.
-            let response = unsafe { read32(base.wrapping_add(MAILBOX_READ)) };
-            if response & 0xf == CHANNEL_PROPERTY {
-                barrier();
-                return (response & !0xf) == (address & !0xf);
-            }
-        }
-        core::hint::spin_loop();
-    }
-    false
+    let received = raven_pi4::mailbox::receive(word, MAILBOX_POLLS, |reg| {
+        // SAFETY: receive reads only STATUS, PEEK and READ in the mapped window.
+        Some(unsafe { read32(base.wrapping_add(reg as u64)) })
+    });
+    barrier();
+    received
 }
 
 /// Clean the data cache for `length` bytes at `address` to the point of coherency.

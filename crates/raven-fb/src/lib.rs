@@ -20,6 +20,9 @@
 extern crate std;
 
 pub mod cell;
+pub mod display;
+#[cfg(test)]
+mod display_ut;
 pub mod font;
 pub mod mailbox;
 

@@ -309,6 +309,7 @@ fn check_mailbox() -> Result<(), String> {
         ));
     }
     let mut edid = [0u8; mailbox::EDID_BLOCK_BYTES];
+    edid[18..20].copy_from_slice(&[1, 4]);
     edid[..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
     let descriptor = &mut edid[54..72];
     descriptor[0] = 0x02;

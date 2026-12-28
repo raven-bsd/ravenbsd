@@ -571,7 +571,6 @@ pub(super) fn inspect(
             == crate::pi::boot_config(Some(&profile.boot.cmdline))?
                 .0
                 .as_bytes()
-            && read("hdmi.txt")? == crate::pi::HDMI_TXT.as_bytes()
             && read("cmdline.txt")? == format!("{}\n", profile.boot.cmdline).as_bytes(),
         "boot configuration mismatch"
     );
