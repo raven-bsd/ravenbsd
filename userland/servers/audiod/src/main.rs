@@ -25,7 +25,9 @@ mod program {
     use raven_rt::spawn::{RtSys, Sys};
     use raven_rt::sync::Mutex;
     use raven_rt::{entry, map_mmio_mut, thread};
-    use raven_scheme::{Client, Ctx, Handler, HandlerResult, Opened, Server};
+    use raven_scheme::{
+        CallReply, Client, Ctx, Handler, HandlerError, HandlerResult, Opened, Server,
+    };
 
     entry!(main);
 
@@ -267,31 +269,74 @@ mod program {
 
     const MASTER: u64 = 1 << 63;
 
-    fn wait_for_drain(file: u64) -> Result<(), Errno> {
-        let mut target = None;
-        for _ in 0..300 {
-            if with_mixer(|m| m.view(file))?.state == StreamState::Stopped {
-                let sink = SINK.lock();
-                let Some(device) = sink.as_ref().filter(|s| s.block_device) else {
-                    return Ok(());
-                };
-                let end = *target.get_or_insert_with(|| device.producer.write_index());
-                if device.producer.read_index().wrapping_sub(end) < (1 << 63) {
-                    return Ok(());
-                }
+    struct Drain {
+        file: u64,
+        token: u64,
+        target: Option<(usize, u64)>,
+        deadline: u64,
+        written: usize,
+        close: bool,
+    }
+
+    fn now_ms() -> Result<u64, Errno> {
+        let t = raven_rt::clock_get(raven_abi::types::clock::MONOTONIC)?;
+        Ok(t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000)
+    }
+
+    impl Drain {
+        fn ready(&mut self) -> Result<bool, Errno> {
+            if now_ms()? >= self.deadline {
+                return Err(Errno::EIO);
             }
-            raven_rt::nanosleep(DEVICE_PERIOD_NS)?;
+            if with_mixer(|m| m.view(self.file))?.state != StreamState::Stopped {
+                return Ok(false);
+            }
+            let sink = SINK.lock();
+            let Some(device) = sink.as_ref().filter(|s| s.block_device) else {
+                return Ok(true);
+            };
+            let (address, end) = *self
+                .target
+                .get_or_insert_with(|| (device.address, device.producer.write_index()));
+            Ok(device.address != address
+                || device.producer.read_index().wrapping_sub(end) < (1 << 63))
         }
-        Err(Errno::EIO)
     }
 
     const INPUT: u64 = MASTER - 1;
     const MIC: u64 = MASTER - 2;
     struct AudioHandler {
+        drains: alloc::vec::Vec<Drain>,
         input: Option<Handle>,
         gain: u8,
         muted: bool,
         next_control: u64,
+    }
+
+    impl AudioHandler {
+        // Encode into the captured response before deferring. Only the
+        // scheme token and frame fence survive the dispatch call.
+        fn drain(&mut self, file: u64, ctx: &Ctx, written: usize, close: bool) -> HandlerError {
+            match now_ms() {
+                Ok(now) => {
+                    self.drains.push(Drain {
+                        file,
+                        token: ctx.token,
+                        target: None,
+                        deadline: now + 3000,
+                        written,
+                        close,
+                    });
+                    HandlerError::Defer(ctx.token)
+                }
+                Err(e) => {
+                    if close {
+                        let _ = with_mixer(|m| m.close(file));
+                    }
+                    e.into()
+                }
+            }
+        }
     }
 
     impl Handler for AudioHandler {
@@ -436,7 +481,13 @@ mod program {
             })
         }
 
-        fn call(&mut self, file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
+        fn call_with(
+            &mut self,
+            file: u64,
+            request: &[u8],
+            response: &mut [u8],
+            ctx: &Ctx,
+        ) -> HandlerResult<CallReply> {
             if let Some(body) = request.strip_prefix(b"OSS\0") {
                 if body.len() != 8 || response.len() < 4 {
                     return Err(Errno::EINVAL.into());
@@ -445,16 +496,16 @@ mod program {
                 let arg = i32::from_le_bytes([body[4], body[5], body[6], body[7]]);
                 let id = if file >= MASTER { u64::MAX } else { file };
                 let value = with_mixer(|m| m.oss(id, op, arg))?;
-                if op == 0x2000_5001 {
-                    wait_for_drain(file)?;
-                }
                 response[..4].copy_from_slice(&value.to_le_bytes());
-                return Ok(4);
+                if op == 0x2000_5001 {
+                    return Err(self.drain(file, ctx, 4, false));
+                }
+                return Ok(CallReply::new(4));
             }
             let decoded = match StreamRequest::decode(request) {
                 Ok(decoded) => decoded,
                 Err(_) => {
-                    return reply(response, StreamResponse::Err(Errno::EINVAL));
+                    return reply(response, StreamResponse::Err(Errno::EINVAL)).map(CallReply::new);
                 }
             };
             let answer = match decoded {
@@ -497,8 +548,8 @@ mod program {
                     if SINK.lock().as_ref().is_some_and(|s| s.block_device) =>
                 {
                     with_mixer(|m| m.call(file, Call::Drain))?;
-                    wait_for_drain(file)?;
-                    StreamResponse::Ok
+                    let written = reply(response, StreamResponse::Ok)?;
+                    return Err(self.drain(file, ctx, written, false));
                 }
                 StreamRequest::Call(call) => with_mixer(|mixer| match mixer.call(file, call) {
                     Ok(Some(status)) => Ok(StreamResponse::Status(status)),
@@ -507,10 +558,10 @@ mod program {
                 })
                 .unwrap_or_else(StreamResponse::Err),
             };
-            reply(response, answer)
+            reply(response, answer).map(CallReply::new)
         }
 
-        fn close(&mut self, file: u64) -> HandlerResult<()> {
+        fn close_with(&mut self, file: u64, ctx: &Ctx) -> HandlerResult<()> {
             if file == MIC {
                 return Ok(());
             }
@@ -529,14 +580,14 @@ mod program {
             if file == 0 {
                 return Ok(());
             }
-            let drain = if with_mixer(|m| m.stream(file).is_ok_and(|s| s.dsp)) {
-                with_mixer(|m| m.oss(file, 0x2000_5001, 0)).and_then(|_| wait_for_drain(file))
-            } else {
-                Ok(())
-            };
-            drain
-                .and(with_mixer(|mixer| mixer.close(file)))
-                .map_err(Into::into)
+            if with_mixer(|m| m.stream(file).is_ok_and(|s| s.dsp)) {
+                if let Err(e) = with_mixer(|m| m.oss(file, 0x2000_5001, 0)) {
+                    let _ = with_mixer(|m| m.close(file));
+                    return Err(e.into());
+                }
+                return Err(self.drain(file, ctx, 0, true));
+            }
+            with_mixer(|m| m.close(file)).map_err(Into::into)
         }
 
         fn fstat(&mut self, _file: u64) -> HandlerResult<Stat> {
@@ -624,12 +675,32 @@ mod program {
         };
         raven_rt::console_println!("audiod: ready ({sink_name}, {PERIOD_FRAMES} frames/period)");
         let mut handler = AudioHandler {
+            drains: alloc::vec::Vec::new(),
             input: None,
             gain: 100,
             muted: false,
             next_control: MASTER,
         };
-        server.run(&mut handler);
+        let replies = server.completer();
+        loop {
+            let timeout = (!handler.drains.is_empty())
+                .then_some(core::time::Duration::from_nanos(DEVICE_PERIOD_NS));
+            if let Some(packet) = server.poll(timeout) {
+                let _ = server.dispatch(packet, &mut handler);
+            }
+            handler.drains.retain_mut(|drain| {
+                let mut result = match drain.ready() {
+                    Ok(false) => return true,
+                    Ok(true) => Ok(drain.written),
+                    Err(e) => Err(e),
+                };
+                if drain.close {
+                    result = result.and(with_mixer(|m| m.close(drain.file)).map(|_| 0));
+                }
+                let _ = replies.complete(drain.token, result);
+                false
+            });
+        }
     }
 }
 
