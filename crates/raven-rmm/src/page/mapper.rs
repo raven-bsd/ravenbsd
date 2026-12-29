@@ -828,11 +828,11 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         };
         for index in crate::PAGE_ENTRIES / 2..crate::PAGE_ENTRIES {
             // SAFETY: both pointers refer to 4 KiB page-table frames returned by the direct map;
-            // `index` is in bounds and entries are 8-byte aligned.
-            let value = unsafe { core::ptr::read_volatile(source.add(index)) };
+            // `index` is in bounds and entries are 8-byte aligned atomic words.
+            let value = unsafe { (*source.add(index)).load(Ordering::Relaxed) };
             // SAFETY: same invariant for the freshly zeroed destination frame.
             unsafe {
-                core::ptr::write_volatile(destination.add(index), value);
+                (*destination.add(index)).store(value, Ordering::Relaxed);
             }
         }
         Ok(root)
@@ -915,12 +915,12 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         Ok(())
     }
 
-    fn frame_pointer(&self, frame: PhysAddr) -> Result<*mut u64, MapError> {
+    fn frame_pointer(&self, frame: PhysAddr) -> Result<*mut AtomicU64, MapError> {
         let pointer = self.memory.phys_to_virt(frame);
         if pointer.is_null() {
             return Err(MapError::OutOfFrames);
         }
-        Ok(pointer.cast::<u64>())
+        Ok(pointer.cast::<AtomicU64>())
     }
 }
 

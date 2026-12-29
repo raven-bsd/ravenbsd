@@ -11,6 +11,8 @@ pub mod aspace;
 #[allow(dead_code)] // The alloc/free API is consumed by S05/S06.
 pub mod frame;
 pub mod heap;
+#[cfg(target_arch = "x86_64")]
+pub mod km01_a01_selftest;
 pub mod km01_selftest;
 pub mod mmio;
 pub mod pager;
@@ -19,6 +21,7 @@ pub mod program_break;
 #[cfg(target_arch = "x86_64")]
 pub mod program_break_selftest;
 pub mod protect_complete;
+pub mod table_reader;
 pub mod table_retire;
 pub mod uspace;
 #[cfg(target_arch = "x86_64")]

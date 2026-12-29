@@ -4065,6 +4065,23 @@ fn none_leaf_flags() -> PageFlags {
     PageFlags::from_bits(PRESENT | NO_EXECUTE)
 }
 
+/// Direct-map memory used by the x86-64 software page-table reader.
+///
+/// The wrapper is the production walker's memory backend; it reports each child-table physical
+/// address to the reader lifetime module immediately before the descriptor is accessed, which
+/// gives the deterministic selftest a pre-child suspension point without adding a path that
+/// bypasses the real `Mapper::translate` walk.
+#[cfg(target_arch = "x86_64")]
+struct SoftwareReaderPhysMemory;
+
+#[cfg(target_arch = "x86_64")]
+impl raven_rmm::PhysMemory for SoftwareReaderPhysMemory {
+    fn phys_to_virt(&self, phys: PhysAddr) -> *mut u8 {
+        crate::memory::table_reader::before_table_read(phys);
+        raven_rmm::PhysMemory::phys_to_virt(&paging::KernelPhysMemory, phys)
+    }
+}
+
 /// True when every present leaf in `[address, address + length)` is user-accessible.
 ///
 /// x86-64 `rep movsb` at CPL0 ignores the U/S bit on reads, so `PROT_NONE`'s present
@@ -4073,14 +4090,18 @@ fn none_leaf_flags() -> PageFlags {
 /// resolving it or returning EFAULT. A present supervisor leaf is rejected with EFAULT here.
 ///
 /// The walk is one page-table traversal per 4 KiB page in the range; `copy_to_user` does not need
-/// it because a user write to the supervisor leaf faults in hardware.
+/// it because a user write to the supervisor leaf faults in hardware. The software reader guard
+/// spans the complete traversal, so a concurrent unmap may detach the child tables and complete
+/// its TLB shootdown while this reader is paused, but the allocator release remains blocked until
+/// this guard is dropped.
 #[cfg(target_arch = "x86_64")]
 pub fn user_range_user_accessible(root: u64, address: u64, length: u64) -> bool {
     let Some(end) = address.checked_add(length) else {
         return false;
     };
+    let _reader = crate::memory::table_reader::TableReaderGuard::enter();
     let mut allocator = paging::KernelFrameAllocator;
-    let memory = paging::KernelPhysMemory;
+    let memory = SoftwareReaderPhysMemory;
     let mut tlb = paging::KernelTlb;
     let Ok(mut mapper) = Mapper::new(PhysAddr(root), &mut allocator, &memory, &mut tlb) else {
         return false;

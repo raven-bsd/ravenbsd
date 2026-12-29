@@ -196,6 +196,10 @@ pub(crate) fn release_page_table_frames(frames: &[PhysAddr]) -> usize {
     if frames.is_empty() {
         return 0;
     }
+    // Hardware completion is not sufficient for software page-table readers: a walker may have
+    // retained a child-table physical address across the shootdown interrupt. The epoch advance
+    // and reader drain happen before any frame can enter the allocator batch.
+    crate::memory::table_reader::quiesce_readers();
     let mut released = 0usize;
     let mut batch = [frame::PhysAddr(0); PAGE_TABLE_FREE_BATCH];
     for chunk in frames.chunks(PAGE_TABLE_FREE_BATCH) {

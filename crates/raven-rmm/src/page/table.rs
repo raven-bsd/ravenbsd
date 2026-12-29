@@ -4,6 +4,8 @@
 
 //! A view of one 4 KiB page table reached through the direct map.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use crate::arch::x86_64::{PAGE_ENTRIES, PAGE_ENTRY_SHIFT, PAGE_SHIFT};
 use crate::{Entry, PhysAddr, PhysMemory, VirtAddr};
 
@@ -45,9 +47,11 @@ impl PageTable {
         }
         let pointer = self.entry_pointer(memory, index)?;
         // SAFETY: `PhysMemory` guarantees the table frame is mapped writable and readable; the
-        // index is in bounds and an entry is 8 bytes at an 8-byte-aligned address.
+        // index is in bounds and an entry is 8 bytes at an 8-byte-aligned address. Atomic
+        // relaxed access keeps concurrent software readers and page-table writers free of a
+        // Rust data race; architectural ordering is supplied by the TLB/retirement barriers.
         Some(Entry::from_raw(unsafe {
-            core::ptr::read_volatile(pointer.cast_const())
+            (*pointer).load(Ordering::Relaxed)
         }))
     }
 
@@ -60,9 +64,10 @@ impl PageTable {
             return false;
         };
         // SAFETY: `PhysMemory` guarantees the table frame is mapped writable; the index is in
-        // bounds and the pointer is 8-byte aligned.
+        // bounds and the pointer is 8-byte aligned. Atomic relaxed access keeps concurrent
+        // software readers and page-table writers free of a Rust data race.
         unsafe {
-            core::ptr::write_volatile(pointer, entry.raw());
+            (*pointer).store(entry.raw(), Ordering::Relaxed);
         }
         true
     }
@@ -90,8 +95,9 @@ impl PageTable {
             .is_some_and(|mut entries| entries.all(|entry| !entry.is_present()))
     }
 
-    /// Resolve a contiguous range in one table once. Keep each descriptor
-    /// read volatile: the hardware can update accessed and dirty bits.
+    /// Resolve a contiguous range in one table once. Each descriptor uses a relaxed atomic
+    /// read: the hardware can update accessed and dirty bits and software readers can overlap
+    /// page-table writers without forming a Rust data race.
     pub(super) fn entries<M: PhysMemory>(
         self,
         memory: &M,
@@ -103,20 +109,25 @@ impl PageTable {
         }
         let base = self.entry_pointer(memory, first)?;
         Some((0..count).map(move |offset| {
-            // SAFETY: the range check keeps every aligned u64 inside the
-            // same direct-mapped frame, live for the borrow of `memory`.
-            Entry::from_raw(unsafe { core::ptr::read_volatile(base.add(offset)) })
+            // SAFETY: the range check keeps every aligned u64 inside the same direct-mapped
+            // frame, live for the borrow of `memory`. Atomic relaxed access keeps concurrent
+            // software readers and hardware/page-table writers race-free in the Rust model.
+            let slot = unsafe { &*base.add(offset) };
+            Entry::from_raw(slot.load(Ordering::Relaxed))
         }))
     }
 
-    fn entry_pointer<M: PhysMemory>(self, memory: &M, index: usize) -> Option<*mut u64> {
+    fn entry_pointer<M: PhysMemory>(self, memory: &M, index: usize) -> Option<*const AtomicU64> {
         let base = memory.phys_to_virt(self.phys);
         if base.is_null() {
             return None;
         }
         // SAFETY: the direct-map base points at a 4 KiB frame; the offset stays inside it
-        // because `index < PAGE_ENTRIES` and each entry is 8 bytes.
-        Some(unsafe { base.add(index * core::mem::size_of::<u64>()).cast::<u64>() })
+        // because `index < PAGE_ENTRIES` and each entry is 8 bytes at an 8-byte alignment.
+        Some(unsafe {
+            base.add(index * core::mem::size_of::<AtomicU64>())
+                .cast::<AtomicU64>()
+        })
     }
 }
 

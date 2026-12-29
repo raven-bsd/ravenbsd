@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
+# KM01-A01: software page-table reader lifetime. Three CPUs: the monitor unmaps and completes a
+# TLB shootdown on CPU 0, a production software page-table walk is suspended on CPU 1 after it
+# read the parent descriptor and before it dereferences the child, and CPU 2 verifies that the
+# detached table frames remain unavailable until the reader leaves its guard. Both the fixed IPI
+# and the NMI fallback complete one shootdown while the reader is suspended.
+name = "km01-a01"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+boot_cmdline = "console=ttyS0 test-exit=1 selftest=km01-a01"
+qemu_extra = ["-smp", "3"]
+expect_exit = "success"
+
+[[expect]]
+regex = 'km01-a01 +ordinary-usercopy ipi ok$'
+
+[[expect]]
+regex = 'km01-a01 +ordinary-usercopy nmi ok$'
+
+[[expect]]
+regex = 'km01-a01 +robust-futex read ok$'
+
+[[expect]]
+regex = 'km01-a01 +prepared-usercopy ok$'
+
+[[expect]]
+regex = 'km01-a01 +fault-handling ok$'
+
+[[expect]]
+regex = 'km01-a01 +ok$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|km01-a01 +failed step'
