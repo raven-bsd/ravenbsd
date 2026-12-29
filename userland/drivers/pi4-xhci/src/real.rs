@@ -195,35 +195,47 @@ fn run_keyboard_session(
         input: None,
         recording: None,
         next_scan: 0,
+        keyboard_slot: None,
+        retry_root: false,
     };
-    let binding = loop {
+    // The hub and audio interfaces outlive individual keyboard bindings.
+    // Only losing the root attachment ends this controller session.
+    while controller.port_connected(port).map_err(xhci_text)? {
         devices.poll(controller)?;
-        if let Some(key) = devices.bus.devices().find_map(|d| d.keyboard) {
-            break key;
+        let binding = devices.bus.devices().find_map(|d| d.keyboard);
+        if let Some(binding) = binding {
+            controller.select_device(binding.slot).map_err(xhci_text)?;
+            devices.keyboard_slot = Some(binding.slot);
+            if let Err(error) = run_bound_keyboard(controller, binding, &mut devices) {
+                let _ = crate::kbd::status(usb_hid::startup::KeyboardStatus::default());
+                log_line(format_args!("keyboard: setup failed: {error}"));
+            }
+            if devices.retry_root {
+                return Ok(());
+            }
+            // A failed binding still owns its ring until Disable Slot.
+            while devices.keyboard_slot.is_some() {
+                if !controller.port_connected(port).map_err(xhci_text)? {
+                    return Ok(());
+                }
+                devices.poll(controller)?;
+                let _ = raven_rt::nanosleep(10_000_000);
+            }
+            continue;
         }
         if devices.play.is_some() || devices.recording.is_some() {
             controller.service_periodic(2_000_000).map_err(xhci_text)?;
         } else {
             let _ = raven_rt::nanosleep(50_000_000);
         }
-    };
-    controller.select_device(binding.slot).map_err(xhci_text)?;
-    if let Err(error) = run_bound_keyboard(controller, binding, &mut devices) {
-        let _ = crate::kbd::status(usb_hid::startup::KeyboardStatus::default());
-        log_line(format_args!("keyboard: setup failed: {error}"));
-        xlog!("pi4-xhci: failure state={:x?}", controller.state());
-        // The root may be a permanent upstream hub. Wait for the keyboard's actual
-        // attachment to change, not for that unrelated root device to be unplugged.
-        xlog!("pi4-xhci: waiting for keyboard detach before retry");
-        while binding.connected(controller).unwrap_or(false) {
-            devices.poll(controller)?;
-            let _ = raven_rt::nanosleep(10_000_000);
-        }
     }
+    log_line(format_args!("usb: root port {port} disconnected"));
     Ok(())
 }
 
 struct Devices<'a> {
+    keyboard_slot: Option<u8>,
+    retry_root: bool,
     bus: keyboard::Bus,
     pcm: &'a mut Option<xhci::pcm::Playback>,
     claims: raven_usb_core::claims::Claims,
@@ -327,7 +339,7 @@ impl Devices<'_> {
             self.bus.scan(
                 c,
                 cfg!(feature = "usb-debug"),
-                |s| xlog!("usb: {s}"),
+                |s| log_line(format_args!("usb: {s}")),
                 |_, d| {
                     d.keyboard.is_some()
                         || d.device
@@ -335,6 +347,10 @@ impl Devices<'_> {
                             .is_some_and(|cfg| !raven_usb_audio::function::discover(cfg).is_empty())
                 },
                 |slot| {
+                    if self.keyboard_slot == Some(slot) {
+                        self.keyboard_slot = None;
+                        log_line(format_args!("keyboard: detached slot={slot}"));
+                    }
                     self.claims.detach(slot);
                     if self
                         .buttons
@@ -581,7 +597,14 @@ fn run_bound_keyboard(
     let mut terminal_modes = usb_hid::TerminalModes::default();
     let result = serve_console(
         &mut service,
-        |transport| transport.binding.connected(transport.controller),
+        |transport| {
+            Ok(!transport.devices.retry_root
+                && transport.devices.keyboard_slot == Some(transport.binding.slot)
+                && transport
+                    .controller
+                    .port_connected(transport.binding.root_port)
+                    .map_err(xhci_text)?)
+        },
         crate::kbd::push,
         || {
             usb_hid::modes::refresh(&mut mode_file, &mut terminal_modes);
@@ -702,8 +725,25 @@ struct HidTransport<'a, 'b> {
     devices: &'a mut Devices<'b>,
 }
 
+impl HidTransport<'_, '_> {
+    fn select_keyboard(&mut self) -> Result<(), HidError> {
+        if self.devices.keyboard_slot != Some(self.binding.slot) {
+            return Err(HidError::NoDevice);
+        }
+        self.controller
+            .select_device(self.binding.slot)
+            .map_err(|_| HidError::NoDevice)
+    }
+
+    fn recover(&mut self) {
+        self.devices.retry_root = !self.devices.bus.retry_leaf(self.binding.slot);
+        self.devices.next_scan = 0;
+    }
+}
+
 impl TransferRing for HidTransport<'_, '_> {
     fn control_out(&mut self, setup: HidSetup, data: &[u8]) -> Result<(), HidError> {
+        self.select_keyboard()?;
         let mut buffer = [0u8; 8];
         let take = data.len().min(buffer.len());
         if data.len() > buffer.len() {
@@ -726,6 +766,7 @@ impl TransferRing for HidTransport<'_, '_> {
     }
 
     fn control_in(&mut self, setup: HidSetup, data: &mut [u8]) -> Result<usize, HidError> {
+        self.select_keyboard()?;
         self.controller
             .control(
                 self.binding.hid_setup(setup).encode(),
@@ -736,15 +777,24 @@ impl TransferRing for HidTransport<'_, '_> {
     }
 
     fn interrupt_in(&mut self, _endpoint: u8, length: usize) -> Result<(), HidError> {
+        self.select_keyboard()?;
         let length = u8::try_from(length).map_err(|_| HidError::NoDevice)?;
-        self.controller
-            .interrupt_in(length)
-            .map_err(|_| HidError::NoDevice)
+        if let Err(error) = self.controller.interrupt_in(length) {
+            log_line(format_args!(
+                "keyboard: interrupt submission failed: {error}"
+            ));
+            self.recover();
+            return Err(HidError::NoDevice);
+        }
+        Ok(())
     }
 
     fn next_report(&mut self) -> Option<[u8; 8]> {
-        self.devices.poll(self.controller).ok()?;
-        self.controller.select_device(self.binding.slot).ok()?;
+        if let Err(error) = self.devices.poll(self.controller) {
+            log_line(format_args!("usb: poll failed: {error}"));
+            return None;
+        }
+        self.select_keyboard().ok()?;
         loop {
             let event = self.controller.poll_event().ok().flatten()?;
             if event.kind() != TrbType::TransferEvent
@@ -754,10 +804,20 @@ impl TransferRing for HidTransport<'_, '_> {
                 continue;
             }
             if event.completion_code() != 1 && event.completion_code() != 13 {
+                log_line(format_args!(
+                    "keyboard: slot={} interrupt completion={} recovering",
+                    self.binding.slot,
+                    event.completion_code()
+                ));
+                self.recover();
                 return None;
             }
             let mut report = [0u8; 8];
-            self.controller.read_interrupt(&mut report).ok()?;
+            if let Err(error) = self.controller.read_interrupt(&mut report) {
+                log_line(format_args!("keyboard: interrupt read failed: {error}"));
+                self.recover();
+                return None;
+            }
             return Some(report);
         }
     }

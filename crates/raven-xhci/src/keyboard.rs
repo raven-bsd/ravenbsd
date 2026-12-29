@@ -366,6 +366,7 @@ pub struct Attachment {
 /// Persistent USB 2 tree. A class binding never terminates hub exploration.
 pub struct Bus {
     root_port: u8,
+    retry: Option<HubLink>,
     pool: AddressPool,
     tree: HubTree,
     leaves: alloc::vec::Vec<Attachment>,
@@ -397,6 +398,7 @@ impl Bus {
         };
         Ok(Self {
             root_port,
+            retry: None,
             pool,
             tree,
             leaves,
@@ -404,6 +406,20 @@ impl Bus {
     }
     pub fn devices(&self) -> impl Iterator<Item = &Attachment> {
         self.leaves.iter()
+    }
+
+    /// Re-enumerate just the failed leaf on the next scan. A terminal
+    /// interrupt error can leave the hub port connected and enabled.
+    /// Direct root devices require root-port recovery by the caller.
+    pub fn retry_leaf(&mut self, slot: u8) -> bool {
+        let Some(leaf) = self.leaves.iter().find(|leaf| leaf.slot == slot) else {
+            return false;
+        };
+        let Some(link) = leaf.path.links[..leaf.path.len].last() else {
+            return false;
+        };
+        self.retry = Some(*link);
+        true
     }
 
     /// Retain accepted leaves. Notify removal only after the hardware fence.
@@ -441,12 +457,25 @@ impl Bus {
                         slot: node.slot,
                         port,
                     };
-                    if status & 3 != 3 || status & ((1 << 16) | (1 << 17) | (1 << 20)) != 0 {
+                    if self.retry == Some(link)
+                        || status & 3 != 3
+                        || status & ((1 << 16) | (1 << 17) | (1 << 20)) != 0
+                    {
                         while let Some(i) =
                             self.leaves.iter().position(|leaf| leaf.path.contains(link))
                         {
                             let slot = self.leaves[i].slot;
+                            log(&format!(
+                                "hub slot={} port={port} status={status:#010x} removing slot={slot}",
+                                node.slot
+                            ));
                             controller.disable_slot(slot).map_err(|e| e.to_string())?;
+                            if self
+                                .retry
+                                .is_some_and(|retry| self.leaves[i].path.contains(retry))
+                            {
+                                self.retry = None;
+                            }
                             removed(slot);
                             self.leaves
                                 .swap_remove(i)

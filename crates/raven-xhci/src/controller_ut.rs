@@ -723,7 +723,17 @@ fn hub_and_child_keep_private_contexts_rings_and_descriptor_selected_endpoint() 
             .writes
             .contains(&(0x2000 + usize::from(child) * 4, 7))
     );
+    assert_eq!(controller.ep1.enqueue(), 1);
+    let sibling = controller.enable_slot().unwrap();
+    controller.disable_slot(sibling).unwrap();
+    assert_eq!(controller.interrupt_slot, child);
+    assert_eq!(controller.ep1.enqueue(), 1);
     controller.disable_slot(child).unwrap();
+    assert_eq!(controller.ep1.enqueue(), 0);
+    assert_eq!(
+        controller.seam.dma_read_u32(EP1_RING_OFFSET + 12).unwrap(),
+        0
+    );
     assert_eq!(
         controller
             .seam

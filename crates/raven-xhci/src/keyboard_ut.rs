@@ -88,6 +88,39 @@ fn hub_node(slot: u8, path: HubPath) -> HubNode {
 }
 
 #[test]
+fn retry_targets_only_the_failed_leaf_below_a_shared_hub() {
+    let parent = HubPath::default().child(1, 2).unwrap();
+    let keyboard = parent.child(2, 3).unwrap();
+    let audio = parent.child(2, 4).unwrap();
+    let mut bus = Bus {
+        root_port: 1,
+        retry: None,
+        pool: AddressPool::new(),
+        tree: HubTree::new(hub_node(1, HubPath::default())),
+        leaves: alloc::vec![
+            Attachment {
+                slot: 3,
+                path: keyboard,
+                device: Enumerator::new(),
+                keyboard: None
+            },
+            Attachment {
+                slot: 4,
+                path: audio,
+                device: Enumerator::new(),
+                keyboard: None
+            },
+        ],
+    };
+    assert!(!bus.retry_leaf(99));
+    assert!(bus.retry_leaf(3));
+    let link = bus.retry.unwrap();
+    assert!(keyboard.contains(link));
+    assert!(!audio.contains(link));
+    assert!(!parent.contains(link));
+}
+
+#[test]
 fn detached_hub_subtree_is_removed_deepest_first_despite_reused_indices() {
     let mut tree = HubTree::new(hub_node(1, HubPath::default()));
     let apple = HubPath::default().child(1, 3).unwrap();

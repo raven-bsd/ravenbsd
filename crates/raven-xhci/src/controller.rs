@@ -680,6 +680,15 @@ impl<S: Seam> Controller<S> {
         if self.interrupt_slot == slot {
             self.interrupt_slot = 0;
             self.deferred_interrupt = None;
+            // A new keyboard starts at TRB zero with DCS=1. Clear stale
+            // cycle bits only after Disable Slot fenced the previous owner.
+            for offset in
+                (EP1_RING_OFFSET..EP1_RING_OFFSET + usize::from(RING_TRBS) * 16).step_by(8)
+            {
+                self.seam.dma_write_u64(offset, 0)?;
+            }
+            self.ep1 = ProducerRing::new(EP1_RING_OFFSET, RING_TRBS)?;
+            self.ep1.init(&mut self.seam)?;
         }
         Ok(())
     }
