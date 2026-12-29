@@ -119,3 +119,20 @@ partially written block at startup. Allow short drains and small upstream
 rings to progress. HDA continues to publish a single period. This change
 addresses queue starvation; syscall probes alone cannot locate the cause
 of the periodic delay in interrupt delivery.
+
+## HDMI hot-plug monitoring
+
+On the Pi running the 481ed667f kernel with aaadd2100 audiod, the same
+10-second WAV produced 10, 0 and 10 worker signal gaps over 60 ms with
+HDMI connected, unplugged and reconnected respectively. The longest gaps
+were 89.85, 41.07 and 90.87 ms. The queue reported no new missed periods.
+The listener reported clean playback while disconnected.
+
+The kernel's fb-monitor reads EDID once per second and previously polled
+the mailbox continuously for each reply. After scheduler handover, check
+immediately then sleep between bounded retries. Keep early boot polling,
+address/channel matching, DMA ownership and hot-plug detection unchanged.
+This tests whether CPU contention explains the HDMI-dependent gaps. DTrace
+syscall probes cannot distinguish CPU contention from firmware delays.
+Retest on the board with HDMI attached and after a hot-plug cycle; check
+the displayed mode, worker signal intervals and headphone output together.

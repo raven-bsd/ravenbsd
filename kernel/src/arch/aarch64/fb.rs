@@ -940,10 +940,22 @@ fn mailbox_call(address: u32) -> bool {
     unsafe {
         write32(base.wrapping_add(MAILBOX_WRITE), word);
     }
-    let received = raven_pi4::mailbox::receive(word, MAILBOX_POLLS, |reg| {
+    let read = |reg: usize| {
         // SAFETY: receive reads only STATUS, PEEK and READ in the mapped window.
         Some(unsafe { read32(base.wrapping_add(reg as u64)) })
-    });
+    };
+    let received = if WATCHING.load(Ordering::Acquire) {
+        // Only fb-monitor issues requests after handover. EDID can take
+        // tens of milliseconds. Leave the CPU available to IRQ workers
+        // while the firmware owns the buffer. No framebuffer lock is held.
+        // One immediate check plus at most 500 one-millisecond sleeps.
+        raven_pi4::mailbox::receive_with_wait(word, 501, read, || {
+            let _ = crate::sched::sleep::sleep_ns(1_000_000);
+        })
+    } else {
+        // Early boot has no scheduler.
+        raven_pi4::mailbox::receive(word, MAILBOX_POLLS, read)
+    };
     barrier();
     received
 }
