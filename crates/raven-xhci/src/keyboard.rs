@@ -333,23 +333,91 @@ pub fn discover<S: Seam>(
     trace: bool,
     mut log: impl FnMut(&str),
 ) -> Result<KeyboardBinding, String> {
-    let mut pool = AddressPool::new();
-    let root = enumerate(controller, &mut pool, trace, &mut log)?;
-    if let Some(keyboard) = binding(controller, &root, HubPath::default()) {
-        return Ok(keyboard);
-    }
-    if !is_hub(&root) {
-        return Err("device has no supported boot-keyboard interface".into());
-    }
-    let root_port = controller.port();
-    let mut tree = HubTree::new(open_hub(
-        controller,
-        &root,
-        HubPath::default(),
-        trace,
-        &mut log,
-    )?);
+    let mut bus = Bus::new(controller, trace, &mut log)?;
     loop {
+        bus.scan(
+            controller,
+            trace,
+            &mut log,
+            |_, device| device.keyboard.is_some(),
+            |_| {},
+        )?;
+        if let Some(keyboard) = bus.devices().find_map(|device| device.keyboard) {
+            controller
+                .select_device(keyboard.slot)
+                .map_err(|e| e.to_string())?;
+            return Ok(keyboard);
+        }
+        if bus.tree.nodes[0].is_none() {
+            return Err("device has no supported boot-keyboard interface".into());
+        }
+        controller.delay_ms(250);
+    }
+}
+
+/// One configured leaf, retained until its upstream link changes.
+pub struct Attachment {
+    pub slot: u8,
+    pub device: Enumerator,
+    pub keyboard: Option<KeyboardBinding>,
+    path: HubPath,
+}
+
+/// Persistent USB 2 tree. A class binding never terminates hub exploration.
+pub struct Bus {
+    root_port: u8,
+    pool: AddressPool,
+    tree: HubTree,
+    leaves: alloc::vec::Vec<Attachment>,
+}
+
+impl Bus {
+    pub fn new<S: Seam>(
+        controller: &mut Controller<S>,
+        trace: bool,
+        log: &mut impl FnMut(&str),
+    ) -> Result<Self, String> {
+        let mut pool = AddressPool::new();
+        let root = enumerate(controller, &mut pool, trace, log)?;
+        let root_port = controller.port();
+        let path = HubPath::default();
+        let mut leaves = alloc::vec::Vec::new();
+        let tree = if is_hub(&root) {
+            HubTree::new(open_hub(controller, &root, path, trace, log)?)
+        } else {
+            leaves.push(Attachment {
+                slot: controller.slot(),
+                keyboard: binding(controller, &root, path),
+                device: root,
+                path,
+            });
+            HubTree {
+                nodes: [None; MAX_HUBS],
+            }
+        };
+        Ok(Self {
+            root_port,
+            pool,
+            tree,
+            leaves,
+        })
+    }
+    pub fn devices(&self) -> impl Iterator<Item = &Attachment> {
+        self.leaves.iter()
+    }
+
+    /// Retain accepted leaves. Notify removal only after the hardware fence.
+    pub fn scan<S: Seam>(
+        &mut self,
+        controller: &mut Controller<S>,
+        trace: bool,
+        mut log: impl FnMut(&str),
+        mut accept: impl FnMut(&mut Controller<S>, &Attachment) -> bool,
+        mut removed: impl FnMut(u8),
+    ) -> Result<(), String> {
+        let root_port = self.root_port;
+        let tree = &mut self.tree;
+        let pool = &mut self.pool;
         if !controller
             .port_connected(root_port)
             .map_err(|e| e.to_string())?
@@ -374,6 +442,18 @@ pub fn discover<S: Seam>(
                         port,
                     };
                     if status & 3 != 3 || status & ((1 << 16) | (1 << 17) | (1 << 20)) != 0 {
+                        while let Some(i) =
+                            self.leaves.iter().position(|leaf| leaf.path.contains(link))
+                        {
+                            let slot = self.leaves[i].slot;
+                            controller.disable_slot(slot).map_err(|e| e.to_string())?;
+                            removed(slot);
+                            self.leaves
+                                .swap_remove(i)
+                                .device
+                                .release(pool)
+                                .map_err(|e| e.to_string())?;
+                        }
                         tree.remove_branch(link, |removed| {
                             controller
                                 .disable_slot(removed.slot)
@@ -424,11 +504,8 @@ pub fn discover<S: Seam>(
                         ));
                         continue;
                     }
-                    match enumerate(controller, &mut pool, trace, &mut log) {
+                    match enumerate(controller, pool, trace, &mut log) {
                         Ok(mut enumerator) => {
-                            if let Some(keyboard) = binding(controller, &enumerator, path) {
-                                return Ok(keyboard);
-                            }
                             if is_hub(&enumerator) {
                                 match open_hub(controller, &enumerator, path, trace, &mut log)
                                     .and_then(|hub| tree.insert(hub))
@@ -439,12 +516,23 @@ pub fn discover<S: Seam>(
                                     }
                                 }
                             } else {
+                                let leaf = Attachment {
+                                    slot: child,
+                                    keyboard: binding(controller, &enumerator, path),
+                                    device: enumerator,
+                                    path,
+                                };
+                                if accept(controller, &leaf) {
+                                    self.leaves.push(leaf);
+                                    continue;
+                                }
+                                enumerator = leaf.device;
                                 log(&format!(
                                     "hub slot={} port={port}: no boot keyboard",
                                     node.slot
                                 ));
                             }
-                            enumerator.release(&mut pool).map_err(|e| e.to_string())?;
+                            enumerator.release(pool).map_err(|e| e.to_string())?;
                         }
                         Err(error) => log(&format!(
                             "hub slot={} port={port} enumeration failed: {error}",
@@ -455,7 +543,7 @@ pub fn discover<S: Seam>(
                 }
             }
         }
-        controller.delay_ms(250);
+        Ok(())
     }
 }
 
