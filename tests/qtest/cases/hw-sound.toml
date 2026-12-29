@@ -68,7 +68,8 @@ regex = '^hw-sound: ring ok frames=144000 position=[0-9]+ underruns=0$'
 unordered = true
 
 [[expect]]
-regex = '^svcd: rsh up$'
+# The shell can print its prompt before svcd logs readiness on the same console.
+regex = '^(raven# )?svcd: rsh up$'
 unordered = true
 
 [[expect]]

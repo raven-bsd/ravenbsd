@@ -17,7 +17,7 @@ expect_exit = "success"
 regex = '^svcd: all services up$'
 
 [[expect]]
-regex = '^svcd: rsh up$'
+regex = '^(raven# )?svcd: rsh up$'
 unordered = true
 
 [[expect]]

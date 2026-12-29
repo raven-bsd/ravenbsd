@@ -104,6 +104,14 @@ mod program {
             if self.producer.available_frames() == 0
                 && self.producer.state() != StreamState::Stopped
             {
+                if self.block_device {
+                    // Report once per idle transition, outside the refill path.
+                    raven_rt::console_println!(
+                        "audiod: vcaudio completed={} frames, cumulative underruns={}",
+                        self.producer.read_index(),
+                        self.producer.underruns()
+                    );
+                }
                 self.producer.stop();
                 raven_rt::console_println!("audiod: sink idle");
             }
