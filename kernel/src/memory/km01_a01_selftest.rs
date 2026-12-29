@@ -55,9 +55,11 @@ static READER_DONE: AtomicBool = AtomicBool::new(false);
 static READER_STATUS: AtomicI32 = AtomicI32::new(i32::MIN);
 /// Deliberately Relaxed coordination for the new-child-publication row. The monitor writes
 /// `PUBLISH_GO` after mapping and a separate releaser thread consumes it before calling the
-/// production pause-release helper. Relaxed atomics establish no happens-before edge from the
-/// mapping writes to the reader, so the descriptors' own Release/Acquire ordering is what orders
-/// child initialization with the resumed traversal.
+/// production pause-release helper. Both receiving CPUs keep local interrupts disabled across
+/// their receiving windows, excluding timer/work-stealing scheduler-mutex acquisitions as well as
+/// keeping Relaxed atomics from establishing a happens-before edge from the mapping writes to the
+/// reader. The descriptors' own Release/Acquire ordering is what orders child initialization
+/// with the resumed traversal.
 static PUBLISH_RELEASER_READY: AtomicBool = AtomicBool::new(false);
 static PUBLISH_GO: AtomicBool = AtomicBool::new(false);
 static FROZEN_FREE: AtomicU64 = AtomicU64::new(0);
@@ -246,17 +248,23 @@ fn translate_mapping(
 }
 
 fn publication_releaser_entry() {
+    // Isolate this receiving CPU from timer ticks and work stealing before readiness through
+    // pause release. Otherwise a timer-driven `try_steal` could acquire CPU 0's scheduler mutex
+    // and accidentally relay the mapping writes into this CPU.
+    let flags = crate::sync::disable_interrupts();
     PUBLISH_RELEASER_READY.store(true, Ordering::Relaxed);
     while !PUBLISH_GO.load(Ordering::Relaxed) {
         core::hint::spin_loop();
     }
     table_reader::release_reader_pause();
+    crate::sync::restore_interrupts(flags);
     sched::exit_thread(0);
 }
 
 fn reader_entry() {
     let mode = READER_MODE.load(Ordering::Acquire) as u8;
     let address = CASE_ADDRESS.load(Ordering::Acquire);
+    let mut restore_flags = None;
     let status = match mode {
         MODE_ORDINARY_IPI | MODE_ORDINARY_NMI | MODE_FAULT_READ => {
             let disable = mode == MODE_ORDINARY_NMI;
@@ -291,6 +299,11 @@ fn reader_entry() {
             }
         }
         MODE_NEW_CHILD_WALK => {
+            // Isolate this receiving CPU from timer ticks and work stealing before the guard
+            // and pause through the final translation assertions. The isolated interval has no
+            // scheduler-mutex acquisition that could relay CPU 0's mapping writes into it.
+            let flags = crate::sync::disable_interrupts();
+            restore_flags = Some(flags);
             let root = crate::sched::context::read_cr3();
             // Hold one outer reader section across both production walker calls and the
             // explicit state checks so this is one already-active reader observation.
@@ -320,6 +333,9 @@ fn reader_entry() {
     };
     READER_STATUS.store(status, Ordering::Release);
     READER_DONE.store(true, Ordering::Release);
+    if let Some(flags) = restore_flags {
+        crate::sync::restore_interrupts(flags);
+    }
     sched::exit_thread(0);
 }
 
