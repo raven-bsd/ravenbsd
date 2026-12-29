@@ -45,7 +45,12 @@ impl Master for Fake {
     fn routes(&self) -> Result<(u64, u64)> {
         Ok(self.routes)
     }
-    fn select(&mut self, id: u64) -> Result<()> {
+    fn usb_name(&self) -> Result<String> {
+        Ok("Studio speakers".into())
+    }
+    fn install(&mut self, settings: &Settings, id: u64) -> Result<()> {
+        self.live.set(settings.get(id));
+        self.original = None;
         self.routes.1 = id;
         Ok(())
     }
@@ -64,11 +69,6 @@ impl Master for Fake {
         if let Some(value) = self.original.take() {
             self.live.set(value);
         }
-    }
-    fn commit(&mut self, value: Record) -> Result<()> {
-        self.live.set(value);
-        self.original = None;
-        Ok(())
     }
     fn tone(&self, path: &'static str) -> Result<()> {
         assert_eq!(
@@ -100,6 +100,7 @@ fn applying_usb_preserves_level_edits_and_compensation_restores_analogue() {
         },
     };
     let mut draft = m.probe().unwrap().running;
+    let destination = |_: u64| "Studio speakers";
     m.preview("test", Some((SET, &json!({"destination":destination(id)}))))
         .unwrap();
     m.preview("test", Some((SET, &json!({"volume":71}))))
@@ -129,16 +130,35 @@ fn applying_usb_preserves_level_edits_and_compensation_restores_analogue() {
         view.nodes[0].children[0].extensions[OPTIONS_EXTENSION],
         json!([ANALOGUE, destination(id)])
     );
+    assert_eq!(
+        view.nodes[0].children[1].label.as_deref(),
+        Some("Set default")
+    );
+    m.invoke(&mut draft, SET, &json!({"volume":42,"left":34,"mute":true}))
+        .unwrap();
     m.invoke(&mut draft, SET, &json!({"destination":destination(id)}))
         .unwrap();
     m.invoke(&mut draft, SET, &json!({"volume":71})).unwrap();
+    assert_eq!(record(&draft).unwrap(), [71, 0, 100, 100]);
+    assert_eq!(settings(&draft).unwrap().default_id, 0);
+    m.invoke(&mut draft, SET, &json!({"destination":ANALOGUE}))
+        .unwrap();
+    assert_eq!(record(&draft).unwrap(), [42, 1, 34, 100]);
+    m.invoke(&mut draft, SET, &json!({"destination":destination(id)}))
+        .unwrap();
+    assert_eq!(record(&draft).unwrap(), [71, 0, 100, 100]);
+    m.invoke(&mut draft, SET, &json!({"set_default":true}))
+        .unwrap();
     assert_eq!(m.master.routes.1, 0);
     let snapshot = m.prepare(&draft, &[]).unwrap();
     m.preview("test", Some((SET, &json!({"destination":destination(id)}))))
         .unwrap();
     m.apply(&draft, &[], &snapshot).unwrap();
     assert_eq!(m.master.preview_id, None);
-    assert_eq!(m.saved().unwrap(), Some(([71, 0, 100, 100], id)));
+    let saved = m.saved().unwrap().unwrap();
+    assert_eq!(saved.default_id, id);
+    assert_eq!(saved.get(0), [42, 1, 34, 100]);
+    assert_eq!(saved.get(id), [71, 0, 100, 100]);
     m.master.routes.0 = 0;
     assert_eq!(m.probe().unwrap().persistent, draft);
     m.compensate(&snapshot).unwrap();
@@ -183,7 +203,7 @@ fn live_preview_discard_close_and_transactional_apply() {
     );
     let fields = &view.view.nodes[0].children;
     assert_eq!(fields[0].extensions[OPTIONS_EXTENSION], json!(["Analogue"]));
-    assert_eq!(fields[0].extensions[DROPDOWN_EXTENSION], true);
+    assert_eq!(fields[0].extensions[CHOICE_LIST_EXTENSION], true);
     for (field, label) in fields[1..4]
         .iter()
         .zip(["Left Channel", "Right Channel", "Master"])

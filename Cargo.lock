@@ -3190,6 +3190,7 @@ dependencies = [
 name = "raven-module-sound"
 version = "0.1.0"
 dependencies = [
+ "raven-proto-audio",
  "raven-setup",
  "serde_json",
  "tempfile",

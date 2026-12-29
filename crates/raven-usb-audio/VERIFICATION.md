@@ -60,6 +60,19 @@ playback status returned alternating microphone and speaker identities.
 The live mixer rejects microphone records. The single `usbpcm` dispatcher
 requires a new boot image and a repeat of playback and capture checks.
 
+With the device profile update deployed over SSH on the same image, the
+Setup list restored 98% right on analogue and 96% right on USB across
+switches. Set default and Apply saved USB. Restarting `audiod` restored
+USB at 96%. The original unsaved analogue default was restored afterward.
+A full reboot, device strings and physical HID events remain unverified.
+
+During concurrent tracing, playback and SSH the console temporarily
+stalled. `dmesg` reported repeated CPU 1 TLB shootdown acknowledgement
+delays and releases. After recovery and disabling probes, a ten-second
+test with slider changes advanced USB from 6212640 to 6692640 frames
+with cumulative underruns unchanged at 133. The stall requires separate
+investigation; the short playback check does not establish load stability.
+
 Record DTrace scheduling and transfer completion timing alongside queue
 occupancy, missed intervals, short packets, hardware and software gain,
 underruns, overruns and CPU use. Compare device and host elapsed frames

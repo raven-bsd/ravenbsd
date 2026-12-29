@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! System → Sound. The module owns all mixer I/O and saved settings.
 
+use raven_proto_audio::settings::{MAX_SETTINGS, Settings};
 use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
 use raven_setup::sdk::{DescriptorBuilder, ModuleManifest, view::*};
@@ -22,30 +23,38 @@ type Record = [u8; 4];
 const SET: &str = "sound.configure";
 const TEST: &str = "sound.test";
 const ANALOGUE: &str = "Raspberry Pi 4 analogue (3.5 mm)";
-fn destination(id: u64) -> String {
-    if id == 0 {
-        ANALOGUE.into()
-    } else {
-        format!("USB audio ({id:016x})")
-    }
-}
 fn selection(value: &Value) -> Result<u64> {
-    match value.get("destination") {
-        None => Ok(0),
-        Some(v) if v.as_str() == Some(ANALOGUE) => Ok(0),
-        Some(v) => {
-            let id = v
-                .as_str()
-                .and_then(|v| v.strip_prefix("USB audio ("))
-                .and_then(|v| v.strip_suffix(')'))
-                .filter(|v| v.len() == 16)
-                .ok_or_else(invalid)?;
-            u64::from_str_radix(id, 16)
-                .ok()
-                .filter(|n| *n != 0)
-                .ok_or_else(invalid)
+    value
+        .get("destination")
+        .map_or(Ok(0), |v| v.as_u64().ok_or_else(invalid))
+}
+
+fn settings(draft: &Value) -> Result<Settings> {
+    let mut s = Settings::INITIAL;
+    if let Some(entries) = draft.get("profiles") {
+        for pair in entries.as_array().ok_or_else(invalid)? {
+            let (id, levels): (u64, Record) =
+                serde_json::from_value(pair.clone()).map_err(|_| invalid())?;
+            s.set(id, levels).ok_or_else(invalid)?;
+        }
+        s.default_id = draft["default"].as_u64().ok_or_else(invalid)?;
+        if !s.entries().iter().any(|e| e.0 == s.default_id) {
+            return Err(invalid());
         }
     }
+    s.set(selection(draft)?, record(draft)?)
+        .ok_or_else(invalid)?;
+    Ok(s)
+}
+
+fn model(s: &Settings, id: u64, selectable: bool) -> Result<Value> {
+    let mut v = state(&s.get(id))?;
+    if selectable {
+        v["destination"] = json!(id);
+        v["profiles"] = json!(s.entries());
+        v["default"] = json!(s.default_id);
+    }
+    Ok(v)
 }
 
 fn test_recording(args: &Value) -> Result<&'static str> {
@@ -127,14 +136,12 @@ trait Master {
     fn routes(&self) -> Result<(u64, u64)> {
         Ok((0, 0))
     }
-    fn select(&mut self, _: u64) -> Result<()> {
-        Ok(())
-    }
+    fn usb_name(&self) -> Result<String>;
+    fn install(&mut self, settings: &Settings, id: u64) -> Result<()>;
     fn read(&self) -> Result<Record>;
     fn output(&self) -> Result<&'static str>;
     fn preview(&mut self, value: Record) -> Result<()>;
     fn release(&mut self);
-    fn commit(&mut self, value: Record) -> Result<()>;
     fn tone(&self, path: &'static str) -> Result<()>;
     fn playing(&self) -> Result<Option<&'static str>> {
         Ok(None)
@@ -227,17 +234,40 @@ impl Master for Live {
             _ => Err(invalid()),
         }
     }
-    fn select(&mut self, id: u64) -> Result<()> {
-        if self.routes()?.1 == id {
-            return Ok(());
-        }
-        let mut data = [b'O'; 9];
-        data[1..].copy_from_slice(&id.to_le_bytes());
+    fn usb_name(&self) -> Result<String> {
+        let mut bytes = [0; 117];
+        let n = File::open("/dev/mixer")
+            .and_then(|mut f| f.read(&mut bytes))
+            .map_err(device)?;
+        let text = std::str::from_utf8(bytes.get(21..n).unwrap_or_default())
+            .unwrap_or_default()
+            .trim_matches('\0')
+            .trim();
+        Ok(if text.is_empty() || text == ANALOGUE {
+            "USB audio".into()
+        } else {
+            text.into()
+        })
+    }
+    fn install(&mut self, s: &Settings, id: u64) -> Result<()> {
+        let mut bytes = [0; MAX_SETTINGS];
+        let n = s.encode(&mut bytes);
+        let mut data = vec![b'D'];
+        data.extend_from_slice(&id.to_le_bytes());
+        data.extend_from_slice(&bytes[..n]);
         OpenOptions::new()
             .write(true)
             .open("/dev/mixer")
             .and_then(|mut f| f.write_all(&data))
-            .map_err(device)
+            .map_err(device)?;
+        self.release();
+        if self.routes()?.1 != id {
+            return Err(ProtocolError::new(
+                ErrorCode::Apply,
+                "Output readback differs from requested settings",
+            ));
+        }
+        Ok(())
     }
     fn read(&self) -> Result<Record> {
         Ok(self.status()?.0)
@@ -269,21 +299,6 @@ impl Master for Live {
     }
     fn release(&mut self) {
         self.mixer = None;
-    }
-    fn commit(&mut self, value: Record) -> Result<()> {
-        OpenOptions::new()
-            .write(true)
-            .open("/dev/mixer")
-            .and_then(|mut f| f.write_all(&value))
-            .map_err(device)?;
-        self.release();
-        if self.read()? != value {
-            return Err(ProtocolError::new(
-                ErrorCode::Apply,
-                "Master readback differs from requested settings",
-            ));
-        }
-        Ok(())
     }
     fn tone(&self, path: &'static str) -> Result<()> {
         if self.playing()? == Some(path) {
@@ -326,38 +341,48 @@ impl Master for Live {
     }
 }
 
+#[derive(Clone)]
+struct Preview {
+    owner: String,
+    original: Record,
+    initial_id: u64,
+    selected: u64,
+    levels: Settings,
+}
 struct Sound<M> {
     master: M,
     path: PathBuf,
-    preview: Option<(String, Record, Record, Option<u64>)>,
+    preview: Option<Preview>,
 }
 
 impl<M: Master> Sound<M> {
-    fn saved(&self) -> Result<Option<(Record, u64)>> {
+    fn resolve(&self, args: &Value) -> Result<u64> {
+        let label = args["destination"].as_str().ok_or_else(invalid)?;
+        if label == ANALOGUE {
+            return Ok(0);
+        }
+        let id = self.master.routes()?.0;
+        if id == 0 || label != self.master.usb_name()? {
+            return Err(invalid());
+        }
+        Ok(id)
+    }
+    fn saved(&self) -> Result<Option<Settings>> {
         match fs::read(&self.path) {
-            Ok(data) if data.len() == 12 => Ok(Some((
-                record(&state(&data[..4])?)?,
-                u64::from_le_bytes(data[4..].try_into().unwrap()),
-            ))),
-            Ok(data) => Ok(Some((record(&state(&data)?)?, 0))),
+            Ok(data) => Settings::decode(&data).map(Some).ok_or_else(invalid),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(storage(e)),
         }
     }
-    fn save(&self, value: Record, id: u64) -> Result<()> {
+    fn save(&self, settings: &Settings) -> Result<()> {
+        let mut data = [0; MAX_SETTINGS];
+        let len = settings.encode(&mut data);
         let temp = self
             .path
             .with_extension(format!("master.{}", std::process::id()));
         let mut f = File::create_new(&temp).map_err(storage)?;
         let result = f
-            .write_all(&value)
-            .and_then(|_| {
-                if id == 0 {
-                    Ok(())
-                } else {
-                    f.write_all(&id.to_le_bytes())
-                }
-            })
+            .write_all(&data[..len])
             .and_then(|_| f.sync_all())
             .and_then(|_| fs::rename(&temp, &self.path));
         if result.is_err() {
@@ -391,6 +416,7 @@ impl<M: Master> SetupModule for Sound<M> {
                 "Set channel volumes, master volume and mute",
                 json!({"type":"object","properties":{
                 "destination":{"type":"string"},
+                "set_default":{"type":"boolean"},
                 "volume":{"type":"integer","minimum":0,"maximum":100},"mute":{"type":"boolean"},
                 "left":{"type":"integer","minimum":0,"maximum":100},
                 "right":{"type":"integer","minimum":0,"maximum":100}
@@ -418,21 +444,29 @@ impl<M: Master> SetupModule for Sound<M> {
         let live = self.master.read()?;
         let saved = self.saved()?;
         let (available, preferred) = self.master.routes()?;
-        let original = self
+        let active = if self.master.active_usb()? {
+            available
+        } else {
+            0
+        };
+        let (original, id) = self
             .preview
             .as_ref()
-            .filter(|(_, _, last, _)| *last == live)
-            .map_or(live, |(_, start, _, _)| *start);
-        let (levels, id) = saved.unwrap_or((original, preferred));
-        let mut persistent = state(&levels)?;
-        let mut running = state(&live)?;
-        if available != 0 || preferred != 0 || id != 0 {
-            persistent["destination"] = json!(destination(id));
-            running["destination"] = json!(destination(preferred));
+            .map_or((live, active), |p| (p.original, p.initial_id));
+        let mut s = saved.unwrap_or(Settings::INITIAL);
+        let selectable = available != 0 || preferred != 0 || s.entries().len() > 1;
+        if saved.is_none() {
+            s.set(id, original).ok_or_else(invalid)?;
         }
+        let persistent = model(&s, s.default_id, selectable)?;
+        s.set(id, original).ok_or_else(invalid)?;
+        let running = model(&s, id, selectable)?;
         Ok(ProbeResult {
             class: "sound".into(),
-            revision: format!("{saved:?}:{original:?}"),
+            revision: format!(
+                "{:?}:{original:?}",
+                saved.as_ref().map(|s| (s.default_id, s.entries()))
+            ),
             state_model: categories(),
             observed: state(&live)?,
             running,
@@ -456,26 +490,41 @@ impl<M: Master> SetupModule for Sound<M> {
         }
         record(draft)?;
         let output = self.master.output()?;
-        let (available, preferred) = self.master.routes()?;
+        let (available, _) = self.master.routes()?;
         let id = selection(draft)?;
-        let selectable = available != 0 || preferred != 0 || id != 0;
+        let selectable = draft.get("profiles").is_some() || available != 0;
+        let default = settings(draft)?.default_id;
+        let usb = self.master.usb_name()?;
+        let label = |route: u64| {
+            if route == 0 {
+                ANALOGUE
+            } else if route == available {
+                usb.as_str()
+            } else {
+                "USB audio (disconnected)"
+            }
+        };
         let playing = self.master.playing()?;
         let mut selector = view_node("destination", ViewNodeKind::Choice)?;
-        selector.label = Some("Output:".into());
+        let heading = format!(
+            "Output (default: {}):",
+            if selectable { label(default) } else { output }
+        );
+        selector.label = Some("Device".into());
         selector.value = Some(if selectable {
-            json!(destination(id))
+            json!(label(id))
         } else {
             json!(output)
         });
-        selector.required = Some(vec![DROPDOWN_FEATURE.into()]);
+        selector.required = Some(vec![CHOICE_LIST_FEATURE.into()]);
         let mut choices = vec![if selectable {
             ANALOGUE.to_string()
         } else {
             output.to_string()
         }];
-        for route in [available, id, preferred] {
-            if route != 0 && !choices.contains(&destination(route)) {
-                choices.push(destination(route));
+        for route in [available, id] {
+            if route != 0 && !choices.iter().any(|v| v == label(route)) {
+                choices.push(label(route).to_string());
             }
         }
         selector
@@ -483,9 +532,9 @@ impl<M: Master> SetupModule for Sound<M> {
             .insert(OPTIONS_EXTENSION.into(), json!(choices));
         selector
             .extensions
-            .insert(DROPDOWN_EXTENSION.into(), json!(true));
+            .insert(CHOICE_LIST_EXTENSION.into(), json!(true));
         if selectable {
-            selector.required = Some(vec![DROPDOWN_FEATURE.into(), PREVIEW_FEATURE.into()]);
+            selector.required = Some(vec![CHOICE_LIST_FEATURE.into(), PREVIEW_FEATURE.into()]);
             selector
                 .extensions
                 .insert(PREVIEW_EXTENSION.into(), json!(true));
@@ -499,6 +548,26 @@ impl<M: Master> SetupModule for Sound<M> {
                 .insert(EPHEMERAL_EXTENSION.into(), json!(true));
         }
         let mut controls = vec![selector];
+        if selectable {
+            let mut button = action_node(
+                "default_output",
+                "Set default",
+                SET,
+                Some(json!({"set_default":true})),
+            )?;
+            button
+                .extensions
+                .insert(INLINE_ACTION_EXTENSION.into(), json!(true));
+            button
+                .extensions
+                .insert(DRAFT_ACTION_EXTENSION.into(), json!(true));
+            controls.push(button);
+        }
+        let reading = if selectable && id != 0 && available == id && self.master.active_usb()? {
+            Some(state(&self.master.read()?)?)
+        } else {
+            None
+        };
         for (id, label, kind) in [
             ("left", "Left Channel", ViewNodeKind::Numeric),
             ("right", "Right Channel", ViewNodeKind::Numeric),
@@ -508,6 +577,10 @@ impl<M: Master> SetupModule for Sound<M> {
             let mut node = view_node(id, kind)?;
             node.label = Some(label.into());
             node.value = Some(draft[id].clone());
+            if let Some(live) = &reading {
+                node.extensions
+                    .insert(LIVE_READING_EXTENSION.into(), live[id].clone());
+            }
             node.extensions.insert(
                 BINDING_EXTENSION.into(),
                 json!({"capability":SET,"argument":id}),
@@ -549,18 +622,14 @@ impl<M: Master> SetupModule for Sound<M> {
         controls.push(apply_node("save", "Apply")?);
         let view = View {
             title: Some("Sound".into()),
-            nodes: vec![section_node("output", "Audio output", controls)?],
+            nodes: vec![section_node("output", heading, controls)?],
         };
         validate_view(&view)?;
         Ok(view)
     }
 
     fn preview(&mut self, session: &str, change: Option<(&str, &Value)>) -> Result<()> {
-        if self
-            .preview
-            .as_ref()
-            .is_some_and(|(owner, _, _, _)| owner != session)
-        {
+        if self.preview.as_ref().is_some_and(|p| p.owner != session) {
             if change.is_none() {
                 return Ok(());
             }
@@ -578,8 +647,15 @@ impl<M: Master> SetupModule for Sound<M> {
             }
             Some((TEST, args)) => {
                 let path = test_recording(args)?;
-                let (available, preferred) = self.master.routes()?;
-                let selected = self.preview.as_ref().and_then(|p| p.3).unwrap_or(preferred);
+                let (available, _) = self.master.routes()?;
+                let selected = self.preview.as_ref().map_or(
+                    if self.master.active_usb()? {
+                        available
+                    } else {
+                        0
+                    },
+                    |p| p.selected,
+                );
                 if (selected != 0 && available != selected)
                     || self.master.active_usb()? != (selected != 0)
                 {
@@ -591,27 +667,40 @@ impl<M: Master> SetupModule for Sound<M> {
                 return self.master.tone(path);
             }
             Some((SET, args)) => {
-                let (start, current, mut route) = match &self.preview {
-                    Some((_, start, current, route)) => (*start, *current, *route),
+                let mut p = match &self.preview {
+                    Some(p) => p.clone(),
                     None => {
-                        let current = self.master.read()?;
-                        (current, current, None)
+                        let original = self.master.read()?;
+                        let initial_id = if self.master.active_usb()? {
+                            self.master.routes()?.0
+                        } else {
+                            0
+                        };
+                        let mut levels = self.saved()?.unwrap_or(Settings::INITIAL);
+                        levels.set(initial_id, original).ok_or_else(invalid)?;
+                        Preview {
+                            owner: session.into(),
+                            original,
+                            initial_id,
+                            selected: initial_id,
+                            levels,
+                        }
                     }
                 };
-                let next = changed(current, args)?;
+                p.levels
+                    .set(p.selected, self.master.read()?)
+                    .ok_or_else(invalid)?;
                 if args.get("destination").is_some() {
-                    let id = selection(args)?;
+                    let id = self.resolve(args)?;
                     self.master.stop();
                     self.master.preview_output(id)?;
-                    route = Some(id);
-                }
-                if next == start {
                     self.master.release();
-                } else if next != current {
-                    self.master.preview(next)?;
+                    p.selected = id;
                 }
-                self.preview = (next != start || route.is_some())
-                    .then(|| (session.into(), start, next, route));
+                let next = changed(p.levels.get(p.selected), args)?;
+                p.levels.set(p.selected, next).ok_or_else(invalid)?;
+                self.master.preview(next)?;
+                self.preview = Some(p);
             }
             _ => return Err(invalid()),
         }
@@ -630,18 +719,23 @@ impl<M: Master> SetupModule for Sound<M> {
                 "Stereo test requires a live preview",
             ));
         }
-        let mut next = state(&changed(record(draft)?, args)?)?;
-        if let Some(label) = args.get("destination").or_else(|| draft.get("destination")) {
-            next["destination"] = label.clone();
-            selection(&next)?;
+        let mut s = settings(draft)?;
+        let switching = args.get("destination").is_some();
+        let id = if switching {
+            self.resolve(args)?
+        } else {
+            selection(draft)?
+        };
+        s.set(id, changed(s.get(id), args)?).ok_or_else(invalid)?;
+        if args["set_default"] == true {
+            s.default_id = id;
         }
-        *draft = next;
+        *draft = model(&s, id, switching || draft.get("profiles").is_some())?;
         Ok(InvokeResult::mutation(""))
     }
 
     fn validate(&self, draft: &Value) -> Result<ValidationResult> {
-        selection(draft)?;
-        record(draft)?;
+        settings(draft)?;
         Ok(ValidationResult {
             valid: true,
             errors: vec![],
@@ -690,19 +784,17 @@ impl<M: Master> SetupModule for Sound<M> {
 
     fn prepare(&mut self, draft: &Value, _: &[PlanStep]) -> Result<Value> {
         record(draft)?;
-        let original = match &self.preview {
-            Some((_, value, _, _)) => *value,
-            None => self.master.read()?,
-        };
-        Ok(json!({"running":original,"saved":self.saved()?,"preferred":self.master.routes()?.1}))
+        let base = self.probe()?;
+        Ok(
+            json!({"running":base.running,"saved":self.saved()?.map(|_|base.persistent),"preferred":self.master.routes()?.1}),
+        )
     }
 
     fn apply(&mut self, draft: &Value, _: &[PlanStep], _: &Value) -> Result<ModuleApplied> {
-        let value = record(draft)?;
+        let value = settings(draft)?;
         let id = selection(draft)?;
-        self.save(value, id)?;
-        self.master.commit(value)?;
-        self.master.select(id)?;
+        self.save(&value)?;
+        self.master.install(&value, id)?;
         self.master.release_output();
         self.preview = None;
         Ok(ModuleApplied {
@@ -712,23 +804,18 @@ impl<M: Master> SetupModule for Sound<M> {
     }
 
     fn compensate(&mut self, snapshot: &Value) -> Result<()> {
-        let saved: Option<(Record, u64)> =
-            serde_json::from_value(snapshot.get("saved").ok_or_else(invalid)?.clone())
-                .map_err(|_| invalid())?;
-        let running: Record =
-            serde_json::from_value(snapshot["running"].clone()).map_err(|_| invalid())?;
-        state(&running)?;
-        if let Some((saved, id)) = saved {
-            state(&saved)?;
-            self.save(saved, id)?;
+        let running = settings(&snapshot["running"])?;
+        if !snapshot.get("saved").ok_or_else(invalid)?.is_null() {
+            self.save(&settings(&snapshot["saved"])?)?;
         } else if let Err(e) = fs::remove_file(&self.path)
             && e.kind() != io::ErrorKind::NotFound
         {
             return Err(storage(e));
         }
-        self.master.commit(running)?;
-        self.master
-            .select(snapshot["preferred"].as_u64().ok_or_else(invalid)?)?;
+        self.master.install(
+            &running,
+            snapshot["preferred"].as_u64().ok_or_else(invalid)?,
+        )?;
         self.master.release_output();
         self.preview = None;
         Ok(())
