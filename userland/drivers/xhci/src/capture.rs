@@ -64,8 +64,8 @@ pub mod device {
     use core::sync::atomic::{AtomicU64, Ordering};
     use raven_abi::errno::Errno;
     use raven_rt::sync::Mutex;
-    use raven_scheme::{Ctx, Handler, HandlerResult, Opened, Server};
-    static NEXT: AtomicU64 = AtomicU64::new(2);
+    use raven_scheme::{Ctx, Handler, HandlerResult, Opened};
+    static NEXT: AtomicU64 = AtomicU64::new(3);
     static REQUEST: AtomicU64 = AtomicU64::new(0);
     static DEVICE: Mutex<Option<Input>> = Mutex::new(None);
     static LOST: AtomicU64 = AtomicU64::new(0);
@@ -75,7 +75,7 @@ pub mod device {
         channels: u8,
         id: u64,
     }
-    struct Mic;
+    pub(crate) struct Mic;
     impl Handler for Mic {
         fn open(&mut self, path: &str, _: u32, _: u32, _: &Ctx) -> HandlerResult<Opened> {
             if path.is_empty() {
@@ -84,7 +84,7 @@ pub mod device {
             let mut device = DEVICE.lock();
             let input = device.as_mut().ok_or(Errno::ENODEV)?;
             match path {
-                "status" => Ok(Opened::File(1)),
+                "mic" => Ok(Opened::File(2)),
                 "in0" => {
                     let token = NEXT.fetch_add(1, Ordering::Relaxed);
                     REQUEST
@@ -99,7 +99,7 @@ pub mod device {
         fn read(&mut self, file: u64, offset: u64, out: &mut [u8]) -> HandlerResult<usize> {
             let mut device = DEVICE.lock();
             let input = device.as_mut().ok_or(Errno::ENODEV)?;
-            if file == 1 {
+            if file == 2 {
                 let mut status = [0; 21];
                 status[..8].copy_from_slice(&input.id.to_le_bytes());
                 status[8..12].copy_from_slice(&input.rate.to_le_bytes());
@@ -116,7 +116,7 @@ pub mod device {
                 out[..n].copy_from_slice(&s[..n]);
                 return Ok(n);
             }
-            if file < 2 || request() != file {
+            if file < 3 || request() != file {
                 return Err(Errno::ENODEV.into());
             }
             if out.len() < input.queue.frame {
@@ -128,15 +128,10 @@ pub mod device {
             }
         }
         fn close(&mut self, file: u64) -> HandlerResult<()> {
-            if file >= 2 {
+            if file >= 3 {
                 let _ = REQUEST.compare_exchange(file, 0, Ordering::AcqRel, Ordering::Acquire);
             }
             Ok(())
-        }
-    }
-    pub fn serve(_: usize) {
-        if let Ok(mut server) = Server::register("usbmic") {
-            server.run(&mut Mic)
         }
     }
     pub fn request() -> u64 {

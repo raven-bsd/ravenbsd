@@ -271,6 +271,8 @@ mod program {
             let id = xhci::streaming::identity(c, dev.device().ok_or("device")?, alt.interface);
             let mut pcm = xhci::pcm::Playback::new(24, id)
                 .map_err(|e| format!("PCM: {}", e.description()))?;
+            raven_rt::thread::spawn(xhci::pcm::serve, 0, 65536)
+                .map_err(|e| e.description().to_string())?;
             loop {
                 if let Some(ctrl) = controls.as_mut() {
                     pcm.controls(c, ctrl);

@@ -14,9 +14,17 @@ use raven_xhci::{Controller, Seam, XhciError};
 const SIZE: usize = 32768;
 static ONLINE: AtomicBool = AtomicBool::new(false);
 static ID: AtomicU64 = AtomicU64::new(0);
-struct Output(Handle);
+use crate::capture::device::Mic;
+static RING: raven_rt::sync::Mutex<Option<Handle>> = raven_rt::sync::Mutex::new(None);
+struct Output;
 impl Handler for Output {
+    fn close(&mut self, file: u64) -> HandlerResult<()> {
+        Mic.close(file)
+    }
     fn read(&mut self, file: u64, offset: u64, out: &mut [u8]) -> HandlerResult<usize> {
+        if file >= 2 {
+            return Mic.read(file, offset, out);
+        }
         if file != 1 || !ONLINE.load(Ordering::Acquire) {
             return Err(Errno::ENOENT.into());
         }
@@ -26,18 +34,22 @@ impl Handler for Output {
         out[..n].copy_from_slice(&data[..n]);
         Ok(n)
     }
-    fn open(&mut self, path: &str, _: u32, _: u32, _: &Ctx) -> HandlerResult<Opened> {
+    fn open(&mut self, path: &str, flags: u32, mode: u32, ctx: &Ctx) -> HandlerResult<Opened> {
         match path {
             "" => Ok(Opened::File(0)),
-            "out0" if ONLINE.load(Ordering::Acquire) => Ok(Opened::Attach(self.0)),
+            "out0" if ONLINE.load(Ordering::Acquire) => {
+                Ok(Opened::Attach(RING.lock().ok_or(Errno::ENODEV)?))
+            }
+            "mic" | "in0" => Mic.open(path, flags, mode, ctx),
             "status" if ONLINE.load(Ordering::Acquire) => Ok(Opened::File(1)),
             _ => Err(Errno::ENOENT.into()),
         }
     }
 }
-fn serve(raw: usize) {
+/// RECV is process-wide. One dispatcher owns playback and capture requests.
+pub fn serve(_: usize) {
     match Server::register("usbpcm") {
-        Ok(mut server) => server.run(&mut Output(Handle(raw as _))),
+        Ok(mut server) => server.run(&mut Output),
         Err(e) => raven_rt::console_eprintln!("usbpcm: {}", e.description()),
     }
 }
@@ -76,9 +88,9 @@ impl Playback {
         let bytes = raven_rt::sys::map_shared_ring(h, SIZE)?;
         layout.write_header(bytes, 0).map_err(|_| Errno::EINVAL)?;
         let ring = RingConsumer::new(bytes, layout).map_err(|_| Errno::EINVAL)?;
+        *RING.lock() = Some(h);
         ID.store(id, Ordering::Release);
         ONLINE.store(true, Ordering::Release);
-        raven_rt::thread::spawn(serve, h.0 as usize, 65536)?;
         Ok(Self {
             ring,
             sizes: [0; 32],

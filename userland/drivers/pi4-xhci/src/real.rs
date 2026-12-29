@@ -101,7 +101,7 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
         ));
     }
     let mut pcm = None;
-    raven_rt::thread::spawn(mic::serve, 0, 65536).map_err(|e| e.description().to_string())?;
+    raven_rt::thread::spawn(xhci::pcm::serve, 0, 65536).map_err(|e| e.description().to_string())?;
     loop {
         xlog!("pi4-xhci: controller initializing");
         controller

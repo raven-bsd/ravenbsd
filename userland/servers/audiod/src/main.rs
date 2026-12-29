@@ -40,15 +40,24 @@ mod program {
     static SINK: Mutex<Option<HdaSink>> = Mutex::new(None);
     static SINK_PATH: Mutex<Option<alloc::string::String>> = Mutex::new(None);
     static PREFERRED: AtomicU64 = AtomicU64::new(0);
+    static PREVIEW: Mutex<Option<(u64, u64)>> = Mutex::new(None);
     static AVAILABLE: AtomicU64 = AtomicU64::new(0);
 
     fn usb_id() -> Option<u64> {
         let client = Client::new();
         let file = client.open("usbpcm:status", 1).ok()?;
-        let mut bytes = [0; 8];
-        let n = client.read(file, 0, &mut bytes);
+        // A microphone status record starts with an identity too. Reject
+        // longer records, including on hosts with the older split dispatch.
+        let mut bytes = [0; 21];
+        let reply = client.read(file, 0, &mut bytes);
         let _ = client.close(file);
-        (n == Ok(8)).then(|| u64::from_le_bytes(bytes))
+        match reply {
+            Ok(8) => Some(u64::from_le_bytes(bytes[..8].try_into().unwrap())),
+            // A foreign record gives no evidence of removal. Keep the last
+            // observation until the next poll; a failed open/read clears it.
+            Ok(21) => Some(AVAILABLE.load(Ordering::Acquire)),
+            _ => None,
+        }
     }
 
     // Keep discovery IPC off the mixer pump. A missing preferred USB
@@ -58,11 +67,10 @@ mod program {
         loop {
             let id = usb_id().unwrap_or(0);
             AVAILABLE.store(id, Ordering::Release);
-            let desired = if id == PREFERRED.load(Ordering::Acquire) {
-                id
-            } else {
-                0
-            };
+            let target = PREVIEW
+                .lock()
+                .map_or_else(|| PREFERRED.load(Ordering::Acquire), |(_, id)| id);
+            let desired = if id == target { id } else { 0 };
             if active != desired {
                 let path = if desired == 0 {
                     "vcaudio:out0"
@@ -310,7 +318,7 @@ mod program {
                 if self.input.is_some() {
                     return Err(Errno::EBUSY.into());
                 }
-                self.input = Some(Client::new().open("usbmic:in0", 1)?);
+                self.input = Some(Client::new().open("usbpcm:in0", 1)?);
                 return Ok(Opened::File(INPUT));
             }
             if path == "dsp" {
@@ -329,7 +337,7 @@ mod program {
                 status[0] = self.gain;
                 status[1] = u8::from(self.muted);
                 let client = Client::new();
-                let handle = client.open("usbmic:status", 1)?;
+                let handle = client.open("usbpcm:mic", 1)?;
                 let n = client.read(handle, 0, &mut status[2..]);
                 let _ = client.close(handle);
                 if n? != 21 {
@@ -390,6 +398,20 @@ mod program {
                 return Err(Errno::EBADF.into());
             }
             if file >= MASTER {
+                if let [b'R', id @ ..] = buffer
+                    && id.len() == 8
+                {
+                    let id = u64::from_le_bytes(id.try_into().unwrap());
+                    if id != 0 && id != AVAILABLE.load(Ordering::Acquire) {
+                        return Err(Errno::ENODEV.into());
+                    }
+                    let mut preview = PREVIEW.lock();
+                    if preview.is_some_and(|(owner, _)| owner != file) {
+                        return Err(Errno::EBUSY.into());
+                    }
+                    *preview = Some((file, id));
+                    return Ok(buffer.len());
+                }
                 if let [b'O', id @ ..] = buffer
                     && id.len() == 8
                 {
@@ -498,6 +520,10 @@ mod program {
             }
             if file >= MASTER {
                 with_mixer(|m| m.release_preview(file));
+                let mut preview = PREVIEW.lock();
+                if preview.is_some_and(|(owner, _)| owner == file) {
+                    *preview = None;
+                }
                 return Ok(());
             }
             if file == 0 {
