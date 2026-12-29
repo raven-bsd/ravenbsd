@@ -131,6 +131,64 @@ fn asid_kernel_root_is_zero() {
 }
 
 #[test]
+fn retired_root_lease_is_not_inherited_by_reused_root_pa() {
+    let mut table = AsidTable::new();
+    let old = table.assign(0x1000_0000, &[]);
+    assert_eq!(table.lease_of(0x1000_0000), Some(old.lease));
+    let seen = core::cell::Cell::new(None);
+    let retired = table.retire_root_with_invalidation(0x1000_0000, |lease| {
+        seen.set(lease);
+    });
+    assert_eq!(retired, Some(old.lease));
+    assert_eq!(seen.get(), Some(old.lease));
+    assert_eq!(table.lease_of(0x1000_0000), None);
+    let fresh = table.assign(0x1000_0000, &[]);
+    assert_ne!(fresh.lease.asid, 0);
+    assert_ne!(
+        fresh.lease.asid, old.lease.asid,
+        "reused root PA must receive a fresh lease"
+    );
+    assert_eq!(table.lease_of(0x1000_0000), Some(fresh.lease));
+}
+
+#[test]
+fn retiring_a_root_still_completes_invalidation_when_no_lease_was_installed() {
+    let mut table = AsidTable::new();
+    let calls = core::cell::Cell::new(0u32);
+    let retired = table.retire_root_with_invalidation(0x2000_0000, |lease| {
+        assert_eq!(lease, None);
+        calls.set(calls.get() + 1);
+    });
+    assert_eq!(retired, None);
+    assert_eq!(calls.get(), 1);
+    assert_eq!(table.lease_of(0x2000_0000), None);
+}
+
+#[test]
+fn retired_root_lease_is_reclaimed_by_rollover_without_being_retained_active() {
+    let mut table = AsidTable::new();
+    let active = table.assign(0x10_0000, &[]);
+    let retired_root = 0x20_0000;
+    let retired = table.assign(retired_root, &[]);
+    assert_eq!(table.retire_root(retired_root), Some(retired.lease));
+    assert_eq!(table.lease_of(retired_root), None);
+    let active_asids = [active.lease.asid];
+    let mut rolled = None;
+    for index in 0..=ASID_COUNT {
+        let assignment = table.assign(0x1000_0000 + index as u64 * 0x1000, &active_asids);
+        if assignment.rolled {
+            rolled = Some(assignment);
+            break;
+        }
+    }
+    let rolled = rolled.expect("no rollover when the ASID space is full");
+    let retained = table.assign(0x10_0000, &active_asids);
+    assert_eq!(retained.lease.asid, active.lease.asid);
+    assert_eq!(retained.lease.generation, rolled.lease.generation);
+    assert_eq!(table.lease_of(retired_root), None);
+}
+
+#[test]
 fn asid_rollover_retains_active_and_reclaims_inactive() {
     let mut table = AsidTable::new();
     let active = table.assign(0x10_0000, &[]);

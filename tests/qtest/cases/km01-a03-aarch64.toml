@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# KM01-A03: AArch64 root-incarnation and cached-intermediate translation retirement. The fixture
+# proves completed all-ASID/global invalidation before releasing old table frames, root-PA and
+# intermediate-table reuse before ASID exhaustion, a different sparse layout on the recycled root,
+# same/different-CPU reuse, PROT_NONE non-global scope, and concurrent rollover/migration/empty
+# root switching with root retirement.
+name = "km01-a03-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 300
+boot_cmdline = "console=ttyAMA0 test-exit=1 selftest=km01-a03"
+qemu_extra = ["-smp", "3"]
+expect_exit = "success"
+
+[[expect]]
+regex = 'km01-a03 +retire-pause ok$'
+
+[[expect]]
+regex = 'km01-a03 +prot-none ok$'
+
+[[expect]]
+regex = 'km01-a03 +root-reuse ok$'
+
+[[expect]]
+regex = 'km01-a03 +reuse root=0x[0-9a-f]+ old-asid=[1-9][0-9]* new-asid=[1-9][0-9]*$'
+
+[[expect]]
+regex = 'km01-a03 +reuse tables=[1-9][0-9]* raw=1 probe=[01]$'
+
+[[expect]]
+regex = 'km01-a03 +concurrent-rollover ok$'
+
+[[expect]]
+regex = 'km01-a03 +rollover switches=[1-9][0-9]* rollovers=[1-9][0-9]*$'
+
+[[expect]]
+regex = 'km01-a03 +rollover empty=[1-9][0-9]* shared=[1-9][0-9]*$'
+
+[[expect]]
+regex = 'km01-a03 +ok$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|km01-a03: failed step'

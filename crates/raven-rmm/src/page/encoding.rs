@@ -169,8 +169,11 @@ impl Encoding for Aarch64Encoding {
             }
         }
 
-        // nG: kernel pages are global (nG clear, ASID-independent), user pages are per-ASID.
-        if flags.is_user() {
+        // nG: TTBR0-scoped mappings must be ASID-managed even when they are supervisor-only
+        // (present PROT_NONE leaves lack USER but still belong to one address space). The scope
+        // therefore follows the logical GLOBAL bit, not EL0 permission: kernel TTBR1 mappings
+        // carry GLOBAL and stay global; TTBR0 mappings and supervisor-only NONE leaves get nG.
+        if !flags.is_global() {
             descriptor |= crate::arch::aarch64::NG;
         }
 
@@ -262,3 +265,7 @@ fn page_size_for_level(level: u8) -> PageSize {
         _ => PageSize::Size1G,
     }
 }
+
+#[cfg(test)]
+#[path = "encoding_ut.rs"]
+mod tests;

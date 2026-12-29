@@ -831,6 +831,23 @@ fn root_unreferenced(
     crate::memory::root_lifecycle::ROOT_LIFECYCLE.root_inactive(incarnation)
 }
 
+/// Retire architecture translation state for a root proven inactive and about to be released.
+///
+/// x86-64 reloads CR3 on every switch and user leaves are not global, so the architectural
+/// departure already invalidated its translations. AArch64 retires the root's ASID lease and
+/// performs a completed broadcast all-ASID/global invalidation under the ASID assignment
+/// interlock before any old intermediate table or the root frame can return to the allocator.
+fn retire_root_translations(root: PhysAddr) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let _ = crate::arch::mmu::retire_user_root(root.0);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = root;
+    }
+}
+
 /// Count the attached user-half table frames rooted at `root`, including the root.
 fn count_user_table_tree<E: Encoding>(root: PhysAddr, memory: &KernelPhysMemory) -> u64 {
     let root_table = PageTable::new(root, E::PAGE_LEVELS.saturating_sub(1) as u8);
@@ -1007,6 +1024,11 @@ fn free_user_tables_generic<E: Encoding>(
         // quarantined root can never be activated later.
         return;
     }
+    // New activations are refused and the architectural switch-away completed. Retire the
+    // root's translation context before detaching or releasing any table frame; on AArch64 this
+    // synchronizes with ASID assignment/rollover and completes the broadcast invalidation that
+    // also covers cached intermediate descriptors and global TTBR0 entries.
+    retire_root_translations(root);
     let mut batch = RootReleaseBatch::new();
     let complete = detach_user_subtree::<E>(
         root,

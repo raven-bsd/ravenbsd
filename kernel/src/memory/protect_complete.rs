@@ -290,6 +290,59 @@ impl AsidTable {
             generation: self.generation,
         }
     }
+
+    /// Return the lease currently owned by `root`, without allocating a new one.
+    pub fn lease_of(&self, root: u64) -> Option<AsidLease> {
+        if root == 0 {
+            return None;
+        }
+        let mut asid = 0usize;
+        while asid < ASID_COUNT {
+            if asid != 0 && self.is_used(asid) && self.root_of(asid) == root {
+                return Some(AsidLease {
+                    asid: asid as u8,
+                    generation: self.generation,
+                });
+            }
+            asid = asid.saturating_add(1);
+        }
+        None
+    }
+
+    /// Remove `root`'s lease before its physical root frame can be reused.
+    ///
+    /// A recycled root PA must not inherit the old ownership: without this retirement
+    /// `assign(root, ...)` would return the previous ASID before rollover and could reuse a
+    /// translation context from the destroyed address space. The caller holds the ASID
+    /// assignment interlock and must complete translation invalidation before returning the
+    /// root frame to the allocator or allowing a new installation with the old ASID.
+    pub fn retire_root(&mut self, root: u64) -> Option<AsidLease> {
+        let lease = self.lease_of(root)?;
+        let asid = usize::from(lease.asid);
+        self.set_used(asid, false);
+        if let Some(slot) = self.roots.get_mut(asid) {
+            *slot = 0;
+        }
+        Some(lease)
+    }
+
+    /// Retire `root` and require a completed invalidation callback before returning.
+    ///
+    /// The callback runs while the table is still exclusively borrowed, so the caller's
+    /// assignment/rollover interlock remains held across lease retirement and the architectural
+    /// invalidation completion. The callback receives the retired lease so tests can verify the
+    /// retirement happened before the completion point; every destruction runs the callback,
+    /// including a never-installed root with no lease (`None`), because the conservative policy
+    /// must not leave an old root's cached dependency unretired.
+    pub fn retire_root_with_invalidation(
+        &mut self,
+        root: u64,
+        invalidate: impl FnOnce(Option<AsidLease>),
+    ) -> Option<AsidLease> {
+        let lease = self.retire_root(root);
+        invalidate(lease);
+        lease
+    }
 }
 
 impl Default for AsidTable {

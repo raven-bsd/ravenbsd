@@ -14,7 +14,7 @@
 #![allow(dead_code)]
 
 use core::arch::asm;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use raven_rmm::arch::aarch64::{MAIR_EL1, tcr_el1};
 
@@ -24,16 +24,24 @@ use crate::memory::protect_complete::AsidTable;
 /// Maximum CPUs whose current user root is tracked.
 const MAX_CPUS: usize = 64;
 
-/// Per-CPU published ASID, updated with the root switch.
+/// Per-CPU published ASID, updated after the hardware TTBR0 installation while [`ASIDS`] is held.
 static CURRENT_ASID: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
-/// Generation-owned ASID ownership: one interrupt-safe lock around allocation and the rollover
-/// invalidation, so a preemption on the holding CPU cannot re-enter the switch path and
-/// self-deadlock.
+/// Generation-owned ASID ownership and root translation retirement interlock.
+///
+/// One interrupt-safe lock covers assignment, rollover invalidation, TTBR0 installation and
+/// publication, plus root lease retirement and the completed all-ASID invalidation performed
+/// before a root tree is released. Holding it across the hardware write removes the publication vs
+/// installation window, so a rollover either observes the old installed ASID or the new
+/// installed ASID, never a value transitioned before the hardware changed.
 static ASIDS: crate::sync::IrqSpinLock<AsidTable> = crate::sync::IrqSpinLock::new(AsidTable::new());
 
 /// Number of ASID generations started (diagnostics).
 static ASID_ROLLOVERS: AtomicU64 = AtomicU64::new(0);
+
+/// Root translation retirements and completed invalidations (diagnostics).
+static USER_ROOT_RETIREMENTS: AtomicU64 = AtomicU64::new(0);
+static USER_ROOT_RETIREMENT_INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
 
 /// Diagnostic cost counters for the aarch64 TLB path.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -101,8 +109,17 @@ pub fn asid_rollovers() -> u64 {
     ASID_ROLLOVERS.load(Ordering::Relaxed)
 }
 
-fn publish_user_asid(asid: u8) {
-    let cpu = crate::arch::percpu::this_cpu();
+/// Number of Arm user-root translation retirements performed by root destruction.
+pub fn user_root_retirements() -> u64 {
+    USER_ROOT_RETIREMENTS.load(Ordering::Acquire)
+}
+
+/// Number of completed Arm root-translation invalidations (counted after DSB/ISB completion).
+pub fn user_root_retirement_invalidations() -> u64 {
+    USER_ROOT_RETIREMENT_INVALIDATIONS.load(Ordering::Acquire)
+}
+
+fn publish_user_asid(cpu: usize, asid: u8) {
     if let Some(slot) = CURRENT_ASID.get(cpu) {
         slot.store(u64::from(asid), Ordering::Release);
     }
@@ -110,9 +127,9 @@ fn publish_user_asid(asid: u8) {
 
 /// Snapshot the ASIDs currently installed on the online CPUs.
 ///
-/// The caller holds [`ASIDS`], so every CPU is either before or after its own switch's
-/// assignment and publication: there is no window in which a CPU has been assigned an ASID but
-/// the rollover cannot see it.
+/// The caller holds [`ASIDS`] and every install publishes only after its TTBR0 write completes
+/// under that same lock, so the snapshot always names the hardware-installed ASID (or the ASID
+/// of a CPU that has not started its switch yet), never a publication/install gap.
 fn active_asids() -> [u8; MAX_CPUS] {
     let online = crate::sched::smp::online_cpus().min(MAX_CPUS);
     let mut active = [0u8; MAX_CPUS];
@@ -126,61 +143,159 @@ fn active_asids() -> [u8; MAX_CPUS] {
     active
 }
 
-/// Resolve the ASID for `root` and publish it while [`ASIDS`] is held.
+/// Resolve the ASID for `root` and install it into TTBR0_EL1 while [`ASIDS`] is held.
 ///
-/// The kernel's empty user root keeps ASID 0. Every other root gets one ASID for the whole
-/// generation: a CPU migrating to the root finds the existing assignment, and a root that was
-/// not running at a rollover keeps its identity until the rollover invalidation reclaims it.
+/// The kernel's empty user root keeps ASID 0 and still participates in the interlock so a
+/// rollover observes either its previous installed ASID or the new zero assignment. Every other
+/// root gets one ASID for the whole generation: a CPU migrating to the root finds the existing
+/// assignment, and a root that was not running at a rollover keeps its identity until the
+/// rollover invalidation reclaims it.
 ///
-/// The active snapshot, the allocation, the rollover invalidation and the publication of the
-/// assignment happen under one interlock. A rollover on another CPU therefore either sees this
-/// CPU's previous installed ASID or the new assignment, never the gap between `assign` and
-/// `install`, so it cannot reclaim an ASID that this CPU is about to install. A CPU that is still
-/// waiting for the lock has not installed anything and its old ASID is still the published one.
-fn assign_and_publish(root: u64) -> u8 {
+/// The active snapshot, allocation, any rollover invalidation, the hardware TTBR0 write and its
+/// `isb`, and the published ASID all happen under this one interlock. A rollover on another CPU
+/// therefore sees either this CPU's previous installed ASID or the newly installed ASID; it can
+/// never reclaim an ASID while the hardware still uses it, and cannot install a reclaimed ASID
+/// before a root-retirement invalidation has completed.
+fn install_ttbr0(root: u64, cpu: usize) -> u8 {
     let empty = crate::memory::paging::empty_user_root().map(|phys| phys.0 & 0x0000_FFFF_FFFF_F000);
-    if root == 0 || Some(root) == empty {
-        // The fixed ASID 0 still participates in the ASID publication interlock so a rollover
-        // on another CPU observes the previous installed ASID or the new zero assignment.
-        let _table = ASIDS.lock();
-        publish_user_asid(0);
-        return 0;
-    }
     let mut table = ASIDS.lock();
-    let active = active_asids();
-    let assignment = table.assign(root, &active);
-    if assignment.rolled {
-        // Reclaiming an inactive ASID is safe only after every CPU dropped the old entries: the
-        // broadcast runs before the lock is released, so no CPU can install the reclaimed value
-        // while a stale translation still exists.
-        tlb_flush_all();
-        let rollover = ASID_ROLLOVERS
-            .fetch_add(1, Ordering::AcqRel)
-            .saturating_add(1);
-        // Keep the boot log bounded; the counter carries the full rollover count.
-        if rollover <= 8 || rollover.is_multiple_of(256) {
-            crate::kprintln!(
-                "aarch64-mmu: asid rollover generation={} asid={} rollovers={}",
-                assignment.lease.generation,
-                assignment.lease.asid,
-                rollover
-            );
+    let asid = if root == 0 || Some(root) == empty {
+        0
+    } else {
+        let active = active_asids();
+        let assignment = table.assign(root, &active);
+        if assignment.rolled {
+            // Reclaiming an inactive ASID is safe only after every CPU dropped the old entries:
+            // the broadcast runs while this lock is held, before any CPU can install a
+            // reclaimed value.
+            tlb_flush_all();
+            let rollover = ASID_ROLLOVERS
+                .fetch_add(1, Ordering::AcqRel)
+                .saturating_add(1);
+            // Keep the boot log bounded; the counter carries the full rollover count.
+            if rollover <= 8 || rollover.is_multiple_of(256) {
+                crate::kprintln!(
+                    "aarch64-mmu: asid rollover generation={} asid={} rollovers={}",
+                    assignment.lease.generation,
+                    assignment.lease.asid,
+                    rollover
+                );
+            }
         }
+        assignment.lease.asid
+    };
+    let ttbr0 = (u64::from(asid) << 48) | root;
+    // SAFETY: TTBR0_EL1 is an EL1 register and the caller passes a root validated by the root
+    // lifetime protocol. The barriers order the table publication and switch before the ASID
+    // publication below.
+    unsafe {
+        asm!(
+            "dsb ish",
+            "msr ttbr0_el1, {}",
+            "isb",
+            in(reg) ttbr0,
+            options(nostack, preserves_flags),
+        );
     }
-    publish_user_asid(assignment.lease.asid);
-    assignment.lease.asid
+    publish_user_asid(cpu, asid);
+    drop(table);
+    asid
+}
+
+/// Return the ASID lease currently owned by `root`, without allocating one (diagnostic).
+pub fn asid_for_root(root: u64) -> Option<u8> {
+    let root = root & 0x0000_FFFF_FFFF_F000;
+    if root == 0 {
+        return None;
+    }
+    let table = ASIDS.lock();
+    let lease = table.lease_of(root);
+    drop(table);
+    lease.map(|lease| lease.asid)
 }
 
 /// Diagnostic: true when `root` still owns `asid` in the current generation.
 ///
-/// The ASID rollover proof calls this after installing a root and before switching away. Asking
-/// the allocator is the same operation [`switch_ttbr0`] performs: a correctly retained root gets
-/// its installed ASID back, while a root whose lease was reclaimed is handed a different one.
+/// The ASID rollover proof calls this after installing a root and before switching away. The
+/// lookup is read-only: unlike allocation it cannot rescue a reclaimed lease by handing the same
+/// numeric ASID back.
 pub fn asid_ownership_intact(root: u64, asid: u8) -> bool {
     let root = root & 0x0000_FFFF_FFFF_F000;
+    if root == 0 {
+        return asid == 0;
+    }
+    if asid == 0 {
+        return false;
+    }
+    let table = ASIDS.lock();
+    let intact = table.lease_of(root).is_some_and(|lease| lease.asid == asid);
+    drop(table);
+    intact
+}
+
+/// Retire a destroyed root's ASID lease and complete a broadcast all-ASID/global invalidation.
+///
+/// The caller must already have refused new activations and proven the root inactive (completed
+/// switch-away, no CPU referencing the incarnation and no deferred lease). This function holds
+/// [`ASIDS`] across lease removal and `tlbi vmalle1is` + DSB/ISB completion, so no CPU can
+/// install a TTBR0 or roll over while the old context is being retired. `tlbi vmalle1is` is a
+/// conservative policy: it invalidates every EL1 translation including cached intermediate-table
+/// dependencies and all global entries, allowing every table frame and the root frame to return
+/// to the allocator only after the completion barrier. A later root at the same physical address
+/// receives a fresh assignment because its previous lease was removed.
+pub fn retire_user_root(root: u64) -> Option<u8> {
+    let root = root & 0x0000_FFFF_FFFF_F000;
+    if root == 0 {
+        return None;
+    }
     let mut table = ASIDS.lock();
-    let active = active_asids();
-    table.assign(root, &active).lease.asid == asid
+    let retired = table.retire_root_with_invalidation(root, |_| {
+        tlb_flush_all();
+        USER_ROOT_RETIREMENT_INVALIDATIONS.fetch_add(1, Ordering::AcqRel);
+    });
+    USER_ROOT_RETIREMENTS.fetch_add(1, Ordering::AcqRel);
+    drop(table);
+    root_retire_pause_point();
+    retired.map(|lease| lease.asid)
+}
+
+static RETIRE_PAUSE_ARMED: AtomicBool = AtomicBool::new(false);
+static RETIRE_PAUSE_REACHED: AtomicBool = AtomicBool::new(false);
+static RETIRE_PAUSE_RELEASE: AtomicBool = AtomicBool::new(false);
+
+/// Arm one deterministic pause after a root-retirement invalidation completed and before the
+/// caller may detach or release its old table frames (test fixture only).
+pub fn arm_retire_pause() {
+    RETIRE_PAUSE_REACHED.store(false, Ordering::SeqCst);
+    RETIRE_PAUSE_RELEASE.store(false, Ordering::SeqCst);
+    RETIRE_PAUSE_ARMED.store(true, Ordering::SeqCst);
+}
+
+/// True when the armed post-invalidation retirement pause was reached.
+pub fn retire_pause_reached() -> bool {
+    RETIRE_PAUSE_REACHED.load(Ordering::Acquire)
+}
+
+/// Release the armed post-invalidation retirement pause.
+pub fn release_retire_pause() {
+    RETIRE_PAUSE_RELEASE.store(true, Ordering::SeqCst);
+}
+
+/// Disarm the post-invalidation retirement pause.
+pub fn disarm_retire_pause() {
+    RETIRE_PAUSE_ARMED.store(false, Ordering::SeqCst);
+    RETIRE_PAUSE_RELEASE.store(true, Ordering::SeqCst);
+    RETIRE_PAUSE_REACHED.store(false, Ordering::SeqCst);
+}
+
+fn root_retire_pause_point() {
+    if !RETIRE_PAUSE_ARMED.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    RETIRE_PAUSE_REACHED.store(true, Ordering::Release);
+    while !RETIRE_PAUSE_RELEASE.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
 }
 
 /// Physical address width from `ID_AA64MMFR0_EL1.PARange`, capped at the 48-bit descriptor layout.
@@ -301,27 +416,15 @@ pub fn switch_ttbr0(
         crate::memory::root_lifecycle::SwitchStage::TransitionPublished,
         cpu,
     );
-    // The assignment and its publication are one critical section; the hardware install follows
-    // with the ASID already visible to any rollover on another CPU. Root publication is deferred
-    // until after the TTBR0 write and final isb below.
-    let asid = assign_and_publish(root);
-    let ttbr0 = (u64::from(asid) << 48) | root;
     crate::memory::root_lifecycle::switch_pause(
         crate::memory::root_lifecycle::SwitchStage::BeforeFinalSync,
         cpu,
     );
     SWITCHES.fetch_add(1, Ordering::Relaxed);
-    // SAFETY: TTBR0_EL1 is an EL1 register and the caller passes a root built by the kernel's
-    // mapper. The barriers order the switch before publishing the incoming root.
-    unsafe {
-        asm!(
-            "dsb ish",
-            "msr ttbr0_el1, {}",
-            "isb",
-            in(reg) ttbr0,
-            options(nostack, preserves_flags),
-        );
-    }
+    // Assignment, rollover invalidation, the hardware TTBR0 write and ASID publication are one
+    // critical section. Current-root publication remains deferred until complete_activation
+    // after the final synchronization.
+    let _asid = install_ttbr0(root, cpu);
     crate::memory::root_lifecycle::switch_pause(
         crate::memory::root_lifecycle::SwitchStage::AfterFinalSync,
         cpu,

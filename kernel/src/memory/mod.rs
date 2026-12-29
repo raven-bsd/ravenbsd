@@ -14,6 +14,8 @@ pub mod heap;
 #[cfg(target_arch = "x86_64")]
 pub mod km01_a01_selftest;
 pub mod km01_a02_selftest;
+#[cfg(target_arch = "aarch64")]
+pub mod km01_a03_selftest;
 pub mod km01_selftest;
 pub mod mmio;
 pub mod pager;

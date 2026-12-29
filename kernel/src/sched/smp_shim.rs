@@ -1017,8 +1017,10 @@ pub mod asid_rollover {
     /// A synthetic root from the bounded registered pool.
     ///
     /// The root is never dereferenced: the kernel runs from TTBR1 and no user address is touched.
+    /// The range stays above QEMU's RAM so a synthetic root cannot collide with a live boot or
+    /// address-space root as the kernel image layout changes.
     fn synthetic_root(index: usize) -> u64 {
-        0x0000_0000_4000_0000u64.saturating_add((index as u64).saturating_mul(4096))
+        0x0000_0003_0000_0000u64.saturating_add((index as u64).saturating_mul(4096))
     }
 
     /// True when the installed `(root, asid)` lease is still owned by `root`.
