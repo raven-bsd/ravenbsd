@@ -16,7 +16,7 @@ extern crate alloc;
 #[cfg(target_os = "none")]
 mod program {
     use audiod::mixer::{DeviceSink, Mixer, PERIOD_FRAMES};
-    use core::sync::atomic::{AtomicU64, Ordering};
+    use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, map, prot};
     use raven_proto_audio::ring::{RingHeader, RingLayout, RingProducer};
@@ -27,7 +27,7 @@ mod program {
     use raven_rt::sync::Mutex;
     use raven_rt::{entry, map_mmio_mut, thread};
     use raven_scheme::{
-        CallReply, Client, Ctx, Handler, HandlerError, HandlerResult, Opened, Server,
+        CallReply, Client, Completer, Ctx, Handler, HandlerError, HandlerResult, Opened, Server,
     };
 
     entry!(main);
@@ -329,6 +329,40 @@ mod program {
                 .get_or_insert_with(|| (device.address, device.producer.write_index()));
             Ok(device.address != address
                 || device.producer.read_index().wrapping_sub(end) < (1 << 63))
+        }
+    }
+
+    // RECV has no timeout on hardware. Check fences independently of new
+    // client traffic, without doing reply IPC on the device pump.
+    static PENDING: Mutex<alloc::vec::Vec<Drain>> = Mutex::new(alloc::vec::Vec::new());
+    static WAKE: AtomicU32 = AtomicU32::new(0);
+    static REPLIES: Mutex<Option<Completer>> = Mutex::new(None);
+
+    fn finish_drains(_: usize) {
+        let replies = REPLIES.lock().take().unwrap();
+        let mut active = alloc::vec::Vec::new();
+        loop {
+            WAKE.store(0, Ordering::Release);
+            active.append(&mut PENDING.lock());
+            if active.is_empty() {
+                let _ = raven_rt::futex_wait(&WAKE, 0, None);
+                continue;
+            }
+            active.retain_mut(|drain| {
+                let mut result = match drain.ready() {
+                    Ok(false) => return true,
+                    Ok(true) => Ok(drain.written),
+                    Err(e) => Err(e),
+                };
+                if drain.close {
+                    result = result.and(with_mixer(|m| m.close(drain.file)).map(|_| 0));
+                }
+                let _ = replies.complete(drain.token, result);
+                false
+            });
+            if !active.is_empty() {
+                let _ = raven_rt::nanosleep(DEVICE_PERIOD_NS);
+            }
         }
     }
 
@@ -725,25 +759,21 @@ mod program {
             muted: false,
             next_control: MASTER,
         };
-        let replies = server.completer();
+        *REPLIES.lock() = Some(server.completer());
+        if thread::spawn(finish_drains, 0, 64 * 1024).is_err() {
+            raven_rt::console_eprintln!("audiod: cannot start drain thread");
+            return 1;
+        }
         loop {
-            let timeout = (!handler.drains.is_empty())
-                .then_some(core::time::Duration::from_nanos(DEVICE_PERIOD_NS));
-            if let Some(packet) = server.poll(timeout) {
+            if let Some(packet) = server.poll(None) {
                 let _ = server.dispatch(packet, &mut handler);
             }
-            handler.drains.retain_mut(|drain| {
-                let mut result = match drain.ready() {
-                    Ok(false) => return true,
-                    Ok(true) => Ok(drain.written),
-                    Err(e) => Err(e),
-                };
-                if drain.close {
-                    result = result.and(with_mixer(|m| m.close(drain.file)).map(|_| 0));
-                }
-                let _ = replies.complete(drain.token, result);
-                false
-            });
+            // Dispatch must register the deferred token before publication.
+            if !handler.drains.is_empty() {
+                PENDING.lock().append(&mut handler.drains);
+                WAKE.store(1, Ordering::Release);
+                let _ = raven_rt::futex_wake(&WAKE, 1);
+            }
         }
     }
 }
