@@ -294,6 +294,11 @@ impl Mixer {
         self.master
     }
 
+    /// A temporary Setup preview must never overwrite a device's runtime profile.
+    pub fn committed_levels(&self) -> [u8; 4] {
+        self.preview.map_or(self.master, |(_, original)| original)
+    }
+
     /// Consumer Control buttons adjust runtime gain in five percentage
     /// point steps. Leave channel trims and any preview lease intact.
     pub fn volume_buttons(&mut self, steps: i8, toggle: bool) {

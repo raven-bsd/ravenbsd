@@ -20,6 +20,7 @@ mod program {
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, map, prot};
     use raven_proto_audio::ring::{RingHeader, RingLayout, RingProducer};
+    use raven_proto_audio::settings::{MAX_SETTINGS, Settings};
     use raven_proto_audio::{Call, StreamRequest, StreamResponse, StreamState};
     use raven_proto_fs::{S_IFCHR, Stat};
     use raven_rt::spawn::{RtSys, Sys};
@@ -42,6 +43,8 @@ mod program {
     static SINK: Mutex<Option<HdaSink>> = Mutex::new(None);
     static SINK_PATH: Mutex<Option<alloc::string::String>> = Mutex::new(None);
     static PREFERRED: AtomicU64 = AtomicU64::new(0);
+    static PROFILES: Mutex<Settings> = Mutex::new(Settings::INITIAL);
+    static ACTIVE: AtomicU64 = AtomicU64::new(0);
     static PREVIEW: Mutex<Option<(u64, u64)>> = Mutex::new(None);
     static AVAILABLE: AtomicU64 = AtomicU64::new(0);
     static NAME: Mutex<[u8; 96]> = Mutex::new([0; 96]);
@@ -85,6 +88,12 @@ mod program {
                 };
                 if let Ok(device) = HdaSink::open(path) {
                     let mut guard = SINK.lock();
+                    with_mixer(|m| {
+                        let mut profiles = PROFILES.lock();
+                        let _ = profiles.set(active, m.committed_levels());
+                        let _ = m.set_master(&profiles.get(desired));
+                        ACTIVE.store(desired, Ordering::Release);
+                    });
                     *guard = Some(device);
                     *SINK_PATH.lock() = Some(path.into());
                     active = desired;
@@ -466,6 +475,21 @@ mod program {
                 return Err(Errno::EBADF.into());
             }
             if file >= MASTER {
+                if let [b'D', data @ ..] = buffer
+                    && data.len() >= 12
+                {
+                    let target = u64::from_le_bytes(data[..8].try_into().unwrap());
+                    let next = Settings::decode(&data[8..]).ok_or(Errno::EINVAL)?;
+                    if !next.entries().iter().any(|e| e.0 == target) {
+                        return Err(Errno::EINVAL.into());
+                    }
+                    with_mixer(|m| {
+                        *PROFILES.lock() = next;
+                        PREFERRED.store(target, Ordering::Release);
+                        m.set_master(&next.get(ACTIVE.load(Ordering::Acquire)))
+                    })?;
+                    return Ok(buffer.len());
+                }
                 if let [b'R', id @ ..] = buffer
                     && id.len() == 8
                 {
@@ -632,19 +656,16 @@ mod program {
     fn main(args: raven_rt::Args) -> i32 {
         match raven_rt::fs::open("file:/etc/audio.master", 0) {
             Ok(mut file) => {
-                let mut record = [0; 13];
-                let valid = match file.read(&mut record) {
-                    Ok(n @ (2 | 4)) => with_mixer(|m| m.set_master(&record[..n])).is_ok(),
-                    Ok(12) if with_mixer(|m| m.set_master(&record[..4])).is_ok() => {
-                        PREFERRED.store(
-                            u64::from_le_bytes(record[4..12].try_into().unwrap()),
-                            Ordering::Release,
-                        );
-                        true
-                    }
-                    _ => false,
-                };
-                if !valid {
+                let mut record = [0; MAX_SETTINGS + 1];
+                if let Some(settings) = file
+                    .read(&mut record)
+                    .ok()
+                    .and_then(|n| Settings::decode(&record[..n]))
+                {
+                    *PROFILES.lock() = settings;
+                    PREFERRED.store(settings.default_id, Ordering::Release);
+                    let _ = with_mixer(|m| m.set_master(&settings.get(0)));
+                } else {
                     raven_rt::console_eprintln!("audiod: invalid master settings, muted");
                     let _ = with_mixer(|m| m.set_master(&[0, 1]));
                 }
