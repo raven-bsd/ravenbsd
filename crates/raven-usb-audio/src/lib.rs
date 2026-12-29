@@ -29,6 +29,7 @@
 
 extern crate alloc;
 pub mod control;
+pub mod cadence;
 pub mod function;
 pub mod host;
 pub mod pcm;

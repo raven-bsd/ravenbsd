@@ -16,7 +16,8 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 cd "$root"
 
-out=build/fixtures/usb-keyboard
+fixture=${1:-usb-keyboard}
+out=build/fixtures/$fixture
 mkdir -p "$out"
 
 target=x86_64-unknown-none
@@ -36,5 +37,5 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "/usr/libexec/xhci=$target_dir/$target/release/xhci:0755" \
     "/etc/services.d/pcid.toml=$root/tests/fixtures/usb-keyboard/etc/pcid.toml:0644" \
     "/etc/services.d/devd.toml=$root/tests/fixtures/usb-keyboard/etc/devd.toml:0644" \
-    "/etc/drivers.toml=$root/tests/fixtures/usb-keyboard/etc/drivers.toml:0644" \
+    "/etc/drivers.toml=$root/tests/fixtures/$fixture/etc/drivers.toml:0644" \
     "/etc/svcd.conf=$root/tests/fixtures/usb-keyboard/etc/svcd.conf:0644"

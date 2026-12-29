@@ -5778,6 +5778,7 @@ dependencies = [
  "raven-driver",
  "raven-rt",
  "raven-scheme",
+ "raven-usb-audio",
  "raven-usb-core",
  "raven-usb-hid",
  "raven-xhci",

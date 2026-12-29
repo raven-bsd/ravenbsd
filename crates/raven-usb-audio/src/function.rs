@@ -114,7 +114,10 @@ fn parse(c: &Configuration, ac: &Interface, s: &Interface) -> Option<Alternate> 
         ac.descriptor.protocol,
         s.descriptor.protocol,
     ) {
-        (0x100, 0, 0) => {
+        // UAC1 defines no AC protocol. Some implementations put a
+        // nonzero reserved value here. Require a v1 header, explicit
+        // streaming association and v1 AS protocol; never cross into v2/v3.
+        (0x100, 0..=0x0f, 0) => {
             let count = usize::from(*header.get(7)?);
             if !header.get(8..8 + count)?.contains(&interface) {
                 return None;

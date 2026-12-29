@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: BSD-3-Clause
+name = "usb-audio"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/usb-keyboard/build.sh usb-audio"]
+initfs = "build/fixtures/usb-audio/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 log_destination=console"
+qemu_extra = [
+    "-cpu","max",
+    "-audiodev","wav,id=snd0,path=build/qtest/usb-audio.wav,out.frequency=48000",
+    "-device","qemu-xhci",
+    "-device","usb-audio,audiodev=snd0",
+]
+expect_exit = "success"
+[[expect]]
+regex = '^usb-pcm: completed=2000 frames=96000 missed=0$'
+[[expect]]
+regex = '^devd: driver xhci cycle 1 exit=0$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|usb-pcm: failed'
+
+[[oracle]]
+kind = "wav"
+path = "build/qtest/usb-audio.wav"
+min_duration_ms = 1800
+min_rms = 0.01
+tone_hz = 440.0
+tolerance_percent = 2.0
+max_gap_ms = 20
