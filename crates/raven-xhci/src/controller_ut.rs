@@ -23,6 +23,27 @@ fn periodic_duplex_uses_disjoint_banks_and_short_input_lengths() {
     let out = c.periodic_floor();
     let b = c.open_iso(&claims, &mic, 1, 0x82).unwrap();
     let input = c.periodic_floor();
+    let hid = claims.claim(slot, 3).unwrap();
+    assert!(c.open_iso(&claims, &hid, 0, 0x81).is_err());
+    let buttons = c.open_interrupt_in(&claims, &hid, 0, 0x81).unwrap();
+    let interrupt = c.periodic_floor();
+    assert!(interrupt < input);
+    c.submit_iso(&buttons, None).unwrap();
+    let normal = crate::read_trb(&c.seam, interrupt).unwrap();
+    assert_eq!((normal.control >> 10) & 63, 1);
+    assert_eq!(normal.control >> 31, 0);
+    c.seam.dma_write_bytes(interrupt + 1024, &[1, 2]).unwrap();
+    let mut button = Trb::transfer_event(slot, 3, 13, c.dma(interrupt)).unwrap();
+    button.status |= normal.status - 2;
+    c.seam.complete(button);
+    c.no_op().unwrap();
+    let mut report = [0; 64];
+    assert_eq!(
+        c.reap_iso(&buttons, &mut report).unwrap().unwrap().actual,
+        2
+    );
+    assert_eq!(&report[..2], &[1, 2]);
+    c.close_iso(buttons).unwrap();
     assert!(input + 4096 <= out);
     assert_eq!(periodic::interval(3, 4), Ok(8));
     assert_eq!(periodic::interval(1, 1), Ok(8));

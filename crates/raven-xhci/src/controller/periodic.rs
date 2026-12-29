@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Isochronous endpoints. One TD per service opportunity. xHC Configure
+//! Isochronous and interrupt endpoints. One TD per service opportunity. xHC Configure
 //! Endpoint admits periodic bandwidth; only the host owns transfer DMA.
 use super::*;
 use raven_usb_core::{
@@ -40,6 +40,7 @@ pub(super) struct Pipe {
     done: [Option<Trb>; DEPTH],
     stopped: bool,
     underruns: u64,
+    interrupt: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -122,6 +123,31 @@ impl<S: Seam> Controller<S> {
         alt: u8,
         address: u8,
     ) -> Result<Handle, XhciError> {
+        self.open_periodic(claims, claim, alt, address, false)
+    }
+
+    /// Open an independent interrupt IN pipe without touching the boot keyboard.
+    pub fn open_interrupt_in(
+        &mut self,
+        claims: &Claims,
+        claim: &Claim,
+        alt: u8,
+        address: u8,
+    ) -> Result<Handle, XhciError> {
+        if address & 128 == 0 {
+            return Err(XhciError::Unsupported);
+        }
+        self.open_periodic(claims, claim, alt, address, true)
+    }
+
+    fn open_periodic(
+        &mut self,
+        claims: &Claims,
+        claim: &Claim,
+        alt: u8,
+        address: u8,
+        interrupt: bool,
+    ) -> Result<Handle, XhciError> {
         let ep = claims
             .interface(claim, alt)
             .and_then(|i| i.endpoint(EndpointAddress::from_byte(address)?))
@@ -130,7 +156,7 @@ impl<S: Seam> Controller<S> {
         self.select_device(slot)?;
         let dci = ep.address.dci();
         let max = usize::from(ep.max_packet_size);
-        if ep.attributes & 3 != 1
+        if ep.attributes & 3 != if interrupt { 3 } else { 1 }
             || ep.additional != 0
             || max == 0
             || max > STRIDE
@@ -140,7 +166,11 @@ impl<S: Seam> Controller<S> {
         {
             return Err(XhciError::Unsupported);
         }
-        let exp = interval(self.speed, ep.interval)?.trailing_zeros();
+        let exp = match (interrupt, self.speed) {
+            (true, 1) if max <= 64 && ep.interval != 0 => (u32::from(ep.interval) * 8).ilog2(),
+            (true, 1) => return Err(XhciError::Unsupported),
+            _ => interval(self.speed, ep.interval)?.trailing_zeros(),
+        };
         // Pack banks down from the DMA ceiling, device contexts grow upwards.
         // Power-of-two payload strides keep each TD inside one physical page.
         let payload = max.next_power_of_two();
@@ -174,9 +204,17 @@ impl<S: Seam> Controller<S> {
         ctx[stride..stride + 4].copy_from_slice(&(u32::from(last) << 27).to_le_bytes());
         encode_topology(stride, self.topology, &mut ctx)?;
         let e = (usize::from(dci) + 1) * stride;
-        let kind = if address & 128 != 0 { 5u32 } else { 1 };
+        let kind = if interrupt {
+            7u32
+        } else if address & 128 != 0 {
+            5
+        } else {
+            1
+        };
+        let retry = if interrupt { 3 << 1 } else { 0 };
         ctx[e..e + 4].copy_from_slice(&(exp << 16).to_le_bytes());
-        ctx[e + 4..e + 8].copy_from_slice(&((kind << 3) | ((max as u32) << 16)).to_le_bytes());
+        ctx[e + 4..e + 8]
+            .copy_from_slice(&(retry | (kind << 3) | ((max as u32) << 16)).to_le_bytes());
         ctx[e + 8..e + 16].copy_from_slice(&(self.dma(base) | 1).to_le_bytes());
         ctx[e + 16..e + 20].copy_from_slice(&((max as u32) * 0x10001).to_le_bytes());
         self.seam
@@ -184,6 +222,7 @@ impl<S: Seam> Controller<S> {
         self.next_pipe = id;
         // Reserve before publication. Ambiguous command timeouts quarantine the bank.
         self.periodic.push(Pipe {
+            interrupt,
             slot,
             dci,
             id,
@@ -236,7 +275,11 @@ impl<S: Seam> Controller<S> {
             parameter: self.seam.dma_bus() + offset as u64,
             status: n as u32,
             // Isoch, SIA, IOC, ISP for short IN; never stamp slot or DCI in a TD.
-            control: (5 << 10) | (1 << 31) | (1 << 5) | if out.is_none() { 4 } else { 0 },
+            control: if p.interrupt {
+                (1 << 10) | (1 << 5) | 4
+            } else {
+                (5 << 10) | (1 << 31) | (1 << 5) | if out.is_none() { 4 } else { 0 }
+            },
         };
         p.stopped = true;
         let index = p.ring.push(&mut self.seam, trb)?;
