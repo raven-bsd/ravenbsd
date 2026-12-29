@@ -19,6 +19,13 @@ extern struct cfattach vcaudio_ca;
 extern int vchiq_init(void);
 extern void vchiq_core_initialize(void);
 
+/* Call through the donor declaration, just as vcaudio_attach does. */
+int
+raven_device_private_test(void *dev, void *expected)
+{
+	return device_private(dev) == expected ? 0 : EIO;
+}
+
 /* Exercise donor code without publishing a bus address or accessing MMIO. */
 int
 raven_vchiq_slots_test(void)

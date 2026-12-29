@@ -115,7 +115,9 @@ bcmmbox_write(uint8_t channel, uint32_t address)
 }
 
 void *audio_private(device_t dev) __asm__("device_private");
-void *audio_private(device_t dev) { return device_private(dev); }
+/* The inline host helper has the same assembler name as this exported
+ * function. Calling it here can compile to a branch back to this entry. */
+void *audio_private(device_t dev) { return dev ? dev->dv_private : NULL; }
 void *kmem_intr_alloc(size_t size, int flags) { return kmem_alloc(size, flags); }
 void *kmem_intr_zalloc(size_t size, int flags) { return kmem_zalloc(size, flags); }
 void kmem_intr_free(void *p, size_t size) { kmem_free(p, size); }
@@ -182,6 +184,7 @@ void uvm_vsunlock(void *vm, void *buf, size_t len)
 extern int vchiq_event_test(void);
 extern int raven_audio_pcm_test(void);
 extern int raven_vchiq_slots_test(void);
+extern int raven_device_private_test(void *, void *);
 
 int
 main(int argc, char **argv)
@@ -194,6 +197,11 @@ main(int argc, char **argv)
 		return 1;
 	rumpuser_curlwpop(RUMPUSER_LWP_SET, main_lwp);
 	if (argc == 2 && !strcmp(argv[1], "--selftest")) {
+		child.dv_private = &parent;
+		if (raven_device_private_test(&child, &parent))
+			panic("vcaudio: device_private ABI failed");
+		child.dv_private = NULL;
+		rump_host_printf("vcaudio: donor device_private passed\n");
 		if (raven_vchiq_slots_test())
 			panic("vchiq: NetBSD slot layout failed");
 		rump_host_printf("vchiq: NetBSD core and slot layout passed\n");

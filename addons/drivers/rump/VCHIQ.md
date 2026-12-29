@@ -91,3 +91,17 @@
   both jack channels, sustained load, mute, volume, persistence and OSS.
   Measure physical latency with a synchronized capture; keep event timing,
   software buffering and end-to-end analogue latency separate.
+
+## Pi startup failure on e0efcf8c5
+
+The board reached VCHIQ state initialization with five host threads.
+DTrace recorded four OPEN calls returning ENOENT on an audiod restart.
+The installed ELF matched the release binary. Its `vcaudio_attach` called
+`device_private` at 0x40a9d4, an unconditional branch to itself. Export
+the donor symbol with a direct read of Raven's `dv_private` field; the
+inline helper with the same assembler name cannot safely serve as its
+implementation. Test across the translation-unit boundary using the donor
+declaration before testing slots. The corrected self-test passed on the
+Pi and in QEMU. A self-test process has no firmware grants. Replace the
+boot image and cold boot to test real attachment; restarting audiod alone
+cannot replace a running VCHIQ host or recover its reserved arena.
