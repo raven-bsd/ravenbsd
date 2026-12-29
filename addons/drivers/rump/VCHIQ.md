@@ -71,8 +71,8 @@
   output scheme. A callback alone cannot establish acoustic output.
 * Stage PCM without advancing the read index. Release each range after
   the two-block pipeline reports completion. Fill the next worker block,
-  starting with block one. `audiod` targets twelve periods including
-  eight in flight and four waiting; fill according to consumption to avoid
+  starting with block one. `audiod` targets sixteen periods including
+  eight in flight and eight waiting; fill according to consumption to avoid
   cumulative sleep drift. Drain waits for a snapshot of the producer index.
   The host keeps the original PCM grant and attaches a reduced duplicate
   on open. The non-DMA audio tools are also staged on QEMU UFS.
@@ -105,3 +105,17 @@ declaration before testing slots. The corrected self-test passed on the
 Pi and in QEMU. A self-test process has no firmware grants. Replace the
 boot image and cold boot to test real attachment; restarting audiod alone
 cannot replace a running VCHIQ host or recover its reserved arena.
+
+## Burst handling on 481ed667f
+
+On the Pi, a ten-second silent PCM run paired 1,307 DTrace records with
+486 samples of the ring indices. Five gaps of 83–87 ms between worker
+transmissions each coincided with four missing periods. Two callbacks
+could arrive before the next mixer pump. With only one block waiting,
+the second callback had to insert silence. Keep two blocks waiting in
+the existing 17-period ring. This adds at most 40 ms of queued audio.
+Publish each block with one index update so a callback cannot consume a
+partially written block at startup. Allow short drains and small upstream
+rings to progress. HDA continues to publish a single period. This change
+addresses queue starvation; syscall probes alone cannot locate the cause
+of the periodic delay in interrupt delivery.

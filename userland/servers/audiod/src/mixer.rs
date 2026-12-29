@@ -244,7 +244,7 @@ fn clamp_i16(value: i64) -> i16 {
 
 /// The device clock and publisher for a ring sink.
 pub trait DeviceSink {
-    /// Publish one stereo period.
+    /// Publish one or more complete stereo periods in a single write.
     fn write(&mut self, period: &[i16]) -> Result<(), Errno>;
     /// Frames played by the device since it was opened.
     fn position_frames(&self) -> u64;
@@ -477,29 +477,52 @@ impl Mixer {
             .any(|s| matches!(s.state, StreamState::Running | StreamState::Underrun))
     }
 
-    /// Pace block devices from completed frames. Leave space for eight
-    /// in-flight periods plus a block of new input, and never pull ahead of
-    /// a live source that has not supplied its next period.
+    /// VCHIQ can deliver two completions before the pump runs again. Keep
+    /// two blocks ready in addition to the two in flight (16 of 17 periods).
+    /// Publish a complete block at once so a callback cannot take a prefix.
     pub fn pump_block_device(
         &mut self,
         sink: &mut dyn DeviceSink,
         queued: u32,
     ) -> Result<u32, Errno> {
+        const BLOCK: u32 = 4;
+        let budget = (4 * BLOCK).saturating_sub(queued.div_ceil(PERIOD_FRAMES));
         let mut count = 0;
-        let budget = 12u32.saturating_sub(queued / PERIOD_FRAMES);
-        for _ in 0..budget {
-            let ready = self.streams.values().any(|s| {
+        while count < budget {
+            let want = BLOCK.min(budget - count);
+            let ready = |s: &Stream, periods: u32| {
                 s.state == StreamState::Draining
                     || (matches!(s.state, StreamState::Running | StreamState::Underrun)
                         && s.ring.as_ref().map_or_else(
-                            || s.buffered_frames() >= s.in_frames_for(PERIOD_FRAMES as usize),
-                            |r| r.available_frames() >= r.period_frames(),
+                            || {
+                                s.buffered_frames()
+                                    >= s.in_frames_for(PERIOD_FRAMES as usize) * periods as usize
+                            },
+                            // A small client ring must be consumed to let its producer progress.
+                            |r| {
+                                r.available_frames()
+                                    >= (periods * r.period_frames()).min(r.capacity_frames())
+                            },
                         ))
-            });
-            if !ready || self.pump_device(sink)? == 0 {
+            };
+            if !self.streams.values().any(|s| ready(s, want)) {
                 break;
             }
-            count += 1;
+            let mut block = Vec::with_capacity((want * PERIOD_FRAMES * 2) as usize);
+            for _ in 0..want {
+                if !self.streams.values().any(|s| ready(s, 1)) {
+                    break;
+                }
+                let Some(period) = self.render_period()? else {
+                    break;
+                };
+                block.extend_from_slice(&period);
+                count += 1;
+            }
+            if block.is_empty() {
+                break;
+            }
+            sink.write(&block)?;
         }
         Ok(count)
     }
@@ -509,6 +532,14 @@ impl Mixer {
     /// A ring underrun contributes silence and is counted by the ring header. The sink is the
     /// device clock: one call publishes one period.
     pub fn pump_device(&mut self, sink: &mut dyn DeviceSink) -> Result<u32, Errno> {
+        let Some(mixed) = self.render_period()? else {
+            return Ok(0);
+        };
+        sink.write(&mixed)?;
+        Ok(1)
+    }
+
+    fn render_period(&mut self) -> Result<Option<Vec<i16>>, Errno> {
         let period = PERIOD_FRAMES as usize;
         let mut mixed = vec![0i16; period * 2];
         let ids: Vec<u64> = self
@@ -523,7 +554,7 @@ impl Mixer {
             .map(|(id, _)| *id)
             .collect();
         if ids.is_empty() {
-            return Ok(0);
+            return Ok(None);
         }
         let mut buffers: Vec<Vec<i16>> = Vec::new();
         for id in &ids {
@@ -567,8 +598,7 @@ impl Mixer {
             .collect();
         mix::mix(&streams, &mut mixed);
         self.apply_master(&mut mixed);
-        sink.write(&mixed)?;
-        Ok(1)
+        Ok(Some(mixed))
     }
 
     /// Append PCM to a stream. `EIO` once the stream is draining.

@@ -409,18 +409,42 @@ fn block_device_refills_only_completed_frames_and_drains_a_short_tail() {
     mixer.set_auto_pump(false);
     let id = started(&mut mixer, cd());
     let mut sink = FakeSink::new();
-    let frames = PERIOD_FRAMES as usize * 16 + 1;
+    let frames = PERIOD_FRAMES as usize * 24 + 1;
     mixer.write(id, &pcm(&vec![100; frames * 2])).unwrap();
-    assert_eq!(mixer.pump_block_device(&mut sink, 0), Ok(12));
+    assert_eq!(mixer.pump_block_device(&mut sink, 0), Ok(16));
+    assert_eq!(sink.periods, 4); // Four whole blocks, each published once.
     assert_eq!(
-        mixer.pump_block_device(&mut sink, 12 * PERIOD_FRAMES),
+        mixer.pump_block_device(&mut sink, 16 * PERIOD_FRAMES),
         Ok(0)
     );
-    assert_eq!(mixer.pump_block_device(&mut sink, 8 * PERIOD_FRAMES), Ok(4));
+    // Two callbacks back-to-back, as observed after an 83 ms gap on the Pi.
+    assert_eq!(mixer.pump_block_device(&mut sink, 8 * PERIOD_FRAMES), Ok(8));
+    assert_eq!(sink.periods, 6);
     assert_eq!(mixer.pump_block_device(&mut sink, 0), Ok(0));
     mixer.call(id, Call::Drain).unwrap();
     assert_eq!(mixer.pump_block_device(&mut sink, 0), Ok(1));
     assert_eq!(mixer.view(id).unwrap().state, StreamState::Stopped);
+}
+
+#[test]
+fn block_start_waits_for_four_periods_and_drain_releases_short_clips() {
+    let mut mixer = Mixer::new();
+    mixer.set_auto_pump(false);
+    let id = started(&mut mixer, cd());
+    let mut sink = FakeSink::new();
+    let period = pcm(&vec![500; PERIOD_FRAMES as usize * 2]);
+    for _ in 0..3 {
+        mixer.write(id, &period).unwrap();
+        assert_eq!(mixer.pump_block_device(&mut sink, 0), Ok(0));
+    }
+    mixer.write(id, &period).unwrap();
+    assert_eq!(mixer.pump_block_device(&mut sink, 0), Ok(4));
+    assert_eq!(sink.periods, 1);
+    mixer.write(id, &period).unwrap();
+    mixer.call(id, Call::Drain).unwrap();
+    assert_eq!(mixer.pump_block_device(&mut sink, 4 * PERIOD_FRAMES), Ok(1));
+    assert_eq!(sink.position_frames, u64::from(5 * PERIOD_FRAMES));
+    assert_eq!(mixer.view(id).unwrap().underruns, 0);
 }
 
 #[test]
