@@ -1,13 +1,51 @@
 // SPDX-License-Identifier: BSD-3-Clause
+//! Captured and synthetic composite USB functions.
 use raven_usb_audio::function::discover;
 use raven_usb_core::Configuration;
+use raven_usb_core::{AddressPool, ControlTransport, Enumerator, SetupPacket, UsbError};
 const M0: &[u8] = include_bytes!("data/m0.usb");
+
+struct Bus(Vec<u8>, Option<(u16, u16)>);
+impl ControlTransport for Bus {
+    fn control(&mut self, setup: SetupPacket, data: &mut [u8]) -> Result<usize, UsbError> {
+        match (setup.request, setup.value >> 8) {
+            (6, 1) => data.copy_from_slice(&self.0[..data.len()]),
+            (6, 2) => data.copy_from_slice(&self.0[18..18 + data.len()]),
+            (5 | 9, _) => assert!(data.is_empty()),
+            (11, _) => self.1 = Some((setup.index, setup.value)),
+            _ => panic!("unexpected request {setup:?}"),
+        }
+        Ok(data.len())
+    }
+}
+
+#[test]
+fn legacy_sync_address_mono_packed_24() {
+    let mut b = vec![
+        9, 2, 0, 0, 2, 1, 0, 128, 50, 9, 4, 0, 0, 0, 1, 1, 0, 0, 9, 36, 1, 0, 1, 39, 0, 1, 1, 12,
+        36, 2, 17, 1, 1, 0, 1, 0, 0, 0, 0, 9, 36, 6, 56, 17, 1, 3, 0, 0, 9, 36, 3, 23, 1, 3, 0, 56,
+        0, 9, 4, 1, 0, 0, 1, 2, 0, 0, 9, 4, 1, 4, 2, 1, 2, 0, 0, 7, 36, 1, 17, 0, 1, 0, 11, 36, 2,
+        1, 1, 3, 24, 1, 0x44, 0xac, 0, 9, 5, 7, 5, 138, 0, 1, 0, 0x89, 7, 37, 1, 0, 0, 0, 0, 9, 5,
+        0x89, 1, 3, 0, 1, 4, 0,
+    ];
+    b[2] = b.len() as u8;
+    let a = discover(&Configuration::parse(&b).unwrap()).pop().unwrap();
+    assert_eq!(a.terminal, 17);
+    assert_eq!(a.feature.unwrap().unit, 56);
+    assert_eq!(a.feedback.unwrap().address.to_byte(), 0x89);
+    assert_eq!(a.negotiate(44100, 8).unwrap().frame_bytes(), 3);
+    let sync = b.len() - 17;
+    b[sync] = 0x88;
+    assert!(discover(&Configuration::parse(&b).unwrap()).is_empty());
+}
 
 #[test]
 fn composite_and_relocated_composite() {
     for offset in [0, 5] {
         let mut bytes = M0.to_vec();
-        bytes[8..17].fill(0);
+        if offset != 0 {
+            bytes[8..17].copy_from_slice(&[0x42, 0x31, 0xcd, 0xab, 1, 2, 9, 10, 11]);
+        }
         let mut rest = &mut bytes[18..];
         while !rest.is_empty() {
             let (d, next) = rest.split_at_mut(rest[0] as usize);
@@ -24,12 +62,17 @@ fn composite_and_relocated_composite() {
             }
             rest = next;
         }
-        let config = Configuration::parse(&bytes[18..]).unwrap();
-        let a = discover(&config);
+        let mut bus = Bus(bytes, None);
+        let mut dev = Enumerator::new();
+        dev.enumerate(&mut bus, &mut AddressPool::new()).unwrap();
+        let a = discover(dev.configuration().unwrap());
         assert_eq!(a.len(), 2);
         for (i, s) in a.iter().enumerate() {
             assert_eq!(s.control, offset);
             assert_eq!(s.interface, offset + 1 + i as u8);
+            dev.set_interface(&mut bus, s.interface, s.alternate)
+                .unwrap();
+            assert_eq!(bus.1, Some((u16::from(s.interface), 1)));
             assert_eq!(s.endpoint.address.to_byte(), offset + [2, 130][i]);
             assert_eq!(s.feature.unwrap().unit, offset + 9 + i as u8);
             assert_eq!(s.capture(), i == 1);

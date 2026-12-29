@@ -146,28 +146,43 @@ fn parse(c: &Configuration, ac: &Interface, s: &Interface) -> Option<Alternate> 
     if fmt.get(3) != Some(&1) {
         return None;
     }
-    let mut data = s
-        .endpoints
-        .iter()
-        .filter(|e| e.attributes & 3 == 1 && matches!((e.attributes >> 4) & 3, 0 | 2));
+    // Direction follows the streaming terminal. Legacy nine-byte UAC1
+    // endpoints may use bSynchAddress alone to identify feedback.
+    let capture = match term[2] {
+        2 => false,
+        3 => true,
+        _ => return None,
+    };
+    let mut data = s.endpoints.iter().filter(|e| {
+        (e.address.to_byte() & 128 != 0) == capture
+            && e.attributes & 3 == 1
+            && matches!((e.attributes >> 4) & 3, 0 | 2)
+    });
     let endpoint = *data.next()?;
     if endpoint.additional != 0 || endpoint.max_packet_size > 1024 || data.next().is_some() {
         return None;
     }
-    let capture = endpoint.address.to_byte() & 128 != 0;
-    if term[2] != if capture { 3 } else { 2 } {
-        return None;
-    }
-    let feedback = s
-        .endpoints
-        .iter()
-        .find(|e| {
-            e.attributes & 3 == 1
+    let mut others = s.endpoints.iter().filter(|e| e.address != endpoint.address);
+    let feedback = match others.next() {
+        None => None,
+        Some(e)
+            if !capture
+                && others.next().is_none()
+                && e.attributes & 3 == 1
                 && e.address.to_byte() & 128 != 0
-                && (e.attributes & 0x30 == 0x10
-                    || endpoint.sync_address == Some(e.address.to_byte()))
-        })
-        .copied();
+                && e.additional == 0
+                && matches!(e.max_packet_size, 3 | 4)
+                && match endpoint.sync_address {
+                    Some(0) | None => e.attributes & 0x30 == 0x10,
+                    Some(addr) => {
+                        addr == e.address.to_byte() && matches!(e.attributes & 0x30, 0 | 0x10)
+                    }
+                } =>
+        {
+            Some(*e)
+        }
+        _ => return None,
+    };
     let ep = desc(s, 0x25, 1);
     let mut rates = Vec::new();
     let (channels, bytes, bits, clock, writable_rate) = if !v2 {

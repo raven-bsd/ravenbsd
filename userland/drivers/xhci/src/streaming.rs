@@ -24,6 +24,52 @@ pub struct Stream {
 
 type Result<T> = core::result::Result<T, XhciError>;
 
+/// Read only the clock source referenced by this terminal. Request the
+/// count first so the transfer length stays within the EP0 allocation.
+pub fn read_rates<S: Seam>(c: &mut Controller<S>, alt: &mut Alternate) -> Result<()> {
+    let Some(clock) = alt.clock else {
+        return Ok(());
+    };
+    alt.rates.clear();
+    let mut req = [0xa1, 2, 0, 1, alt.control, clock, 2, 0];
+    let mut count = [0; 2];
+    if c.control(req, &mut count, ControlDirection::In)? != 2 {
+        return Err(XhciError::Length);
+    }
+    let n = u16::from_le_bytes(count);
+    if !(1..=128).contains(&n) {
+        return Err(XhciError::Length);
+    }
+    let len = 2 + 12 * n;
+    req[6..].copy_from_slice(&len.to_le_bytes());
+    let mut data = alloc::vec![0;usize::from(len)];
+    if c.control(req, &mut data, ControlDirection::In)? != data.len() || data[..2] != count {
+        return Err(XhciError::Length);
+    }
+    alt.clock_ranges(&data).ok_or(XhciError::Unsupported)
+}
+
+fn clock_rate<S: Seam>(c: &mut Controller<S>, alt: &Alternate, clock: u8, hz: u32) -> Result<()> {
+    let mut req = [0xa1, 1, 0, 1, alt.control, clock, 4, 0];
+    let mut data = [0; 4];
+    if c.control(req, &mut data, ControlDirection::In)? != 4 {
+        return Err(XhciError::Length);
+    }
+    if u32::from_le_bytes(data) == hz {
+        return Ok(());
+    }
+    if !alt.writable_rate {
+        return Err(XhciError::Unsupported);
+    }
+    req[0] = 0x21;
+    c.control(req, &mut hz.to_le_bytes(), ControlDirection::Out)?;
+    req[0] = 0xa1;
+    if c.control(req, &mut data, ControlDirection::In)? != 4 || u32::from_le_bytes(data) != hz {
+        return Err(XhciError::Unsupported);
+    }
+    Ok(())
+}
+
 pub fn open<S: Seam>(
     c: &mut Controller<S>,
     claims: &mut Claims,
@@ -49,23 +95,26 @@ pub fn open<S: Seam>(
         if let Some(fb) = alt.feedback {
             handles.push(c.open_iso(claims, &claim, alt.alternate, fb.address.to_byte())?);
         }
+        // UAC2 controls the clock while the streaming alternate is idle.
+        // UAC1 sample-rate requests instead target an enabled endpoint.
+        if let Some(clock) = alt.clock {
+            clock_rate(c, alt, clock, hz)?;
+        }
         c.control_no_data(setup())?;
-        if alt.writable_rate {
+        if alt.clock.is_none() && alt.writable_rate {
             let mut data = hz.to_le_bytes();
-            let (mut req, n) = match alt.clock {
-                Some(id) => ([0x21, 1, 0, 1, alt.control, id, 4, 0], 4),
-                None => ([0x22, 1, 0, 1, addr, 0, 3, 0], 3),
-            };
+            let mut req = [0x22, 1, 0, 1, addr, 0, 3, 0];
+            let n = 3;
             c.control(req, &mut data[..n], ControlDirection::Out)?;
             req[0] |= 0x80;
-            if alt.clock.is_none() {
-                req[1] = 0x81
-            }
+            req[1] = 0x81;
             let mut actual = [0; 4];
             if c.control(req, &mut actual[..n], ControlDirection::In)? != n || actual != data {
                 return Err(XhciError::Unsupported);
             }
-        } else if alt.rates.len() != 1 || alt.rates[0].min != alt.rates[0].max {
+        } else if alt.clock.is_none()
+            && (alt.rates.len() != 1 || alt.rates[0].min != alt.rates[0].max)
+        {
             return Err(XhciError::Unsupported);
         }
         if alt.lock_ms > 100 {

@@ -209,12 +209,7 @@ mod program {
         Ok(())
     }
 
-    /// Keep the keyboard service alive and feed decoded bytes to the `kbd:` console queue.
-    ///
-    /// `consd` owns the console multiplexer and reads `kbd:console`; the driver is only the
-    /// producer. A missing `usb-hid` service is retried for a bounded time and then the bytes are
-    /// dropped locally, exactly like the Pi 4 bridge: the UART console must never depend on a
-    /// keyboard.
+    /// Exercise a USB playback function with the mixer or the QEMU test signal.
     fn probe_pcm(c: &mut Controller<RealSeam>, serve: bool) -> Result<(), String> {
         let slot = c.slot();
         let dev =
@@ -224,7 +219,15 @@ mod program {
         let cfg = dev.configuration().ok_or("no config")?;
         let mut claims = raven_usb_core::claims::Claims::default();
         claims.attach(slot, cfg.clone());
-        let alts = raven_usb_audio::function::discover(cfg);
+        let mut alts = raven_usb_audio::function::discover(cfg);
+        for alt in alts.iter_mut().filter(|a| !a.capture()) {
+            if let Err(e) = xhci::streaming::read_rates(c, alt) {
+                console_println!(
+                    "usb-pcm: interface={} clock request failed: {e}",
+                    alt.interface
+                );
+            }
+        }
         let alt = alts
             .iter()
             .find(|a| {
