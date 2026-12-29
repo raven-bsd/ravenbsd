@@ -84,6 +84,7 @@ mod program {
     }
 
     struct HdaSink {
+        usb: bool,
         address: usize,
         producer: RingProducer<'static>,
         block_device: bool,
@@ -115,6 +116,7 @@ mod program {
             }
             let producer = RingProducer::new(region, layout).map_err(|_| Errno::EINVAL)?;
             Ok(Self {
+                usb: path.starts_with("usbpcm:"),
                 address,
                 producer,
                 block_device: path == "vcaudio:out0" || path.starts_with("usbpcm:"),
@@ -202,6 +204,12 @@ mod program {
                 continue;
             };
             let result = with_mixer(|mixer| {
+                let [level, mute] = mixer.master();
+                mixer.confirmed_gain(if device.usb {
+                    device.producer.hardware_gain(level, mute != 0)
+                } else {
+                    None
+                });
                 if device.block_device {
                     let queued = device.producer.available_frames();
                     let count = mixer.pump_block_device(device, queued)?;

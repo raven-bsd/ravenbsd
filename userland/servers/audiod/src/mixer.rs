@@ -257,6 +257,7 @@ pub trait DeviceSink {
 /// The `audio:out0` device state.
 pub struct Mixer {
     master: [u8; 4],
+    hardware_gain: Option<u8>,
     preview: Option<(u64, [u8; 4])>,
     streams: BTreeMap<u64, Stream>,
     next_id: u64,
@@ -276,6 +277,7 @@ impl Mixer {
         Self {
             streams: BTreeMap::new(),
             master: [100, 0, 100, 100],
+            hardware_gain: None,
             preview: None,
             next_id: 1,
             auto_pump: true,
@@ -332,12 +334,22 @@ impl Mixer {
         }
     }
 
+    /// Keep software attenuation until the active sink confirms the level.
+    pub fn confirmed_gain(&mut self, level: Option<u8>) {
+        self.hardware_gain = level;
+    }
+
     fn apply_master(&self, out: &mut [i16]) {
         let [level, mute, left, right] = self.master;
         if mute != 0 || level == 0 {
             out.fill(0);
             return;
         }
+        let level = if self.hardware_gain == Some(level) {
+            100
+        } else {
+            level
+        };
         let gain = [left, right].map(|v| i32::from(v) * i32::from(level));
         if gain == [10000, 10000] {
             return;
@@ -814,4 +826,24 @@ impl Mixer {
     pub fn pump_if_null(&mut self) -> u32 {
         if self.auto_pump { self.pump() } else { 0 }
     }
+}
+
+#[test]
+fn confirmed_hardware_gain_keeps_channel_balance_and_mute() {
+    let mut m = Mixer::new();
+    m.set_master(&[50, 0, 100, 50]).unwrap();
+    for (ack, expected) in [
+        (None, [500, 250]),
+        (Some(49), [500, 250]),
+        (Some(50), [1000, 500]),
+    ] {
+        m.confirmed_gain(ack);
+        let mut frame = [1000; 2];
+        m.apply_master(&mut frame);
+        assert_eq!(frame, expected);
+    }
+    m.set_master(&[50, 1, 100, 50]).unwrap();
+    let mut frame = [1000; 2];
+    m.apply_master(&mut frame);
+    assert_eq!(frame, [0; 2]);
 }

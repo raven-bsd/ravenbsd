@@ -266,11 +266,15 @@ mod program {
         );
         let mut stream = xhci::streaming::open(c, &mut claims, slot, alt, 48000)
             .map_err(|e| format!("open: {e}"))?;
+        let mut controls = xhci::feature::Controls::probe(c, alt);
         if serve {
             let id = xhci::streaming::identity(c, dev.device().ok_or("device")?, alt.interface);
             let mut pcm = xhci::pcm::Playback::new(24, id)
                 .map_err(|e| format!("PCM: {}", e.description()))?;
             loop {
+                if let Some(ctrl) = controls.as_mut() {
+                    pcm.controls(c, ctrl);
+                }
                 pcm.refill(c, &mut stream).map_err(xhci_text)?;
                 c.service_periodic(2_000_000).map_err(xhci_text)?;
             }

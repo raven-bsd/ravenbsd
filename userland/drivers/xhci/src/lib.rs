@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 pub mod capture;
+pub mod feature;
 #[cfg(target_os = "none")]
 pub mod pcm;
 pub mod streaming;

@@ -53,6 +53,15 @@ pub struct Playback {
     starved: bool,
 }
 impl Playback {
+    pub fn controls<S: Seam>(
+        &mut self,
+        c: &mut Controller<S>,
+        controls: &mut crate::feature::Controls,
+    ) {
+        if let Some((level, mute)) = self.ring.requested_gain() {
+            self.ring.confirm_gain(controls.apply(c, level, mute));
+        }
+    }
     pub fn new(depth: usize, id: u64) -> Result<Self, Errno> {
         if !(2..=32).contains(&depth) {
             return Err(Errno::EINVAL);
@@ -83,6 +92,7 @@ impl Playback {
     /// Call after Disable Slot or controller reset. Never replay a previous
     /// attachment's pending samples into a replacement device.
     pub fn offline(&mut self) {
+        self.ring.confirm_gain(None);
         ONLINE.store(false, Ordering::Release);
         self.pending = 0;
         self.queued = 0;

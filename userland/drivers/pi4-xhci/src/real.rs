@@ -190,6 +190,7 @@ fn run_keyboard_session(
         pcm,
         claims: Default::default(),
         play: None,
+        controls: None,
         input: None,
         recording: None,
         next_scan: 0,
@@ -226,6 +227,7 @@ struct Devices<'a> {
     pcm: &'a mut Option<xhci::pcm::Playback>,
     claims: raven_usb_core::claims::Claims,
     play: Option<(u8, xhci::streaming::Stream)>,
+    controls: Option<xhci::feature::Controls>,
     input: Option<(u8, raven_usb_audio::function::Alternate, u32)>,
     recording: Option<(u64, xhci::streaming::Stream)>,
     next_scan: u64,
@@ -336,6 +338,7 @@ impl Devices<'_> {
                                 alt.alternate,
                                 alt.endpoint.address.to_byte()
                             ));
+                            self.controls = xhci::feature::Controls::probe(c, &alt);
                             self.play = Some((d.slot, stream));
                         }
                         Err(e) => log_line(format_args!("usbpcm: open failed: {e}")),
@@ -343,7 +346,11 @@ impl Devices<'_> {
                 }
             }
         }
-        if let (Some((_, stream)), Some(pcm)) = (&mut self.play, self.pcm.as_mut()) {
+        if let (Some((slot, stream)), Some(pcm)) = (&mut self.play, self.pcm.as_mut()) {
+            if let Some(controls) = self.controls.as_mut() {
+                c.select_device(*slot).map_err(xhci_text)?;
+                pcm.controls(c, controls);
+            }
             if let Err(e) = pcm.refill(c, stream) {
                 log_line(format_args!("usbpcm: refill stopped: {e}"));
                 pcm.offline();

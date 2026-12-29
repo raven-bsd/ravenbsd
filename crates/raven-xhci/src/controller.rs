@@ -874,6 +874,22 @@ impl<S: Seam> Controller<S> {
         self.ring_doorbell(self.slot, u32::from(EP0_DCI))?;
         let event = self.wait_transfer(EP0_DCI)?;
         let code = event.completion_code();
+        if code == 6 {
+            // A stalled optional control request halts EP0. Skip any
+            // unexecuted stages of this TD before the next request.
+            let target = (u32::from(self.slot) << 24) | (u32::from(EP0_DCI) << 16);
+            self.command(Trb {
+                parameter: 0,
+                status: 0,
+                control: target | (14 << 10),
+            })?;
+            let next = self.dma(self.ep0.offset() + usize::from(self.ep0.enqueue()) * 16);
+            self.command(Trb {
+                parameter: next | u64::from(self.ep0.cycle()),
+                status: 0,
+                control: target | (16 << 10),
+            })?;
+        }
         if code != 1 && code != 13 {
             return Err(XhciError::Completion(code));
         }
