@@ -522,7 +522,7 @@ impl<M: Master> SetupModule for Sound<M> {
         } else {
             output.to_string()
         }];
-        for route in [available, id] {
+        for route in [available, id, default] {
             if route != 0 && !choices.iter().any(|v| v == label(route)) {
                 choices.push(label(route).to_string());
             }
@@ -533,6 +533,9 @@ impl<M: Master> SetupModule for Sound<M> {
         selector
             .extensions
             .insert(CHOICE_LIST_EXTENSION.into(), json!(true));
+        selector
+            .extensions
+            .insert(LIVE_OPTIONS_EXTENSION.into(), json!(true));
         if selectable {
             selector.required = Some(vec![CHOICE_LIST_FEATURE.into(), PREVIEW_FEATURE.into()]);
             selector
@@ -687,9 +690,21 @@ impl<M: Master> SetupModule for Sound<M> {
                         }
                     }
                 };
-                p.levels
-                    .set(p.selected, self.master.read()?)
-                    .ok_or_else(invalid)?;
+                let active = if self.master.active_usb()? {
+                    self.master.routes()?.0
+                } else {
+                    0
+                };
+                if p.selected == active {
+                    p.levels
+                        .set(p.selected, self.master.read()?)
+                        .ok_or_else(invalid)?;
+                } else if args.get("destination").is_none() {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Unavailable,
+                        "Selected output is unavailable",
+                    ));
+                }
                 if args.get("destination").is_some() {
                     let id = self.resolve(args)?;
                     self.master.stop();

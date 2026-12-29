@@ -80,6 +80,15 @@ confirmed clean playback; 408000 frames completed at 18.262 s with zero
 underruns and the player exited successfully. The 8.5 s stereo S16LE
 clip measures -12.00 LUFS integrated and -1.70 dBTP at 48 kHz.
 
+On `0c6e2aa21` with live Setup and mixer updates, the listener and an
+independent SSH terminal saw the list change to disconnected and back to
+the product name without keyboard input. The log shows USB removal at
+619.095 s, analogue selection at 619.158 s, USB rediscovery at 623.345 s
+and USB selection at 623.432 s. The old boot driver lost keyboard input
+on this reconnect. Replugging the keyboard restored input but also
+reopened USB audio. Repeat both directions with the new controller,
+checking port status, keyboard input and audio continuity independently.
+
 During concurrent tracing, playback and SSH the console temporarily
 stalled. `dmesg` reported repeated CPU 1 TLB shootdown acknowledgement
 delays and releases. After recovery and disabling probes, a ten-second

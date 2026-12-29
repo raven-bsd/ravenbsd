@@ -140,6 +140,18 @@ fn applying_usb_preserves_level_edits_and_compensation_restores_analogue() {
         .unwrap();
     m.invoke(&mut draft, SET, &json!({"volume":71})).unwrap();
     assert_eq!(record(&draft).unwrap(), [71, 0, 100, 100]);
+    m.master.routes.0 = 0;
+    let unplugged = m.view(&draft, "mixer").unwrap();
+    let list = &unplugged.nodes[0].children[0];
+    assert_eq!(list.extensions[LIVE_OPTIONS_EXTENSION], true);
+    assert_eq!(list.value, Some(json!("USB audio (disconnected)")));
+    m.master.routes.0 = id;
+    let restored = m.view(&draft, "mixer").unwrap();
+    assert_eq!(
+        restored.nodes[0].children[0].value,
+        Some(json!("Studio speakers"))
+    );
+    assert_eq!(record(&draft).unwrap(), [71, 0, 100, 100]);
     assert_eq!(settings(&draft).unwrap().default_id, 0);
     m.invoke(&mut draft, SET, &json!({"destination":ANALOGUE}))
         .unwrap();
