@@ -65,6 +65,10 @@ pub struct Playback {
     starved: bool,
 }
 impl Playback {
+    /// Forward only descriptor-decoded consumer edges to the active mixer.
+    pub fn volume_event(&mut self, delta: i8, mute: bool) {
+        self.ring.volume_event(delta, mute);
+    }
     pub fn controls<S: Seam>(
         &mut self,
         c: &mut Controller<S>,

@@ -191,6 +191,7 @@ fn run_keyboard_session(
         claims: Default::default(),
         play: None,
         controls: None,
+        buttons: None,
         input: None,
         recording: None,
         next_scan: 0,
@@ -228,9 +229,94 @@ struct Devices<'a> {
     claims: raven_usb_core::claims::Claims,
     play: Option<(u8, xhci::streaming::Stream)>,
     controls: Option<xhci::feature::Controls>,
+    buttons: Option<Buttons>,
     input: Option<(u8, raven_usb_audio::function::Alternate, u32)>,
     recording: Option<(u64, xhci::streaming::Stream)>,
     next_scan: u64,
+}
+
+struct Buttons {
+    claim: raven_usb_core::claims::Claim,
+    pipe: raven_xhci::controller::periodic::Handle,
+    layout: raven_usb_hid::descriptor::VolumeButtons,
+}
+
+impl Buttons {
+    fn attach(
+        c: &mut Controller<RealSeam>,
+        claims: &mut raven_usb_core::claims::Claims,
+        slot: u8,
+        interface: &raven_usb_core::Interface,
+    ) -> Option<Self> {
+        let d = &interface.descriptor;
+        if d.class != 3 || d.alternate != 0 || d.subclass == 1 {
+            return None;
+        }
+        let length = interface
+            .class_specific
+            .iter()
+            .find_map(|raw| raven_usb_hid::parse_hid_descriptor(raw).ok())?
+            .report_length;
+        if !(1..=4096).contains(&length) {
+            return None;
+        }
+        let ep = interface.endpoints.iter().find(|e| {
+            e.address.direction == raven_usb_core::descriptor::Direction::In
+                && e.transfer_type() == Some(raven_usb_core::TransferType::Interrupt)
+        })?;
+        let setup = raven_usb_core::SetupPacket {
+            request_type: 0x81,
+            request: 6,
+            value: 0x2200,
+            index: u16::from(d.number),
+            length,
+        };
+        let mut bytes = vec![0; usize::from(length)];
+        let claim = claims.claim(slot, d.number)?;
+        let binding = (|| {
+            let n = c
+                .control(setup.to_bytes(), &mut bytes, ControlDirection::In)
+                .ok()?;
+            if n != bytes.len() {
+                return None;
+            }
+            let layout = raven_usb_hid::descriptor::VolumeButtons::discover(&bytes)?;
+            let pipe = c
+                .open_interrupt_in(claims, &claim, 0, ep.address.to_byte())
+                .ok()?;
+            if c.submit_iso(&pipe, None).is_err() {
+                let _ = c.close_iso(pipe);
+                return None;
+            }
+            Some((pipe, layout))
+        })();
+        let Some((pipe, layout)) = binding else {
+            claims.release(claim);
+            return None;
+        };
+        log_line(format_args!(
+            "hid: consumer volume interface={} endpoint={:#x}",
+            d.number,
+            ep.address.to_byte()
+        ));
+        Some(Self {
+            claim,
+            pipe,
+            layout,
+        })
+    }
+
+    fn poll(&mut self, c: &mut Controller<RealSeam>) -> Result<Option<(i8, bool)>, XhciError> {
+        let mut bytes = [0; 1024];
+        let Some(done) = c.reap_iso(&self.pipe, &mut bytes)? else {
+            return Ok(None);
+        };
+        if !matches!(done.code, 1 | 13) {
+            return Err(XhciError::Completion(done.code));
+        }
+        c.submit_iso(&self.pipe, None)?;
+        Ok(self.layout.update(&bytes[..done.actual]))
+    }
 }
 impl Devices<'_> {
     fn poll(&mut self, c: &mut Controller<RealSeam>) -> Result<(), String> {
@@ -250,6 +336,13 @@ impl Devices<'_> {
                 },
                 |slot| {
                     self.claims.detach(slot);
+                    if self
+                        .buttons
+                        .as_ref()
+                        .is_some_and(|b| b.claim.slot() == slot)
+                    {
+                        self.buttons = None;
+                    }
                     if self.input.as_ref().is_some_and(|p| p.0 == slot) {
                         self.input = None;
                         self.recording = None;
@@ -340,6 +433,10 @@ impl Devices<'_> {
                             ));
                             self.controls = xhci::feature::Controls::probe(c, &alt);
                             self.play = Some((d.slot, stream));
+                            self.buttons = cfg
+                                .interfaces
+                                .iter()
+                                .find_map(|i| Buttons::attach(c, &mut self.claims, d.slot, i));
                         }
                         Err(e) => log_line(format_args!("usbpcm: open failed: {e}")),
                     }
@@ -347,6 +444,24 @@ impl Devices<'_> {
             }
         }
         if let (Some((slot, stream)), Some(pcm)) = (&mut self.play, self.pcm.as_mut()) {
+            if let Some(buttons) = self.buttons.as_mut() {
+                match buttons.poll(c) {
+                    Ok(Some((delta, mute))) => {
+                        pcm.volume_event(delta, mute);
+                        log_line(format_args!(
+                            "hid: consumer volume step={delta} mute={mute}"
+                        ));
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        log_line(format_args!("hid: consumer input stopped: {e}"));
+                        if let Some(b) = self.buttons.take() {
+                            let _ = c.close_iso(b.pipe);
+                            self.claims.release(b.claim);
+                        }
+                    }
+                }
+            }
             if let Some(controls) = self.controls.as_mut() {
                 c.select_device(*slot).map_err(xhci_text)?;
                 pcm.controls(c, controls);

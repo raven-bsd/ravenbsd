@@ -365,6 +365,21 @@ fn oss_negotiates_pcm_and_shares_master() {
 }
 
 #[test]
+fn consumer_buttons_preserve_channel_trims_and_preview_owner() {
+    let mut m = Mixer::new();
+    m.set_master(&[85, 0, 90, 75]).unwrap();
+    m.volume_buttons(1, false);
+    assert_eq!(m.levels(), [90, 0, 90, 75]);
+    m.preview_master(1, &[99, 0]).unwrap();
+    m.volume_buttons(3, true);
+    assert_eq!(m.levels(), [100, 1, 90, 75]);
+    m.volume_buttons(-30, false);
+    assert_eq!(m.master(), [0, 1]);
+    m.release_preview(1);
+    assert_eq!(m.levels(), [90, 0, 90, 75]);
+}
+
+#[test]
 fn temporary_master_restores_on_owner_close_only() {
     let mut m = Mixer::new();
     m.set_master(&[37, 1]).unwrap();

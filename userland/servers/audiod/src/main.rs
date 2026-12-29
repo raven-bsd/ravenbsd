@@ -94,6 +94,7 @@ mod program {
     }
 
     struct HdaSink {
+        buttons: [u8; 2],
         usb: bool,
         address: usize,
         producer: RingProducer<'static>,
@@ -126,6 +127,11 @@ mod program {
             }
             let producer = RingProducer::new(region, layout).map_err(|_| Errno::EINVAL)?;
             Ok(Self {
+                buttons: if path.starts_with("usbpcm:") {
+                    producer.volume_events()
+                } else {
+                    [0; 2]
+                },
                 usb: path.starts_with("usbpcm:"),
                 address,
                 producer,
@@ -214,6 +220,16 @@ mod program {
                 continue;
             };
             let result = with_mixer(|mixer| {
+                if device.usb {
+                    let current = device.producer.volume_events();
+                    if current != device.buttons {
+                        mixer.volume_buttons(
+                            current[0].wrapping_sub(device.buttons[0]) as i8,
+                            current[1] != device.buttons[1],
+                        );
+                        device.buttons = current;
+                    }
+                }
                 let [level, mute] = mixer.master();
                 mixer.confirmed_gain(if device.usb {
                     device.producer.hardware_gain(level, mute != 0)

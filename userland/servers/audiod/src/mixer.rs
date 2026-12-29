@@ -294,6 +294,13 @@ impl Mixer {
         self.master
     }
 
+    /// Consumer Control buttons adjust runtime gain in five percentage
+    /// point steps. Leave channel trims and any preview lease intact.
+    pub fn volume_buttons(&mut self, steps: i8, toggle: bool) {
+        self.master[0] = (i16::from(self.master[0]) + 5 * i16::from(steps)).clamp(0, 100) as u8;
+        self.master[1] ^= u8::from(toggle);
+    }
+
     /// Reject malformed records without changing the last valid settings.
     pub fn set_master(&mut self, data: &[u8]) -> Result<(), Errno> {
         self.master = match *data {
