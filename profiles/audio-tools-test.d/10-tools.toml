@@ -18,6 +18,11 @@ package = "raven-mixer"
 path = "/usr/bin/mixer"
 
 [[initfs.files]]
+src = "userland/servers/raven-module-sound/raven-soundcheck-verification.wav"
+path = "/usr/share/sounds/raven-soundcheck-verification.wav"
+mode = 0o644
+
+[[initfs.files]]
 src = "build/{arch}/modules/sound/sound-module"
 path = "/usr/libexec/raven/modules/sound/sound-module"
 mode = 0o755

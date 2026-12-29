@@ -126,15 +126,15 @@ impl Master for Live {
         Ok(())
     }
     fn tone(&self) -> Result<()> {
-        let output = Command::new("/usr/bin/beep")
-            .args(["-d", "300"])
+        let output = Command::new("/usr/bin/play")
+            .arg("/usr/share/sounds/raven-soundcheck-verification.wav")
             .output()
-            .map_err(device)?;
+            .map_err(|e| ProtocolError::new(ErrorCode::Operation, format!("play: {e}")))?;
         if !output.status.success() {
             return Err(ProtocolError::new(
                 ErrorCode::Operation,
                 format!(
-                    "beep: {} {}",
+                    "play: {} {}",
                     output.status,
                     String::from_utf8_lossy(&output.stderr)
                 ),
@@ -202,7 +202,7 @@ impl<M: Master> SetupModule for Sound<M> {
             ),
             (
                 TEST,
-                "Play a test tone",
+                "Play the stereo verification recording",
                 json!({"type":"object","properties":{},"additionalProperties":false}),
             ),
         ] {
@@ -276,7 +276,7 @@ impl<M: Master> SetupModule for Sound<M> {
             node.required = Some(features);
             controls.push(node);
         }
-        let mut test = action_node("test", "Test tone", TEST, Some(json!({})))?;
+        let mut test = action_node("test", "Test both channels (10 s)", TEST, Some(json!({})))?;
         test.required = Some(vec![PREVIEW_FEATURE.into()]);
         test.extensions
             .insert(PREVIEW_EXTENSION.into(), json!(true));
@@ -343,7 +343,7 @@ impl<M: Master> SetupModule for Sound<M> {
         if capability != SET {
             return Err(ProtocolError::new(
                 ErrorCode::Usage,
-                "Test tone requires a live preview",
+                "Stereo test requires a live preview",
             ));
         }
         *draft = state(&changed(record(draft)?, args)?)?;

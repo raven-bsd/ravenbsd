@@ -30,4 +30,4 @@ summary = "Set master volume and mute"
 [[capability_meta]]
 id = "sound.test"
 kind = "mutation"
-summary = "Play a test tone"
+summary = "Play the stereo verification recording"
