@@ -53,6 +53,13 @@ static CONTROLLER_READY: AtomicBool = AtomicBool::new(false);
 static CONTROLLER_DONE: AtomicBool = AtomicBool::new(false);
 static READER_DONE: AtomicBool = AtomicBool::new(false);
 static READER_STATUS: AtomicI32 = AtomicI32::new(i32::MIN);
+/// Deliberately Relaxed coordination for the new-child-publication row. The monitor writes
+/// `PUBLISH_GO` after mapping and a separate releaser thread consumes it before calling the
+/// production pause-release helper. Relaxed atomics establish no happens-before edge from the
+/// mapping writes to the reader, so the descriptors' own Release/Acquire ordering is what orders
+/// child initialization with the resumed traversal.
+static PUBLISH_RELEASER_READY: AtomicBool = AtomicBool::new(false);
+static PUBLISH_GO: AtomicBool = AtomicBool::new(false);
 static FROZEN_FREE: AtomicU64 = AtomicU64::new(0);
 static DETACHED_FRAMES: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 fn fail(step: u32) -> ! {
@@ -225,6 +232,28 @@ fn controller_entry() {
     }
 }
 
+fn translate_mapping(
+    root: u64,
+    address: u64,
+) -> Result<Option<(PhysAddr, raven_rmm::PageFlags)>, ()> {
+    let mut allocator = paging::KernelFrameAllocator;
+    let memory = paging::KernelPhysMemory;
+    let mut tlb = paging::KernelTlb;
+    let mut mapper = raven_rmm::Mapper::new(PhysAddr(root), &mut allocator, &memory, &mut tlb)
+        .map_err(|_| ())?;
+    let virt = VirtAddr::new(address).ok_or(())?;
+    Ok(mapper.translate(virt).map(|(phys, flags, _)| (phys, flags)))
+}
+
+fn publication_releaser_entry() {
+    PUBLISH_RELEASER_READY.store(true, Ordering::Relaxed);
+    while !PUBLISH_GO.load(Ordering::Relaxed) {
+        core::hint::spin_loop();
+    }
+    table_reader::release_reader_pause();
+    sched::exit_thread(0);
+}
+
 fn reader_entry() {
     let mode = READER_MODE.load(Ordering::Acquire) as u8;
     let address = CASE_ADDRESS.load(Ordering::Acquire);
@@ -263,10 +292,29 @@ fn reader_entry() {
         }
         MODE_NEW_CHILD_WALK => {
             let root = crate::sched::context::read_cr3();
-            let sibling = uspace::user_range_user_accessible(root, address, PAGE);
-            let mapped =
-                uspace::user_range_user_accessible(root, address.saturating_sub(PAGE), PAGE);
-            if sibling && mapped { 0 } else { 1 }
+            // Hold one outer reader section across both production walker calls and the
+            // explicit state checks so this is one already-active reader observation.
+            let _outer = table_reader::TableReaderGuard::enter();
+            let mapped_address = address.saturating_sub(PAGE);
+            let sibling_walk = uspace::user_range_user_accessible(root, address, PAGE);
+            let mapped_walk = uspace::user_range_user_accessible(root, mapped_address, PAGE);
+            let sibling_state = translate_mapping(root, address);
+            let mapped_state = translate_mapping(root, mapped_address);
+            let mapped_user_present = matches!(
+                mapped_state,
+                Ok(Some((_, flags))) if flags.is_present() && flags.is_user()
+            );
+            if !sibling_walk {
+                1
+            } else if !mapped_walk {
+                2
+            } else if !matches!(sibling_state, Ok(None)) {
+                3
+            } else if !mapped_user_present {
+                4
+            } else {
+                0
+            }
         }
         _ => 99,
     };
@@ -406,12 +454,14 @@ fn run_new_child_publication(phase: u64, step: u32) {
     let tables = table_path(PhysAddr(root), anchor, step.saturating_add(2));
 
     reset_case();
+    PUBLISH_RELEASER_READY.store(false, Ordering::Relaxed);
+    PUBLISH_GO.store(false, Ordering::Relaxed);
     READER_MODE.store(u32::from(MODE_NEW_CHILD_WALK), Ordering::Release);
     CASE_ADDRESS.store(sibling, Ordering::Release);
-    // The existing level-2 parent table is already linked for the anchor mapping, while its
-    // next 2 MiB child link is absent. Pause the production walker before it reads that parent
-    // slot, then create and release-publish the missing subtree.
-    table_reader::arm_reader_pause(PhysAddr(tables[0]));
+    // The existing level-1 (PD) table is shared by the anchor and the target 2 MiB region;
+    // the target's leaf-table link in that table is absent. Pause the production walker before
+    // it reads that parent slot, then create and release-publish only the new leaf table.
+    table_reader::arm_reader_pause(PhysAddr(tables[1]));
     let reader = match sched::spawn_kernel_on_root(1, "km01-a01-pub", reader_entry, root) {
         Ok(thread) => thread,
         Err(_) => fail(step.saturating_add(3)),
@@ -419,24 +469,47 @@ fn run_new_child_publication(phase: u64, step: u32) {
     wait_until(step.saturating_add(4), table_reader::pause_entered);
     fail_if_negative_status(step.saturating_add(5));
 
+    // The releaser is started before the mapping and observes PUBLISH_GO with Relaxed
+    // ordering. Its later Release store on PAUSE_RELEASE therefore orders no mapping writes
+    // into the reader's Acquire load; only the page-table link publication orders them.
+    let releaser = match sched::spawn_kernel_on(2, "km01-a01-rel", publication_releaser_entry) {
+        Ok(thread) => thread,
+        Err(_) => fail(step.saturating_add(6)),
+    };
+    wait_until(step.saturating_add(7), || {
+        PUBLISH_RELEASER_READY.load(Ordering::Relaxed)
+    });
+
     map_page(
         mapped,
         (prot::READ | prot::WRITE) as u8,
-        step.saturating_add(6),
+        step.saturating_add(8),
     );
-    table_reader::release_reader_pause();
-    wait_until(step.saturating_add(7), || {
+    // Compiler-only ordering keeps this Relaxed wake-up after the mapping calls; it does not
+    // create an inter-thread synchronizes-with edge from the mapping to the releaser/reader.
+    core::sync::atomic::compiler_fence(Ordering::SeqCst);
+    PUBLISH_GO.store(true, Ordering::Relaxed);
+
+    wait_until(step.saturating_add(9), || {
         READER_DONE.load(Ordering::Acquire)
     });
-    wait_until(step.saturating_add(8), || {
-        reader.state() == ThreadState::Dead
+    wait_until(step.saturating_add(10), || {
+        reader.state() == ThreadState::Dead && releaser.state() == ThreadState::Dead
     });
     let timed_out = table_reader::pause_timed_out();
     table_reader::disarm_reader_pause();
-    if timed_out || READER_STATUS.load(Ordering::Acquire) != 0 {
-        fail(step.saturating_add(9));
+    if timed_out {
+        fail(step.saturating_add(11));
+    }
+    let status = READER_STATUS.load(Ordering::Acquire);
+    if status != 0 {
+        fail(
+            step.saturating_add(12)
+                .saturating_add(u32::try_from(status).unwrap_or(90)),
+        );
     }
     drop(reader);
+    drop(releaser);
 }
 
 fn monitor() {
