@@ -27,6 +27,10 @@ pub struct Claims {
 }
 
 impl Claims {
+    /// Active configuration for class matching before claiming interfaces.
+    pub fn configuration(&self, slot: u8) -> Option<&Configuration> {
+        self.devices.iter().find(|d| d.0 == slot).map(|d| &d.1)
+    }
     pub fn attach(&mut self, slot: u8, config: Configuration) -> bool {
         if slot == 0 || self.devices.iter().any(|d| d.0 == slot) {
             return false;

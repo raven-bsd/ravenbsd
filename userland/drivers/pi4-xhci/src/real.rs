@@ -273,7 +273,9 @@ impl Devices<'_> {
                     continue;
                 }
                 c.select_device(d.slot).map_err(xhci_text)?;
-                for mut alt in raven_usb_audio::function::discover(cfg) {
+                let mut alts = raven_usb_audio::function::discover(cfg);
+                alts.sort_unstable_by_key(|a| a.capture());
+                for mut alt in alts {
                     if alt.bytes != 2
                         || (alt.capture() && self.input.is_some())
                         || (!alt.capture() && (self.play.is_some() || alt.channels != 2))
@@ -290,10 +292,14 @@ impl Devices<'_> {
                         ) else {
                             continue;
                         };
-                        let Some(rate) = alt
-                            .rates
-                            .iter()
-                            .map(|r| r.min)
+                        let shared = self
+                            .play
+                            .as_ref()
+                            .filter(|(_, stream)| stream.shares_clock(d.slot, &alt))
+                            .map(|(_, stream)| stream.format.rate_hz);
+                        let Some(rate) = shared
+                            .into_iter()
+                            .chain(alt.rates.iter().map(|r| r.min).filter(|_| shared.is_none()))
                             .find(|&hz| alt.negotiate(hz, period).is_some())
                         else {
                             continue;

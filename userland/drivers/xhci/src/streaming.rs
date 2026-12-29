@@ -11,6 +11,8 @@ use raven_xhci::{
 };
 
 pub struct Stream {
+    implicit: Option<Implicit>,
+    domain: Option<(u8, u8)>,
     pipe: Handle,
     feedback: Option<Handle>,
     cadence: Cadence,
@@ -20,6 +22,12 @@ pub struct Stream {
     pub underruns: u64,
     high_speed: bool,
     claim: Claim,
+}
+struct Implicit {
+    source: alloc::boxed::Box<Stream>,
+    period: u32,
+    elapsed: u32,
+    frames: u32,
 }
 
 type Result<T> = core::result::Result<T, XhciError>;
@@ -106,13 +114,40 @@ pub fn open<S: Seam>(
     let period = interval(c.speed(), ep.interval)?;
     let format = alt.negotiate(hz, period).ok_or(XhciError::Unsupported)?;
     let cadence = Cadence::new(format, period, ep.max_packet_size).ok_or(XhciError::Unsupported)?;
-    if !alt.capture() && ep.attributes & 12 == 4 && alt.feedback.is_none() {
-        return Err(XhciError::Unsupported);
-    }
     let claim = claims.claim(slot, alt.interface).ok_or(XhciError::Access)?;
     let setup = || set_interface(alt.interface, alt.alternate).to_bytes();
     let mut handles = alloc::vec::Vec::new();
+    let mut implicit = None;
     let result = (|| {
+        if !alt.capture() && ep.attributes & 12 == 4 && alt.feedback.is_none() {
+            let cfg = claims.configuration(slot).ok_or(XhciError::Access)?;
+            let mut matching = None;
+            for mut source in raven_usb_audio::function::discover(cfg)
+                .into_iter()
+                .filter(|s| alt.implicit_source(s))
+            {
+                let period = interval(c.speed(), source.endpoint.interval)?;
+                read_rates(c, &mut source)?;
+                if source.negotiate(hz, period).is_none() {
+                    continue;
+                }
+                if matching.is_some() {
+                    return Err(XhciError::Unsupported);
+                }
+                matching = Some((source, period));
+            }
+            let (source, period) = matching.ok_or(XhciError::Unsupported)?;
+            let source = alloc::boxed::Box::new(open(c, claims, slot, &source, hz)?);
+            let sync = implicit.insert(Implicit {
+                source,
+                period,
+                elapsed: 0,
+                frames: 0,
+            });
+            for _ in 0..24 {
+                sync.source.queue_input(c)?;
+            }
+        }
         let addr = ep.address.to_byte();
         handles.push(c.open_iso(claims, &claim, alt.alternate, addr)?);
         if let Some(fb) = alt.feedback {
@@ -154,6 +189,9 @@ pub fn open<S: Seam>(
         Ok(())
     })();
     if let Err(e) = result {
+        if let Some(sync) = implicit {
+            let _ = sync.source.close(c, claims);
+        }
         for h in handles {
             let _ = c.close_iso(h);
         }
@@ -163,6 +201,8 @@ pub fn open<S: Seam>(
     }
     let pipe = handles.remove(0);
     Ok(Stream {
+        implicit,
+        domain: alt.clock.map(|clock| (alt.control, clock)),
         pipe,
         feedback: handles.pop(),
         format,
@@ -176,6 +216,12 @@ pub fn open<S: Seam>(
 }
 
 impl Stream {
+    /// A shared UAC2 clock cannot be retuned underneath an active stream.
+    pub fn shares_clock(&self, slot: u8, other: &Alternate) -> bool {
+        self.claim.slot() == slot
+            && self.domain.is_some()
+            && self.domain == other.clock.map(|id| (other.control, id))
+    }
     pub fn queue_output<S: Seam>(
         &mut self,
         c: &mut Controller<S>,
@@ -195,6 +241,27 @@ impl Stream {
         c: &mut Controller<S>,
         bytes: &mut [u8],
     ) -> Result<Option<usize>> {
+        if let Some(sync) = self.implicit.as_mut() {
+            let mut buf = [0; 1024];
+            while let Some(n) = sync.source.reap(c, &mut buf)? {
+                sync.source.queue_input(c)?;
+                if n == 0 {
+                    sync.frames = 0;
+                    sync.elapsed = 0;
+                    continue;
+                }
+                sync.frames += n as u32 / sync.source.format.frame_bytes();
+                sync.elapsed += sync.period;
+                // Average quantized IN packet lengths across at least 16 ms.
+                if sync.elapsed >= 128 {
+                    self.cadence
+                        .implicit(sync.frames, sync.elapsed)
+                        .ok_or(XhciError::Unsupported)?;
+                    sync.elapsed = 0;
+                    sync.frames = 0;
+                }
+            }
+        }
         if let Some(fb) = &self.feedback {
             let mut data = [0; 1024];
             while let Some(done) = c.reap_iso(fb, &mut data)? {
@@ -228,6 +295,9 @@ impl Stream {
         }
         c.control_no_data(set_interface(self.claim.number(), 0).to_bytes())?;
         claims.release(self.claim);
+        if let Some(sync) = self.implicit {
+            sync.source.close(c, claims)?;
+        }
         Ok(())
     }
 }

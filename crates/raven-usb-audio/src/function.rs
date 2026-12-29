@@ -287,6 +287,26 @@ pub fn discover(c: &Configuration) -> Vec<Alternate> {
 }
 
 impl Alternate {
+    /// Match an implicit feedback source by an explicit UAC1 reference
+    /// or the UAC2 feedback usage and common clock. A microphone on the
+    /// same device alone is insufficient evidence of a shared clock.
+    pub fn implicit_source(&self, source: &Self) -> bool {
+        if self.capture()
+            || !source.capture()
+            || self.control != source.control
+            || self.interface == source.interface
+            || self.feedback.is_some()
+            || self.endpoint.attributes & 12 != 4
+            || source.endpoint.attributes & 12 != 4
+        {
+            return false;
+        }
+        match (self.clock, source.clock) {
+            (None, None) => self.endpoint.sync_address == Some(source.endpoint.address.to_byte()),
+            (Some(a), Some(b)) => a == b && source.endpoint.attributes & 0x30 == 0x20,
+            _ => false,
+        }
+    }
     pub fn capture(&self) -> bool {
         self.endpoint.address.to_byte() & 128 != 0
     }

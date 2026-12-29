@@ -112,6 +112,25 @@ fn uac2_clock_range_not_a_union_of_all_alternates() {
 }
 
 #[test]
+fn implicit_feedback_requires_a_link_or_shared_clock_and_usage() {
+    let cfg = Configuration::parse(&M0[18..]).unwrap();
+    let mut alts = discover(&cfg);
+    let mut mic = alts.pop().unwrap();
+    let mut out = alts.pop().unwrap();
+    out.endpoint.attributes = 5;
+    assert!(!out.implicit_source(&mic));
+    out.endpoint.sync_address = Some(mic.endpoint.address.to_byte());
+    assert!(out.implicit_source(&mic));
+    mic.clock = Some(18);
+    out.clock = Some(18);
+    assert!(!out.implicit_source(&mic));
+    mic.endpoint.attributes |= 0x20;
+    assert!(out.implicit_source(&mic));
+    mic.clock = Some(19);
+    assert!(!out.implicit_source(&mic));
+}
+
+#[test]
 fn every_truncation_and_single_corruption_is_bounded() {
     for i in 18..M0.len() {
         assert!(Configuration::parse(&M0[18..i]).is_err());
