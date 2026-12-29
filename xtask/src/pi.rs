@@ -407,10 +407,9 @@ pub(crate) fn boot_config(cmdline: Option<&str>) -> Result<(String, Vec<&'static
     if cmdline
         .unwrap_or_default()
         .split_ascii_whitespace()
-        .any(|arg| arg == "pi4-audio=pwm")
+        .any(|arg| arg == "pi4-audio=vcaudio")
     {
-        config.push_str("dtparam=audio=off\ndtoverlay=pwm1,pins_40_41,pull_off\n");
-        overlays.push("overlays/pwm1.dtbo");
+        config.push_str("dtparam=audio=on\n");
     }
     let mut bt = cmdline
         .unwrap_or_default()

@@ -41,13 +41,16 @@ mod program {
 
     struct HdaSink {
         producer: RingProducer<'static>,
+        block_device: bool,
     }
 
     impl HdaSink {
         fn open(path: &str) -> Result<Self, Errno> {
             let client = Client::new();
-            let handle = client.open(path, 3)?;
-            let region = map_mmio_mut(handle, DRIVER_RING_BYTES)?;
+            let handle = client.open_flags(path, raven_proto_fs::OpenFlags::READ_WRITE)?;
+            let mapped = map_mmio_mut(handle, DRIVER_RING_BYTES);
+            let _ = raven_rt::handle_close(handle);
+            let region = mapped?;
             let header = RingHeader::read_from(region).map_err(|_| Errno::EINVAL)?;
             let layout =
                 RingLayout::from_header(&header, region.len()).map_err(|_| Errno::EINVAL)?;
@@ -61,7 +64,10 @@ mod program {
                 return Err(Errno::EOPNOTSUPP);
             }
             let producer = RingProducer::new(region, layout).map_err(|_| Errno::EINVAL)?;
-            Ok(Self { producer })
+            Ok(Self {
+                producer,
+                block_device: path == "vcaudio:out0",
+            })
         }
     }
 
@@ -130,7 +136,14 @@ mod program {
             let Some(device) = sink.as_mut() else {
                 continue;
             };
-            let result = with_mixer(|mixer| mixer.pump_device(device));
+            let result = with_mixer(|mixer| {
+                if device.block_device {
+                    let queued = device.producer.available_frames();
+                    mixer.pump_block_device(device, queued)
+                } else {
+                    mixer.pump_device(device)
+                }
+            });
             match result {
                 Ok(0) => device.idle(),
                 Ok(_) => {}
@@ -166,9 +179,17 @@ mod program {
     const MASTER: u64 = 1 << 63;
 
     fn wait_for_drain(file: u64) -> Result<(), Errno> {
+        let mut target = None;
         for _ in 0..300 {
             if with_mixer(|m| m.view(file))?.state == StreamState::Stopped {
-                return Ok(());
+                let sink = SINK.lock();
+                let Some(device) = sink.as_ref().filter(|s| s.block_device) else {
+                    return Ok(());
+                };
+                let end = *target.get_or_insert_with(|| device.producer.write_index());
+                if device.producer.read_index().wrapping_sub(end) < (1 << 63) {
+                    return Ok(());
+                }
             }
             raven_rt::nanosleep(DEVICE_PERIOD_NS)?;
         }
@@ -289,6 +310,13 @@ mod program {
                         Err(error) => StreamResponse::Err(error),
                     }
                 }
+                StreamRequest::Call(Call::Drain)
+                    if SINK.lock().as_ref().is_some_and(|s| s.block_device) =>
+                {
+                    with_mixer(|m| m.call(file, Call::Drain))?;
+                    wait_for_drain(file)?;
+                    StreamResponse::Ok
+                }
                 StreamRequest::Call(call) => with_mixer(|mixer| match mixer.call(file, call) {
                     Ok(Some(status)) => Ok(StreamResponse::Status(status)),
                     Ok(None) => Ok(StreamResponse::Ok),
@@ -365,8 +393,8 @@ mod program {
         if let Some(path) = path {
             *SINK_PATH.lock() = Some(alloc::string::String::from(path));
             with_mixer(|mixer| mixer.set_auto_pump(false));
-            sink_name = if path == "pwm:out0" {
-                "pwm sink"
+            sink_name = if path == "vcaudio:out0" {
+                "vcaudio sink"
             } else {
                 "hda sink"
             };

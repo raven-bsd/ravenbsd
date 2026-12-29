@@ -13,8 +13,9 @@ pre = [
     "sh tests/fixtures/hw-sound/build.sh",
     "sh tests/fixtures/audio-tools/build.sh",
 ]
-boot_cmdline = "console=ttyS0 test-exit=1"
+boot_cmdline = "console=ttyS0 test-exit=1 log_destination=console"
 qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
     "-audiodev", "wav,id=snd0,path=build/qtest/hw-sound.wav",
     "-device", "intel-hda",
     "-device", "hda-output,audiodev=snd0",
@@ -67,7 +68,8 @@ regex = '^hw-sound: ring ok frames=144000 position=[0-9]+ underruns=0$'
 unordered = true
 
 [[expect]]
-regex = '^rsh: ready$'
+regex = '^svcd: rsh up$'
+unordered = true
 
 [[expect]]
 regex = '^init exited \(0\)$'

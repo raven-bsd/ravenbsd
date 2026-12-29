@@ -62,6 +62,16 @@ pub struct MmioRegion {
 }
 
 impl MmioRegion {
+    /// Complete device accesses before forwarding or acknowledging a hardware interrupt.
+    pub fn complete(&self) {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: this barrier does not access memory or change the stack.
+        unsafe {
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+        }
+        fence(Ordering::SeqCst);
+    }
+
     /// Wrap a writable mapping of a device window.
     ///
     /// The caller must pass a region the kernel mapped for this process and must never touch the

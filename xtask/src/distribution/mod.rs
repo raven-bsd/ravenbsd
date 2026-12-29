@@ -104,6 +104,22 @@ fn sources(root: &Path, p: &Profile) -> Result<Vec<Input>> {
             d.files.remove("boot/overlays/disable-bt.dtbo");
             d.files.extend(d.radio);
         }
+        if matches!(
+            p.payload.as_str(),
+            "pi4-rootfs" | crate::rootfs::RADIO_PROFILE
+        ) {
+            if name == "netbsd" {
+                let audio: BTreeMap<String, String> = serde_json::from_slice(&fs::read(
+                    root.join("addons/drivers/rump/vcaudio-inputs.json"),
+                )?)?;
+                for (path, hash) in audio {
+                    if d.files.get(&path).is_some_and(|existing| existing != &hash) {
+                        anyhow::bail!("conflicting NetBSD source pin: {path}");
+                    }
+                    d.files.insert(path, hash);
+                }
+            }
+        }
         for (file, sha256) in d.files {
             list.push(Input {
                 path: format!("{name}/{}/{file}", d.revision),

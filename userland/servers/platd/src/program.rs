@@ -43,7 +43,13 @@ fn main(args: raven_rt::Args) -> i32 {
         (Box::new(FakePlatform::new()), None)
     } else {
         match hardware_backend(&args) {
-            Ok((platform, thread)) => (Box::new(platform), thread),
+            Ok((platform, thread, Some(link))) => {
+                if let Err(error) = link.run(platform, thread) {
+                    console_println!("platd: VCHIQ event loop: {}", error.description());
+                }
+                return 1;
+            }
+            Ok((platform, thread, None)) => (Box::new(platform), thread),
             Err(error) => {
                 console_println!(
                     "platd: hardware backend unavailable: {}",
@@ -64,11 +70,7 @@ fn main(args: raven_rt::Args) -> i32 {
         "platd: ready backend={}",
         if fake { "fake" } else { "hardware" }
     );
-    let channel = args
-        .iter()
-        .find_map(|s| s.strip_prefix("audio-channel=")?.parse::<u8>().ok())
-        .filter(|c| !fake && *c < 7);
-    let mut handler = PlatHandler::new(backend, channel);
+    let mut handler = PlatHandler::new(backend);
     while let Some(thread) = aux_thread.as_ref() {
         if thread.is_finished() {
             if let Some(thread) = aux_thread.take() {
@@ -83,31 +85,31 @@ fn main(args: raven_rt::Args) -> i32 {
 
 fn hardware_backend(
     args: &raven_rt::Args,
-) -> Result<(PiPlatform, Option<raven_rt::thread::Thread>), Errno> {
+) -> Result<(PiPlatform, Option<raven_rt::thread::Thread>, Option<Vchiq>), Errno> {
     // `devd` passes the driver name as argv[0]; the capability plan starts at argv[1].
-    let audio = args.iter().any(|arg| arg.starts_with("audio-channel="));
+    let base = args
+        .iter()
+        .find_map(|s| s.strip_prefix("vchiq="))
+        .map(|s| s.parse::<u32>().map_err(|_| Errno::EINVAL))
+        .transpose()?;
     let args: Vec<&str> = args
         .iter()
         .skip(1)
-        .filter(|s| !s.starts_with("audio-channel="))
+        .filter(|s| !s.starts_with("vchiq="))
         .collect();
     let resources = resources::parse(&args).map_err(|error| {
         console_println!("platd: resource plan: {error}");
         Errno::EINVAL
     })?;
-    let mailbox = map_mmio_offset(
-        resources.mailbox.handle,
-        resources.mailbox.len,
-        resources.mailbox_offset,
-    )?;
-    let gpio = map_mmio(
-        resources.gpio.handle,
-        if audio {
-            resources.gpio.len.max(0xf0)
-        } else {
-            resources.gpio.len
-        },
-    )?;
+    let offset = resources.mailbox_offset;
+    let length = resources.mailbox.len;
+    let total = offset.checked_add(length).ok_or(Errno::EINVAL)?;
+    let page = raven_rt::map_mmio_mut(Handle(resources.mailbox.handle), page_len(total)?)?;
+    let (prefix, property) = page.split_at_mut(offset);
+    let mailbox =
+        raven_driver::MmioRegion::with_offset(property, 0, length).map_err(|_| Errno::EINVAL)?;
+    let link = base.map(|first| Vchiq::new(first, prefix)).transpose()?;
+    let gpio = map_mmio(resources.gpio.handle, resources.gpio.len)?;
     if let (Ok(one), Ok(three)) = (gpio.read_u32(4), gpio.read_u32(12)) {
         let (console, aux, sdio) = raven_platd::pi4_pin_state(one, three);
         console_println!("platd: pinmux PL011={console} AUX={aux} SDIO={sdio}");
@@ -146,7 +148,7 @@ fn hardware_backend(
             }
         }
     });
-    Ok((platform, thread))
+    Ok((platform, thread, link))
 }
 
 fn identify_aux(hz: usize) {
@@ -182,14 +184,131 @@ pub(super) fn map_mmio(handle: u32, length: usize) -> Result<raven_driver::MmioR
     raven_driver::MmioRegion::with_offset(window, 0, length).map_err(|_| Errno::EINVAL)
 }
 
-fn map_mmio_offset(
-    handle: u32,
-    length: usize,
-    offset: usize,
-) -> Result<raven_driver::MmioRegion, Errno> {
-    let total = offset.checked_add(length).ok_or(Errno::EINVAL)?;
-    let window = raven_rt::map_mmio_mut(Handle(handle), page_len(total)?)?;
-    raven_driver::MmioRegion::with_offset(window, offset, length).map_err(|_| Errno::EINVAL)
+static DOORBELLS: SpinLock<Option<Vchiq>> = SpinLock::new(None);
+
+fn forward_doorbells(_: usize) {
+    let Some(link) = DOORBELLS.lock().take() else {
+        return;
+    };
+    if let Err(error) = link.forward() {
+        console_println!("platd: VCHIQ forwarding stopped: {}", error.description());
+    }
+}
+
+struct Vchiq {
+    bells: raven_driver::MmioRegion,
+    slots: raven_platd::vchiq::Slots,
+    irq: Handle,
+    rx: Handle,
+    tx: Handle,
+    init: Handle,
+}
+
+impl Vchiq {
+    fn new(base: u32, prefix: &'static mut [u8]) -> Result<Self, Errno> {
+        if prefix.len() != 0x880 || !(6..=8).contains(&base) {
+            return Err(Errno::EINVAL);
+        }
+        let info = raven_rt::dma_info(Handle(base))?;
+        Ok(Self {
+            bells: raven_driver::MmioRegion::with_offset(prefix, 0x840, 12)
+                .map_err(|_| Errno::EINVAL)?,
+            slots: raven_platd::vchiq::Slots::new(info.bus_addr, info.len, info.flags)?,
+            irq: Handle(base + 1),
+            rx: Handle(base + 2),
+            tx: Handle(base + 3),
+            init: Handle(base + 4),
+        })
+    }
+
+    fn run(
+        mut self,
+        platform: PiPlatform,
+        mut aux: Option<raven_rt::thread::Thread>,
+    ) -> Result<(), Errno> {
+        use raven_rt::event::{EventQueue, EvqEvent, READABLE, SIGNALED};
+        let mut server = Server::register("plat")?;
+        let mut handler = PlatHandler::new(platform);
+        let queue = EventQueue::create()?;
+        queue.add(server.provider_handle(), READABLE, 1)?;
+        queue.add(self.init, SIGNALED, 4)?;
+        console_println!("platd: ready backend=hardware VCHIQ");
+        loop {
+            if aux.as_ref().is_some_and(|t| t.is_finished())
+                && let Some(t) = aux.take()
+            {
+                let _ = t.join();
+            }
+            // RECV can block. Service one level notification at a time,
+            // and stop multiplexing scheme traffic as soon as slots are published.
+            let mut events = [EvqEvent::default(); 1];
+            let count = queue.wait(&mut events, 0)?;
+            for event in &events[..count] {
+                match event.cookie {
+                    1 => {
+                        if let Some(packet) = server.poll(Some(core::time::Duration::ZERO)) {
+                            let _ = server.dispatch(packet, &mut handler);
+                        }
+                    }
+                    4 => {
+                        let word = self.slots.take_word().ok_or(Errno::EINVAL)?;
+                        queue.delete(self.init)?;
+                        queue.delete(server.provider_handle())?;
+                        let _ = raven_rt::handle_close(queue.handle());
+                        *DOORBELLS.lock() = Some(self);
+                        let forwarder = raven_rt::thread::spawn(forward_doorbells, 0, 32768);
+                        match forwarder {
+                            Ok(_worker) => {
+                                if let Err(err) = handler.backend.publish_vchiq(word) {
+                                    console_println!("platd: VCHIQ mailbox: {}", err.description());
+                                }
+                                server.run(&mut handler)
+                            }
+                            Err(err) => {
+                                console_println!("platd: VCHIQ worker: {}", err.description());
+                                server.run(&mut handler)
+                            }
+                        }
+                    }
+                    _ => return Err(Errno::EINVAL),
+                }
+            }
+        }
+    }
+
+    fn forward(mut self) -> Result<(), Errno> {
+        use raven_rt::event::{EventQueue, EvqEvent, SIGNALED, event_signal};
+        let queue = EventQueue::create()?;
+        queue.add(self.irq, SIGNALED, 2)?;
+        queue.add(self.tx, SIGNALED, 3)?;
+        raven_rt::sys::irq_ack(self.irq)?;
+        loop {
+            let mut events = [EvqEvent::default(); 2];
+            let count = queue.wait(&mut events, 0)?;
+            for event in &events[..count] {
+                match event.cookie {
+                    2 => {
+                        if raven_rt::sys::irq_wait(self.irq, 1)? == 0 {
+                            continue;
+                        }
+                        // DOORBELL0 is read-to-clear. Complete the read before unmasking.
+                        let status = self.bells.read_u32(0).map_err(|_| Errno::EIO)?;
+                        self.bells.complete();
+                        raven_rt::sys::irq_ack(self.irq)?;
+                        if status & 4 != 0 {
+                            event_signal(self.rx, 1)?;
+                        }
+                    }
+                    3 => {
+                        self.bells.complete();
+                        self.bells.write_u32(8, 0).map_err(|_| Errno::EIO)?;
+                        self.bells.complete();
+                    }
+                    _ => return Err(Errno::EINVAL),
+                }
+            }
+        }
+    }
 }
 
 fn map_dma(handle: u32, length: usize) -> Result<raven_driver::DmaRegion, Errno> {

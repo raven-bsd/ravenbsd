@@ -3,7 +3,7 @@
 name = "audiod"
 description = "Pi 4 analogue audio output."
 exec = "/usr/libexec/audiod"
-needs = ["vfsd", "scheme:pwm"]
+needs = ["vfsd", "scheme:vcaudio"]
 provides = ["scheme:audio"]
 readiness = "scheme"
 restart = "on-failure"
@@ -11,4 +11,4 @@ max_restarts = 3
 ready_timeout_ms = 5000
 
 [env]
-RAVEN_AUDIO_SINK = "pwm:out0"
+RAVEN_AUDIO_SINK = "vcaudio:out0"

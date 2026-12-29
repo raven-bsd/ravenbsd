@@ -82,7 +82,12 @@ rump_host_map(int handle, bus_size_t length, int write)
 	return (void *)(uintptr_t)ret;
 }
 
-static struct rump_log_line diagnostic;
+#ifdef RUMP_HOST_VCAUDIO
+#define HOST_LOCAL _Thread_local
+#else
+#define HOST_LOCAL
+#endif
+static HOST_LOCAL struct rump_log_line diagnostic;
 
 static void
 log_record(const char *buf, size_t length)
@@ -102,7 +107,7 @@ rump_host_vprintf(const char *format, va_list ap)
 {
 	/* Single-threaded host. Keep formatting off the driver stack and
 	 * allocation-free even during panic. */
-	static char buf[sizeof(diagnostic.data)];
+	static HOST_LOCAL char buf[sizeof(diagnostic.data)];
 	int length;
 
 	length = vsnprintf(buf, sizeof(buf), format, ap);
@@ -239,9 +244,11 @@ rump_host_runtime_init(void)
 	error = rumpuser_init(RUMPUSER_VERSION, &rump_hyperup);
 	if (error != 0)
 		return error;
+#ifndef RUMP_HOST_VCAUDIO
 	/* The host is single-threaded; give the dummy lwp an identity so
 	 * mutex_owned() and cv ownership work. */
 	rumpuser_curlwpop(RUMPUSER_LWP_SET, (struct lwp *)1);
+#endif
 	return 0;
 }
 
@@ -891,7 +898,14 @@ bus_space_read_4(bus_space_tag_t tag, bus_space_handle_t handle,
     bus_size_t offset)
 {
 	(void)tag;
+#ifdef RUMP_HOST_VCAUDIO
+	if (handle || offset)
+		panic("vchiq: doorbell read failed");
+	/* Only a latched DOORBELL0 bit 2 can signal the receive capability. */
+	return 4;
+#else
 	return *(volatile uint32_t *)(handle + offset);
+#endif
 }
 
 uint64_t
@@ -923,7 +937,13 @@ bus_space_write_4(bus_space_tag_t tag, bus_space_handle_t handle,
     bus_size_t offset, uint32_t value)
 {
 	(void)tag;
+#ifdef RUMP_HOST_VCAUDIO
+	extern int vchiq_signal_peer(void);
+	if (handle || offset != 8 || value || vchiq_signal_peer())
+		panic("vchiq: doorbell write failed");
+#else
 	*(volatile uint32_t *)(handle + offset) = value;
+#endif
 }
 
 void

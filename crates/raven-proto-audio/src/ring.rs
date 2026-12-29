@@ -546,9 +546,10 @@ impl<'a> RingProducer<'a> {
 
     /// Frames waiting for the consumer.
     pub fn available_frames(&self) -> u32 {
+        let read = self.read_index();
         fence(Ordering::Acquire);
         self.write_index()
-            .wrapping_sub(self.read_index())
+            .wrapping_sub(read)
             .min(u64::from(self.capacity_frames())) as u32
     }
 
@@ -698,8 +699,8 @@ impl<'a> RingConsumer<'a> {
 
     /// Frames waiting to be consumed.
     pub fn available_frames(&self) -> u32 {
-        fence(Ordering::Acquire);
         let write = load_u64(self.region, OFF_WRITE);
+        fence(Ordering::Acquire);
         let read = load_u64(self.region, OFF_READ);
         write
             .wrapping_sub(read)
@@ -776,12 +777,28 @@ impl<'a> RingConsumer<'a> {
     }
 
     fn copy_out(&mut self, out: &mut [u8], frames: usize) -> Result<usize, RingError> {
+        let size = frames * usize::from(self.frame_bytes());
+        let copied = self.peek_frames(0, out.get_mut(..size).ok_or(RingError::BufferTooSmall)?)?;
+        self.complete_frames(copied)?;
+        Ok(copied)
+    }
+
+    /// Stage data after `pending` in-flight frames without reporting it played.
+    /// The consumer must release each staged range in order on device completion.
+    pub fn peek_frames(&self, pending: usize, out: &mut [u8]) -> Result<usize, RingError> {
+        let frame_bytes = usize::from(self.frame_bytes());
+        if !out.len().is_multiple_of(frame_bytes) {
+            return Err(RingError::PartialFrame);
+        }
+        let frames = (self.available_frames() as usize)
+            .checked_sub(pending)
+            .ok_or(RingError::Layout)?
+            .min(out.len() / frame_bytes);
         if frames == 0 {
             return Ok(0);
         }
-        let frame_bytes = usize::from(self.layout.frame_bytes());
         let capacity = self.layout.capacity_frames() as usize;
-        let index = self.read_index();
+        let index = self.read_index().wrapping_add(pending as u64);
         let mut slot = (index % self.layout.capacity_frames() as u64) as usize;
         let mut destination = 0usize;
         let mut remaining = frames;
@@ -798,10 +815,18 @@ impl<'a> RingConsumer<'a> {
             remaining -= chunk;
             slot = 0;
         }
-        // Finish reading the frames before freeing their slots.
+        Ok(frames)
+    }
+
+    /// Release frames whose playback has completed.
+    pub fn complete_frames(&mut self, frames: usize) -> Result<(), RingError> {
+        if frames > self.available_frames() as usize {
+            return Err(RingError::Layout);
+        }
+        let index = self.read_index();
         fence(Ordering::Release);
         store_u64(self.region, OFF_READ, index.wrapping_add(frames as u64));
-        Ok(frames)
+        Ok(())
     }
 }
 

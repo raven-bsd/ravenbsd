@@ -1,0 +1,147 @@
+/* SPDX-License-Identifier: BSD-3-Clause
+ * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+ *
+ * NetBSD-facing end of the host. Keep the donor's cfattach, audio_hw_if
+ * and mixer types in this translation unit, separate from the PCI host ABI.
+ */
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/device.h>
+#include <sys/bus.h>
+#include <sys/kmem.h>
+#include <sys/proc.h>
+#include <sys/audioio.h>
+#include <dev/audio/audio_if.h>
+#include <interface/vchiq_arm/vchiq_netbsd.h>
+
+extern struct cfattach vcaudio_ca;
+extern int vchiq_init(void);
+extern void vchiq_core_initialize(void);
+extern void raven_audio_fill(void *, size_t);
+extern int raven_audio_irq_start(int (*)(void *), void *);
+static struct proc process = { .p_pid = 1 };
+
+struct lwp *
+raven_audio_lwp(void)
+{
+	struct lwp *l = kmem_zalloc(sizeof(*l), KM_SLEEP);
+	if (l)
+		l->l_proc = &process;
+	return l;
+}
+
+void
+raven_audio_lwp_free(struct lwp *l)
+{
+	kmem_free(l, sizeof(*l));
+}
+static struct vchiq_softc vc;
+static const struct audio_hw_if *hw;
+static void *cookie;
+static uint8_t samples[2][7680] __aligned(64);
+/* The pre-START callback follows submission of block zero. The next
+ * block the worker will submit is block one, then zero, then one. */
+static unsigned refill = 1;
+static unsigned callbacks;
+
+device_t
+audio_attach_mi(const struct audio_hw_if *ops, void *arg, device_t dev)
+{
+	hw = ops;
+	cookie = arg;
+	return dev;
+}
+
+int
+audio_query_format(const struct audio_format *formats, int count,
+    audio_format_query_t *query)
+{
+	int index = 0;
+	for (int i = 0; i < count; ++i) {
+		if (AUFMT_IS_VALID(&formats[i]) && index++ == query->index) {
+			query->fmt = formats[i];
+			return 0;
+		}
+	}
+	return EINVAL;
+}
+
+static int
+headphones(void)
+{
+	for (int index = 0; ; ++index) {
+		mixer_devinfo_t info = { .index = index };
+		if (hw->query_devinfo(cookie, &info) != 0)
+			return ENODEV;
+		if (info.type != AUDIO_MIXER_ENUM ||
+		    strcmp(info.label.name, AudioNselect) != 0)
+			continue;
+		for (int i = 0; i < info.un.e.num_mem; ++i) {
+			if (strcmp(info.un.e.member[i].label.name, AudioNheadphone))
+				continue;
+			mixer_ctrl_t control = { .dev = index, .type = AUDIO_MIXER_ENUM };
+			control.un.ord = info.un.e.member[i].ord;
+			return hw->set_port(cookie, &control);
+		}
+		return ENODEV;
+	}
+}
+
+static void
+played(void *arg)
+{
+	/* NetBSD calls once while prefilling, before START, then on completion. */
+	(void)arg;
+	raven_audio_fill(samples[refill], sizeof(samples[0]));
+	refill ^= 1;
+	__atomic_add_fetch(&callbacks, 1, __ATOMIC_RELEASE);
+}
+
+unsigned
+raven_audio_callbacks(void)
+{
+	return __atomic_load_n(&callbacks, __ATOMIC_ACQUIRE);
+}
+
+int
+raven_audio_attach(void *parent, void *child, void **private, uintptr_t doorbell,
+    bus_dma_tag_t tag)
+{
+	vc.sc_dev = parent;
+	vc.sc_ioh = doorbell;
+	vchiq_platform_attach(tag);
+	vchiq_set_softc(&vc);
+	vchiq_core_initialize();
+	int error = raven_audio_irq_start(vchiq_intr, &vc);
+	if (error)
+		return error;
+	if (vchiq_init() != 0)
+		return EIO;
+	struct vchiq_attach_args args = { .vaa_name = "AUDS" };
+	*private = kmem_zalloc(vcaudio_ca.ca_devsize, KM_SLEEP);
+	if (!*private)
+		return ENOMEM;
+	vcaudio_ca.ca_attach(parent, child, &args);
+	if (!hw)
+		return ENODEV;
+	kmutex_t *intr, *thread;
+	hw->get_locks(cookie, &intr, &thread);
+	audio_params_t params = { .sample_rate = 48000, .channels = 2,
+	    .precision = 16, .validbits = 16, .encoding = AUDIO_ENCODING_SLINEAR_LE };
+	audio_filter_reg_t filter = {0};
+	mutex_enter(thread);
+	error = headphones();
+	if (!error)
+		error = hw->set_format(cookie, AUMODE_PLAY, &params, NULL, &filter, NULL);
+	if (!error && hw->round_blocksize(cookie, sizeof(samples[0]), AUMODE_PLAY,
+	    &params) != sizeof(samples[0]))
+		error = EINVAL;
+	if (!error) {
+		mutex_enter(intr);
+		error = hw->trigger_output(cookie, samples, samples + 2, sizeof(samples[0]),
+		    played, &vc, &params);
+		mutex_exit(intr);
+	}
+	mutex_exit(thread);
+	return error;
+}

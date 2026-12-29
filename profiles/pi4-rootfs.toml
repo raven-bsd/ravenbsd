@@ -19,5 +19,5 @@ release = true
 dynamic = true
 
 [boot]
-cmdline = "console=ttyAMA0 loglevel=info pi4-audio=pwm"
+cmdline = "console=ttyAMA0 loglevel=info pi4-audio=vcaudio"
 log_level = "info"

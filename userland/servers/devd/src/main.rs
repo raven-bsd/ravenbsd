@@ -233,8 +233,8 @@ mod program {
         let initfs = map_initfs_metadata().map_err(|error| error.description().to_string())?;
         let drivers = load_drivers(&initfs)?;
         let mut radio = dtb::RadioWiring::default();
-        let mut audio_mask = None;
-        let (devices, live) = match live_dtb_devices(&mut radio, &mut audio_mask) {
+        let mut vchiq_irq = None;
+        let (devices, live) = match live_dtb_devices(&mut radio, &mut vchiq_irq) {
             Ok(Some(devices)) => (devices, true),
             Ok(None) => (archive_dtb_devices(&initfs)?, false),
             Err(error) => {
@@ -244,19 +244,13 @@ mod program {
         };
         let wiring = radio.sources;
         let audio_requested = drivers.iter().any(|d| {
-            d.compatible.as_deref() == Some("raven,pi4-audio") && d.exec == "/usr/libexec/pwm-audio"
+            d.compatible.as_deref() == Some("raven,vchiq-client")
+                && d.exec == "/usr/libexec/vcaudio"
         });
-        let audio = if launch && audio_requested && live {
-            match audio_mask {
-                Some(mask) => select_audio_channel(mask),
-                None => {
-                    raven_rt::console_println!("devd: PWM1 unavailable: live DT wiring rejected");
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        let mut vchiq = None;
+        if launch && audio_requested && live && vchiq_irq.is_none() {
+            raven_rt::console_println!("devd: VCHIQ live DT wiring rejected");
+        }
         raven_rt::console_println!("devd: dtb devices={}", devices.len());
         for device in &devices {
             let reg = device.first_reg().map_or_else(
@@ -310,7 +304,7 @@ mod program {
                     share,
                     &mut shared_disk,
                     (sdio.is_some(), aux),
-                    audio,
+                    (vchiq_irq.filter(|_| audio_requested && live), &mut vchiq),
                 ) {
                     Ok(child) => children.push((child, optional, false)),
                     Err(error) if optional => {
@@ -349,10 +343,16 @@ mod program {
                     }
                 }
             }
-            if let Some(channel) = audio {
-                match spawn_audio(&initfs, channel) {
+            if let Some(handles) = vchiq {
+                match spawn_granted(
+                    &initfs,
+                    "/usr/libexec/vcaudio",
+                    "vcaudio",
+                    &["vcaudio"],
+                    handles,
+                ) {
                     Ok(child) => children.push((child, true, false)),
-                    Err(error) => raven_rt::console_println!("devd: PWM1 unavailable: {error}"),
+                    Err(error) => raven_rt::console_println!("devd: vcaudio unavailable: {error}"),
                 }
             }
             // Reap finite probes before waiting on long-lived services.
@@ -391,7 +391,7 @@ mod program {
     /// no root capability; the caller falls back to the initfs fixture.
     fn live_dtb_devices(
         wiring: &mut dtb::RadioWiring<'static>,
-        audio: &mut Option<u8>,
+        vchiq: &mut Option<u32>,
     ) -> Result<Option<Vec<dtb::DeviceSpec>>, String> {
         const DTB_BLOB: u32 = 2;
         let blob = match raven_rt::boot_blob(Handle::ROOT_DEVICE, DTB_BLOB) {
@@ -419,7 +419,7 @@ mod program {
         let image = raven_rt::map_mmio(blob, length)
             .map_err(|error| alloc::format!("boot blob map: {}", error.description()))?;
         let devices = dtb::parse(image).map_err(|error| alloc::format!("{error}"))?;
-        *audio = dtb::pi4_audio(image);
+        *vchiq = dtb::pi4_vchiq(image);
         if devices.iter().any(|d| d.path == "/soc/mmcnr@7e300000") {
             *wiring = dtb::pi4_radio_wiring(image);
             let (sdio, aux) = wiring.sources;
@@ -447,7 +447,7 @@ mod program {
         share: bool,
         shared_disk: &mut bool,
         radio: (bool, Option<dtb::AuxWiring>),
-        audio: Option<u8>,
+        vchiq: (Option<u32>, &mut Option<Vec<Handle>>),
     ) -> Result<PlatformChild, String> {
         let mut plan = platform::plan(device, &driver.args)
             .map_err(|error| alloc::format!("{}: {error}", driver.name))?;
@@ -561,8 +561,17 @@ mod program {
                 }
             }
             plan.radio_pins(radio.0, None);
-            if let Some(channel) = audio {
-                plan.rest.push(format!("audio-channel={channel}"));
+            if let (Some(irq), None) = (vchiq.0, &*vchiq.1) {
+                match vchiq_grants(irq) {
+                    Ok((owner, client)) => {
+                        plan.rest.push(format!("vchiq={}", 3 + handles.len()));
+                        handles.extend(owner);
+                        *vchiq.1 = Some(client);
+                    }
+                    Err(error) => {
+                        raven_rt::console_println!("devd: VCHIQ: {}", error.description())
+                    }
+                }
             }
         }
 
@@ -595,71 +604,57 @@ mod program {
         spawn_granted(initfs, &driver.exec, &driver.name, &argv, handles)
     }
 
-    const LEGACY_DMA: u64 = 0xfe00_7000;
-
-    fn select_audio_channel(mask: u8) -> Option<u8> {
-        let probe = || -> Result<Option<u8>, Errno> {
-            let handle = raven_rt::mmio_create(Handle::ROOT_DEVICE, LEGACY_DMA, 4096, 0)?;
-            let mapping = raven_rt::map_mmio_mut(handle, 4096);
-            let _ = raven_rt::handle_close(handle);
-            let bytes = mapping?;
-            let address = bytes.as_ptr() as usize;
-            let selected = {
-                let region = MmioRegion::new(bytes);
-                dtb::idle_audio_channel(mask, |offset| region.read_u32(offset).ok())
-            };
-            raven_rt::sys::unmap(Handle::SELF_PROC, address, 4096)?;
-            Ok(selected)
-        };
-        match probe() {
-            Ok(Some(channel)) => {
-                raven_rt::console_println!("devd: PWM1 selected DMA{channel} mask={mask:#04x}");
-                Some(channel)
-            }
-            Ok(None) => {
-                raven_rt::console_println!("devd: PWM1 no idle DMA channel mask={mask:#04x}");
-                None
-            }
-            Err(error) => {
-                raven_rt::console_println!("devd: PWM1 DMA probe: {}", error.description());
-                None
-            }
-        }
-    }
-
-    fn spawn_audio(initfs: &Initfs<'_>, channel: u8) -> Result<PlatformChild, String> {
+    fn vchiq_grants(irq: u32) -> Result<(Vec<Handle>, Vec<Handle>), Errno> {
+        use raven_abi::syscall::{DMA_FLAG_FIRMWARE_RESIDENT, DMA_FLAG_NON_CACHEABLE};
         let root = Handle::ROOT_DEVICE;
-        let mut handles = Vec::new();
-        let mut add = |result: Result<Handle, Errno>| match result {
-            Ok(h) => {
-                handles.push(h);
-                Ok(())
+        let mut owner = Vec::new();
+        let mut client = Vec::new();
+        let result = (|| {
+            owner.push(raven_rt::irq_create(root, raven_rt::IRQ_LEGACY, irq, None)?);
+            client.push(raven_rt::dma_alloc(root, 32768, 4096, 32, 0)?);
+            // RX, TX, INIT. Only platd can signal RX. No register addresses
+            // or caller-selected mailbox words pass through these events.
+            for (provider, consumer) in [
+                (Rights::SIGNAL, Rights::READ),
+                (Rights::READ, Rights::SIGNAL),
+                (Rights::READ, Rights::SIGNAL),
+            ] {
+                let event = raven_rt::event::event_create()?;
+                let pair = (|| {
+                    owner.push(raven_rt::handle_dup(
+                        event,
+                        provider.union(Rights::TRANSFER),
+                    )?);
+                    client.push(raven_rt::handle_dup(
+                        event,
+                        consumer.union(Rights::TRANSFER),
+                    )?);
+                    Ok::<_, Errno>(())
+                })();
+                let _ = raven_rt::handle_close(event);
+                pair?;
             }
-            Err(error) => {
-                close_all(&handles);
-                Err(error.description().to_string())
-            }
-        };
-        // Slots 3..6: PWM, CPRMAN, legacy DMA and PACTL. The PCM grant must
-        // never expose the private DMA control blocks to the audio client.
-        for page in [0xfe20_c000, 0xfe10_1000, LEGACY_DMA, 0xfe20_4000] {
-            add(raven_rt::mmio_create(root, page, 4096, 0))?;
+            let slots = raven_rt::dma_alloc(
+                root,
+                512 * 1024,
+                4096,
+                32,
+                DMA_FLAG_NON_CACHEABLE | DMA_FLAG_FIRMWARE_RESIDENT,
+            )?;
+            client.insert(0, slots);
+            // DMA_INFO only: platd cannot map the slots or the PCM ring.
+            owner.insert(
+                0,
+                raven_rt::handle_dup(slots, Rights::READ.union(Rights::TRANSFER))?,
+            );
+            Ok(())
+        })();
+        if let Err(error) = result {
+            close_all(&owner);
+            close_all(&client);
+            return Err(error);
         }
-        add(raven_rt::dma_alloc(root, 65536, 4096, 32, 0))?;
-        add(raven_rt::dma_alloc(root, 32768, 4096, 32, 0))?;
-        add(raven_rt::irq_create(
-            root,
-            raven_rt::IRQ_LEGACY,
-            112 + u32::from(channel),
-            None,
-        ))?;
-        spawn_granted(
-            initfs,
-            "/usr/libexec/pwm-audio",
-            "pwm-audio",
-            &["pwm-audio", &format!("{channel}")],
-            handles,
-        )
+        Ok((owner, client))
     }
 
     fn spawn_probe(

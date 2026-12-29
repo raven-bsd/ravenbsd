@@ -528,59 +528,13 @@ fn truncated_blob_is_an_fdt_error() {
     );
 }
 #[test]
-#[ignore = "requires a firmware-expanded Pi 4 audio DTB"]
-fn pi4_audio_live_tree() {
+#[ignore = "requires the pinned Pi 4 firmware DTB"]
+fn pi4_vchiq_live_tree() {
     let bytes = std::fs::read(std::env::var("RAVEN_AUDIO_DTB").unwrap()).unwrap();
-    assert!(pi4_audio(&bytes).is_some());
-}
-
-#[test]
-fn pwm_channel_requires_firmware_permission_and_dedicated_spi() {
-    let mut irqs: Vec<_> = (0..7)
-        .map(|i| GicInterrupt {
-            kind: InterruptKind::Spi,
-            number: 80 + i,
-            trigger: 4,
-        })
-        .collect();
-    assert_eq!(audio_channels(0x780, &irqs), 0);
-    assert_eq!(audio_channels(1 << 4, &irqs), 1 << 4);
-    irqs[4].number = 87;
-    assert_eq!(audio_channels(1 << 4, &irqs), 0);
-    let mask = audio_channels(0x7f5, &irqs);
-    assert_eq!(mask, 0x65);
-    let mut reads = Vec::new();
-    let selected = idle_audio_channel(mask, |offset| {
-        reads.push(offset);
-        match offset {
-            0x600 => Some(0x2000_0009), // Observed on the Pi: DMA6 active.
-            0x500 => Some(0),
-            _ => panic!("unexpected register {offset:#x}"),
-        }
-    });
-    assert_eq!(selected, Some(5));
-    assert_eq!(reads, [0x600, 0x500]);
-}
-
-#[test]
-fn pwm_skips_occupied_and_unreadable_channels_without_probing_reserved_ones() {
-    let mask = (1 << 6) | (1 << 3);
-    assert_eq!(idle_audio_channel(mask, |_| Some(0)), Some(6));
-    for status in [
-        None,
-        Some(1),
-        Some(1 << 6),
-        Some(1 << 8),
-        Some(1 << 30),
-        Some(1 << 31),
-    ] {
-        assert_eq!(
-            idle_audio_channel(mask, |offset| {
-                assert!(matches!(offset, 0x600 | 0x300));
-                status
-            }),
-            None
-        );
-    }
-    assert_eq!(idle_audio_channel(0, |_| panic!("no grants")), None);
+    assert_eq!(pi4_vchiq(&bytes), Some(66));
+    let mut invalid = bytes;
+    let name = b"brcm,bcm2711-vchiq";
+    let pos = invalid.windows(name.len()).position(|s| s == name).unwrap();
+    invalid[pos] = b'x';
+    assert_eq!(pi4_vchiq(&invalid), None);
 }

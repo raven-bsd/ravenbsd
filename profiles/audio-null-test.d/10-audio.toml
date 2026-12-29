@@ -5,11 +5,9 @@
 package = "audiod"
 path = "/usr/libexec/audiod"
 
-[[initfs.files]]
-src = "build/fixtures/audio/client"
+[[initfs.programs]]
+package = "audio-client"
 path = "/usr/libexec/audio-client"
-mode = 0o755
-generated = true
 
 [[initfs.files]]
 src = "profiles/audio-null-test.d/audiod.manifest"

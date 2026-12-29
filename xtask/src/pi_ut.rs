@@ -194,6 +194,29 @@ fn pi4_radio_inherits_ufs_with_independent_nic_startup() {
             "missing {expected}"
         );
     }
+    assert!(
+        radio
+            .initfs
+            .files
+            .iter()
+            .any(|f| f.path == "/usr/libexec/vcaudio")
+    );
+    assert!(
+        !radio
+            .initfs
+            .files
+            .iter()
+            .any(|f| f.path == "/usr/libexec/pwm-audio")
+    );
+    for file in ["NOTICE", "SOURCE-LICENSES.txt", "manifest.json"] {
+        assert!(
+            radio
+                .initfs
+                .files
+                .iter()
+                .any(|f| f.path == format!("/usr/share/licenses/rump-vcaudio/{file}"))
+        );
+    }
     radio
         .initfs
         .files
@@ -218,10 +241,10 @@ fn mini_uart_rejects_unknown_wiring_inputs() {
 }
 
 #[test]
-fn pi4_audio_uses_both_jack_pins_without_firmware_audio() {
-    let (config, overlays) = boot_config(Some("pi4-audio=pwm pi4-bt=mini")).unwrap();
-    assert!(config.contains("dtparam=audio=off\ndtoverlay=pwm1,pins_40_41,pull_off\n"));
-    assert!(overlays.contains(&"overlays/pwm1.dtbo"));
+fn pi4_audio_uses_firmware_without_pwm_overlay() {
+    let (config, overlays) = boot_config(Some("pi4-audio=vcaudio pi4-bt=mini")).unwrap();
+    assert!(config.contains("dtparam=audio=on\n"));
+    assert!(!overlays.contains(&"overlays/pwm1.dtbo"));
     assert!(overlays.contains(&"overlays/miniuart-bt.dtbo"));
     assert!(!boot_config(None).unwrap().0.contains("pwm1"));
 }

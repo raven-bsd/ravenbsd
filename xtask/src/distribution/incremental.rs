@@ -246,6 +246,16 @@ pub(crate) fn driver_revision(root: &Path, driver: &str) -> Result<String> {
         "kernel/src/ipc/protocol.rs",
         "crates/raven-proto-net/src/ring.rs",
     ];
+    if driver == "vcaudio" {
+        paths.extend([
+            "crates/raven-abi",
+            "crates/raven-proto-audio",
+            "crates/raven-scheme",
+            "crates/raven-proto-fs",
+            "crates/raven-pager",
+            "crates/raven-ipc",
+        ]);
+    }
     if driver == "bwfm" {
         paths.extend([
             "addons/wpa",
@@ -355,6 +365,11 @@ pub(super) fn prepare(
             "genet",
             format!("rump-host-{arch}-genet-dynamic/"),
             format!("{}:{drivers}", driver_revision(root, "genet")?),
+        ),
+        (
+            "vcaudio",
+            format!("rump-host-{arch}-vcaudio-dynamic/"),
+            format!("{}:{drivers}", driver_revision(root, "vcaudio")?),
         ),
         (
             "bwfm",

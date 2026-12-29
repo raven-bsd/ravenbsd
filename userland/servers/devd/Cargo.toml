@@ -15,7 +15,6 @@ raven-abi = { path = "../../../crates/raven-abi" }
 raven-fdt-lite = { path = "../../../crates/raven-fdt-lite" }
 raven-genet = { path = "../../../crates/raven-genet" }
 raven-pi4 = { path = "../../../crates/raven-pi4" }
-raven-pwm = { path = "../../../crates/raven-pwm" }
 raven-proto-dev = { path = "../../../crates/raven-proto-dev" }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 

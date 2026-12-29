@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+[[initfs.programs]]
+package = "raven-play"
+path = "/usr/bin/play"
+
+[[initfs.programs]]
+package = "raven-mixer"
+path = "/usr/bin/mixer"
+
+[[initfs.programs]]
+package = "raven-beep"
+path = "/usr/bin/beep"

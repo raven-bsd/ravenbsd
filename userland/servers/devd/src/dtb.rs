@@ -22,55 +22,21 @@ use raven_pi4::bluetooth::ShutdownGpio;
 /// Deepest node nesting the walk accepts; real trees are far shallower.
 const MAX_DEPTH: usize = 32;
 
-/// Only legacy full channels have independent SPIs on BCM2711.
-pub(crate) fn audio_channels(mask: u32, irqs: &[GicInterrupt]) -> u8 {
-    let mut eligible = 0;
-    for n in 0u8..7 {
-        if mask & (1 << n) != 0
-            && irqs.get(n as usize)
-                == Some(&GicInterrupt {
-                    kind: InterruptKind::Spi,
-                    number: 80 + u32::from(n),
-                    trigger: 4,
-                })
-        {
-            eligible |= 1 << n;
-        }
-    }
-    eligible
-}
-
-/// Read only firmware-approved full channels. Never reset an occupied channel.
-pub fn idle_audio_channel(mask: u8, mut read: impl FnMut(usize) -> Option<u32>) -> Option<u8> {
-    use raven_pwm::registers::*;
-    const WAITING_FOR_WRITES: u32 = 1 << 6;
-    const BUSY: u32 =
-        DMA_CS_RESET | DMA_CS_ABORT | DMA_CS_ERROR | WAITING_FOR_WRITES | DMA_CS_ACTIVE;
-    (0u8..7).rev().find(|&n| {
-        mask & (1 << n) != 0
-            && read(usize::from(n) * DMA_CHANNEL_STRIDE).is_some_and(|cs| cs & BUSY == 0)
-    })
-}
-
-/// Require the firmware's live PWM1 overlay and exclusive use of the shared PWM clock.
-pub fn pi4_audio(blob: &[u8]) -> Option<u8> {
+/// Validate the shared mailbox page, VideoCore window and GIC line together.
+pub fn pi4_vchiq(blob: &[u8]) -> Option<u32> {
     let fdt = Fdt::parse(blob).ok()?;
-    if fdt.root()?.property_str("compatible")? != raven_pi4::radio::PI4_B
-        || fdt.find_node("/soc/sound")?.property_str("status")? != "disabled"
-        || fdt.find_node("/soc/pwm@7e20c000")?.property_str("status")? != "disabled"
-    {
+    if fdt.root()?.property_str("compatible")? != raven_pi4::radio::PI4_B {
         return None;
     }
-    let dma_path = "/soc/dma-controller@7e007000";
+    let dma_path = "/soc/mailbox@7e00b840";
     for (path, compat, base, size) in [
-        ("/soc/pwm@7e20c800", "brcm,bcm2835-pwm", 0xfe20_c800, 0x28),
+        (dma_path, "brcm,bcm2711-vchiq", 0xfe00_b840, 0x3c),
         (
-            "/soc/cprman@7e101000",
-            "brcm,bcm2711-cprman",
-            0xfe10_1000,
-            0x2000,
+            "/soc/mailbox@7e00b880",
+            "brcm,bcm2835-mbox",
+            0xfe00_b880,
+            0x40,
         ),
-        (dma_path, "brcm,bcm2835-dma", 0xfe00_7000, 0xb00),
     ] {
         let node = fdt.find_node(path)?;
         if !matches!(node.property_str("status"), None | Some("ok" | "okay"))
@@ -80,13 +46,6 @@ pub fn pi4_audio(blob: &[u8]) -> Option<u8> {
             return None;
         }
     }
-    let pwm = fdt.find_node("/soc/pwm@7e20c800")?;
-    let pins = find_phandle(&fdt, pwm.u32_property("pinctrl-0")?)?;
-    if pins.property("brcm,pins")? != [0, 0, 0, 40, 0, 0, 0, 41]
-        || pins.u32_property("brcm,function")? != 4
-    {
-        return None;
-    }
     if !decode_dma(&fdt, dma_path).contains(&DmaWindow {
         bus_base: 0xc000_0000,
         cpu_base: 0,
@@ -94,12 +53,12 @@ pub fn pi4_audio(blob: &[u8]) -> Option<u8> {
     }) {
         return None;
     }
-    let dma = fdt.find_node(dma_path)?;
-    let mask = audio_channels(
-        dma.u32_property("brcm,dma-channel-mask")?,
-        &decode_interrupts(&fdt, dma).ok()?,
-    );
-    (mask != 0).then_some(mask)
+    let irq = GicInterrupt {
+        kind: InterruptKind::Spi,
+        number: 34,
+        trigger: 4,
+    };
+    (decode_interrupts(&fdt, fdt.find_node(dma_path)?).ok()? == [irq]).then_some(irq.intid())
 }
 
 /// One MMIO window in the CPU physical address space.

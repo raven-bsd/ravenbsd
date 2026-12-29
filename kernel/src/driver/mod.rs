@@ -259,6 +259,9 @@ impl Drop for DmaBuffer {
 static GLOBAL_LIMIT: AtomicU64 = AtomicU64::new(0);
 /// Currently allocated DMA bytes across all processes.
 static GLOBAL_USED: AtomicU64 = AtomicU64::new(0);
+// The firmware has no quiesce handshake on client death. Keep the actual
+// buffer (including quota charges) alive even if every supervisor exits.
+static FIRMWARE_ARENA: Mutex<Option<Arc<DmaBuffer>>> = Mutex::new(None);
 
 fn dma_fail(reason: &'static [u8]) {
     crate::log::diagnostic_bytes(crate::cmdline::LogLevel::Error, reason);
@@ -633,6 +636,19 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
     if flags & !DMA_FLAGS_MASK != 0 {
         return Err(Errno::EINVAL);
     }
+    let resident = flags & raven_abi::syscall::DMA_FLAG_FIRMWARE_RESIDENT != 0;
+    if resident {
+        if !cfg!(target_arch = "aarch64")
+            || len != 512 * 1024
+            || mask_bits != 32
+            || flags != DMA_FLAG_NON_CACHEABLE | raven_abi::syscall::DMA_FLAG_FIRMWARE_RESIDENT
+        {
+            return Err(Errno::EINVAL);
+        }
+        if FIRMWARE_ARENA.lock().is_some() {
+            return Err(Errno::EBUSY);
+        }
+    }
 
     #[cfg(target_arch = "x86_64")]
     let iommu = {
@@ -847,6 +863,21 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
         .union(Rights::MAP)
         .union(Rights::DUP)
         .union(Rights::TRANSFER);
+    if resident {
+        if domain.isolation != DmaIsolation::Window || !(0xc000_0000..=0xfff8_0000).contains(&bus) {
+            return Err(Errno::ENOTSUP);
+        }
+        let mut arena = FIRMWARE_ARENA.lock();
+        if arena.is_some() {
+            return Err(Errno::EBUSY);
+        }
+        let handle = caller
+            .handles
+            .lock()
+            .insert(Object::DmaBuffer(Arc::clone(&buffer)), rights)?;
+        *arena = Some(buffer);
+        return Ok(handle.0 as usize);
+    }
     Ok(caller
         .handles
         .lock()

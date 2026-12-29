@@ -11,27 +11,13 @@
 
 extern crate alloc;
 
-#[cfg(test)]
-#[path = "audio_ut.rs"]
-mod audio_ut;
 #[cfg(target_os = "none")]
 pub mod aux;
 pub mod pins;
 pub mod recovery;
 pub mod resources;
+pub mod vchiq;
 
-/// The PWM clock and granted channel share a lifetime with the jack pin pair.
-pub fn claim_audio(
-    pins: &mut raven_plat::GpioArbiter,
-    owner: u64,
-) -> Result<(), raven_abi::errno::Errno> {
-    pins.claim(40, owner)?;
-    if let Err(error) = pins.claim(41, owner) {
-        let _ = pins.release(40, owner);
-        return Err(error);
-    }
-    Ok(())
-}
 #[cfg(target_os = "none")]
 pub mod sdio_probe;
 
@@ -42,7 +28,7 @@ mod recovery_ut;
 /// Pi 4 B console, Bluetooth and SDIO are dedicated board functions. Opening
 /// a generic GPIO handle must never reset these pins to inputs.
 pub fn pi4_reserved(pin: u8) -> bool {
-    matches!(pin, 14 | 15 | 30..=39)
+    matches!(pin, 14 | 15 | 30..=41)
 }
 
 /// Read-only check of the actual PL011, AUX UART and SDIO pin functions.
@@ -70,7 +56,7 @@ mod tests {
         let radios = 0x492 | (0x3ffff << 12);
         assert_eq!(pi4_pin_state(console, radios), (true, true, true));
         for pin in 0..58 {
-            assert_eq!(pi4_reserved(pin), matches!(pin, 14 | 15 | 30..=39));
+            assert_eq!(pi4_reserved(pin), matches!(pin, 14 | 15 | 30..=41));
             let (one, three) = match pin {
                 14 | 15 => (console ^ (1 << ((pin - 10) * 3)), radios),
                 30..=39 => (console, radios ^ (1 << ((pin - 30) * 3))),

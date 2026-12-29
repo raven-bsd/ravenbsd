@@ -470,6 +470,33 @@ impl Mixer {
         Ok(())
     }
 
+    /// Pace block devices from completed frames. Leave space for eight
+    /// in-flight periods plus a block of new input, and never pull ahead of
+    /// a live source that has not supplied its next period.
+    pub fn pump_block_device(
+        &mut self,
+        sink: &mut dyn DeviceSink,
+        queued: u32,
+    ) -> Result<u32, Errno> {
+        let mut count = 0;
+        let budget = 12u32.saturating_sub(queued / PERIOD_FRAMES);
+        for _ in 0..budget {
+            let ready = self.streams.values().any(|s| {
+                s.state == StreamState::Draining
+                    || (matches!(s.state, StreamState::Running | StreamState::Underrun)
+                        && s.ring.as_ref().map_or_else(
+                            || s.buffered_frames() >= s.in_frames_for(PERIOD_FRAMES as usize),
+                            |r| r.available_frames() >= r.period_frames(),
+                        ))
+            });
+            if !ready || self.pump_device(sink)? == 0 {
+                break;
+            }
+            count += 1;
+        }
+        Ok(count)
+    }
+
     /// Mix one period from the attached client rings and copy streams into a device sink.
     ///
     /// A ring underrun contributes silence and is counted by the ring header. The sink is the

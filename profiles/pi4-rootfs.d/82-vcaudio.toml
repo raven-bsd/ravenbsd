@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+[[initfs.files]]
+src = "build/rump-host-aarch64-vcaudio-dynamic/bin/rump-host"
+path = "/usr/libexec/vcaudio"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/rump-host-aarch64-vcaudio-dynamic/NOTICE"
+path = "/usr/share/licenses/rump-vcaudio/NOTICE"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/rump-host-aarch64-vcaudio-dynamic/SOURCE-LICENSES.txt"
+path = "/usr/share/licenses/rump-vcaudio/SOURCE-LICENSES.txt"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/rump-host-aarch64-vcaudio-dynamic/netbsd/vcaudio-inputs.json"
+path = "/usr/share/licenses/rump-vcaudio/manifest.json"
+mode = 0o644
+generated = true

@@ -23,7 +23,7 @@ case "$dynamic" in
     *) echo "rump-host: RAVEN_RUMP_DYNAMIC must be 0 or 1" >&2; exit 2 ;;
 esac
 case "$driver" in
-    vioif|genet|bwfm) ;;
+    vioif|genet|bwfm|vcaudio) ;;
     *) echo "rump-host: unsupported driver component: $driver" >&2; exit 2 ;;
 esac
 case "$arch" in
@@ -168,8 +168,10 @@ if [ "$driver" = vioif ]; then
     kerncflags="$kerncflags -DRUMP_NIC_TX_BUFFERS=3"
 elif [ "$driver" = genet ]; then
     kerncflags="$kerncflags -DRUMP_HOST_GENET -include genet_phy.h"
-else
+elif [ "$driver" = bwfm ]; then
     kerncflags="$kerncflags -DRUMP_HOST_BWFM"
+else
+    kerncflags="$kerncflags -DRUMP_HOST_VCAUDIO"
 fi
 linkscript=$root/tests/libc/target/x86_64.ld
 [ "$arch" = x86_64 ] || linkscript=$root/xtask/brush-aarch64.ld
@@ -193,6 +195,29 @@ for file in rumpuser rumpuser_mem rumpuser_file rumpuser_random \
     rumpuser_pth rumpuser_errtrans rumpuser_sigtrans; do
     clang $rumpcflags -c "$src/rumpuser/$file.c" -o "$obj/$file.o"
 done
+
+if [ "$driver" = vcaudio ]; then
+    [ "$arch:$dynamic" = aarch64:1 ] || exit 2
+    python3 addons/drivers/rump/vcaudio-objects.py "$donor" "$out/netbsd"
+    cat "$out/netbsd/SOURCE-LICENSES.txt" "$src"/rumpuser/* "$inc/rump/rumpuser.h" \
+        "$out"/licenses/*.txt > "$out/SOURCE-LICENSES.txt"
+    cat "$out/netbsd/NOTICE" > "$out/NOTICE"
+    echo "NetBSD librumpuser and RavenBSD host: see SOURCE-LICENSES.txt." >> "$out/NOTICE"
+    for file in kpi bus_dma callout vchiq_events vcaudio_host; do
+        clang $kerncflags -c "addons/drivers/rump/src/$file.c" -o "$obj/$file.o"
+    done
+    python3 addons/drivers/rump/vcaudio-host.py "$out"
+    target=aarch64-unknown-none-softfloat
+    RUSTFLAGS="-Crelocation-model=pic --remap-path-prefix=$root=/ravenbsd" \
+        cargo build --locked --release --target "$target" --target-dir "$out/bridge" \
+        --manifest-path addons/drivers/rump/vcaudio-bridge/Cargo.toml
+    ld.lld $ldflags -z text "$obj"/*.o "$out/netbsd/vcaudio-netbsd.o" \
+        "$out/bridge/$target/release/libraven_vcaudio_bridge.a" \
+        -L"$sysroot/usr/lib" $libc_link -lclang_rt.builtins \
+        "$sysroot/usr/lib/crtn.o" -o "$bin"
+    sha256sum "$bin"
+    exit 0
+fi
 
 echo "rump-host: compile host shim and stub driver"
 for file in kpi bus_dma mbuf net nic_ring nic callout device_services platform host_services virtio_glue vioif_glue \

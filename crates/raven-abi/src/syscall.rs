@@ -205,8 +205,12 @@ pub const DMA_FLAG_NON_CACHEABLE: u32 = 1;
 /// `DMA_ALLOC` flag: fail with `ENOTSUP` unless the device's DMA domain is protected.
 /// Contract C22.
 pub const DMA_FLAG_REQUIRE_ISOLATED: u32 = 2;
+/// AArch64: retain a single 512 KiB Normal-NC firmware arena until reset.
+/// Requires root-device authority. A second allocation fails with EBUSY.
+pub const DMA_FLAG_FIRMWARE_RESIDENT: u32 = 4;
 /// Every valid `DMA_ALLOC` flag. Contract C22.
-pub const DMA_FLAGS_MASK: u32 = DMA_FLAG_NON_CACHEABLE | DMA_FLAG_REQUIRE_ISOLATED;
+pub const DMA_FLAGS_MASK: u32 =
+    DMA_FLAG_NON_CACHEABLE | DMA_FLAG_REQUIRE_ISOLATED | DMA_FLAG_FIRMWARE_RESIDENT;
 
 /// `DmaInfo.flags` isolation class: the device DMA domain is not isolated. Exactly one of
 /// [`DMA_INFO_ISOLATED`], [`DMA_INFO_WINDOW`] and this value is reported. Contract C22.

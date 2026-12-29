@@ -8,43 +8,6 @@ use crate::profiles::{Boot, File, Image, Initfs as InitfsSpec, Profile, Program}
 use raven_initfs::Initfs;
 
 #[test]
-fn pi4_bsp_uses_pinned_files_and_current_product_checkout() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("product");
-    let bsp = temp.path().join("bsp");
-    fs::create_dir_all(root.join("build")).unwrap();
-    fs::create_dir_all(bsp.join("apps/pwm-audio")).unwrap();
-    let manifest = "members = [\"crates/*\", \"apps/*\"]\n";
-    fs::write(bsp.join("Cargo.toml"), manifest).unwrap();
-    fs::write(bsp.join("apps/pwm-audio/Cargo.toml"), "../../../ravenbsd/").unwrap();
-    let git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
-            .current_dir(&bsp)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{:?}", output.stderr);
-        String::from_utf8(output.stdout).unwrap()
-    };
-    git(&["init", "-q"]);
-    git(&["add", "."]);
-    let tree = git(&["write-tree"]);
-    fs::write(bsp.join("Cargo.toml"), "local change").unwrap();
-    let stage = stage_pwm_bsp(&root, &bsp, tree.trim()).unwrap();
-    assert_eq!(
-        fs::read_to_string(stage.join("Cargo.toml")).unwrap(),
-        manifest
-    );
-    assert_eq!(
-        stage
-            .join("apps/pwm-audio/../../../ravenbsd")
-            .canonicalize()
-            .unwrap(),
-        root.canonicalize().unwrap()
-    );
-}
-
-#[test]
 fn pi4_release_stages_hosted_genet_and_its_licenses() {
     assert_hosted_genet_profile("pi4-release");
 }
@@ -123,7 +86,10 @@ fn assert_hosted_genet_profile(name: &str) {
         .iter()
         .find(|driver| driver.get("name").and_then(toml::Value::as_str) == Some("genet"))
         .unwrap();
-    assert_eq!(driver.get("exec").unwrap().as_str(), Some("/usr/libexec/genet"));
+    assert_eq!(
+        driver.get("exec").unwrap().as_str(),
+        Some("/usr/libexec/genet")
+    );
     let args = driver.get("args").unwrap().as_array().unwrap();
     for token in [
         "bar=0",
@@ -240,11 +206,23 @@ fn every_userspace_program_links_dynamically_except_kernel_bootstrap_init() {
             "{package} must be dynamic"
         );
     }
-    assert!(!program_is_static(&program("raven-getty", "/usr/libexec/getty")));
+    assert!(!program_is_static(&program(
+        "raven-getty",
+        "/usr/libexec/getty"
+    )));
     assert!(!program_is_static(&program("login", "/usr/bin/login")));
-    assert!(!program_is_static(&program("raven-other", "/usr/bin/other")));
-    assert!(!program_is_static(&program("raven-vfsd", "/usr/libexec/vfsd")));
-    assert!(!program_is_static(&program("raven-blockd", "/usr/libexec/blockd")));
+    assert!(!program_is_static(&program(
+        "raven-other",
+        "/usr/bin/other"
+    )));
+    assert!(!program_is_static(&program(
+        "raven-vfsd",
+        "/usr/libexec/vfsd"
+    )));
+    assert!(!program_is_static(&program(
+        "raven-blockd",
+        "/usr/libexec/blockd"
+    )));
     assert!(!program_is_static(&program("raven", "/usr/bin/raven")));
     assert!(program_is_static(&program("raven-init", "/init")));
 }

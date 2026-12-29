@@ -227,6 +227,15 @@ pub struct PiPlatform {
 }
 
 impl PiPlatform {
+    pub(crate) fn publish_vchiq(&mut self, word: u32) -> Result<(), Errno> {
+        self.mailbox.wait_for_space()?;
+        self.mailbox.buffer.publish();
+        self.mailbox
+            .registers
+            .write_u32(MBOX_WRITE, word)
+            .map_err(|_| Errno::EIO)
+    }
+
     /// Build the backend from mapped mailbox and GPIO windows plus a mailbox DMA buffer.
     pub fn new(
         mailbox: MmioRegion,

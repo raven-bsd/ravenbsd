@@ -404,6 +404,26 @@ fn master_controls_an_existing_stream_without_changing_its_gain() {
 }
 
 #[test]
+fn block_device_refills_only_completed_frames_and_drains_a_short_tail() {
+    let mut mixer = Mixer::new();
+    mixer.set_auto_pump(false);
+    let id = started(&mut mixer, cd());
+    let mut sink = FakeSink::new();
+    let frames = PERIOD_FRAMES as usize * 16 + 1;
+    mixer.write(id, &pcm(&vec![100; frames * 2])).unwrap();
+    assert_eq!(mixer.pump_block_device(&mut sink, 0), Ok(12));
+    assert_eq!(
+        mixer.pump_block_device(&mut sink, 12 * PERIOD_FRAMES),
+        Ok(0)
+    );
+    assert_eq!(mixer.pump_block_device(&mut sink, 8 * PERIOD_FRAMES), Ok(4));
+    assert_eq!(mixer.pump_block_device(&mut sink, 0), Ok(0));
+    mixer.call(id, Call::Drain).unwrap();
+    assert_eq!(mixer.pump_block_device(&mut sink, 0), Ok(1));
+    assert_eq!(mixer.view(id).unwrap().state, StreamState::Stopped);
+}
+
+#[test]
 fn hardware_drain_finishes_after_the_partial_period() {
     let mut mixer = Mixer::new();
     mixer.set_auto_pump(false);
@@ -482,7 +502,7 @@ fn an_invalid_client_ring_geometry_is_einval() {
 }
 #[test]
 fn configured_sink_failure_prevents_readiness() {
-    let result = crate::connect_sink(Some("pwm:out0"), |_| Err::<(), _>("unavailable"));
+    let result = crate::connect_sink(Some("vcaudio:out0"), |_| Err::<(), _>("unavailable"));
     assert_eq!(result, Err("unavailable"));
     assert_eq!(
         crate::connect_sink(None, |_| Err::<(), _>("unexpected")),

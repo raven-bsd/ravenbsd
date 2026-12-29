@@ -21,26 +21,22 @@ struct OpenFile {
 
 /// One `platd` handler over a backend.
 pub struct PlatHandler<P: Platform> {
-    backend: P,
+    pub(crate) backend: P,
     board: Option<BoardInfo>,
     arbiter: GpioArbiter,
     files: BTreeMap<u64, OpenFile>,
     next_file: u64,
-    audio_channel: Option<u8>,
-    audio_owner: Option<u64>,
 }
 
 impl<P: Platform> PlatHandler<P> {
     /// Create a handler for `backend`.
-    pub fn new(backend: P, audio_channel: Option<u8>) -> Self {
+    pub fn new(backend: P) -> Self {
         Self {
             backend,
             board: None,
             arbiter: GpioArbiter::new(),
             files: BTreeMap::new(),
             next_file: 1,
-            audio_channel,
-            audio_owner: None,
         }
     }
 
@@ -69,28 +65,9 @@ impl<P: Platform> PlatHandler<P> {
 }
 
 impl<P: Platform> Handler for PlatHandler<P> {
-    fn open(&mut self, path: &str, _flags: u32, _mode: u32, ctx: &Ctx) -> HandlerResult<Opened> {
+    fn open(&mut self, path: &str, _flags: u32, _mode: u32, _ctx: &Ctx) -> HandlerResult<Opened> {
         let file = self.next_file;
         self.next_file = self.next_file.saturating_add(1);
-        if path == "audio" {
-            if ctx.credentials.euid != 0 {
-                return Err(Errno::EPERM.into());
-            }
-            self.audio_channel.ok_or(Errno::ENODEV)?;
-            raven_platd::claim_audio(&mut self.arbiter, file)?;
-            self.audio_owner = Some(file);
-            let config = PinConfig {
-                function: Function::Alt0,
-                ..PinConfig::default()
-            };
-            for pin in [40, 41] {
-                if let Err(err) = self.backend.gpio_apply(pin, config) {
-                    let _ = self.close(file);
-                    return Err(err.into());
-                }
-            }
-            return Ok(Opened::File(file));
-        }
         let resource = parse_resource(path)?;
         if let Resource::Gpio(pin) = resource {
             match self.arbiter.claim(pin, file) {
@@ -111,9 +88,6 @@ impl<P: Platform> Handler for PlatHandler<P> {
     }
 
     fn read(&mut self, file: u64, _offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
-        if self.audio_owner == Some(file) {
-            return copy_u32(self.audio_channel.ok_or(Errno::ENODEV)? as u32, buffer);
-        }
         let resource = self
             .files
             .get(&file)
@@ -189,14 +163,6 @@ impl<P: Platform> Handler for PlatHandler<P> {
     }
 
     fn close(&mut self, file: u64) -> HandlerResult<()> {
-        if self.audio_owner == Some(file) {
-            for pin in [40, 41] {
-                let _ = self.backend.gpio_apply(pin, PinConfig::default());
-                self.arbiter.release(pin, file)?;
-            }
-            self.audio_owner = None;
-            return Ok(());
-        }
         if let Some(open) = self.files.remove(&file)
             && let Resource::Gpio(pin) = open.resource
         {

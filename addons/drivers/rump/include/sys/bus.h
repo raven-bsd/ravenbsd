@@ -12,9 +12,17 @@
 #ifndef _RUMP_SYS_BUS_H_
 #define _RUMP_SYS_BUS_H_
 
+#ifdef RAVEN_NETBSD_AUDIO
+#include <sys/types.h>
+typedef size_t bus_size_t;
+typedef uint64_t bus_addr_t;
+typedef struct bus_space_tag *bus_space_tag_t;
+typedef uintptr_t bus_space_handle_t;
+#else
 #include <rump_kpi.h>
 #include <sys/mutex.h>
 #include <sys/intr.h>
+#endif
 
 typedef struct bus_dma_segment {
 	bus_addr_t ds_addr;
@@ -38,6 +46,9 @@ typedef void bus_dma_filter_t(void *, bus_addr_t);
 typedef int bus_dma_lock_t(void *, int);
 typedef int bus_dma_segment_t_count;
 
+#ifdef RAVEN_NETBSD_AUDIO
+#include <sys/bus_proto.h>
+#else
 #define BUS_DMA_WAITOK		0x000
 #define BUS_DMA_NOWAIT		0x001
 #define BUS_DMA_ALLOCNOW	0x002
@@ -52,6 +63,7 @@ typedef int bus_dma_segment_t_count;
 #define BUS_DMASYNC_POSTREAD	0x02
 #define BUS_DMASYNC_PREWRITE	0x04
 #define BUS_DMASYNC_POSTWRITE	0x08
+#endif
 
 #define BUS_SPACE_MAXADDR	0xffffffffffffffffULL
 

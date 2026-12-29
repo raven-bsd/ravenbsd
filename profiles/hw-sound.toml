@@ -37,7 +37,7 @@ files = [
     { src = "etc/services.d/ramfsd.toml", path = "/etc/services.d/ramfsd.toml" },
     { src = "etc/services.d/vfsd.toml", path = "/etc/services.d/vfsd.toml" },
     { src = "etc/services.d/consd.toml", path = "/etc/services.d/consd.toml" },
-    { src = "etc/services.d/rsh.toml", path = "/etc/services.d/rsh.toml" },
+    { src = "profiles/shell-test.d/rsh.manifest", path = "/etc/services.d/rsh.toml" },
     { src = "etc/mounts", path = "/etc/mounts" },
 ]
 

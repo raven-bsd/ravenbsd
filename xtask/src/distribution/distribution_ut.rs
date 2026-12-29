@@ -460,9 +460,11 @@ fn release_profile_selects_radio_inputs_only_for_the_versioned_image() {
         let files = sources(root, &profiles[profile]).unwrap();
         let has = |s: &str| files.iter().any(|f| f.path.ends_with(s));
         assert_eq!(has("overlays/miniuart-bt.dtbo"), radio);
-        assert_eq!(has("overlays/pwm1.dtbo"), radio);
+        assert!(!has("overlays/pwm1.dtbo"));
         assert_eq!(has("overlays/disable-bt.dtbo"), !radio);
         assert_eq!(has("sys/dev/ic/bwfm.c"), radio);
+        assert!(has("sys/arch/arm/broadcom/bcm2835_vcaudio.c"));
+        assert!(has("vchiq_arm/vchiq_core.c"));
         assert_eq!(has("wpa/dist/src/rsn_supp/wpa.c"), radio);
         if radio {
             for path in include_str!("../../../addons/drivers/rump/bwfm-sources.list")

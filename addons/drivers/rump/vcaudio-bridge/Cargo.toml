@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+[package]
+name = "raven-vcaudio-bridge"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
+raven-proto-audio = { path = "../../../../crates/raven-proto-audio" }
+raven-proto-fs = { path = "../../../../crates/raven-proto-fs" }
+raven-scheme = { path = "../../../../crates/raven-scheme" }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+opt-level = 2

@@ -5,11 +5,13 @@
 package = "audiod"
 path = "/usr/libexec/audiod"
 
-[[initfs.files]]
-src = "build/fixtures/audio/client"
-path = "/usr/libexec/audio-client"
-mode = 0o755
-generated = true
+[[initfs.programs]]
+package = "audio-client"
+path = "/usr/bin/audio-client"
+
+[[initfs.file_overrides]]
+src = "profiles/shell-test.d/rsh.manifest"
+path = "/etc/services.d/rsh.toml"
 
 [[initfs.files]]
 src = "profiles/audio-null-test.d/audiod.manifest"

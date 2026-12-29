@@ -464,14 +464,6 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
     if !plan.libc.is_empty() || manifest_stale || sources_stale || dso_stale {
         ensure_libc(root, arch, dynamic)?;
     }
-    if profile
-        .initfs
-        .files
-        .iter()
-        .any(|f| f.path == "/usr/libexec/pwm-audio")
-    {
-        build_pwm_audio(root, arch)?;
-    }
     let transfer = profile
         .initfs
         .files
@@ -536,92 +528,6 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
     Ok(())
 }
 
-/// Export the pinned BSP workspace with its original sibling layout. Cargo
-/// resolves Raven dependencies against this build's checkout, not the host master.
-fn stage_pwm_bsp(root: &Path, bsp: &Path, revision: &str) -> Result<PathBuf> {
-    let parent = root.join("build/pwm-workspace");
-    fs::create_dir_all(&parent)?;
-    let archive = parent.join("bsp.tar");
-    let status = std::process::Command::new("git")
-        .current_dir(bsp)
-        .args(["archive", "--format=tar", revision])
-        .stdout(fs::File::create(&archive)?)
-        .status()?;
-    if !status.success() {
-        bail!("missing pinned PWM BSP {revision} in {}", bsp.display());
-    }
-    let stage = parent.join("ravenbsd-rpi");
-    if stage.try_exists()? {
-        fs::remove_dir_all(&stage)?;
-    }
-    fs::create_dir(&stage)?;
-    let status = std::process::Command::new("tar")
-        .arg("-xf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&stage)
-        .status()?;
-    fs::remove_file(archive)?;
-    if !status.success() {
-        bail!("cannot unpack PWM BSP {revision}");
-    }
-    let os = parent.join("ravenbsd");
-    if !os.is_symlink() {
-        std::os::unix::fs::symlink("../..", &os)?;
-    }
-    if os.canonicalize()? != root.canonicalize()? {
-        bail!("PWM workspace points to a different OS checkout");
-    }
-    Ok(stage)
-}
-
-fn build_pwm_audio(root: &Path, arch: Arch) -> Result<()> {
-    if arch != Arch::Aarch64 {
-        bail!("PWM1 requires aarch64");
-    }
-    let bsp = std::env::var_os("RAVEN_RPI_BSP")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("../ravenbsd-rpi"));
-    let target = build::target_for(Component::User, arch)?;
-    let out = root.join("build/cargo/pi4-pwm");
-    const REV: &str = "81b780205eef3abde911c24e9c335404ce25ca1a";
-    let stage = stage_pwm_bsp(root, &bsp, REV)?;
-    let status = std::process::Command::new("cargo")
-        .current_dir(&stage)
-        .args([
-            "build",
-            "--release",
-            "-p",
-            "pi4-pwm-audio",
-            "--target",
-            target,
-            "--target-dir",
-        ])
-        .arg(&out)
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        // Recompile bare-metal libcore bitcode with the user PIE's relocation model.
-        .env(
-            "CARGO_PROFILE_RELEASE_LTO",
-            build::release_lto_for(Component::User, arch),
-        )
-        .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
-        .env(
-            "RUSTFLAGS",
-            build::rustflags_string(Component::User, arch, root, None, true),
-        )
-        .status();
-    fs::remove_file(stage.with_file_name("ravenbsd"))?;
-    let status = status.with_context(|| format!("build PWM1 driver in {}", bsp.display()))?;
-    if !status.success() {
-        bail!("Pi 4 PWM1 BSP build failed: {status}");
-    }
-    let binary = out.join(target).join("release/pi4-pwm-audio");
-    build::verify_aarch64_pie(&binary)?;
-    require_dynamic_application(arch, "/usr/libexec/pwm-audio", &fs::read(&binary)?)?;
-    fs::copy(binary, root.join("build/aarch64/pwm-audio"))?;
-    Ok(())
-}
-
 fn ensure_rump_host(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
     let want_genet = profile.initfs.files.iter().any(|file| {
         file.src
@@ -631,14 +537,22 @@ fn ensure_rump_host(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
         file.src
             .starts_with("build/rump-host-aarch64-bwfm-dynamic/")
     });
-    if !want_genet && !want_bwfm {
+    let want_vcaudio = profile.initfs.files.iter().any(|file| {
+        file.src
+            .starts_with("build/rump-host-aarch64-vcaudio-dynamic/")
+    });
+    if !want_genet && !want_bwfm && !want_vcaudio {
         return Ok(());
     }
     if arch != Arch::Aarch64 {
         bail!("the hosted Pi 4 rump profile requires aarch64");
     }
     ensure_libc(root, arch, true)?;
-    for (enabled, driver) in [(want_genet, "genet"), (want_bwfm, "bwfm")] {
+    for (enabled, driver) in [
+        (want_genet, "genet"),
+        (want_bwfm, "bwfm"),
+        (want_vcaudio, "vcaudio"),
+    ] {
         if !enabled {
             continue;
         }
@@ -668,8 +582,10 @@ fn ensure_rump_host(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
         if !status.success() {
             bail!("hosted {driver} build failed ({status})");
         }
-        if driver == "bwfm" {
-            let bin = root.join("build/rump-host-aarch64-bwfm-dynamic/bin/rump-host");
+        if matches!(driver, "bwfm" | "vcaudio") {
+            let bin = root.join(format!(
+                "build/rump-host-aarch64-{driver}-dynamic/bin/rump-host"
+            ));
             build::verify_aarch64_pie(&bin)?;
         }
     }
