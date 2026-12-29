@@ -792,7 +792,7 @@ fn count_user_table_tree<E: Encoding>(root: PhysAddr, memory: &KernelPhysMemory)
     let mut count = 1u64;
     let mut index = 0usize;
     while index < USER_ROOT_ENTRIES {
-        let Some(entry) = root_table.entry(memory, index) else {
+        let Some(entry) = root_table.entry_acquire(memory, index) else {
             index = index.saturating_add(1);
             continue;
         };
@@ -820,7 +820,7 @@ fn count_table_tree<E: Encoding>(
     }
     let mut index = 0usize;
     while index < raven_rmm::PAGE_ENTRIES {
-        let Some(entry) = table.entry(memory, index) else {
+        let Some(entry) = table.entry_acquire(memory, index) else {
             index = index.saturating_add(1);
             continue;
         };
@@ -896,7 +896,7 @@ fn detach_user_subtree<E: Encoding>(
     let mut complete = true;
     let mut index = 0usize;
     while index < root_entries {
-        let Some(entry) = table.entry(memory, index) else {
+        let Some(entry) = table.entry_acquire(memory, index) else {
             index = index.saturating_add(1);
             continue;
         };
@@ -914,7 +914,7 @@ fn detach_user_subtree<E: Encoding>(
                     batch.push(child);
                 } else {
                     // Keep the child attached if its own subtree could not be fully detached.
-                    let _ = table.set_entry(memory, index, entry);
+                    let _ = table.set_entry_release(memory, index, entry);
                     complete = false;
                 }
             } else {
@@ -969,7 +969,7 @@ pub fn free_user_tables(root: PhysAddr) {
 #[cfg(target_arch = "x86_64")]
 fn walk_wx(table: PageTable, memory: &KernelPhysMemory, count: &mut u64) {
     for index in 0..512 {
-        let Some(entry) = table.entry(memory, index) else {
+        let Some(entry) = table.entry_acquire(memory, index) else {
             continue;
         };
         if !entry.is_present() {
@@ -995,7 +995,7 @@ fn walk_wx_aarch64(table: PageTable, memory: &KernelPhysMemory, count: &mut u64)
     use raven_rmm::Aarch64Encoding as E;
     use raven_rmm::Encoding;
     for index in 0..512 {
-        let Some(entry) = table.entry(memory, index) else {
+        let Some(entry) = table.entry_acquire(memory, index) else {
             continue;
         };
         if !E::is_present(entry.raw()) {

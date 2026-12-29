@@ -41,6 +41,10 @@ impl PageTable {
     }
 
     /// Read entry `index`, or `None` when the direct map cannot reach the table.
+    ///
+    /// This relaxed access is for descriptor reads that do not publish or traverse a
+    /// child-table link. Walkers that dereference a child table must use [`Self::entry_acquire`]
+    /// for the parent link first.
     pub fn entry<M: PhysMemory>(self, memory: &M, index: usize) -> Option<Entry> {
         if index >= PAGE_ENTRIES {
             return None;
@@ -52,6 +56,23 @@ impl PageTable {
         // Rust data race; architectural ordering is supplied by the TLB/retirement barriers.
         Some(Entry::from_raw(unsafe {
             (*pointer).load(Ordering::Relaxed)
+        }))
+    }
+
+    /// Read entry `index` with acquire ordering before following its child-table link.
+    ///
+    /// A matching release publication in [`Self::set_entry_release`] makes the child frame's
+    /// zero initialization and descriptor writes happen-before this load and every subsequent
+    /// descriptor read in that child (including sibling slots the writer left zeroed).
+    pub fn entry_acquire<M: PhysMemory>(self, memory: &M, index: usize) -> Option<Entry> {
+        if index >= PAGE_ENTRIES {
+            return None;
+        }
+        let pointer = self.entry_pointer(memory, index)?;
+        // SAFETY: same frame and alignment invariants as `entry`; acquire orders the child
+        // table's initialization after the parent-link publication observed by this load.
+        Some(Entry::from_raw(unsafe {
+            (*pointer).load(Ordering::Acquire)
         }))
     }
 
@@ -72,12 +93,33 @@ impl PageTable {
         true
     }
 
+    /// Publish an initialized child table through its parent link with release ordering.
+    ///
+    /// The caller must have completed every initialization write to the child frame (including
+    /// zeroing all slots and installing any leaf descriptor) before this store. A concurrent
+    /// walker that observes the link through [`Self::entry_acquire`] then has a Rust
+    /// happens-before edge to every such write, including reads of untouched sibling slots.
+    pub fn set_entry_release<M: PhysMemory>(self, memory: &M, index: usize, entry: Entry) -> bool {
+        if index >= PAGE_ENTRIES {
+            return false;
+        }
+        let Some(pointer) = self.entry_pointer(memory, index) else {
+            return false;
+        };
+        // SAFETY: same frame, bounds and alignment invariants as `set_entry`; release publishes
+        // the fully initialized child frame before its parent link becomes visible.
+        unsafe {
+            (*pointer).store(entry.raw(), Ordering::Release);
+        }
+        true
+    }
+
     /// Descend into the child table at `index`.
     pub fn next<M: PhysMemory>(self, memory: &M, index: usize) -> Option<Self> {
         if self.level == 0 {
             return None;
         }
-        let entry = self.entry(memory, index)?;
+        let entry = self.entry_acquire(memory, index)?;
         if !entry.is_present() || entry.is_huge() {
             return None;
         }

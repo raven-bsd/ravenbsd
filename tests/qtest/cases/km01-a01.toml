@@ -29,6 +29,9 @@ regex = 'km01-a01 +prepared-usercopy ok$'
 regex = 'km01-a01 +fault-handling ok$'
 
 [[expect]]
+regex = 'km01-a01 +new-child-publication ok$'
+
+[[expect]]
 regex = 'km01-a01 +ok$'
 
 [[forbid]]

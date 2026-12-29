@@ -23,7 +23,7 @@ use crate::memory::aspace::AddressSpace;
 use crate::memory::frame;
 use crate::memory::paging;
 use crate::memory::table_reader;
-use crate::memory::uspace::UserAddressSpace;
+use crate::memory::uspace::{self, UserAddressSpace};
 use crate::process::robust;
 use crate::sched;
 use crate::sched::sleep;
@@ -44,6 +44,7 @@ const MODE_ROBUST_NMI: u8 = 2;
 const MODE_PREPARED_OK: u8 = 3;
 const MODE_PREPARED_ERR: u8 = 4;
 const MODE_FAULT_READ: u8 = 5;
+const MODE_NEW_CHILD_WALK: u8 = 6;
 
 static CASE_ADDRESS: AtomicU64 = AtomicU64::new(0);
 static READER_MODE: AtomicU32 = AtomicU32::new(0);
@@ -119,7 +120,7 @@ fn table_path(root: PhysAddr, address: u64, step: u32) -> [u64; 3] {
     let mut frames = [0u64; 3];
     let mut index = 0usize;
     while index < 3 {
-        let entry = match table.entry(&memory, table.index_of(virt)) {
+        let entry = match table.entry_acquire(&memory, table.index_of(virt)) {
             Some(entry) => entry,
             None => fail(step.saturating_add(1)),
         };
@@ -260,6 +261,13 @@ fn reader_entry() {
                 Err(error) => i32::from(error.0),
             }
         }
+        MODE_NEW_CHILD_WALK => {
+            let root = crate::sched::context::read_cr3();
+            let sibling = uspace::user_range_user_accessible(root, address, PAGE);
+            let mapped =
+                uspace::user_range_user_accessible(root, address.saturating_sub(PAGE), PAGE);
+            if sibling && mapped { 0 } else { 1 }
+        }
         _ => 99,
     };
     READER_STATUS.store(status, Ordering::Release);
@@ -388,6 +396,49 @@ fn run_robust_race(phase: u64, step: u32) {
     run_race_case_with_setup(phase, MODE_ROBUST_NMI, false, 0, step, true);
 }
 
+fn run_new_child_publication(phase: u64, step: u32) {
+    let region = USER_BASE.saturating_add(phase.saturating_mul(PHASE_STRIDE));
+    let anchor = region;
+    let mapped = region.saturating_add(0x20_0000);
+    let sibling = mapped.saturating_add(PAGE);
+    map_page(anchor, (prot::READ | prot::WRITE) as u8, step);
+    let root = space_root(step.saturating_add(1));
+    let tables = table_path(PhysAddr(root), anchor, step.saturating_add(2));
+
+    reset_case();
+    READER_MODE.store(u32::from(MODE_NEW_CHILD_WALK), Ordering::Release);
+    CASE_ADDRESS.store(sibling, Ordering::Release);
+    // The existing level-2 parent table is already linked for the anchor mapping, while its
+    // next 2 MiB child link is absent. Pause the production walker before it reads that parent
+    // slot, then create and release-publish the missing subtree.
+    table_reader::arm_reader_pause(PhysAddr(tables[0]));
+    let reader = match sched::spawn_kernel_on_root(1, "km01-a01-pub", reader_entry, root) {
+        Ok(thread) => thread,
+        Err(_) => fail(step.saturating_add(3)),
+    };
+    wait_until(step.saturating_add(4), table_reader::pause_entered);
+    fail_if_negative_status(step.saturating_add(5));
+
+    map_page(
+        mapped,
+        (prot::READ | prot::WRITE) as u8,
+        step.saturating_add(6),
+    );
+    table_reader::release_reader_pause();
+    wait_until(step.saturating_add(7), || {
+        READER_DONE.load(Ordering::Acquire)
+    });
+    wait_until(step.saturating_add(8), || {
+        reader.state() == ThreadState::Dead
+    });
+    let timed_out = table_reader::pause_timed_out();
+    table_reader::disarm_reader_pause();
+    if timed_out || READER_STATUS.load(Ordering::Acquire) != 0 {
+        fail(step.saturating_add(9));
+    }
+    drop(reader);
+}
+
 fn monitor() {
     if sched::smp::online_cpus() < 3 {
         fail(2);
@@ -435,6 +486,13 @@ fn monitor() {
         92,
     );
     kprintln!("km01-a01: fault-handling ok");
+
+    // 6. An already-active software reader traverses a child table that did not exist when it
+    //    entered the guard. The writer initializes and release-publishes the new subtree; the
+    //    reader acquires the new link and reads an untouched sibling slot that must still be
+    //    zero (absent), as well as the published mapped slot.
+    run_new_child_publication(6, 100);
+    kprintln!("km01-a01: new-child-publication ok");
 
     let taken = process.address_space.lock().take();
     drop(taken);

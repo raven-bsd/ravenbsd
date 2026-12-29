@@ -234,7 +234,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         let mut table = PageTable::new(self.root, (E::PAGE_LEVELS - 1) as u8);
         loop {
             let index = table.index_of(virt);
-            let entry = match table.entry(self.memory, index) {
+            let entry = match table.entry_acquire(self.memory, index) {
                 Some(entry) => entry,
                 None => {
                     self.free_unlinked(&new_tables);
@@ -314,14 +314,19 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
             }
         }
 
-        // Link top-down after the leaf write. Nothing above the leaf can fail on a valid direct
-        // map; if a broken PhysMemory still fails, unlink what was linked and retain every new
-        // frame instead of returning a possibly walked table frame to the allocator.
+        // Link top-down after the leaf write. Every child frame was zeroed and the leaf
+        // descriptor was installed before this loop. Each parent link is published with release
+        // ordering; a concurrent walker loads every parent link with acquire ordering before it
+        // dereferences the child, so the child initialization (including untouched sibling
+        // slots) happens-before the reader's descriptor reads. Nothing above the leaf can fail
+        // on a valid direct map; if a broken PhysMemory still fails, unlink what was linked and
+        // retain every new frame instead of returning a possibly walked table frame to the
+        // allocator.
         let user = flags.is_user();
         for (linked, slot) in new_tables.iter().flatten().enumerate() {
             let (parent_phys, parent_level, parent_index, frame) = *slot;
             let parent = PageTable::new(parent_phys, parent_level);
-            if !parent.set_entry(
+            if !parent.set_entry_release(
                 self.memory,
                 parent_index,
                 Entry::from_raw(E::table(frame, user)),
@@ -516,7 +521,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         while start < end {
             let index = (start / span) as usize & (crate::PAGE_ENTRIES - 1);
             let next = start.saturating_add(span - start % span).min(end);
-            if let Some(entry) = table.entry(self.memory, index)
+            if let Some(entry) = table.entry_acquire(self.memory, index)
                 && E::is_present(entry.raw())
             {
                 if E::is_table(entry.raw(), level) {
@@ -842,7 +847,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         let mut table = PageTable::new(self.root, (E::PAGE_LEVELS - 1) as u8);
         loop {
             let index = table.index_of(virt);
-            let entry = table.entry(self.memory, index)?;
+            let entry = table.entry_acquire(self.memory, index)?;
             if !E::is_present(entry.raw()) {
                 return Some((table, index, entry, page_size_for_level(table.level())));
             }
@@ -861,7 +866,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
             return;
         }
         let index = table.index_of(virt);
-        let Some(entry) = table.entry(self.memory, index) else {
+        let Some(entry) = table.entry_acquire(self.memory, index) else {
             return;
         };
         if !E::is_present(entry.raw()) || !E::is_table(entry.raw(), table.level()) {
@@ -893,7 +898,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         if !retained {
             // Capacity was checked immediately above; a failed push must not lose the frame.
             // Restore the parent entry so it remains attached.
-            let _ = table.set_entry(self.memory, index, entry);
+            let _ = table.set_entry_release(self.memory, index, entry);
         }
     }
 
