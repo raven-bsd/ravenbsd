@@ -126,6 +126,7 @@ pub(crate) fn run_setup_tui_cli(root: &Path, args: &[String]) -> Result<()> {
 pub(crate) const SETUP_MODULES: &[(&str, &str, &str)] = &[
     ("system", "raven-module-system", "system-module"),
     ("time", "raven-module-time", "time-module"),
+    ("sound", "raven-module-sound", "sound-module"),
     ("services", "raven-module-services", "services-module"),
     ("telemetry", "raven-module-telemetry", "telemetry-module"),
     ("network", "raven-module-network", "network-module"),

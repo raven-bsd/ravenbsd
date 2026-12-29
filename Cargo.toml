@@ -314,6 +314,7 @@ members = [
     "userland/servers/raven-module-system",
     "userland/servers/raven-module-telemetry",
     "userland/servers/raven-module-time",
+    "userland/servers/raven-module-sound",
     "userland/servers/raven-module-hardware",
     "userland/servers/raven-module-security",
     "userland/servers/raven-module-users",

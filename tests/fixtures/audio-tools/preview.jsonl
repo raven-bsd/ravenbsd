@@ -1,0 +1,4 @@
+{"method":"hello","protocol_range":{"min":{"major":1,"minor":1},"max":{"major":1,"minor":1}}}
+{"method":"preview","session":"test","change":["sound.configure",{"volume":35,"mute":false}]}
+{"method":"probe"}
+{"method":"preview","session":"test","change":["sound.test",{}]}

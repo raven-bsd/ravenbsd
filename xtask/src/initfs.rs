@@ -584,7 +584,7 @@ fn build_pwm_audio(root: &Path, arch: Arch) -> Result<()> {
         .unwrap_or_else(|| root.join("../ravenbsd-rpi"));
     let target = build::target_for(Component::User, arch)?;
     let out = root.join("build/cargo/pi4-pwm");
-    const REV: &str = "d743a6ded00c3825998f24128a9aa9b4e2a23a4e";
+    const REV: &str = "5dcc377d8b4c58fc32463f7dee8d0c863878679b";
     let stage = stage_pwm_bsp(root, &bsp, REV)?;
     let status = std::process::Command::new("cargo")
         .current_dir(&stage)

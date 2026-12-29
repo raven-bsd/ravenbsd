@@ -1,0 +1,33 @@
+id = "raven-module-sound"
+kind = "class"
+title = "Sound"
+version = "1.0.0"
+class = "sound"
+category = "system"
+navigation_order = 30
+mode = "sound"
+protocol = { min = { major = 1, minor = 1 }, max = { major = 1, minor = 1 } }
+executable = "sound-module"
+service_identity = "raven-setup-sound"
+privileges = ["audio.read", "audio.write"]
+capabilities = ["sound.configure", "sound.test"]
+
+[packaging]
+package = "raven-module-sound"
+license = "BSD-3-Clause"
+provenance = "userland/servers/raven-module-sound"
+
+[[pages]]
+id = "mixer"
+title = "Sound"
+order = 10
+
+[[capability_meta]]
+id = "sound.configure"
+kind = "mutation"
+summary = "Set master volume and mute"
+
+[[capability_meta]]
+id = "sound.test"
+kind = "mutation"
+summary = "Play a test tone"

@@ -18,6 +18,17 @@ package = "raven-mixer"
 path = "/usr/bin/mixer"
 
 [[initfs.files]]
+src = "build/{arch}/modules/sound/sound-module"
+path = "/usr/libexec/raven/modules/sound/sound-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "tests/fixtures/audio-tools/preview.jsonl"
+path = "/etc/preview.jsonl"
+mode = 0o644
+
+[[initfs.files]]
 src = "profiles/audio-null-test.d/audiod.manifest"
 path = "/etc/services.d/audiod.toml"
 

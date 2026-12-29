@@ -163,7 +163,7 @@ mod program {
         Ok(unsafe { core::slice::from_raw_parts_mut(address as *mut u8, len) })
     }
 
-    const MASTER: u64 = u64::MAX;
+    const MASTER: u64 = 1 << 63;
 
     fn wait_for_drain(file: u64) -> Result<(), Errno> {
         for _ in 0..300 {
@@ -175,7 +175,9 @@ mod program {
         Err(Errno::EIO)
     }
 
-    struct AudioHandler;
+    struct AudioHandler {
+        next_control: u64,
+    }
 
     impl Handler for AudioHandler {
         fn open(
@@ -190,7 +192,9 @@ mod program {
                 return Ok(Opened::File(0));
             }
             if path == "master" {
-                return Ok(Opened::File(MASTER));
+                let id = self.next_control;
+                self.next_control = id.checked_add(1).ok_or(Errno::EBUSY)?;
+                return Ok(Opened::File(id));
             }
             if path == "dsp" {
                 return Ok(Opened::File(with_mixer(Mixer::open_dsp)));
@@ -203,7 +207,7 @@ mod program {
         }
 
         fn read(&mut self, file: u64, offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
-            if file != MASTER {
+            if file < MASTER {
                 return Err(Errno::EBADF.into());
             }
             let record = with_mixer(|mixer| mixer.master());
@@ -214,8 +218,11 @@ mod program {
         }
 
         fn write(&mut self, file: u64, _offset: u64, buffer: &[u8]) -> HandlerResult<usize> {
-            if file == MASTER {
-                with_mixer(|mixer| mixer.set_master(buffer))?;
+            if file >= MASTER {
+                with_mixer(|mixer| match buffer {
+                    [b'P', level, mute] => mixer.preview_master(file, &[*level, *mute]),
+                    _ => mixer.set_master(buffer),
+                })?;
                 return Ok(buffer.len());
             }
             with_mixer(|mixer| {
@@ -232,7 +239,8 @@ mod program {
                 }
                 let op = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
                 let arg = i32::from_le_bytes([body[4], body[5], body[6], body[7]]);
-                let value = with_mixer(|m| m.oss(file, op, arg))?;
+                let id = if file >= MASTER { u64::MAX } else { file };
+                let value = with_mixer(|m| m.oss(id, op, arg))?;
                 if op == 0x2000_5001 {
                     wait_for_drain(file)?;
                 }
@@ -292,7 +300,11 @@ mod program {
         }
 
         fn close(&mut self, file: u64) -> HandlerResult<()> {
-            if file == 0 || file == MASTER {
+            if file >= MASTER {
+                with_mixer(|m| m.release_preview(file));
+                return Ok(());
+            }
+            if file == 0 {
                 return Ok(());
             }
             let drain = if with_mixer(|m| m.stream(file).is_ok_and(|s| s.dsp)) {
@@ -373,7 +385,9 @@ mod program {
             }
         };
         raven_rt::console_println!("audiod: ready ({sink_name}, {PERIOD_FRAMES} frames/period)");
-        let mut handler = AudioHandler;
+        let mut handler = AudioHandler {
+            next_control: MASTER,
+        };
         server.run(&mut handler);
     }
 }

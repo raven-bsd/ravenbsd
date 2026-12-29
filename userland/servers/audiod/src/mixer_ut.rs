@@ -365,6 +365,23 @@ fn oss_negotiates_pcm_and_shares_master() {
 }
 
 #[test]
+fn temporary_master_restores_on_owner_close_only() {
+    let mut m = Mixer::new();
+    m.set_master(&[37, 1]).unwrap();
+    m.preview_master(1, &[55, 0]).unwrap();
+    m.preview_master(1, &[60, 0]).unwrap();
+    assert!(m.preview_master(2, &[5, 1]).is_err());
+    m.release_preview(2);
+    assert_eq!(m.master(), [60, 0]);
+    m.release_preview(1);
+    assert_eq!(m.master(), [37, 1]);
+    m.preview_master(1, &[55, 0]).unwrap();
+    m.set_master(&[25, 0]).unwrap();
+    m.release_preview(1);
+    assert_eq!(m.master(), [25, 0]);
+}
+
+#[test]
 fn master_controls_an_existing_stream_without_changing_its_gain() {
     let mut mixer = Mixer::new();
     mixer.set_auto_pump(false);

@@ -257,6 +257,7 @@ pub trait DeviceSink {
 /// The `audio:out0` device state.
 pub struct Mixer {
     master: [u8; 2],
+    preview: Option<(u64, [u8; 2])>,
     streams: BTreeMap<u64, Stream>,
     next_id: u64,
     auto_pump: bool,
@@ -275,6 +276,7 @@ impl Mixer {
         Self {
             streams: BTreeMap::new(),
             master: [100, 0],
+            preview: None,
             next_id: 1,
             auto_pump: true,
         }
@@ -291,7 +293,29 @@ impl Mixer {
             return Err(Errno::EINVAL);
         };
         self.master = [level, muted];
+        self.preview = None;
         Ok(())
+    }
+
+    /// Keep the original gain until this controller closes or a normal write commits.
+    pub fn preview_master(&mut self, owner: u64, data: &[u8]) -> Result<(), Errno> {
+        let (current, original) = self.preview.unwrap_or((owner, self.master));
+        if current != owner {
+            return Err(Errno::EBUSY);
+        }
+        self.set_master(data)?;
+        self.preview = Some((owner, original));
+        Ok(())
+    }
+
+    /// A disconnected controller cannot leave a preview active.
+    pub fn release_preview(&mut self, owner: u64) {
+        if let Some((current, original)) = self.preview
+            && current == owner
+        {
+            self.master = original;
+            self.preview = None;
+        }
     }
 
     fn apply_master(&self, out: &mut [i16]) {

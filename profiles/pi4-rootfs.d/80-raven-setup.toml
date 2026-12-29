@@ -34,6 +34,18 @@ mode = 0o644
 generated = true
 
 [[initfs.files]]
+src = "build/{arch}/modules/sound/sound-module"
+path = "/usr/libexec/raven/modules/sound/sound-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/sound/module.toml"
+path = "/usr/libexec/raven/modules/sound/module.toml"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
 src = "build/{arch}/modules/services/services-module"
 path = "/usr/libexec/raven/modules/services/services-module"
 mode = 0o755

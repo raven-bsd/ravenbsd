@@ -30,6 +30,9 @@ regex = '^init exited \(0\)$'
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|command not found|no sink|denied'
 
+[[forbid]]
+regex = '"ok":false'
+
 [[step]]
 wait = '^raven# $'
 timeout_secs = 300
@@ -112,6 +115,30 @@ delay_ms = 100
 
 [[step]]
 wait = '^mixer: muted left=0 right=0$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "mixer master\n"
+delay_ms = 100
+
+[[step]]
+wait = '^50 1$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
+send = "/usr/libexec/raven/modules/sound/sound-module < /etc/preview.jsonl\n"
+delay_ms = 100
+
+[[step]]
+wait = '"running":\{"mute":false,"volume":35\}'
 timeout_secs = 30
 
 [[step]]
