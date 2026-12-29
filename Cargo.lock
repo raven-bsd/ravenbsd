@@ -1131,10 +1131,12 @@ dependencies = [
  "raven-pi4-xhci",
  "raven-rt",
  "raven-scheme",
+ "raven-usb-audio",
  "raven-usb-core",
  "raven-usb-hid",
  "raven-xhci",
  "usb-hid",
+ "xhci",
 ]
 
 [[package]]

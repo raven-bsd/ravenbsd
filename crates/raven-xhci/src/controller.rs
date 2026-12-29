@@ -929,7 +929,12 @@ impl<S: Seam> Controller<S> {
         if let Some(event) = self.deferred_interrupt.take() {
             return Ok(Some(event));
         }
-        self.poll_hardware_event()
+        while let Some(event) = self.poll_hardware_event()? {
+            if !self.route_periodic(event)? {
+                return Ok(Some(event));
+            }
+        }
+        Ok(None)
     }
 
     fn poll_hardware_event(&mut self) -> Result<Option<Trb>, XhciError> {

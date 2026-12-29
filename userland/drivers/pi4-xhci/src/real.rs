@@ -99,6 +99,7 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
             controller.scratchpads()
         ));
     }
+    let mut pcm = None;
     loop {
         xlog!("pi4-xhci: controller initializing");
         controller
@@ -113,7 +114,11 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
             xlog!("pi4-xhci: command/event DMA verified");
         }
         let port = wait_for_port(&mut controller)?;
-        if let Err(error) = run_keyboard_session(&mut controller, port) {
+        let session = run_keyboard_session(&mut controller, port, &mut pcm);
+        if let Some(pcm) = pcm.as_mut() {
+            pcm.offline();
+        }
+        if let Err(error) = session {
             log_line(format_args!("keyboard: initialization failed: {error}"));
             xlog!("pi4-xhci: failure state={:x?}", controller.state());
             // A stable unsupported device will not become a keyboard after another HC reset.
@@ -147,7 +152,11 @@ fn wait_for_port(controller: &mut Controller<RealSeam>) -> Result<u8, String> {
 
 /// Enumerate the device on `port`, configure its HID keyboard endpoint and serve keys until it
 /// disconnects or fails.
-fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Result<(), String> {
+fn run_keyboard_session(
+    controller: &mut Controller<RealSeam>,
+    port: u8,
+    pcm: &mut Option<xhci::pcm::Playback>,
+) -> Result<(), String> {
     let speed = controller
         .reset_port(port)
         .map_err(|error| format!("reset port {port}: {error}"))?;
@@ -170,10 +179,29 @@ fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Resu
         .map_err(|error| format!("address device slot={slot}: {error}"))?;
     xlog!("pi4-xhci: port={port} speed={speed} slot={slot} addressed");
 
-    let binding = keyboard::discover(controller, cfg!(feature = "usb-debug"), |message| {
+    let bus = keyboard::Bus::new(controller, cfg!(feature = "usb-debug"), &mut |message| {
         raven_rt::console_println!("usb: {message}")
     })?;
-    if let Err(error) = run_bound_keyboard(controller, binding) {
+    let mut devices = Devices {
+        bus,
+        pcm,
+        claims: Default::default(),
+        play: None,
+        next_scan: 0,
+    };
+    let binding = loop {
+        devices.poll(controller)?;
+        if let Some(key) = devices.bus.devices().find_map(|d| d.keyboard) {
+            break key;
+        }
+        if devices.play.is_some() {
+            controller.service_periodic(2_000_000).map_err(xhci_text)?;
+        } else {
+            let _ = raven_rt::nanosleep(50_000_000);
+        }
+    };
+    controller.select_device(binding.slot).map_err(xhci_text)?;
+    if let Err(error) = run_bound_keyboard(controller, binding, &mut devices) {
         let _ = crate::kbd::status(usb_hid::startup::KeyboardStatus::default());
         log_line(format_args!("keyboard: setup failed: {error}"));
         xlog!("pi4-xhci: failure state={:x?}", controller.state());
@@ -181,15 +209,108 @@ fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Resu
         // attachment to change, not for that unrelated root device to be unplugged.
         xlog!("pi4-xhci: waiting for keyboard detach before retry");
         while binding.connected(controller).unwrap_or(false) {
-            let _ = raven_rt::nanosleep(250_000_000);
+            devices.poll(controller)?;
+            let _ = raven_rt::nanosleep(10_000_000);
         }
     }
     Ok(())
 }
 
+struct Devices<'a> {
+    bus: keyboard::Bus,
+    pcm: &'a mut Option<xhci::pcm::Playback>,
+    claims: raven_usb_core::claims::Claims,
+    play: Option<(u8, xhci::streaming::Stream)>,
+    next_scan: u64,
+}
+impl Devices<'_> {
+    fn poll(&mut self, c: &mut Controller<RealSeam>) -> Result<(), String> {
+        c.service_periodic(0).map_err(xhci_text)?;
+        let now = usb_hid::clock::monotonic_ns();
+        if now >= self.next_scan {
+            self.next_scan = now.saturating_add(250_000_000);
+            self.bus.scan(
+                c,
+                cfg!(feature = "usb-debug"),
+                |s| xlog!("usb: {s}"),
+                |_, d| {
+                    d.keyboard.is_some()
+                        || d.device
+                            .configuration()
+                            .is_some_and(|cfg| !raven_usb_audio::function::discover(cfg).is_empty())
+                },
+                |slot| {
+                    self.claims.detach(slot);
+                    if self.play.as_ref().is_some_and(|p| p.0 == slot) {
+                        self.play = None;
+                        if let Some(pcm) = self.pcm.as_mut() {
+                            pcm.offline();
+                        }
+                        log_line(format_args!("usbpcm: disconnected"));
+                    }
+                },
+            )?;
+            for d in self.bus.devices() {
+                if self.play.is_some() {
+                    break;
+                }
+                let Some(cfg) = d.device.configuration() else {
+                    continue;
+                };
+                if !self.claims.attach(d.slot, cfg.clone()) {
+                    continue;
+                }
+                c.select_device(d.slot).map_err(xhci_text)?;
+                for mut alt in raven_usb_audio::function::discover(cfg) {
+                    if alt.capture() || alt.channels != 2 || alt.bytes != 2 {
+                        continue;
+                    }
+                    if xhci::streaming::read_rates(c, &mut alt).is_err() {
+                        continue;
+                    }
+                    match xhci::streaming::open(c, &mut self.claims, d.slot, &alt, 48000) {
+                        Ok(stream) => {
+                            if let Some(pcm) = self.pcm.as_mut() {
+                                pcm.online();
+                            } else {
+                                *self.pcm = Some(
+                                    xhci::pcm::Playback::new(24)
+                                        .map_err(|e| e.description().to_string())?,
+                                );
+                            }
+                            log_line(format_args!(
+                                "usbpcm: playback {} Hz {} channels interface={} alt={} endpoint={:#x}",
+                                stream.format.rate_hz,
+                                stream.format.channels,
+                                alt.interface,
+                                alt.alternate,
+                                alt.endpoint.address.to_byte()
+                            ));
+                            self.play = Some((d.slot, stream));
+                            break;
+                        }
+                        Err(e) => log_line(format_args!("usbpcm: open failed: {e}")),
+                    }
+                }
+            }
+        }
+        if let (Some((_, stream)), Some(pcm)) = (&mut self.play, self.pcm.as_mut()) {
+            if let Err(e) = pcm.refill(c, stream) {
+                log_line(format_args!("usbpcm: refill stopped: {e}"));
+                pcm.offline();
+                if let Some((_, stream)) = self.play.take() {
+                    let _ = stream.close(c, &mut self.claims);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn run_bound_keyboard(
     controller: &mut Controller<RealSeam>,
     binding: KeyboardBinding,
+    devices: &mut Devices<'_>,
 ) -> Result<(), String> {
     controller
         .configure_interrupt_endpoint(binding.endpoint, binding.max_packet, binding.interval)
@@ -221,6 +342,7 @@ fn run_bound_keyboard(
     let transport = HidTransport {
         controller: &mut *controller,
         binding,
+        devices,
     };
     let mut service = KeyboardService::new(transport);
     service.init(&report).map_err(hid_text)?;
@@ -362,12 +484,13 @@ impl Seam for RealSeam {
     }
 }
 
-struct HidTransport<'a> {
+struct HidTransport<'a, 'b> {
     controller: &'a mut Controller<RealSeam>,
     binding: KeyboardBinding,
+    devices: &'a mut Devices<'b>,
 }
 
-impl TransferRing for HidTransport<'_> {
+impl TransferRing for HidTransport<'_, '_> {
     fn control_out(&mut self, setup: HidSetup, data: &[u8]) -> Result<(), HidError> {
         let mut buffer = [0u8; 8];
         let take = data.len().min(buffer.len());
@@ -408,6 +531,8 @@ impl TransferRing for HidTransport<'_> {
     }
 
     fn next_report(&mut self) -> Option<[u8; 8]> {
+        self.devices.poll(self.controller).ok()?;
+        self.controller.select_device(self.binding.slot).ok()?;
         loop {
             let event = self.controller.poll_event().ok().flatten()?;
             if event.kind() != TrbType::TransferEvent

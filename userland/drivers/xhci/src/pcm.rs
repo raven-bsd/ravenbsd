@@ -2,6 +2,7 @@
 //! Shared mixer memory is separate from controller DMA. Only the event
 //! loop consumes PCM; the scheme thread never locks the controller.
 use crate::streaming::Stream;
+use core::sync::atomic::{AtomicBool, Ordering};
 use raven_abi::{errno::Errno, types::Handle};
 use raven_proto_audio::{
     Format, SampleFormat, StreamState,
@@ -11,12 +12,14 @@ use raven_scheme::{Ctx, Handler, HandlerResult, Opened, Server};
 use raven_xhci::{Controller, Seam, XhciError};
 
 const SIZE: usize = 32768;
+static ONLINE: AtomicBool = AtomicBool::new(false);
 struct Output(Handle);
 impl Handler for Output {
     fn open(&mut self, path: &str, _: u32, _: u32, _: &Ctx) -> HandlerResult<Opened> {
         match path {
             "" => Ok(Opened::File(0)),
-            "out0" => Ok(Opened::Attach(self.0)),
+            "out0" if ONLINE.load(Ordering::Acquire) => Ok(Opened::Attach(self.0)),
+            "status" if ONLINE.load(Ordering::Acquire) => Ok(Opened::File(1)),
             _ => Err(Errno::ENOENT.into()),
         }
     }
@@ -53,6 +56,7 @@ impl Playback {
         let bytes = raven_rt::sys::map_shared_ring(h, SIZE)?;
         layout.write_header(bytes, 0).map_err(|_| Errno::EINVAL)?;
         let ring = RingConsumer::new(bytes, layout).map_err(|_| Errno::EINVAL)?;
+        ONLINE.store(true, Ordering::Release);
         raven_rt::thread::spawn(serve, h.0 as usize, 65536)?;
         Ok(Self {
             ring,
@@ -63,6 +67,24 @@ impl Playback {
             depth,
             starved: false,
         })
+    }
+    /// Call after Disable Slot or controller reset. Never replay a previous
+    /// attachment's pending samples into a replacement device.
+    pub fn offline(&mut self) {
+        ONLINE.store(false, Ordering::Release);
+        self.pending = 0;
+        self.queued = 0;
+        self.head = 0;
+        self.starved = false;
+        let _ = self
+            .ring
+            .complete_frames(self.ring.available_frames() as usize);
+    }
+    pub fn online(&mut self) {
+        let _ = self
+            .ring
+            .complete_frames(self.ring.available_frames() as usize);
+        ONLINE.store(true, Ordering::Release);
     }
     pub fn refill<S: Seam>(
         &mut self,
