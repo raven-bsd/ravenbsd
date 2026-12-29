@@ -1797,6 +1797,7 @@ dependencies = [
  "raven-pi4",
  "raven-proto-dev",
  "raven-proto-fs",
+ "raven-pwm",
  "raven-rt",
  "raven-scheme",
 ]

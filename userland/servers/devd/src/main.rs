@@ -233,8 +233,8 @@ mod program {
         let initfs = map_initfs_metadata().map_err(|error| error.description().to_string())?;
         let drivers = load_drivers(&initfs)?;
         let mut radio = dtb::RadioWiring::default();
-        let mut audio = None;
-        let (devices, live) = match live_dtb_devices(&mut radio, &mut audio) {
+        let mut audio_mask = None;
+        let (devices, live) = match live_dtb_devices(&mut radio, &mut audio_mask) {
             Ok(Some(devices)) => (devices, true),
             Ok(None) => (archive_dtb_devices(&initfs)?, false),
             Err(error) => {
@@ -246,11 +246,17 @@ mod program {
         let audio_requested = drivers.iter().any(|d| {
             d.compatible.as_deref() == Some("raven,pi4-audio") && d.exec == "/usr/libexec/pwm-audio"
         });
-        if !audio_requested {
-            audio = None;
-        } else if audio.is_none() {
-            raven_rt::console_println!("devd: PWM1 unavailable: live DT wiring rejected");
-        }
+        let audio = if launch && audio_requested && live {
+            match audio_mask {
+                Some(mask) => select_audio_channel(mask),
+                None => {
+                    raven_rt::console_println!("devd: PWM1 unavailable: live DT wiring rejected");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         raven_rt::console_println!("devd: dtb devices={}", devices.len());
         for device in &devices {
             let reg = device.first_reg().map_or_else(
@@ -589,6 +595,38 @@ mod program {
         spawn_granted(initfs, &driver.exec, &driver.name, &argv, handles)
     }
 
+    const LEGACY_DMA: u64 = 0xfe00_7000;
+
+    fn select_audio_channel(mask: u8) -> Option<u8> {
+        let probe = || -> Result<Option<u8>, Errno> {
+            let handle = raven_rt::mmio_create(Handle::ROOT_DEVICE, LEGACY_DMA, 4096, 0)?;
+            let mapping = raven_rt::map_mmio_mut(handle, 4096);
+            let _ = raven_rt::handle_close(handle);
+            let bytes = mapping?;
+            let address = bytes.as_ptr() as usize;
+            let selected = {
+                let region = MmioRegion::new(bytes);
+                dtb::idle_audio_channel(mask, |offset| region.read_u32(offset).ok())
+            };
+            raven_rt::sys::unmap(Handle::SELF_PROC, address, 4096)?;
+            Ok(selected)
+        };
+        match probe() {
+            Ok(Some(channel)) => {
+                raven_rt::console_println!("devd: PWM1 selected DMA{channel} mask={mask:#04x}");
+                Some(channel)
+            }
+            Ok(None) => {
+                raven_rt::console_println!("devd: PWM1 no idle DMA channel mask={mask:#04x}");
+                None
+            }
+            Err(error) => {
+                raven_rt::console_println!("devd: PWM1 DMA probe: {}", error.description());
+                None
+            }
+        }
+    }
+
     fn spawn_audio(initfs: &Initfs<'_>, channel: u8) -> Result<PlatformChild, String> {
         let root = Handle::ROOT_DEVICE;
         let mut handles = Vec::new();
@@ -604,7 +642,7 @@ mod program {
         };
         // Slots 3..6: PWM, CPRMAN, legacy DMA and PACTL. The PCM grant must
         // never expose the private DMA control blocks to the audio client.
-        for page in [0xfe20_c000, 0xfe10_1000, 0xfe00_7000, 0xfe20_4000] {
+        for page in [0xfe20_c000, 0xfe10_1000, LEGACY_DMA, 0xfe20_4000] {
             add(raven_rt::mmio_create(root, page, 4096, 0))?;
         }
         add(raven_rt::dma_alloc(root, 65536, 4096, 32, 0))?;

@@ -23,15 +23,32 @@ use raven_pi4::bluetooth::ShutdownGpio;
 const MAX_DEPTH: usize = 32;
 
 /// Only legacy full channels have independent SPIs on BCM2711.
-pub(crate) fn audio_channel(mask: u32, irqs: &[GicInterrupt]) -> Option<u8> {
-    (0u8..7).rev().find(|&n| {
-        mask & (1 << n) != 0
+pub(crate) fn audio_channels(mask: u32, irqs: &[GicInterrupt]) -> u8 {
+    let mut eligible = 0;
+    for n in 0u8..7 {
+        if mask & (1 << n) != 0
             && irqs.get(n as usize)
                 == Some(&GicInterrupt {
                     kind: InterruptKind::Spi,
                     number: 80 + u32::from(n),
                     trigger: 4,
                 })
+        {
+            eligible |= 1 << n;
+        }
+    }
+    eligible
+}
+
+/// Read only firmware-approved full channels. Never reset an occupied channel.
+pub fn idle_audio_channel(mask: u8, mut read: impl FnMut(usize) -> Option<u32>) -> Option<u8> {
+    use raven_pwm::registers::*;
+    const WAITING_FOR_WRITES: u32 = 1 << 6;
+    const BUSY: u32 =
+        DMA_CS_RESET | DMA_CS_ABORT | DMA_CS_ERROR | WAITING_FOR_WRITES | DMA_CS_ACTIVE;
+    (0u8..7).rev().find(|&n| {
+        mask & (1 << n) != 0
+            && read(usize::from(n) * DMA_CHANNEL_STRIDE).is_some_and(|cs| cs & BUSY == 0)
     })
 }
 
@@ -78,10 +95,11 @@ pub fn pi4_audio(blob: &[u8]) -> Option<u8> {
         return None;
     }
     let dma = fdt.find_node(dma_path)?;
-    audio_channel(
+    let mask = audio_channels(
         dma.u32_property("brcm,dma-channel-mask")?,
         &decode_interrupts(&fdt, dma).ok()?,
-    )
+    );
+    (mask != 0).then_some(mask)
 }
 
 /// One MMIO window in the CPU physical address space.
