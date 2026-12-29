@@ -92,14 +92,43 @@ mod program {
         };
         let mut file = raven_rt::fs::open(&full, 0)?;
         let client = Client::new();
+        let mut clip = Vec::new();
         if boot {
+            // UFS can take longer than a period per read during boot.
+            let size = file.fstat()?.size;
+            if size > 4 * 1024 * 1024 {
+                return Err(Errno::EINVAL);
+            }
+            clip.try_reserve_exact(size as usize)
+                .map_err(|_| Errno::ENOMEM)?;
+            clip.resize(size as usize, 0);
+            for block in clip.chunks_mut(4096) {
+                let mut done = 0;
+                while done < block.len() {
+                    let n = file.read(&mut block[done..])?;
+                    if n == 0 {
+                        return Err(Errno::EIO);
+                    }
+                    done += n;
+                }
+            }
             wait_for_boot_route(&client)?;
         }
+        let mut remaining = clip.as_slice();
         let handle = client.open("audio:out0", 3)?;
         let mut active = None;
+        let mut started = false;
         let mut frames = 0;
         let result = raven_play::decode(
-            |buf| file.read(buf),
+            |buf| {
+                if !boot {
+                    return file.read(buf);
+                }
+                let n = buf.len().min(remaining.len());
+                buf[..n].copy_from_slice(&remaining[..n]);
+                remaining = &remaining[n..];
+                Ok(n)
+            },
             |rate, channels, bytes| {
                 if let Some(previous) = active {
                     if previous != (rate, channels) {
@@ -112,17 +141,28 @@ mod program {
                         sample: SampleFormat::S16Le,
                     };
                     expect_ok(&client, handle, Call::SetFormat { format })?;
-                    expect_ok(&client, handle, Call::Start)?;
+                    if !boot {
+                        expect_ok(&client, handle, Call::Start)?;
+                        started = true;
+                    }
                     active = Some((rate, channels));
                 }
                 for chunk in bytes.chunks(1920) {
                     write_all(&client, handle, chunk)?;
                 }
                 frames += bytes.len() / (2 * usize::from(channels));
+                // Start with one second queued in the two-second mixer buffer.
+                if !started && frames >= rate as usize {
+                    expect_ok(&client, handle, Call::Start)?;
+                    started = true;
+                }
                 Ok(())
             },
         )
         .and_then(|()| {
+            if !started {
+                expect_ok(&client, handle, Call::Start)?;
+            }
             expect_ok(&client, handle, Call::Drain)?;
             // audiod queues at most two seconds. Allow another second for scheduling.
             for _ in 0..300 {
@@ -158,10 +198,15 @@ mod program {
                 return 2;
             }
         };
-        match run(&options, args.env_get("RAVEN_BOOT_SOUND") == Some("1")) {
+        let boot = args.env_get("RAVEN_BOOT_SOUND") == Some("1");
+        match run(&options, boot) {
             Ok(()) => 0,
             Err(error) => {
-                raven_rt::eprintln!("play: {}: {}", options.path, error.description());
+                // The optional service shares the login console. Report its
+                // failure to the supervisor without corrupting the prompt.
+                if !boot {
+                    raven_rt::eprintln!("play: {}: {}", options.path, error.description());
+                }
                 1
             }
         }
