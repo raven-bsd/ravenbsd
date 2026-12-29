@@ -24,6 +24,7 @@ fn module_declares_system_sound_and_rejects_bad_values() {
 }
 
 struct Fake {
+    preview_id: Option<u64>,
     routes: (u64, u64),
     live: Rc<Cell<Record>>,
     original: Option<Record>,
@@ -31,6 +32,16 @@ struct Fake {
 }
 
 impl Master for Fake {
+    fn active_usb(&self) -> Result<bool> {
+        Ok(self.preview_id.unwrap_or(self.routes.1) != 0 && self.routes.0 != 0)
+    }
+    fn preview_output(&mut self, id: u64) -> Result<()> {
+        self.preview_id = Some(id);
+        Ok(())
+    }
+    fn release_output(&mut self) {
+        self.preview_id = None;
+    }
     fn routes(&self) -> Result<(u64, u64)> {
         Ok(self.routes)
     }
@@ -81,6 +92,7 @@ fn applying_usb_preserves_level_edits_and_compensation_restores_analogue() {
         path: dir.path().join("audio.master"),
         preview: None,
         master: Fake {
+            preview_id: None,
             routes: (id, 0),
             live: Rc::new(Cell::new([85, 0, 100, 100])),
             original: None,
@@ -88,6 +100,30 @@ fn applying_usb_preserves_level_edits_and_compensation_restores_analogue() {
         },
     };
     let mut draft = m.probe().unwrap().running;
+    m.preview("test", Some((SET, &json!({"destination":destination(id)}))))
+        .unwrap();
+    m.preview("test", Some((SET, &json!({"volume":71}))))
+        .unwrap();
+    m.preview("test", Some((SET, &json!({"volume":85}))))
+        .unwrap();
+    assert_eq!(m.master.preview_id, Some(id));
+    m.preview("test", Some((TEST, &json!({"channel":"left"}))))
+        .unwrap();
+    m.master.routes.0 = 0;
+    assert!(
+        m.preview("test", Some((TEST, &json!({"channel":"right"}))))
+            .is_err()
+    );
+    assert_eq!(m.master.tones.get(), 1);
+    m.master.routes.0 = id;
+    m.preview("test", Some((SET, &json!({"destination":ANALOGUE}))))
+        .unwrap();
+    assert_eq!(m.master.preview_id, Some(0));
+    m.preview("test", Some((SET, &json!({"destination":destination(id)}))))
+        .unwrap();
+    assert_eq!(m.master.routes.1, 0);
+    m.preview("test", None).unwrap();
+    assert_eq!(m.master.preview_id, None);
     let view = m.view(&draft, "mixer").unwrap();
     assert_eq!(
         view.nodes[0].children[0].extensions[OPTIONS_EXTENSION],
@@ -98,7 +134,10 @@ fn applying_usb_preserves_level_edits_and_compensation_restores_analogue() {
     m.invoke(&mut draft, SET, &json!({"volume":71})).unwrap();
     assert_eq!(m.master.routes.1, 0);
     let snapshot = m.prepare(&draft, &[]).unwrap();
+    m.preview("test", Some((SET, &json!({"destination":destination(id)}))))
+        .unwrap();
     m.apply(&draft, &[], &snapshot).unwrap();
+    assert_eq!(m.master.preview_id, None);
     assert_eq!(m.saved().unwrap(), Some(([71, 0, 100, 100], id)));
     m.master.routes.0 = 0;
     assert_eq!(m.probe().unwrap().persistent, draft);
@@ -124,6 +163,7 @@ fn live_preview_discard_close_and_transactional_apply() {
             Box::new(move |_: &ModuleManifest| -> Result<Box<dyn SetupModule>> {
                 Ok(Box::new(Sound {
                     master: Fake {
+                        preview_id: None,
                         routes: (0, 0),
                         live: a.clone(),
                         tones: b.clone(),

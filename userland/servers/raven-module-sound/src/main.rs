@@ -121,6 +121,9 @@ fn device(error: io::Error) -> ProtocolError {
 }
 
 trait Master {
+    fn active_usb(&self) -> Result<bool>;
+    fn preview_output(&mut self, id: u64) -> Result<()>;
+    fn release_output(&mut self);
     fn routes(&self) -> Result<(u64, u64)> {
         Ok((0, 0))
     }
@@ -141,6 +144,7 @@ trait Master {
 
 #[derive(Default)]
 struct Live {
+    route: Option<(File, u64)>,
     mixer: Option<File>,
     player: RefCell<Option<(&'static str, Child)>>,
 }
@@ -169,6 +173,46 @@ impl Live {
 }
 
 impl Master for Live {
+    fn active_usb(&self) -> Result<bool> {
+        Ok(self.status()?.1 == 3)
+    }
+    fn preview_output(&mut self, id: u64) -> Result<()> {
+        let (mut file, previous) = match self.route.take() {
+            Some((file, previous)) => (file, Some(previous)),
+            None => (
+                OpenOptions::new()
+                    .write(true)
+                    .open("/dev/mixer")
+                    .map_err(device)?,
+                None,
+            ),
+        };
+        let mut request = [b'R'; 9];
+        request[1..].copy_from_slice(&id.to_le_bytes());
+        if let Err(e) = file.write_all(&request) {
+            self.route = previous.map(|old| (file, old));
+            return Err(device(e));
+        }
+        for _ in 0..40 {
+            if self.status()?.1 == if id == 0 { 1 } else { 3 } {
+                self.route = Some((file, id));
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        if let Some(old) = previous {
+            request[1..].copy_from_slice(&old.to_le_bytes());
+            file.write_all(&request).map_err(device)?;
+            self.route = Some((file, old));
+        }
+        Err(ProtocolError::new(
+            ErrorCode::Unavailable,
+            "Selected audio output did not become active",
+        ))
+    }
+    fn release_output(&mut self) {
+        self.route = None;
+    }
     fn routes(&self) -> Result<(u64, u64)> {
         let mut bytes = [0; 21];
         let n = File::open("/dev/mixer")
@@ -285,7 +329,7 @@ impl Master for Live {
 struct Sound<M> {
     master: M,
     path: PathBuf,
-    preview: Option<(String, Record, Record)>,
+    preview: Option<(String, Record, Record, Option<u64>)>,
 }
 
 impl<M: Master> Sound<M> {
@@ -377,8 +421,8 @@ impl<M: Master> SetupModule for Sound<M> {
         let original = self
             .preview
             .as_ref()
-            .filter(|(_, _, last)| *last == live)
-            .map_or(live, |(_, start, _)| *start);
+            .filter(|(_, _, last, _)| *last == live)
+            .map_or(live, |(_, start, _, _)| *start);
         let (levels, id) = saved.unwrap_or((original, preferred));
         let mut persistent = state(&levels)?;
         let mut running = state(&live)?;
@@ -417,11 +461,7 @@ impl<M: Master> SetupModule for Sound<M> {
         let selectable = available != 0 || preferred != 0 || id != 0;
         let playing = self.master.playing()?;
         let mut selector = view_node("destination", ViewNodeKind::Choice)?;
-        selector.label = Some(if selectable {
-            format!("Output (active: {output}):")
-        } else {
-            "Output:".into()
-        });
+        selector.label = Some("Output:".into());
         selector.value = Some(if selectable {
             json!(destination(id))
         } else {
@@ -445,6 +485,10 @@ impl<M: Master> SetupModule for Sound<M> {
             .extensions
             .insert(DROPDOWN_EXTENSION.into(), json!(true));
         if selectable {
+            selector.required = Some(vec![DROPDOWN_FEATURE.into(), PREVIEW_FEATURE.into()]);
+            selector
+                .extensions
+                .insert(PREVIEW_EXTENSION.into(), json!(true));
             selector.extensions.insert(
                 BINDING_EXTENSION.into(),
                 json!({"capability":SET,"argument":"destination"}),
@@ -515,7 +559,7 @@ impl<M: Master> SetupModule for Sound<M> {
         if self
             .preview
             .as_ref()
-            .is_some_and(|(owner, _, _)| owner != session)
+            .is_some_and(|(owner, _, _, _)| owner != session)
         {
             if change.is_none() {
                 return Ok(());
@@ -529,25 +573,45 @@ impl<M: Master> SetupModule for Sound<M> {
             None => {
                 self.master.stop();
                 self.master.release();
+                self.master.release_output();
                 self.preview = None;
             }
-            Some((TEST, args)) => return self.master.tone(test_recording(args)?),
+            Some((TEST, args)) => {
+                let path = test_recording(args)?;
+                let (available, preferred) = self.master.routes()?;
+                let selected = self.preview.as_ref().and_then(|p| p.3).unwrap_or(preferred);
+                if (selected != 0 && available != selected)
+                    || self.master.active_usb()? != (selected != 0)
+                {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Unavailable,
+                        "Selected USB output is unavailable",
+                    ));
+                }
+                return self.master.tone(path);
+            }
             Some((SET, args)) => {
-                let (start, current) = match &self.preview {
-                    Some((_, start, current)) => (*start, *current),
+                let (start, current, mut route) = match &self.preview {
+                    Some((_, start, current, route)) => (*start, *current, *route),
                     None => {
                         let current = self.master.read()?;
-                        (current, current)
+                        (current, current, None)
                     }
                 };
                 let next = changed(current, args)?;
+                if args.get("destination").is_some() {
+                    let id = selection(args)?;
+                    self.master.stop();
+                    self.master.preview_output(id)?;
+                    route = Some(id);
+                }
                 if next == start {
                     self.master.release();
-                    self.preview = None;
-                } else {
+                } else if next != current {
                     self.master.preview(next)?;
-                    self.preview = Some((session.into(), start, next));
                 }
+                self.preview = (next != start || route.is_some())
+                    .then(|| (session.into(), start, next, route));
             }
             _ => return Err(invalid()),
         }
@@ -627,7 +691,7 @@ impl<M: Master> SetupModule for Sound<M> {
     fn prepare(&mut self, draft: &Value, _: &[PlanStep]) -> Result<Value> {
         record(draft)?;
         let original = match &self.preview {
-            Some((_, value, _)) => *value,
+            Some((_, value, _, _)) => *value,
             None => self.master.read()?,
         };
         Ok(json!({"running":original,"saved":self.saved()?,"preferred":self.master.routes()?.1}))
@@ -639,6 +703,7 @@ impl<M: Master> SetupModule for Sound<M> {
         self.save(value, id)?;
         self.master.commit(value)?;
         self.master.select(id)?;
+        self.master.release_output();
         self.preview = None;
         Ok(ModuleApplied {
             applied: true,
@@ -664,6 +729,7 @@ impl<M: Master> SetupModule for Sound<M> {
         self.master.commit(running)?;
         self.master
             .select(snapshot["preferred"].as_u64().ok_or_else(invalid)?)?;
+        self.master.release_output();
         self.preview = None;
         Ok(())
     }

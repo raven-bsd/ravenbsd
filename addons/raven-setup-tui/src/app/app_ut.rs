@@ -3435,6 +3435,63 @@ fn modal_dialog_traps_focus_and_escape_cancels_without_flushing() {
 }
 
 #[test]
+fn dropdown_previews_only_confirmed_changes_until_discard() {
+    use raven_setup::sdk::view::{PREVIEW_EXTENSION, PREVIEW_FEATURE};
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities(
+            "fixture",
+            false,
+            json!({"type":"object","properties":{"size":{"type":"string"}}}),
+        ),
+        json!({"size":"Small"}),
+        |draft, _| {
+            let mut field = node("size", ViewNodeKind::Choice, "Size", draft["size"].clone());
+            field.required = Some(vec![PREVIEW_FEATURE.into()]);
+            field
+                .extensions
+                .insert(OPTIONS_EXTENSION.into(), json!(["Small", "Large"]));
+            field
+                .extensions
+                .insert(DROPDOWN_EXTENSION.into(), json!(true));
+            field
+                .extensions
+                .insert(PREVIEW_EXTENSION.into(), json!(true));
+            field.extensions.insert(
+                BINDING_EXTENSION.into(),
+                json!({"capability":"fixture.set","argument":"size"}),
+            );
+            simple_view("Main", vec![field])
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("preview-dropdown");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").unwrap();
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(fixture.call_count("preview"), 0);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(fixture.call_count("preview"), 1);
+    assert_eq!(fixture.call_count("apply"), 0);
+    assert_eq!(page(&app).fields["size"].control.text(), "Large");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(fixture.call_count("release"), 1);
+    assert_eq!(page(&app).fields["size"].control.text(), "Small");
+}
+
+#[test]
 fn dropdown_field_opens_selects_and_commits_ephemerally() {
     let fixture = FixtureModule::new(
         "fixture",

@@ -47,6 +47,19 @@ The first compatible input currently supplies this interface.
 
 ## Physical checks
 
+On Pi 4 image `a0a6051c5` with live updates to `audiod`, `raven` and
+the Sound module, Setup selected USB before Apply. The EMEET M0 played
+the Right Channel recording clearly according to the listener. At 48 kHz
+stereo S16LE, the completed frame counter advanced from 917760 to 1397760
+and cumulative underruns stayed at 126. Disconnecting the Setup terminal
+restored analogue. This covers one recording only.
+
+An earlier run switched to analogue twice and accumulated 126 underruns.
+DTrace showed two threads receiving requests in the controller process;
+playback status returned alternating microphone and speaker identities.
+The live mixer rejects microphone records. The single `usbpcm` dispatcher
+requires a new boot image and a repeat of playback and capture checks.
+
 Record DTrace scheduling and transfer completion timing alongside queue
 occupancy, missed intervals, short packets, hardware and software gain,
 underruns, overruns and CPU use. Compare device and host elapsed frames

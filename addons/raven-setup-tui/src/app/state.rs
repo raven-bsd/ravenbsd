@@ -2193,8 +2193,29 @@ impl App {
                 if let Screen::Page(page) = &mut self.screen
                     && let Some(field) = page.fields.get_mut(&id)
                 {
+                    let previous = field.control.text();
                     field.control.confirm_dropdown();
                     field.error = None;
+                    if previous != field.control.text()
+                        && find_node(&page.view, &id).is_some_and(|node| {
+                            node.extensions
+                                .get(raven_setup::sdk::view::PREVIEW_EXTENSION)
+                                == Some(&Value::Bool(true))
+                        })
+                    {
+                        let Ok(Some((capability, args))) = field.commit_arguments() else {
+                            field.control.set_text(&previous);
+                            return true;
+                        };
+                        if let Err(error) =
+                            self.plane
+                                .preview(&self.caller, &page.session, &capability, &args)
+                        {
+                            field.control.set_text(&previous);
+                            self.show_error(&error);
+                            return true;
+                        }
+                    }
                 }
                 self.commit_field(&id);
                 true
