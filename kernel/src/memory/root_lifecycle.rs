@@ -18,7 +18,11 @@
 //! * a deferred operation lease (`lease_root`) that keeps a root incarnation alive while a
 //!   completion or shootdown is pending.
 //!
-//! All lifetime state mutations and snapshot queries are serialized by one short spin interlock.
+//! All lifetime state mutations and snapshot queries are serialized by one short IRQ-safe spin
+//! interlock. Every acquisition saves and masks local interrupts before spinning and releases
+//! the lock before restoring the caller's prior interrupt state, so an interruptible critical-
+//! section owner cannot deadlock against a timer-driven scheduler `try_steal` that waits on a
+//! contending CPU's scheduler slot.
 //! Retirement first marks the root's registered incarnation retiring, which refuses new
 //! activations and leases. It then waits for in-progress switches to reach architectural
 //! completion, proves the explicit inactive state under the marker, and invalidates the old
@@ -46,6 +50,79 @@ const ENTRY_STATE_MASK: u64 = 0xfff;
 const ENTRY_STATE_ACTIVE: u64 = 1;
 const ENTRY_STATE_RETIRING: u64 = 2;
 const ENTRY_PHYS_MASK: u64 = !ENTRY_STATE_MASK;
+
+#[cfg(not(test))]
+type LifecycleLock = crate::sync::IrqSpinLock<()>;
+#[cfg(not(test))]
+type LifecycleGuard<'a> = crate::sync::IrqGuard<'a, ()>;
+
+/// Host-test backend modelling the kernel `IrqSpinLock` save/mask/restore contract.
+///
+/// The production build uses `crate::sync::IrqSpinLock<()>` directly; the host model provides
+/// the same per-CPU interrupt state semantics so the unit tests can prove mask/restore ordering
+/// and nested already-disabled callers without a bare-metal target.
+#[cfg(test)]
+mod host_lock {
+    use core::cell::Cell;
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    std::thread_local! {
+        static IRQ_ENABLED: Cell<bool> = const { Cell::new(true) };
+    }
+
+    pub struct LifecycleLock {
+        locked: AtomicBool,
+    }
+
+    impl LifecycleLock {
+        pub const fn new(_value: ()) -> Self {
+            Self {
+                locked: AtomicBool::new(false),
+            }
+        }
+
+        pub fn lock(&self) -> LifecycleGuard<'_> {
+            let prior_irq_enabled = IRQ_ENABLED.with(|state| state.replace(false));
+            while self
+                .locked
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                core::hint::spin_loop();
+            }
+            LifecycleGuard {
+                lock: self,
+                prior_irq_enabled,
+            }
+        }
+    }
+
+    pub struct LifecycleGuard<'a> {
+        lock: &'a LifecycleLock,
+        prior_irq_enabled: bool,
+    }
+
+    impl Drop for LifecycleGuard<'_> {
+        fn drop(&mut self) {
+            // Release the lock before restoring the caller's interrupt state.
+            self.lock.locked.store(false, Ordering::Release);
+            IRQ_ENABLED.with(|state| state.set(self.prior_irq_enabled));
+        }
+    }
+
+    pub fn irq_enabled() -> bool {
+        IRQ_ENABLED.with(Cell::get)
+    }
+
+    pub fn set_irq_enabled(enabled: bool) {
+        IRQ_ENABLED.with(|state| state.set(enabled));
+    }
+}
+
+#[cfg(test)]
+type LifecycleLock = host_lock::LifecycleLock;
+#[cfg(test)]
+type LifecycleGuard<'a> = host_lock::LifecycleGuard<'a>;
 
 /// Opaque identity of one registered root incarnation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,7 +256,7 @@ impl LeaseSlot {
 pub struct RootLifecycle {
     cpus: [CpuRootState; MAX_CPUS],
     roots: [RootSlot; MAX_ROOTS],
-    lease_lock: AtomicBool,
+    state_lock: LifecycleLock,
     leases: [LeaseSlot; MAX_LEASE_SLOTS],
 }
 
@@ -189,7 +266,7 @@ impl RootLifecycle {
         Self {
             cpus: [const { CpuRootState::new() }; MAX_CPUS],
             roots: [const { RootSlot::new() }; MAX_ROOTS],
-            lease_lock: AtomicBool::new(false),
+            state_lock: LifecycleLock::new(()),
             leases: [const { LeaseSlot::new() }; MAX_LEASE_SLOTS],
         }
     }
@@ -198,18 +275,8 @@ impl RootLifecycle {
         root & !0xfff
     }
 
-    fn lock(&self) {
-        while self
-            .lease_lock
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            core::hint::spin_loop();
-        }
-    }
-
-    fn unlock(&self) {
-        self.lease_lock.store(false, Ordering::Release);
+    fn lock_guard(&self) -> LifecycleGuard<'_> {
+        self.state_lock.lock()
     }
 
     fn slot_live_locked(&self, incarnation: RootIncarnation) -> Option<(usize, u64, u64)> {
@@ -232,7 +299,7 @@ impl RootLifecycle {
         if root == 0 {
             return Err(RegistrationError::InvalidRoot);
         }
-        self.lock();
+        let guard = self.lock_guard();
         let mut free = None;
         let mut index = 0usize;
         while index < MAX_ROOTS {
@@ -242,7 +309,7 @@ impl RootLifecycle {
                 if (state == ENTRY_STATE_ACTIVE || state == ENTRY_STATE_RETIRING)
                     && (entry & ENTRY_PHYS_MASK) == root
                 {
-                    self.unlock();
+                    drop(guard);
                     return Err(RegistrationError::AlreadyRegistered);
                 }
                 if entry == 0 && free.is_none() {
@@ -252,11 +319,11 @@ impl RootLifecycle {
             index = index.saturating_add(1);
         }
         let Some(index) = free else {
-            self.unlock();
+            drop(guard);
             return Err(RegistrationError::Capacity);
         };
         let Some(slot) = self.roots.get(index) else {
-            self.unlock();
+            drop(guard);
             return Err(RegistrationError::Capacity);
         };
         let old = slot.generation.load(Ordering::SeqCst);
@@ -267,7 +334,7 @@ impl RootLifecycle {
         slot.generation.store(generation, Ordering::SeqCst);
         slot.entry
             .store(root | ENTRY_STATE_ACTIVE, Ordering::SeqCst);
-        self.unlock();
+        drop(guard);
         Ok(RootIncarnation::encode(index, generation))
     }
 
@@ -275,19 +342,19 @@ impl RootLifecycle {
     #[allow(dead_code)]
     pub fn validate_binding(&self, root: u64, incarnation: RootIncarnation) -> bool {
         let root = Self::align(root);
-        self.lock();
+        let guard = self.lock_guard();
         let valid = self
             .slot_live_locked(incarnation)
             .is_some_and(|(_, phys, _)| phys == root);
-        self.unlock();
+        drop(guard);
         valid
     }
 
     /// Physical root address registered for `incarnation`, if the incarnation is live.
     pub fn registered_root(&self, incarnation: RootIncarnation) -> Option<u64> {
-        self.lock();
+        let guard = self.lock_guard();
         let root = self.slot_live_locked(incarnation).map(|(_, phys, _)| phys);
-        self.unlock();
+        drop(guard);
         root
     }
 
@@ -298,14 +365,14 @@ impl RootLifecycle {
         let Some(slot) = self.cpus.get(cpu) else {
             return false;
         };
-        self.lock();
+        let guard = self.lock_guard();
         let valid = self
             .slot_live_locked(incarnation)
             .is_some_and(|(_, phys, state)| {
                 phys == root && state == ENTRY_STATE_ACTIVE && root != 0
             });
         if !valid {
-            self.unlock();
+            drop(guard);
             return false;
         }
         let old_root = slot.current_root.load(Ordering::SeqCst);
@@ -314,11 +381,11 @@ impl RootLifecycle {
             slot.current_root.store(root, Ordering::SeqCst);
             slot.current_incarnation
                 .store(incarnation.raw(), Ordering::SeqCst);
-            self.unlock();
+            drop(guard);
             return true;
         }
         let same = old_root == root && old_incarnation == incarnation.raw();
-        self.unlock();
+        drop(guard);
         same
     }
 
@@ -328,26 +395,26 @@ impl RootLifecycle {
         let Some(slot) = self.cpus.get(cpu) else {
             return;
         };
-        self.lock();
+        let guard = self.lock_guard();
         slot.incoming_root
             .store(Self::align(next_root), Ordering::SeqCst);
         slot.incoming_incarnation
             .store(next_incarnation.raw(), Ordering::SeqCst);
         slot.handoff.store(true, Ordering::SeqCst);
-        self.unlock();
+        drop(guard);
     }
 
     /// Complete the scheduler handoff after the architectural root switch and its publication
     /// boundary have finished.
     pub fn end_handoff(&self, cpu: usize) {
         if let Some(slot) = self.cpus.get(cpu) {
-            self.lock();
+            let guard = self.lock_guard();
             slot.handoff.store(false, Ordering::SeqCst);
             if !slot.transitioning.load(Ordering::SeqCst) {
                 slot.incoming_root.store(0, Ordering::SeqCst);
                 slot.incoming_incarnation.store(0, Ordering::SeqCst);
             }
-            self.unlock();
+            drop(guard);
         }
     }
 
@@ -367,21 +434,21 @@ impl RootLifecycle {
         let Some(slot) = self.cpus.get(cpu) else {
             return Err(ActivationError::InvalidCpu);
         };
-        self.lock();
+        let guard = self.lock_guard();
         if slot.transitioning.load(Ordering::SeqCst) {
-            self.unlock();
+            drop(guard);
             return Err(ActivationError::Busy);
         }
         let Some((_, registered_root, state)) = self.slot_live_locked(new_incarnation) else {
-            self.unlock();
+            drop(guard);
             return Err(ActivationError::Stale);
         };
         if registered_root != new_root || new_root == 0 {
-            self.unlock();
+            drop(guard);
             return Err(ActivationError::Stale);
         }
         if state == ENTRY_STATE_RETIRING {
-            self.unlock();
+            drop(guard);
             return Err(ActivationError::Retiring);
         }
         let old_root = slot.current_root.load(Ordering::SeqCst);
@@ -389,10 +456,10 @@ impl RootLifecycle {
             RootIncarnation::from_raw(slot.current_incarnation.load(Ordering::SeqCst));
         if new_root == old_root {
             if old_incarnation != new_incarnation {
-                self.unlock();
+                drop(guard);
                 return Err(ActivationError::Stale);
             }
-            self.unlock();
+            drop(guard);
             return Ok(Activation {
                 lifecycle: self,
                 cpu,
@@ -408,7 +475,7 @@ impl RootLifecycle {
         slot.incoming_incarnation
             .store(new_incarnation.raw(), Ordering::SeqCst);
         slot.transitioning.store(true, Ordering::SeqCst);
-        self.unlock();
+        drop(guard);
         Ok(Activation {
             lifecycle: self,
             cpu,
@@ -428,7 +495,7 @@ impl RootLifecycle {
         if activation.changed
             && let Some(slot) = self.cpus.get(activation.cpu)
         {
-            self.lock();
+            let guard = self.lock_guard();
             slot.current_root
                 .store(activation.new_root, Ordering::SeqCst);
             slot.current_incarnation
@@ -436,7 +503,7 @@ impl RootLifecycle {
             slot.transitioning.store(false, Ordering::SeqCst);
             slot.incoming_root.store(0, Ordering::SeqCst);
             slot.incoming_incarnation.store(0, Ordering::SeqCst);
-            self.unlock();
+            drop(guard);
         }
         activation.completed = true;
     }
@@ -444,9 +511,9 @@ impl RootLifecycle {
     /// Current published physical root for `cpu`, or zero when not initialized.
     pub fn current_root(&self, cpu: usize) -> u64 {
         if let Some(slot) = self.cpus.get(cpu) {
-            self.lock();
+            let guard = self.lock_guard();
             let root = slot.current_root.load(Ordering::SeqCst);
-            self.unlock();
+            drop(guard);
             root
         } else {
             0
@@ -456,10 +523,10 @@ impl RootLifecycle {
     /// Current published incarnation for `cpu`.
     pub fn current_incarnation(&self, cpu: usize) -> RootIncarnation {
         if let Some(slot) = self.cpus.get(cpu) {
-            self.lock();
+            let guard = self.lock_guard();
             let incarnation =
                 RootIncarnation::from_raw(slot.current_incarnation.load(Ordering::SeqCst));
-            self.unlock();
+            drop(guard);
             incarnation
         } else {
             RootIncarnation::NONE
@@ -496,7 +563,7 @@ impl RootLifecycle {
         if root == 0 {
             return 0;
         }
-        self.lock();
+        let guard = self.lock_guard();
         let mut mask = 0u64;
         let mut cpu = 0usize;
         while cpu < MAX_CPUS {
@@ -513,15 +580,15 @@ impl RootLifecycle {
             }
             cpu = cpu.saturating_add(1);
         }
-        self.unlock();
+        drop(guard);
         mask
     }
 
     /// True when an in-progress switch or handoff on any CPU still names the incarnation.
     pub fn switch_in_progress_references(&self, incarnation: RootIncarnation) -> bool {
-        self.lock();
+        let guard = self.lock_guard();
         let referenced = self.switch_in_progress_locked(incarnation);
-        self.unlock();
+        drop(guard);
         referenced
     }
 
@@ -608,9 +675,9 @@ impl RootLifecycle {
     /// it as the incoming root.
     #[allow(dead_code)]
     pub fn root_referenced(&self, incarnation: RootIncarnation) -> bool {
-        self.lock();
+        let guard = self.lock_guard();
         let referenced = self.root_referenced_locked(incarnation);
-        self.unlock();
+        drop(guard);
         referenced
     }
 
@@ -635,13 +702,13 @@ impl RootLifecycle {
     /// Explicit inactive-state proof used after switch departure: the registered incarnation is
     /// valid, no CPU references it, no switch is in progress and no deferred lease retains it.
     pub fn root_inactive(&self, incarnation: RootIncarnation) -> bool {
-        self.lock();
+        let guard = self.lock_guard();
         let valid = self.slot_live_locked(incarnation).is_some();
         let inactive = valid
             && !self.switch_in_progress_locked(incarnation)
             && !self.root_referenced_locked(incarnation)
             && !self.has_leases_locked(incarnation);
-        self.unlock();
+        drop(guard);
         inactive
     }
 
@@ -655,23 +722,23 @@ impl RootLifecycle {
         let Some(slot) = self.cpus.get(cpu) else {
             return false;
         };
-        self.lock();
+        let guard = self.lock_guard();
         let switching =
             slot.transitioning.load(Ordering::SeqCst) || slot.handoff.load(Ordering::SeqCst);
         let referenced = slot.current_incarnation.load(Ordering::SeqCst) == raw
             || (switching && slot.incoming_incarnation.load(Ordering::SeqCst) == raw);
-        self.unlock();
+        drop(guard);
         referenced
     }
 
     /// True when a retirement marker exists for the incarnation.
     #[allow(dead_code)]
     pub fn is_retiring(&self, incarnation: RootIncarnation) -> bool {
-        self.lock();
+        let guard = self.lock_guard();
         let retiring = self
             .slot_live_locked(incarnation)
             .is_some_and(|(_, _, state)| state == ENTRY_STATE_RETIRING);
-        self.unlock();
+        drop(guard);
         retiring
     }
 
@@ -689,24 +756,24 @@ impl RootLifecycle {
         if root == 0 || incarnation.is_none() {
             return Err(RetirementError::InvalidRoot);
         }
-        self.lock();
+        let guard = self.lock_guard();
         let Some((index, registered_root, state)) = self.slot_live_locked(incarnation) else {
-            self.unlock();
+            drop(guard);
             return Err(RetirementError::Stale);
         };
         if registered_root != root {
-            self.unlock();
+            drop(guard);
             return Err(RetirementError::Stale);
         }
         if state == ENTRY_STATE_RETIRING {
-            self.unlock();
+            drop(guard);
             return Err(RetirementError::AlreadyRetiring);
         }
         if let Some(slot) = self.roots.get(index) {
             slot.entry
                 .store(root | ENTRY_STATE_RETIRING, Ordering::SeqCst);
         }
-        self.unlock();
+        drop(guard);
         Ok(Retirement {
             _lifecycle: self,
             incarnation,
@@ -720,7 +787,7 @@ impl RootLifecycle {
     /// same physical frame allocates a new generation, so stale admission requests remain
     /// refused and the recycled frame cannot inherit this marker.
     pub fn finish_retirement(&self, retirement: Retirement<'_>) {
-        self.lock();
+        let guard = self.lock_guard();
         if let Some((index, phys, state)) = self.slot_live_locked(retirement.incarnation)
             && phys == retirement.root
             && state == ENTRY_STATE_RETIRING
@@ -728,7 +795,7 @@ impl RootLifecycle {
         {
             slot.entry.store(0, Ordering::SeqCst);
         }
-        self.unlock();
+        drop(guard);
     }
 
     /// Retain a lease on the registered incarnation while a deferred operation uses its root.
@@ -743,17 +810,17 @@ impl RootLifecycle {
         if root == 0 || incarnation.is_none() {
             return None;
         }
-        self.lock();
+        let guard = self.lock_guard();
         let Some((_, registered_root, state)) = self.slot_live_locked(incarnation) else {
-            self.unlock();
+            drop(guard);
             return None;
         };
         if registered_root != root {
-            self.unlock();
+            drop(guard);
             return None;
         }
         if state == ENTRY_STATE_RETIRING {
-            self.unlock();
+            drop(guard);
             return None;
         }
         let raw = incarnation.raw();
@@ -777,7 +844,7 @@ impl RootLifecycle {
             }
             index = index.saturating_add(1);
         }
-        self.unlock();
+        drop(guard);
         chosen.map(|slot| RootLease {
             lifecycle: self,
             slot,
@@ -787,7 +854,7 @@ impl RootLifecycle {
     }
 
     fn release_lease(&self, slot: usize, incarnation: RootIncarnation) {
-        self.lock();
+        let guard = self.lock_guard();
         if let Some(entry) = self.leases.get(slot)
             && entry.incarnation.load(Ordering::SeqCst) == incarnation.raw()
         {
@@ -799,15 +866,15 @@ impl RootLifecycle {
                 entry.refs.store(old.saturating_sub(1), Ordering::SeqCst);
             }
         }
-        self.unlock();
+        drop(guard);
     }
 
     /// True while any deferred-operation lease retains the incarnation.
     #[allow(dead_code)]
     pub fn has_leases(&self, incarnation: RootIncarnation) -> bool {
-        self.lock();
+        let guard = self.lock_guard();
         let held = self.has_leases_locked(incarnation);
-        self.unlock();
+        drop(guard);
         held
     }
 }
@@ -870,7 +937,7 @@ impl Drop for Activation<'_> {
             && !self.completed
             && let Some(slot) = self.lifecycle.cpus.get(self.cpu)
         {
-            self.lifecycle.lock();
+            let guard = self.lifecycle.lock_guard();
             if slot.incoming_incarnation.load(Ordering::SeqCst) == self.new_incarnation.raw()
                 && slot.transitioning.load(Ordering::SeqCst)
             {
@@ -878,7 +945,7 @@ impl Drop for Activation<'_> {
                 slot.incoming_root.store(0, Ordering::SeqCst);
                 slot.incoming_incarnation.store(0, Ordering::SeqCst);
             }
-            self.lifecycle.unlock();
+            drop(guard);
         }
     }
 }

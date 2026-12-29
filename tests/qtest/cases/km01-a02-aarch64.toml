@@ -43,6 +43,9 @@ regex = 'km01-a02 +lease-quarantine ok$'
 regex = 'km01-a02 +refusal ok$'
 
 [[expect]]
+regex = 'km01-a02 +irq-state ok$'
+
+[[expect]]
 regex = 'km01-a02 +recycled-root ok$'
 
 [[expect]]

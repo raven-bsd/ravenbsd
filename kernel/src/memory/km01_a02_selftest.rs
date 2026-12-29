@@ -333,6 +333,63 @@ fn run_refusal(step_base: u32) {
     kprintln!("km01-a02: refusal ok");
 }
 
+fn irq_enabled() -> bool {
+    let flags = crate::sync::disable_interrupts();
+    crate::sync::restore_interrupts(flags);
+    #[cfg(target_arch = "x86_64")]
+    {
+        flags & (1 << 9) != 0
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        flags & (1 << 7) == 0
+    }
+}
+
+fn run_irq_state(step_base: u32) {
+    if !irq_enabled() {
+        fail(step_base);
+    }
+    let space = empty_space(step_base.saturating_add(1));
+    let root = space.root().0;
+    let incarnation = space.root_incarnation();
+    let lease = match ROOT_LIFECYCLE.lease_root(root, incarnation) {
+        Some(lease) => lease,
+        None => fail(step_base.saturating_add(2)),
+    };
+    if !irq_enabled() {
+        fail(step_base.saturating_add(3));
+    }
+    drop(lease);
+    if !irq_enabled() {
+        fail(step_base.saturating_add(4));
+    }
+
+    // An already-masked caller must remain masked across every lifecycle acquisition and drop.
+    let flags = crate::sync::disable_interrupts();
+    let nested = match ROOT_LIFECYCLE.lease_root(root, incarnation) {
+        Some(lease) => lease,
+        None => fail(step_base.saturating_add(5)),
+    };
+    if irq_enabled() {
+        fail(step_base.saturating_add(6));
+    }
+    let _ = ROOT_LIFECYCLE.root_target_mask(root);
+    if irq_enabled() {
+        fail(step_base.saturating_add(7));
+    }
+    drop(nested);
+    if irq_enabled() {
+        fail(step_base.saturating_add(8));
+    }
+    crate::sync::restore_interrupts(flags);
+    if !irq_enabled() {
+        fail(step_base.saturating_add(9));
+    }
+    drop(space);
+    kprintln!("km01-a02: irq-state ok");
+}
+
 fn run_recycled_root(step_base: u32) {
     let old = empty_space(step_base);
     let old_root = old.root().0;
@@ -422,7 +479,8 @@ fn monitor() {
 
     run_lease_quarantine(138);
     run_refusal(146);
-    run_recycled_root(154);
+    run_irq_state(154);
+    run_recycled_root(168);
 
     kprintln!("km01-a02: ok");
     boot::exit_qemu(0x10);

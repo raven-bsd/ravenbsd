@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as StdOrdering};
 use std::thread;
 
+use super::host_lock;
 use super::*;
 
 const ROOT_A: u64 = 0x0000_0000_0100_0000;
@@ -635,4 +636,168 @@ fn switch_pause_hook_is_inert_when_disarmed() {
     switch_pause(SwitchStage::AfterFinalSync, 0);
     counter.fetch_add(1, StdOrdering::Relaxed);
     assert_eq!(counter.load(StdOrdering::Relaxed), 1);
+}
+
+fn assert_irq_state_preserved<T>(enabled: bool, operation: impl FnOnce() -> T) -> T {
+    host_lock::set_irq_enabled(enabled);
+    let value = operation();
+    assert_eq!(
+        host_lock::irq_enabled(),
+        enabled,
+        "lifecycle acquisition must restore the caller's prior IRQ state"
+    );
+    value
+}
+
+#[test]
+fn lifecycle_lock_masks_irqs_and_restores_nested_prior_state() {
+    let lifecycle = RootLifecycle::new();
+    host_lock::set_irq_enabled(true);
+    {
+        let _guard = lifecycle.lock_guard();
+        assert!(!host_lock::irq_enabled(), "interruptible lifecycle owner");
+    }
+    assert!(host_lock::irq_enabled());
+
+    // An already-interrupt-disabled caller (for example a scheduler critical section) must
+    // remain masked after the lifecycle guard drops.
+    host_lock::set_irq_enabled(false);
+    {
+        let _guard = lifecycle.lock_guard();
+        assert!(!host_lock::irq_enabled());
+    }
+    assert!(!host_lock::irq_enabled());
+    host_lock::set_irq_enabled(true);
+}
+
+#[test]
+fn lifecycle_owner_with_masked_irqs_prevents_timer_try_steal_deadlock() {
+    let lifecycle = Arc::new(RootLifecycle::new());
+    let token = lifecycle.register_root(ROOT_A).expect("root registration");
+    let scheduler_slot = Arc::new(std::sync::Mutex::new(()));
+    let (slot_held_tx, slot_held_rx) = std::sync::mpsc::channel();
+
+    host_lock::set_irq_enabled(true);
+    let owner_guard = lifecycle.lock_guard();
+    assert!(
+        !host_lock::irq_enabled(),
+        "timer interrupt must not interrupt the lifecycle owner"
+    );
+
+    // CPU 1 holds its scheduler slot while spinning for the lifecycle interlock in
+    // begin_handoff/lease admission.
+    let contender_lifecycle = Arc::clone(&lifecycle);
+    let contender_slot = Arc::clone(&scheduler_slot);
+    let contender = thread::spawn(move || {
+        let _slot_guard = contender_slot.lock().expect("scheduler slot");
+        slot_held_tx.send(()).expect("slot signal");
+        let lease = contender_lifecycle.lease_root(ROOT_A, token);
+        let admitted = lease.is_some();
+        drop(lease);
+        admitted
+    });
+    slot_held_rx.recv().expect("CPU 1 holds scheduler slot");
+
+    // Simulate the timer ISR trying to steal from CPU 1. With interrupts masked on the
+    // lifecycle owner this path is unreachable; without masking, taking the scheduler slot
+    // would deadlock against CPU 1 waiting for the lifecycle lock.
+    if host_lock::irq_enabled() {
+        panic!("timer tick could enter try_steal while the lifecycle lock is held");
+    }
+    assert!(
+        scheduler_slot.try_lock().is_err(),
+        "CPU 1 owns the scheduler slot that timer try_steal would block on"
+    );
+
+    drop(owner_guard); // releases lifecycle lock, then restores IRQ state
+    assert!(host_lock::irq_enabled());
+    let admitted = contender.join().expect("contending handoff completes");
+    assert!(admitted);
+}
+
+#[test]
+fn all_lifecycle_acquisition_paths_restore_irq_state() {
+    for enabled in [true, false] {
+        let lifecycle = RootLifecycle::new();
+        let a = assert_irq_state_preserved(enabled, || {
+            lifecycle.register_root(ROOT_A).expect("register A")
+        });
+        let b = assert_irq_state_preserved(enabled, || {
+            lifecycle.register_root(ROOT_B).expect("register B")
+        });
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.register_root(ROOT_A).err());
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.register_root(0).err());
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.validate_binding(ROOT_A, a));
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.validate_binding(ROOT_B, a));
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.registered_root(a));
+        let _ = assert_irq_state_preserved(enabled, || {
+            lifecycle.registered_root(RootIncarnation::NONE)
+        });
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.initialize_current(0, ROOT_A, a));
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.initialize_current(0, ROOT_A, b));
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.initialize_current(1, ROOT_A, a));
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.current_root(0));
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.current_incarnation(0));
+        assert_irq_state_preserved(enabled, || lifecycle.begin_handoff(0, ROOT_B, b));
+        assert_irq_state_preserved(enabled, || lifecycle.end_handoff(0));
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.root_target_mask(ROOT_A));
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.switch_in_progress_references(a));
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.root_referenced(a));
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.root_inactive(b));
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.cpu_references_incarnation(0, a));
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.is_retiring(b));
+
+        let activation = assert_irq_state_preserved(enabled, || {
+            lifecycle
+                .begin_activation(0, ROOT_B, b)
+                .expect("activation")
+        });
+        let _ =
+            assert_irq_state_preserved(enabled, || lifecycle.begin_activation(0, ROOT_B, b).err());
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.lease_root(ROOT_B, b).is_some());
+        assert_irq_state_preserved(enabled, || lifecycle.complete_activation(activation));
+        let dropped_activation = assert_irq_state_preserved(enabled, || {
+            lifecycle
+                .begin_activation(0, ROOT_B, b)
+                .expect("activation to drop")
+        });
+        assert_irq_state_preserved(enabled, || drop(dropped_activation));
+
+        let lease = assert_irq_state_preserved(enabled, || {
+            lifecycle.lease_root(ROOT_A, a).expect("lease A")
+        });
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.has_leases(a));
+        assert_irq_state_preserved(enabled, || drop(lease));
+
+        let retirement = assert_irq_state_preserved(enabled, || {
+            lifecycle.begin_retirement(ROOT_A, a).expect("retirement A")
+        });
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.begin_retirement(ROOT_A, a).err());
+        let _ = assert_irq_state_preserved(enabled, || {
+            lifecycle
+                .begin_retirement(ROOT_B, RootIncarnation::NONE)
+                .err()
+        });
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.lease_root(ROOT_A, a).is_none());
+        assert_irq_state_preserved(enabled, || lifecycle.finish_retirement(retirement));
+        assert_irq_state_preserved(enabled, || lifecycle.wait_for_switch_departure(a));
+    }
+}
+
+#[test]
+fn retired_lease_drop_restores_both_enabled_and_already_masked_irq_state() {
+    for enabled in [true, false] {
+        let lifecycle = RootLifecycle::new();
+        let token = lifecycle.register_root(ROOT_A).expect("root");
+        host_lock::set_irq_enabled(enabled);
+        let lease = lifecycle.lease_root(ROOT_A, token).expect("lease");
+        assert_eq!(host_lock::irq_enabled(), enabled);
+        drop(lease);
+        assert_eq!(
+            host_lock::irq_enabled(),
+            enabled,
+            "RootLease::drop must release its acquisition and restore prior IRQ state"
+        );
+    }
+    host_lock::set_irq_enabled(true);
 }
