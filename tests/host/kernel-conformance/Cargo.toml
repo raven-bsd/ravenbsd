@@ -12,3 +12,4 @@ publish = false
 
 [dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
+raven-rmm = { path = "../../../crates/raven-rmm" }

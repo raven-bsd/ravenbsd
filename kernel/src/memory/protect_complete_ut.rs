@@ -46,6 +46,9 @@ fn completion_receipt_constructors_and_boolean_table_release_are_removed() {
     let protect_complete = include_str!("protect_complete.rs");
     let x86_shootdown = include_str!("../smp/shootdown.rs");
     let arm_shootdown = include_str!("../sched/smp_shim.rs");
+    let aspace = include_str!("aspace.rs");
+    let paging = include_str!("paging.rs");
+    let frame = include_str!("frame.rs");
     for removed in [
         "TlbCompletion::from_flush",
         "from_whole_root_retirement",
@@ -93,15 +96,42 @@ fn completion_receipt_constructors_and_boolean_table_release_are_removed() {
     assert!(table_retire.contains("ROOT_LIFECYCLE.begin_retirement("));
     assert!(table_retire.contains("root_inactive()"));
     assert!(table_retire.contains("finish_retirement(retirement)"));
-    assert!(table_retire.contains("impl Drop for RemovalOwner"));
+    assert!(table_retire.contains("pub(crate) use crate::memory::aspace::RemovalOwner"));
     assert!(table_retire.contains("impl Drop for PendingTableRetirement"));
     assert!(table_retire.contains("impl Drop for ConfirmedTables"));
     assert!(table_retire.contains("impl Drop for QuarantinedTables"));
     assert!(!table_retire.contains("fn into_tables"));
     assert!(!table_retire.contains("pub(crate) fn new("));
+    assert!(aspace.contains("pub(crate) fn seal(mut self) -> Option<PendingTableRetirement>"));
+    assert!(aspace.contains("impl Drop for RemovalOwner"));
+    assert!(!aspace.contains("tables_mut"));
+    assert!(!table_retire.contains("tables_mut"));
+    assert!(!aspace.contains("pub(crate) fn tables_mut"));
     assert!(
-        table_retire.contains("pub(crate) fn seal(mut self) -> Option<PendingTableRetirement>")
+        aspace.contains("pub fn mapper(&mut self) -> Result<AddressSpaceMapper<'_>, MapError>")
     );
+    assert!(aspace.contains("fn raw_mapper_with_identity"));
+    assert!(aspace.contains("pub(crate) struct RootTeardown"));
+    assert!(aspace.contains("impl Drop for AddressSpace"));
+    assert!(aspace.contains("table_retire::retire_address_space(RootTeardown"));
+    assert!(aspace.contains("ROOT_LIFECYCLE.lease_root(root.0, incarnation)?"));
+    assert!(aspace.contains("ROOT_LIFECYCLE.validate_active_binding"));
+    assert!(aspace.contains("pub(crate) struct SealedRemoval"));
+    assert!(aspace.contains("pub(crate) struct RemovalOwner"));
+    assert!(!paging.contains("pub fn free_user_tables"));
+    assert!(!table_retire.contains("pub fn free_user_tables"));
+    assert!(table_retire.contains("pub(crate) fn retire_address_space(teardown: RootTeardown)"));
+    assert!(table_retire.contains("record_refused_root"));
+    assert!(table_retire.contains("let validated = PhysAddr(retirement.root());"));
+    assert!(table_retire.contains("quarantine_rejected_tables"));
+    assert!(table_retire.contains("rejected_tables"));
+    assert!(table_retire.contains("quarantine_root_with_frames"));
+    assert!(frame.contains("TABLE_RELEASING"));
+    assert!(frame.contains("IrqSpinLock<Option<State>>"));
+    assert!(frame.contains("IrqSpinLock<Option<HoldTable<'static>>>"));
+    assert!(frame.contains("test_release_pause_point"));
+    assert!(frame.contains("free_in_allocator"));
+    assert!(!frame.contains("let mut mapper = match table_retire"));
     assert!(protect_complete.contains("pub struct TlbWait"));
     assert!(!protect_complete.contains("fn table_retirement_disposition(completed: bool)"));
     // The capture path gates frame release on removal AND completion, and failed captures move

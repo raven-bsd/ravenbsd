@@ -127,11 +127,18 @@ pub struct ManagedRun {
     pub reserved: bool,
 }
 
+/// Bytes of the combined per-frame pin, share and table-state allocation.
+///
+/// The bootstrap allocates these arrays as one contiguous block per buddy zone: two `u16`
+/// counters followed by the `u8` table-ownership state. Simulation and placement must use this
+/// exact sizing.
+pub const fn hold_bytes_per_frame() -> u64 {
+    2 * core::mem::size_of::<u16>() as u64 + core::mem::size_of::<u8>() as u64
+}
+
 /// Bytes of per-frame descriptor, hold-counter and table-ownership metadata.
 pub const fn metadata_bytes_per_frame() -> u64 {
-    core::mem::size_of::<Block>() as u64
-        + 2 * core::mem::size_of::<u16>() as u64
-        + core::mem::size_of::<u8>() as u64
+    core::mem::size_of::<Block>() as u64 + hold_bytes_per_frame()
 }
 
 /// Largest number of frames one buddy instance can manage for `ORDERS`.
@@ -328,13 +335,47 @@ impl<'a> MetadataCursor<'a> {
     }
 }
 
-struct LayoutSummary {
-    managed: u64,
-    reserved: u64,
-    zones: u64,
-    header_bytes: u64,
-    lowest: Option<u64>,
-    highest: Option<u64>,
+/// Summary produced by the single authoritative metadata layout walk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayoutSummary {
+    /// Managed frames left after metadata tails are removed.
+    pub managed: u64,
+    /// Initially reserved managed frames.
+    pub reserved: u64,
+    /// Number of buddy/hold zones.
+    pub zones: u64,
+    /// Exact header bytes reserved for buddy and hold arrays.
+    pub header_bytes: u64,
+    /// Lowest managed frame, if any.
+    pub lowest: Option<u64>,
+    /// Highest managed frame, if any.
+    pub highest: Option<u64>,
+}
+
+/// Kind of one metadata allocation emitted by [`walk_metadata_layout`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetadataKind {
+    /// Buddy/hold header arrays.
+    Header,
+    /// Per-zone buddy descriptor array.
+    Descriptors,
+    /// Combined per-zone pin/share/table-state array.
+    Holds,
+}
+
+/// One metadata range emitted by [`walk_metadata_layout`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MetadataAllocation {
+    /// Allocation purpose.
+    pub kind: MetadataKind,
+    /// Physical byte address chosen by the cursor.
+    pub physical: u64,
+    /// Exact byte length requested.
+    pub bytes: u64,
+    /// First frame of the associated zone (zero for the header).
+    pub base_frame: u64,
+    /// Frame count of the associated zone (zero for the header).
+    pub frame_count: u64,
 }
 
 fn zone_upper_bound(frames: u64, zone_max_frames: u64) -> Option<u64> {
@@ -342,10 +383,16 @@ fn zone_upper_bound(frames: u64, zone_max_frames: u64) -> Option<u64> {
     (frames / zone_max_frames).checked_add(extra)
 }
 
-fn simulate_layout<const ORDERS: usize>(
+/// Walk the exact metadata allocation sequence used by bootstrap.
+///
+/// This is the single sizing and placement calculation shared by planning, bootstrap and tests.
+/// The visitor receives the header allocation followed by one descriptor allocation and one
+/// combined hold/table-state allocation per buddy zone. Returning `false` aborts placement.
+pub fn walk_metadata_layout<const ORDERS: usize>(
     runs: &[Run],
     total_pages: u64,
     zone_max_frames: u64,
+    mut visit: impl FnMut(MetadataAllocation) -> bool,
 ) -> Option<LayoutSummary> {
     let mut managed = 0u64;
     let mut reserved = 0u64;
@@ -372,25 +419,54 @@ fn simulate_layout<const ORDERS: usize>(
     }
     let zone_count = usize::try_from(zones).ok()?;
     let (_, header_bytes) = header_layout::<ORDERS>(zone_count)?;
+    let header_bytes_u64 = u64::try_from(header_bytes).ok()?;
     let mut cursor = MetadataCursor::new(runs, total_pages);
-    cursor.allocate(u64::try_from(header_bytes).ok()?, 16)?;
+    let header_physical = cursor.allocate(header_bytes_u64, 16)?;
+    if !visit(MetadataAllocation {
+        kind: MetadataKind::Header,
+        physical: header_physical,
+        bytes: header_bytes_u64,
+        base_frame: 0,
+        frame_count: 0,
+    }) {
+        return None;
+    }
     for (index, run) in runs.iter().enumerate() {
         let pages = backing_pages_for_run(runs, total_pages, index)?;
         let mut remaining = run.frame_count.checked_sub(pages)?;
+        let mut base = run.base_frame;
         while remaining > 0 {
             let chunk = chunk_frames_with_limit(remaining, zone_max_frames);
             if chunk == 0 {
                 return None;
             }
             let descriptors = chunk.checked_mul(core::mem::size_of::<Block>() as u64)?;
-            cursor.allocate(
+            let descriptor_physical = cursor.allocate(
                 descriptors,
                 u64::try_from(core::mem::align_of::<Block>()).ok()?,
             )?;
-            let holds = chunk
-                .checked_mul(2)?
-                .checked_mul(core::mem::size_of::<u16>() as u64)?;
-            cursor.allocate(holds, u64::try_from(core::mem::align_of::<u16>()).ok()?)?;
+            if !visit(MetadataAllocation {
+                kind: MetadataKind::Descriptors,
+                physical: descriptor_physical,
+                bytes: descriptors,
+                base_frame: base,
+                frame_count: chunk,
+            }) {
+                return None;
+            }
+            let holds = chunk.checked_mul(hold_bytes_per_frame())?;
+            let holds_physical =
+                cursor.allocate(holds, u64::try_from(core::mem::align_of::<u16>()).ok()?)?;
+            if !visit(MetadataAllocation {
+                kind: MetadataKind::Holds,
+                physical: holds_physical,
+                bytes: holds,
+                base_frame: base,
+                frame_count: chunk,
+            }) {
+                return None;
+            }
+            base = base.checked_add(chunk)?;
             remaining = remaining.checked_sub(chunk)?;
         }
     }
@@ -398,10 +474,18 @@ fn simulate_layout<const ORDERS: usize>(
         managed,
         reserved,
         zones,
-        header_bytes: u64::try_from(header_bytes).ok()?,
+        header_bytes: header_bytes_u64,
         lowest,
         highest,
     })
+}
+
+fn simulate_layout<const ORDERS: usize>(
+    runs: &[Run],
+    total_pages: u64,
+    zone_max_frames: u64,
+) -> Option<LayoutSummary> {
+    walk_metadata_layout::<ORDERS>(runs, total_pages, zone_max_frames, |_| true)
 }
 
 fn plan_with_division<const ORDERS: usize>(

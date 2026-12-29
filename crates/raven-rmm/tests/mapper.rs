@@ -127,7 +127,8 @@ impl Harness {
 
     fn with<R>(&mut self, f: impl FnOnce(&mut Mapper<'_, FakeAlloc, FakePhys, FakeTlb>) -> R) -> R {
         let mut mapper =
-            Mapper::new(self.root, &mut self.alloc, &self.phys, &mut self.tlb).expect("valid root");
+            Mapper::with_identity(self.root, 1, &mut self.alloc, &self.phys, &mut self.tlb)
+                .expect("valid root");
         f(&mut mapper)
     }
 
@@ -307,11 +308,17 @@ fn unmap_defers_empty_table_release_until_completion() {
             "detached table frames stay unavailable before completion"
         );
         // Simulate a successful architecture completion: only now do the frames become reusable.
-        detached.consume(|frames| {
-            for frame in frames {
-                mapper.allocator_mut().free(*frame);
-            }
-        });
+        assert!(
+            detached.seal(),
+            "test completion seals the bound collection"
+        );
+        detached
+            .consume(|frames| {
+                for frame in frames {
+                    mapper.allocator_mut().free(*frame);
+                }
+            })
+            .expect("sealed collection");
         assert_eq!(mapper.allocator_mut().freed_count(), before + 3);
     });
 }

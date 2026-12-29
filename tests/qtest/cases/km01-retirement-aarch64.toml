@@ -38,7 +38,22 @@ regex = 'km01 +failed-quarantine data=1 tables=[1-9][0-9]*$'
 regex = 'km01 +root-quarantine ok roots=1 tables=[0-9]+$'
 
 [[expect]]
+regex = 'km01 +partial-root-quarantine ok tables=4$'
+
+[[expect]]
+regex = 'km01 +refused-teardown ok tables=0$'
+
+[[expect]]
 regex = 'km01 +quarantine-capacity ok overflow=[1-9][0-9]* leaked-tables=50$'
+
+[[expect]]
+regex = 'km01 +partial-root-overflow ok tables=4$'
+
+[[expect]]
+regex = 'km01 +owner-foreign-binding ok$'
+
+[[expect]]
+regex = 'km01 +failed-seal-quarantine ok tables=3$'
 
 [[expect]]
 regex = 'km01 +abandon-quarantine ok tables=3$'
@@ -51,6 +66,12 @@ regex = 'km01 +capture-partial-quarantine ok tables=3$'
 
 [[expect]]
 regex = 'km01 +allocator-boundary ok$'
+
+[[expect]]
+regex = 'km01 +rejected-release-quarantine ok tables=1$'
+
+[[expect]]
+regex = 'km01 +concurrent-release ok$'
 
 [[expect]]
 regex = 'km01 +ok$'

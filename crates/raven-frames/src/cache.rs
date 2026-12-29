@@ -177,6 +177,9 @@ impl<const NCPUS: usize, const CACHE_CAP: usize, const REMOTE_CAP: usize>
     /// The fast path pushes to the CPU's cache; when the cache exceeds the high watermark a batch
     /// is drained back to the source.
     pub fn free(&mut self, source: &mut impl FrameSource, cpu: usize, frame: u64) {
+        if self.contains(frame) {
+            return;
+        }
         if !self.cpus[cpu].push(frame) {
             // Cache full: drain a batch, then retry.
             self.drain_to_source(source, cpu);
@@ -242,6 +245,14 @@ impl<const NCPUS: usize, const CACHE_CAP: usize, const REMOTE_CAP: usize>
             }
         }
         None
+    }
+
+    /// True when `frame` is already held in any cache or remote-free queue.
+    pub fn contains(&self, frame: u64) -> bool {
+        self.cpus[..self.online].iter().any(|cache| {
+            cache.frames[..cache.len].contains(&frame)
+                || cache.remote[..cache.remote_len].contains(&frame)
+        })
     }
 
     /// Total frames cached across all CPUs.

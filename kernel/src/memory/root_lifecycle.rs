@@ -350,6 +350,17 @@ impl RootLifecycle {
         valid
     }
 
+    /// Validate that `incarnation` is an ACTIVE (non-retiring) incarnation for `root`.
+    pub fn validate_active_binding(&self, root: u64, incarnation: RootIncarnation) -> bool {
+        let root = Self::align(root);
+        let guard = self.lock_guard();
+        let valid = self
+            .slot_live_locked(incarnation)
+            .is_some_and(|(_, phys, state)| phys == root && state == ENTRY_STATE_ACTIVE);
+        drop(guard);
+        valid
+    }
+
     /// Physical root address registered for `incarnation`, if the incarnation is live.
     pub fn registered_root(&self, incarnation: RootIncarnation) -> Option<u64> {
         let guard = self.lock_guard();
@@ -752,8 +763,7 @@ impl RootLifecycle {
         root: u64,
         incarnation: RootIncarnation,
     ) -> Result<Retirement<'_>, RetirementError> {
-        let root = Self::align(root);
-        if root == 0 || incarnation.is_none() {
+        if root == 0 || !root.is_multiple_of(0x1000) || incarnation.is_none() {
             return Err(RetirementError::InvalidRoot);
         }
         let guard = self.lock_guard();

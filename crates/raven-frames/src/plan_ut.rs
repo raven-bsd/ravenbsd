@@ -45,29 +45,39 @@ fn verify_layout(runs: &[Run], planned: &Plan) {
     let max_zone = planned.zone_max_frames;
     assert!(max_zone.is_power_of_two());
     assert!(max_zone <= max_zone_frames::<ORDERS>());
-    let mut zones = 0u64;
+    let mut metadata_ranges = Vec::new();
+    let summary = walk_metadata_layout::<ORDERS>(
+        runs,
+        planned.metadata_frames,
+        planned.zone_max_frames,
+        |allocation| {
+            metadata_ranges.push(check_metadata_range(
+                runs,
+                allocation.physical,
+                allocation.bytes,
+            ));
+            true
+        },
+    )
+    .expect("shared metadata placement");
+    assert_eq!(summary.managed, planned.managed_frames);
+    assert_eq!(summary.reserved, planned.reserved_frames);
+    assert_eq!(summary.zones, planned.zone_count);
+    assert_eq!(summary.header_bytes, planned.header_bytes);
+    assert_eq!(summary.lowest, planned.lowest_managed_frame);
+    assert_eq!(summary.highest, planned.highest_managed_frame);
+
     let mut managed = 0u64;
     let mut reserved = 0u64;
     let mut managed_ranges = Vec::new();
     let mut managed_byte_ranges = Vec::new();
-    let mut metadata_ranges = Vec::new();
-    let mut cursor = MetadataCursor::new(runs, planned.metadata_frames);
-    let header_start = cursor
-        .allocate(planned.header_bytes, 16)
-        .expect("header backing");
-    metadata_ranges.push(check_metadata_range(
-        runs,
-        header_start,
-        planned.header_bytes,
-    ));
-
-    for index in 0..runs.len() {
+    for (index, run) in runs.iter().enumerate() {
         let Some(managed_run) = managed_run(planned, runs, index) else {
             continue;
         };
         assert!(managed_run.frame_count > 0);
         if managed_run.reserved {
-            assert!(!runs[index].reserved || managed_run.frame_count == runs[index].frame_count);
+            assert!(!run.reserved || managed_run.frame_count == run.frame_count);
             reserved += managed_run.frame_count;
         }
         managed += managed_run.frame_count;
@@ -79,33 +89,7 @@ fn verify_layout(runs: &[Run], planned: &Plan) {
             managed_run.base_frame * PAGE_SIZE,
             (managed_run.base_frame + managed_run.frame_count) * PAGE_SIZE,
         ));
-
-        let mut remaining = managed_run.frame_count;
-        while remaining > 0 {
-            let frames = chunk_frames_with_limit(remaining, planned.zone_max_frames);
-            assert!(frames.is_power_of_two());
-            assert!(frames <= max_zone);
-            let descriptors = frames * core::mem::size_of::<Block>() as u64;
-            let descriptor_start = cursor
-                .allocate(descriptors, core::mem::align_of::<Block>() as u64)
-                .expect("descriptor backing");
-            metadata_ranges.push(check_metadata_range(runs, descriptor_start, descriptors));
-            let holds = frames * 2 * core::mem::size_of::<u16>() as u64;
-            let holds_start = cursor
-                .allocate(holds, core::mem::align_of::<u16>() as u64)
-                .expect("hold backing");
-            metadata_ranges.push(check_metadata_range(runs, holds_start, holds));
-            let tables = frames * core::mem::size_of::<u8>() as u64;
-            let tables_start = cursor
-                .allocate(tables, core::mem::align_of::<u8>() as u64)
-                .expect("table-state backing");
-            metadata_ranges.push(check_metadata_range(runs, tables_start, tables));
-            remaining -= frames;
-            zones += 1;
-        }
     }
-
-    assert_eq!(zones, planned.zone_count);
     assert_eq!(managed, planned.managed_frames);
     assert_eq!(reserved, planned.reserved_frames);
     assert_eq!(
@@ -541,4 +525,57 @@ fn chunk_helpers_cover_exact_power_boundaries() {
     assert_eq!(align_up(1, 4), Some(4));
     assert_eq!(align_up(u64::MAX, 4), None);
     assert_eq!(align_up(4, 3), None);
+}
+
+#[test]
+fn fragmented_map_plan_guarantees_actual_five_byte_metadata_placement() {
+    let runs = [
+        run(4096, 59, false),
+        run(8192, 59, false),
+        run(16384, 32768, true),
+    ];
+    let planned = plan::<ORDERS>(&runs).expect("fragmented plan");
+    assert_eq!(planned.eligible_frames, 32886);
+    assert!(planned.zone_max_frames <= 4096);
+    assert_eq!(
+        planned.managed_frames + planned.metadata_frames,
+        planned.eligible_frames
+    );
+    let summary = walk_metadata_layout::<ORDERS>(
+        &runs,
+        planned.metadata_frames,
+        planned.zone_max_frames,
+        |_| true,
+    )
+    .expect("shared layout must fit the planned backing");
+    assert_eq!(summary.managed, planned.managed_frames);
+    assert_eq!(summary.reserved, planned.reserved_frames);
+    assert_eq!(summary.zones, planned.zone_count);
+    assert_eq!(summary.header_bytes, planned.header_bytes);
+
+    // Replay the bootstrap sequence exactly: header, descriptor array per zone, then one combined
+    // allocation holding both u16 counter arrays and the per-frame table-state byte (5 bytes/frame).
+    let mut cursor = MetadataCursor::new(&runs, planned.metadata_frames);
+    cursor
+        .allocate(planned.header_bytes, 16)
+        .expect("header placement");
+    for index in 0..runs.len() {
+        let Some(managed) = managed_run(&planned, &runs, index) else {
+            continue;
+        };
+        let mut remaining = managed.frame_count;
+        while remaining > 0 {
+            let chunk = chunk_frames_with_limit(remaining, planned.zone_max_frames);
+            let descriptors = chunk * core::mem::size_of::<Block>() as u64;
+            cursor
+                .allocate(descriptors, core::mem::align_of::<Block>() as u64)
+                .expect("descriptor placement");
+            let holds = chunk
+                * (2 * core::mem::size_of::<u16>() as u64 + core::mem::size_of::<u8>() as u64);
+            cursor
+                .allocate(holds, core::mem::align_of::<u16>() as u64)
+                .expect("combined hold/table-state placement");
+            remaining -= chunk;
+        }
+    }
 }

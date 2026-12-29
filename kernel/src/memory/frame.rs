@@ -17,10 +17,9 @@ use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::kprintln;
-use crate::log::SpinMutex;
+use crate::sync::IrqSpinLock;
 use raven_bootinfo::{MemoryKind, MemoryRegion};
-use raven_rmm::PhysAddr as PagePhysAddr;
-use spin::Mutex;
+use raven_rmm::{PageList, PhysAddr as PagePhysAddr};
 
 #[path = "frame_bootstrap.rs"]
 #[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
@@ -45,7 +44,9 @@ use buddy::{BuddyAllocator, FrameState, NoPager};
 use cache::FrameCache;
 #[cfg(test)]
 use hold::HoldSegment;
-use hold::{HoldTable, TABLE_CONSTRUCTION, TABLE_DETACHED, TABLE_LIVE, TABLE_NORMAL};
+use hold::{
+    HoldTable, TABLE_CONSTRUCTION, TABLE_DETACHED, TABLE_LIVE, TABLE_NORMAL, TABLE_RELEASING,
+};
 use pool::FramePool;
 
 /// Per-CPU magazine statistics.
@@ -155,7 +156,8 @@ impl LocalCache {
 }
 
 /// Local magazines, one per possible CPU. The allocator lock is taken only by a refill.
-static LOCAL: [SpinMutex<LocalCache>; NCPUS] = [const { SpinMutex::new(LocalCache::new()) }; NCPUS];
+static LOCAL: [IrqSpinLock<LocalCache>; NCPUS] =
+    [const { IrqSpinLock::new(LocalCache::new()) }; NCPUS];
 
 type Buddy<'a> = BuddyAllocator<'a, ORDERS, NoPager>;
 type Cache = FrameCache<NCPUS, CACHE_CAP, REMOTE_CAP>;
@@ -267,12 +269,58 @@ struct State {
     metadata_bytes: u64,
 }
 
-static ALLOCATOR: SpinMutex<Option<State>> = SpinMutex::new(None);
+static ALLOCATOR: IrqSpinLock<Option<State>> = IrqSpinLock::new(None);
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
 static PERCPU_ENABLED: AtomicBool = AtomicBool::new(true);
 
 /// Batched allocation calls, frames returned, and cycles spent waiting for and holding the
 /// allocator lock. These measure the heap's bounded allocation batches, not every caller.
+/// Deterministic selftest pause inside table release/construction-unwind critical sections.
+static TEST_RELEASE_PAUSE_ARMED: AtomicBool = AtomicBool::new(false);
+static TEST_RELEASE_PAUSE_REACHED: AtomicBool = AtomicBool::new(false);
+static TEST_RELEASE_PAUSE_TARGET: AtomicU64 = AtomicU64::new(0);
+static TEST_RELEASE_PAUSE_CURRENT: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn test_arm_release_pause(frame: u64) {
+    TEST_RELEASE_PAUSE_TARGET.store(frame, Ordering::Release);
+    TEST_RELEASE_PAUSE_REACHED.store(false, Ordering::Release);
+    TEST_RELEASE_PAUSE_ARMED.store(true, Ordering::Release);
+}
+
+pub(crate) fn test_disarm_release_pause() {
+    TEST_RELEASE_PAUSE_ARMED.store(false, Ordering::Release);
+    TEST_RELEASE_PAUSE_REACHED.store(false, Ordering::Release);
+    TEST_RELEASE_PAUSE_TARGET.store(0, Ordering::Release);
+    TEST_RELEASE_PAUSE_CURRENT.store(0, Ordering::Release);
+}
+
+pub(crate) fn test_release_pause_reached() -> bool {
+    TEST_RELEASE_PAUSE_REACHED.load(Ordering::Acquire)
+}
+
+pub(crate) fn test_release_pause_current() -> u64 {
+    TEST_RELEASE_PAUSE_CURRENT.load(Ordering::Acquire)
+}
+
+fn test_release_pause_point(frame: u64) {
+    if !TEST_RELEASE_PAUSE_ARMED.load(Ordering::Acquire)
+        || !TEST_RELEASE_PAUSE_ARMED.swap(false, Ordering::AcqRel)
+    {
+        return;
+    }
+    let target = TEST_RELEASE_PAUSE_TARGET.load(Ordering::Acquire);
+    if target != 0 && target != frame {
+        return;
+    }
+    TEST_RELEASE_PAUSE_CURRENT.store(frame, Ordering::Release);
+    TEST_RELEASE_PAUSE_REACHED.store(true, Ordering::Release);
+    let start = crate::time::now_ns();
+    while crate::time::now_ns().saturating_sub(start) < 25_000_000 {
+        core::hint::spin_loop();
+    }
+    TEST_RELEASE_PAUSE_REACHED.store(false, Ordering::Release);
+}
+
 static BATCH_CALLS: AtomicU64 = AtomicU64::new(0);
 static BATCH_FRAMES: AtomicU64 = AtomicU64::new(0);
 static BATCH_WAIT_CYCLES: AtomicU64 = AtomicU64::new(0);
@@ -294,7 +342,7 @@ static MAGAZINE_DRAINS: AtomicU64 = AtomicU64::new(0);
 static MAGAZINE_DRAINED: AtomicU64 = AtomicU64::new(0);
 
 /// Dynamic hold and copy-on-write counters, installed by [`init`].
-static FRAME_HOLDS: Mutex<Option<HoldTable<'static>>> = Mutex::new(None);
+static FRAME_HOLDS: IrqSpinLock<Option<HoldTable<'static>>> = IrqSpinLock::new(None);
 
 /// Pin every frame in `frames` with one registry lock acquisition.
 ///
@@ -707,23 +755,38 @@ pub fn alloc_zeroed_frame() -> Option<PhysAddr> {
 
 /// Allocate one frame for a page table, marking it as construction-owned until linked/live.
 pub(crate) fn alloc_zeroed_table_frame() -> Option<PhysAddr> {
-    let physical = alloc_zeroed_frame()?;
-    let mut holds = FRAME_HOLDS.lock();
-    if holds
-        .as_mut()
-        .is_some_and(|table| table.transition_table(physical.0, TABLE_NORMAL, TABLE_CONSTRUCTION))
-    {
-        return Some(physical);
+    // Claim construction ownership while the frame is still hidden behind both locks so a
+    // competing generic free can never observe a fresh allocation as an ordinary frame.
+    let physical = {
+        let mut holds = FRAME_HOLDS.lock();
+        let physical = alloc_frame()?;
+        test_release_pause_point(physical.0);
+        let claimed = holds.as_mut().is_some_and(|table| {
+            table.transition_table(physical.0, TABLE_NORMAL, TABLE_CONSTRUCTION)
+        });
+        if !claimed {
+            let stale_table = holds
+                .as_ref()
+                .and_then(|table| table.table_state(physical.0))
+                .is_some_and(|state| state != TABLE_NORMAL);
+            drop(holds);
+            if !stale_table {
+                let _ = free_frame(physical);
+            }
+            return None;
+        }
+        physical
+    };
+    let pointer = phys_to_virt(physical);
+    if pointer.is_null() {
+        let _ = free_unlinked_table_frame(physical);
+        return None;
     }
-    let stale_table = holds
-        .as_ref()
-        .and_then(|table| table.table_state(physical.0))
-        .is_some_and(|state| state != TABLE_NORMAL);
-    drop(holds);
-    if !stale_table {
-        let _ = free_allocated_frame(physical);
+    // SAFETY: `physical` is a freshly claimed construction frame and the HHDM maps it writable.
+    unsafe {
+        core::ptr::write_bytes(pointer, 0, PAGE_SIZE as usize);
     }
-    None
+    Some(physical)
 }
 
 fn table_state(physical: u64) -> Option<u8> {
@@ -745,6 +808,11 @@ pub(crate) fn mark_table_live(frame: PhysAddr) -> bool {
     transition_table_state(frame.0, TABLE_CONSTRUCTION, TABLE_LIVE)
 }
 
+/// Mark a construction table frame as linked/live in a page-table tree.
+pub(crate) fn mark_table_unlinked(frame: PhysAddr) -> bool {
+    transition_table_state(frame.0, TABLE_LIVE, TABLE_CONSTRUCTION)
+}
+
 /// Mark a live table frame as detached into a bound removal owner.
 pub(crate) fn mark_table_detached(frame: PhysAddr) -> bool {
     transition_table_state(frame.0, TABLE_LIVE, TABLE_DETACHED)
@@ -760,38 +828,80 @@ pub(crate) fn free_unlinked_table_frame(frame: PhysAddr) -> Result<(), FreeError
     if !frame.0.is_multiple_of(PAGE_SIZE) {
         return Err(FreeError::OutOfRange);
     }
-    if !transition_table_state(frame.0, TABLE_CONSTRUCTION, TABLE_NORMAL) {
+    RELEASE_LOCKS.fetch_add(1, Ordering::AcqRel);
+    RELEASE_BATCHES.fetch_add(1, Ordering::AcqRel);
+    let mut holds = FRAME_HOLDS.lock();
+    let mut allocator = ALLOCATOR.lock();
+    let Some(table) = holds.as_mut() else {
+        return Err(FreeError::TableOwned);
+    };
+    if !table.transition_table(frame.0, TABLE_CONSTRUCTION, TABLE_RELEASING) {
         return Err(FreeError::TableOwned);
     }
-    if let Err(error) = free_allocated_frame(frame) {
-        let _ = transition_table_state(frame.0, TABLE_NORMAL, TABLE_CONSTRUCTION);
-        return Err(error);
+    test_release_pause_point(frame.0);
+    let result = match allocator.as_mut() {
+        Some(state) => free_in_allocator(state, frame),
+        None => Err(FreeError::OutOfRange),
+    };
+    match result {
+        Ok(()) => {
+            let _ = table.transition_table(frame.0, TABLE_RELEASING, TABLE_NORMAL);
+            Ok(())
+        }
+        Err(error) => {
+            let _ = table.transition_table(frame.0, TABLE_RELEASING, TABLE_CONSTRUCTION);
+            Err(error)
+        }
     }
-    Ok(())
 }
 
 /// Release a validated detached table frame batch through the kernel retirement authority.
 ///
 /// Every frame must be in the `Detached` state; generic/copy-derived addresses outside a
-/// validated owner are rejected without entering the allocator. Returns `(freed, rejected)`.
+/// validated owner are rejected without entering the allocator. The table state stays in the
+/// non-freeable releasing phase across the allocator commit under the same holds -> allocator
+/// lock order used by generic frees. Rejected frame identities are returned for quarantine.
 pub(crate) fn release_table_frames(
     _authority: &crate::memory::table_retire::TableReleaseAuthority,
     frames: &[PhysAddr],
-) -> (usize, usize) {
+) -> (usize, PageList) {
     let mut freed = 0usize;
-    let mut rejected = 0usize;
+    let mut rejected = PageList::new();
+    if frames.is_empty() {
+        return (0, rejected);
+    }
+    RELEASE_LOCKS.fetch_add(1, Ordering::AcqRel);
+    RELEASE_BATCHES.fetch_add(1, Ordering::AcqRel);
+    let mut holds = FRAME_HOLDS.lock();
+    let mut allocator = ALLOCATOR.lock();
     for frame in frames {
-        if !frame.0.is_multiple_of(PAGE_SIZE)
-            || !transition_table_state(frame.0, TABLE_DETACHED, TABLE_NORMAL)
-        {
-            rejected = rejected.saturating_add(1);
+        let accepted = frame.0.is_multiple_of(PAGE_SIZE)
+            && holds.as_mut().is_some_and(|table| {
+                table.transition_table(frame.0, TABLE_DETACHED, TABLE_RELEASING)
+            });
+        if !accepted {
+            rejected.push(PagePhysAddr(frame.0));
             continue;
         }
-        if free_allocated_frame(*frame).is_ok() {
-            freed = freed.saturating_add(1);
+        test_release_pause_point(frame.0);
+        let result = match allocator.as_mut() {
+            Some(state) => free_in_allocator(state, *frame),
+            None => Err(FreeError::OutOfRange),
+        };
+        if result.is_ok() {
+            let normalized = holds.as_mut().is_some_and(|table| {
+                table.transition_table(frame.0, TABLE_RELEASING, TABLE_NORMAL)
+            });
+            if normalized {
+                freed = freed.saturating_add(1);
+            } else {
+                rejected.push(PagePhysAddr(frame.0));
+            }
         } else {
-            rejected = rejected.saturating_add(1);
-            let _ = transition_table_state(frame.0, TABLE_NORMAL, TABLE_DETACHED);
+            let _ = holds.as_mut().is_some_and(|table| {
+                table.transition_table(frame.0, TABLE_RELEASING, TABLE_DETACHED)
+            });
+            rejected.push(PagePhysAddr(frame.0));
         }
     }
     (freed, rejected)
@@ -802,14 +912,10 @@ pub(crate) fn is_table_frame(frame: PhysAddr) -> bool {
     table_state(frame.0).is_some_and(|state| state != TABLE_NORMAL)
 }
 
-fn free_allocated_frame(phys: PhysAddr) -> Result<(), FreeError> {
+fn free_in_allocator(state: &mut State, phys: PhysAddr) -> Result<(), FreeError> {
     if !phys.0.is_multiple_of(PAGE_SIZE) {
         return Err(FreeError::OutOfRange);
     }
-    RELEASE_LOCKS.fetch_add(1, Ordering::AcqRel);
-    RELEASE_BATCHES.fetch_add(1, Ordering::AcqRel);
-    let mut state = ALLOCATOR.lock();
-    let state = state.as_mut().ok_or(FreeError::OutOfRange)?;
     let result = state.free(phys.0 / PAGE_SIZE);
     if result.is_ok() {
         RELEASE_FRAMES.fetch_add(1, Ordering::AcqRel);
@@ -817,7 +923,7 @@ fn free_allocated_frame(phys: PhysAddr) -> Result<(), FreeError> {
     result
 }
 
-/// Check the reserve and allocate under the same buddy lock, so concurrent
+/// Check the reserve and allocate under the same buddy lock/// Check the reserve and allocate under the same buddy lock, so concurrent
 /// speculative fills also stop above the normal low-water minimum.
 pub(crate) fn alloc_forward_frame() -> Option<PhysAddr> {
     let physical = {
@@ -999,8 +1105,13 @@ pub fn cache_probe() -> FrameCacheReport {
 /// Page-table frames in construction, live or detached states are rejected; only the
 /// confined construction-unwind or validated retirement paths may return them to the pool.
 pub fn free_frame(phys: PhysAddr) -> Result<(), FreeError> {
-    // Hold the table-state lock across the check and allocator return so a concurrent
-    // detachment or validated table release cannot race the generic free path.
+    if !phys.0.is_multiple_of(PAGE_SIZE) {
+        return Err(FreeError::OutOfRange);
+    }
+    RELEASE_LOCKS.fetch_add(1, Ordering::AcqRel);
+    RELEASE_BATCHES.fetch_add(1, Ordering::AcqRel);
+    // One consistent lock order serializes table ownership transitions, table claims/returns and
+    // generic frees: frame holds first, then allocator.
     let holds = FRAME_HOLDS.lock();
     if holds
         .as_ref()
@@ -1009,7 +1120,9 @@ pub fn free_frame(phys: PhysAddr) -> Result<(), FreeError> {
     {
         return Err(FreeError::TableOwned);
     }
-    free_allocated_frame(phys)
+    let mut state = ALLOCATOR.lock();
+    let state = state.as_mut().ok_or(FreeError::OutOfRange)?;
+    free_in_allocator(state, phys)
 }
 
 /// Free a bounded batch of ordinary frames under one global allocator lock.
@@ -1039,11 +1152,10 @@ pub fn free_batch(frames: &[PhysAddr]) -> usize {
         {
             continue;
         }
-        if state.free(physical.0 / PAGE_SIZE).is_ok() {
+        if free_in_allocator(state, *physical).is_ok() {
             freed = freed.saturating_add(1);
         }
     }
-    RELEASE_FRAMES.fetch_add(freed as u64, Ordering::AcqRel);
     freed
 }
 
@@ -1075,6 +1187,9 @@ impl State {
                     .map_err(|_| FreeError::OutOfRange);
             }
             Some(FrameState::Allocated) => {}
+        }
+        if self.cache.contains(frame) {
+            return Err(FreeError::DoubleFree);
         }
         if self.percpu {
             let cpu = crate::sched::smp::percpu::this_cpu();

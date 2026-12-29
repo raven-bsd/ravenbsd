@@ -11,12 +11,106 @@
 
 #![allow(dead_code)] // S08/S24 construct and use address spaces.
 
-use raven_rmm::{MapError, PhysAddr};
-
-use crate::memory::paging::{
-    self, KernelFrameAllocator, KernelMapper, KernelPhysMemory, KernelTlb,
+use raven_rmm::{
+    DetachedTables, FreshMap, MapError, PageFlags, PageSize, PhysAddr, UnmapRange, VirtAddr,
 };
-use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootIncarnation};
+
+#[cfg(target_arch = "x86_64")]
+use crate::memory::paging;
+use crate::memory::paging::{KernelFrameAllocator, KernelMapper, KernelPhysMemory, KernelTlb};
+use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootIncarnation, RootLease};
+use crate::memory::table_retire::{self, PendingTableRetirement};
+
+/// A mapper over an address-space root that cannot perform unguarded table pruning.
+///
+/// Only the bound [`RemovalOwner`] obtains the underlying mapper and its private detached
+/// collection; ordinary mapping/protection code sees this wrapper's safe surface.
+pub struct AddressSpaceMapper<'a> {
+    inner: KernelMapper<'a>,
+}
+
+impl<'a> AddressSpaceMapper<'a> {
+    /// Map one page.
+    pub fn map(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        flags: PageFlags,
+        size: PageSize,
+    ) -> Result<(), MapError> {
+        self.inner.map(virt, phys, flags, size)
+    }
+
+    /// Unmap one leaf without detaching empty intermediate tables.
+    pub fn unmap(&mut self, virt: VirtAddr) -> Result<PhysAddr, MapError> {
+        self.inner.unmap(virt)
+    }
+
+    /// Translate a virtual address.
+    pub fn translate(&mut self, virt: VirtAddr) -> Option<(PhysAddr, PageFlags, PageSize)> {
+        self.inner.translate(virt)
+    }
+
+    /// Count mapped base pages in a range.
+    pub fn count_mapped_pages(&self, start: VirtAddr, len: u64) -> u64 {
+        self.inner.count_mapped_pages(start, len)
+    }
+
+    /// Change leaf protections.
+    pub fn protect(&mut self, virt: VirtAddr, flags: PageFlags) -> Result<(), MapError> {
+        self.inner.protect(virt, flags)
+    }
+
+    /// Map a contiguous range with mixed page sizes.
+    pub fn map_range(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        len: u64,
+        flags: PageFlags,
+    ) -> Result<(), MapError> {
+        self.inner.map_range(virt, phys, len, flags)
+    }
+
+    /// Map a fresh contiguous range.
+    pub fn map_fresh_range(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        len: u64,
+        flags: PageFlags,
+    ) -> Result<u64, MapError> {
+        self.inner.map_fresh_range(virt, phys, len, flags)
+    }
+
+    /// Map fresh non-contiguous pages.
+    pub fn map_fresh_pages(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+    ) -> Result<u64, MapError> {
+        self.inner.map_fresh_pages(virt, frames, flags)
+    }
+
+    /// Map fresh pages and report their publication counts.
+    pub fn map_fresh_pages_counted(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+    ) -> Result<FreshMap, MapError> {
+        self.inner.map_fresh_pages_counted(virt, frames, flags)
+    }
+
+    /// Allocate a new address-space root copying another root's upper half.
+    pub fn new_address_space(
+        &mut self,
+        copy_kernel_half_from: PhysAddr,
+    ) -> Result<PhysAddr, MapError> {
+        self.inner.new_address_space(copy_kernel_half_from)
+    }
+}
 
 /// A user address space root.
 pub struct AddressSpace {
@@ -46,6 +140,9 @@ impl AddressSpace {
             }
         };
         if !crate::memory::frame::mark_table_live(crate::memory::frame::PhysAddr(root.0)) {
+            let _ = ROOT_LIFECYCLE
+                .begin_retirement(root.0, incarnation)
+                .map(|retirement| ROOT_LIFECYCLE.finish_retirement(retirement));
             return Err(MapError::OutOfFrames);
         }
         Ok(Self {
@@ -69,6 +166,9 @@ impl AddressSpace {
             }
         };
         if !crate::memory::frame::mark_table_live(root) {
+            let _ = ROOT_LIFECYCLE
+                .begin_retirement(root.0, incarnation)
+                .map(|retirement| ROOT_LIFECYCLE.finish_retirement(retirement));
             return Err(MapError::OutOfFrames);
         }
         Ok(Self {
@@ -90,26 +190,248 @@ impl AddressSpace {
         self.incarnation
     }
 
-    /// A mapper over this address space with the architecture's descriptor encoding.
-    pub fn mapper(&mut self) -> Result<KernelMapper<'_>, MapError> {
+    fn raw_mapper_with_identity(&mut self, identity: u64) -> Result<KernelMapper<'_>, MapError> {
         #[cfg(target_arch = "x86_64")]
         {
-            raven_rmm::Mapper::new(self.root, &mut self.allocator, &self.memory, &mut self.tlb)
+            raven_rmm::Mapper::with_identity(
+                self.root,
+                identity,
+                &mut self.allocator,
+                &self.memory,
+                &mut self.tlb,
+            )
         }
         #[cfg(target_arch = "aarch64")]
         {
-            raven_rmm::Mapper::with_encoding(
+            raven_rmm::Mapper::with_encoding_and_identity(
                 self.root,
+                identity,
                 &mut self.allocator,
                 &self.memory,
                 &mut self.tlb,
             )
         }
     }
+
+    /// A mapper over this address space with the architecture's descriptor encoding.
+    pub fn mapper(&mut self) -> Result<AddressSpaceMapper<'_>, MapError> {
+        let inner = self.raw_mapper_with_identity(self.incarnation.raw())?;
+        Ok(AddressSpaceMapper { inner })
+    }
+}
+
+/// Private ownership token created only by `AddressSpace::drop` after the address space is no
+/// longer reachable. Copied physical roots or incarnation numbers cannot mint it.
+pub(crate) struct RootTeardown {
+    root: PhysAddr,
+    incarnation: RootIncarnation,
+}
+
+impl RootTeardown {
+    pub(crate) fn into_parts(self) -> (PhysAddr, RootIncarnation) {
+        (self.root, self.incarnation)
+    }
 }
 
 impl Drop for AddressSpace {
     fn drop(&mut self) {
-        paging::free_user_tables(self.root, self.incarnation);
+        table_retire::retire_address_space(RootTeardown {
+            root: self.root,
+            incarnation: self.incarnation,
+        });
+    }
+}
+
+/// Sealed owner data passed only to the private retirement constructor in `table_retire`.
+/// Its fields and constructor are private to this module; sibling modules cannot forge it.
+pub(crate) struct SealedRemoval {
+    tables: DetachedTables,
+    lease: RootLease<'static>,
+    root: PhysAddr,
+    incarnation: RootIncarnation,
+}
+
+impl SealedRemoval {
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        DetachedTables,
+        RootLease<'static>,
+        PhysAddr,
+        RootIncarnation,
+    ) {
+        (self.tables, self.lease, self.root, self.incarnation)
+    }
+}
+
+/// Owner that binds table removal to an actual address space and the global root lease before
+/// the first pruning operation. The detached collection is private; callers cannot replace,
+/// extract, or relabel it.
+#[must_use]
+pub(crate) struct RemovalOwner {
+    root: PhysAddr,
+    incarnation: RootIncarnation,
+    lease: Option<RootLease<'static>>,
+    tables: Option<DetachedTables>,
+    failed: bool,
+}
+
+impl RemovalOwner {
+    /// Begin a bound removal for `aspace` by acquiring the global registry lease here.
+    pub(crate) fn begin(aspace: &AddressSpace, start: u64, len: u64) -> Option<Self> {
+        let root = aspace.root();
+        let incarnation = aspace.root_incarnation();
+        let lease = ROOT_LIFECYCLE.lease_root(root.0, incarnation)?;
+        if !ROOT_LIFECYCLE.validate_active_binding(root.0, incarnation) {
+            return None;
+        }
+        let tables = DetachedTables::begin_removal(root, incarnation.raw(), start, len)?;
+        Some(Self {
+            root,
+            incarnation,
+            lease: Some(lease),
+            tables: Some(tables),
+            failed: false,
+        })
+    }
+
+    fn check_binding_live(&self) -> bool {
+        let root = self.root.0;
+        ROOT_LIFECYCLE.validate_active_binding(root, self.incarnation)
+            && self.lease.as_ref().is_some_and(|lease| {
+                lease.root() == root && lease.incarnation() == self.incarnation
+            })
+            && self.tables.as_ref().is_some_and(|tables| {
+                tables.root() == Some(self.root) && tables.identity() == self.incarnation.raw()
+            })
+    }
+
+    fn check_address_space(&self, aspace: &AddressSpace) -> bool {
+        aspace.root() == self.root
+            && aspace.root_incarnation() == self.incarnation
+            && self.check_binding_live()
+    }
+
+    /// Remove one 4 KiB leaf from this owner's address space, detaching empty tables into its
+    /// private bound collection. Any error makes the removal terminal.
+    pub(crate) fn unmap_page(
+        &mut self,
+        aspace: &mut AddressSpace,
+        virt: VirtAddr,
+    ) -> Result<PhysAddr, MapError> {
+        if self.failed || !self.check_address_space(aspace) {
+            self.failed = true;
+            return Err(MapError::RemovalBinding);
+        }
+        let mut mapper = match aspace.raw_mapper_with_identity(self.incarnation.raw()) {
+            Ok(mapper) => mapper,
+            Err(error) => {
+                self.failed = true;
+                return Err(error);
+            }
+        };
+        let Some(tables) = self.tables.as_mut() else {
+            self.failed = true;
+            return Err(MapError::RemovalBinding);
+        };
+        let result = mapper.unmap_retiring(virt, tables);
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    /// Remove a 4 KiB range from this owner's address space. Partial errors make the owner
+    /// terminal so only quarantine is available.
+    pub(crate) fn unmap_range(
+        &mut self,
+        aspace: &mut AddressSpace,
+        virt: VirtAddr,
+        len: u64,
+    ) -> Result<UnmapRange, MapError> {
+        if self.failed || !self.check_address_space(aspace) {
+            self.failed = true;
+            return Err(MapError::RemovalBinding);
+        }
+        let mut mapper = match aspace.raw_mapper_with_identity(self.incarnation.raw()) {
+            Ok(mapper) => mapper,
+            Err(error) => {
+                self.failed = true;
+                return Err(error);
+            }
+        };
+        let Some(tables) = self.tables.as_mut() else {
+            self.failed = true;
+            return Err(MapError::RemovalBinding);
+        };
+        let result = mapper.unmap_range_retiring(virt, len, tables);
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    /// Read-only count of detached table frames still owned by this removal.
+    pub(crate) fn detached_len(&self) -> usize {
+        self.tables.as_ref().map_or(0, DetachedTables::len)
+    }
+
+    /// Read-only membership check for a frame identity; grants no release authority.
+    pub(crate) fn contains_detached_frame(&self, frame: PhysAddr) -> bool {
+        self.tables
+            .as_ref()
+            .is_some_and(|tables| tables.contains_frame(frame))
+    }
+
+    /// True once a removal error made this owner terminal for quarantine only.
+    pub(crate) fn is_failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Seal the removal and convert it into a single-use completion owner.
+    pub(crate) fn seal(mut self) -> Option<PendingTableRetirement> {
+        if self.failed || !self.check_binding_live() {
+            self.fail_quarantine();
+            return None;
+        }
+        let (Some(tables), Some(lease)) = (self.tables.take(), self.lease.take()) else {
+            self.fail_quarantine();
+            return None;
+        };
+        let sealed = SealedRemoval {
+            tables,
+            lease,
+            root: self.root,
+            incarnation: self.incarnation,
+        };
+        match table_retire::pending_from_sealed(sealed) {
+            Ok(pending) => Some(pending),
+            Err(quarantined) => {
+                drop(quarantined);
+                None
+            }
+        }
+    }
+
+    /// Explicitly abandon this removal into a quarantine guard without completing it.
+    pub(crate) fn abandon(mut self) -> table_retire::QuarantinedTables {
+        let tables = self.tables.take();
+        let lease = self.lease.take();
+        table_retire::abandon_owner(tables, lease)
+    }
+
+    fn fail_quarantine(&mut self) {
+        let tables = self.tables.take();
+        let lease = self.lease.take();
+        let guard = table_retire::abandon_owner(tables, lease);
+        drop(guard);
+    }
+}
+
+impl Drop for RemovalOwner {
+    fn drop(&mut self) {
+        if self.tables.is_some() || self.lease.is_some() {
+            self.fail_quarantine();
+        }
     }
 }

@@ -37,6 +37,8 @@ pub const TABLE_CONSTRUCTION: u8 = 1;
 pub const TABLE_LIVE: u8 = 2;
 /// Detached page-table frame awaiting validated architectural retirement.
 pub const TABLE_DETACHED: u8 = 3;
+/// Page-table frame in the non-freeable transition state while the allocator commits a return.
+pub const TABLE_RELEASING: u8 = 4;
 
 /// Per-frame hold counters and table-ownership state for one managed physical segment.
 pub struct HoldSegment<'a> {

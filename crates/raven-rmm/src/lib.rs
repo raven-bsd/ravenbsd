@@ -140,8 +140,18 @@ pub trait FrameAllocator {
         self.free(frame);
     }
 
-    /// Notify the allocator that a newly allocated table frame was linked into a live tree.
-    fn table_linked(&mut self, _frame: PhysAddr) {}
+    /// Close construction ownership before the mapper publishes a parent link to this frame.
+    ///
+    /// Returning false aborts publication; the mapper reverts previously admitted frames and
+    /// unwinds only those that remain construction-owned.
+    fn table_linked(&mut self, _frame: PhysAddr) -> bool {
+        true
+    }
+
+    /// Revert a construction-right revocation that happened before publication.
+    fn table_unlinked(&mut self, _frame: PhysAddr) -> bool {
+        true
+    }
 
     /// Notify the allocator that an attached table frame is being detached into a removal owner.
     ///

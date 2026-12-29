@@ -53,6 +53,7 @@ pub struct DetachedTables {
     removed_end: u64,
     bound: bool,
     sealed: bool,
+    failed: bool,
 }
 
 impl DetachedTables {
@@ -71,6 +72,7 @@ impl DetachedTables {
             removed_end: 0,
             bound: false,
             sealed: false,
+            failed: false,
         }
     }
 
@@ -99,6 +101,7 @@ impl DetachedTables {
             removed_end: end,
             bound: true,
             sealed: false,
+            failed: false,
         })
     }
 
@@ -130,6 +133,20 @@ impl DetachedTables {
     /// True after [`Self::seal`].
     pub const fn is_sealed(&self) -> bool {
         self.sealed
+    }
+
+    /// True after a removal operation failed after detaching a prefix.
+    pub const fn is_failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Mark the removal terminal after a partial failure; failed collections cannot be sealed,
+    /// extended, or consumed.
+    pub(crate) fn mark_failed(&mut self) {
+        if self.bound {
+            self.failed = true;
+            self.sealed = false;
+        }
     }
 
     /// The bound root, when this collection is bound.
@@ -191,7 +208,7 @@ impl DetachedTables {
     /// Seal the removal before architectural completion. Once sealed, no further frames or
     /// coverage may be added to this operation.
     pub fn seal(&mut self) -> bool {
-        if !self.bound || self.sealed {
+        if !self.bound || self.sealed || self.failed {
             return false;
         }
         if self.len != 0 && self.removed_start.is_none() {
@@ -201,19 +218,37 @@ impl DetachedTables {
         true
     }
 
-    /// Consume the collection and pass its retained frames once to `consumer`.
+    /// Consume a sealed collection and pass its retained frames once to `consumer`.
     ///
-    /// This is the only way to obtain frame identities. Consumption prevents rebinding of the
-    /// same collection; the kernel allocator boundary rejects copied addresses used without a
-    /// validated release authority.
-    pub fn consume<R>(self, consumer: impl FnOnce(&[PhysAddr]) -> R) -> R {
+    /// Unsealed or failed collections expose no frame identities (`None`). This is the only way
+    /// to obtain frame identities; consumption prevents rebinding of the same collection, and the
+    /// kernel allocator boundary rejects copied addresses used without a validated release
+    /// authority.
+    pub fn consume<R>(self, consumer: impl FnOnce(&[PhysAddr]) -> R) -> Option<R> {
+        if !self.sealed || self.failed {
+            return None;
+        }
         let slice = self.frames.get(..self.len).unwrap_or(&[]);
-        consumer(slice)
+        Some(consumer(slice))
     }
 
-    /// Whether this collection can accept a removal of `[start, start + len)` from `root`.
-    pub(crate) fn accepts_removal(&self, root: PhysAddr, start: u64, len: u64) -> bool {
-        if !self.bound || self.sealed || root != self.root || len == 0 {
+    /// Whether this collection can accept a removal of `[start, start + len)` from `root` and the
+    /// mapper's independent incarnation identity.
+    pub(crate) fn accepts_removal(
+        &self,
+        root: PhysAddr,
+        identity: u64,
+        start: u64,
+        len: u64,
+    ) -> bool {
+        if !self.bound
+            || self.sealed
+            || self.failed
+            || root != self.root
+            || identity == 0
+            || identity != self.identity
+            || len == 0
+        {
             return false;
         }
         let Some(end) = start.checked_add(len) else {
@@ -227,7 +262,7 @@ impl DetachedTables {
 
     /// Record actual removal coverage before pruning. Coverage must lie within the bound range.
     pub(crate) fn record_removed(&mut self, start: u64, len: u64) -> bool {
-        if !self.bound || self.sealed || len == 0 {
+        if !self.bound || self.sealed || self.failed || len == 0 {
             return false;
         }
         let Some(end) = start.checked_add(len) else {

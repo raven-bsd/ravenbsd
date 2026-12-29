@@ -3658,7 +3658,7 @@ fn load_segments(
 }
 
 fn map_step(
-    mapper: &mut paging::KernelMapper<'_>,
+    mapper: &mut crate::memory::aspace::AddressSpaceMapper<'_>,
     data: &[u8],
     step: MapStep,
 ) -> Result<(), ProcessError> {
@@ -3745,7 +3745,7 @@ pub(crate) fn load_segments_from_user(
 }
 
 fn map_step_from_user(
-    mapper: &mut paging::KernelMapper<'_>,
+    mapper: &mut crate::memory::aspace::AddressSpaceMapper<'_>,
     image_base: u64,
     image_len: u64,
     step: MapStep,

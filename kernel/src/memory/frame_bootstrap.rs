@@ -94,104 +94,161 @@ pub(super) fn build_pool_and_holds(
     if u64::try_from(header_used).ok() != Some(planned.header_bytes) {
         return Err(FrameInitError::Overflow);
     }
-    let mut cursor = plan::MetadataCursor::new(runs, planned.metadata_frames);
-    let header_physical = cursor
-        .allocate(planned.header_bytes, 16)
-        .ok_or(FrameInitError::NoMetadataSpace)?;
-    let header_ptr = hhdm_pointer(hhdm, header_physical)?;
-    let zones_ptr = header_ptr.cast::<Buddy<'static>>();
-    let holds_ptr = header_ptr
-        .wrapping_add(hold_offset)
-        .cast::<HoldSegment<'static>>();
+    let mut header_pointer: Option<*mut u8> = None;
+    let mut zones_pointer: Option<*mut Buddy<'static>> = None;
+    let mut holds_pointer: Option<*mut HoldSegment<'static>> = None;
     let mut zones_written = 0usize;
     let mut holds_written = 0usize;
+    let mut pending_descriptor: Option<(u64, u64, u64)> = None;
+    let mut placement_valid = true;
 
-    for index in 0..runs.len() {
-        let Some(managed) = plan::managed_run(planned, runs, index) else {
-            continue;
-        };
-        let mut remaining = managed.frame_count;
-        let mut base = managed.base_frame;
-        while remaining > 0 {
-            let chunk = plan::chunk_frames_with_limit(remaining, planned.zone_max_frames);
-            let chunk_len = usize::try_from(chunk).map_err(|_| FrameInitError::Overflow)?;
-            if zones_written >= zone_count || holds_written >= zone_count || chunk == 0 {
-                return Err(FrameInitError::Overflow);
-            }
-            let descriptor_bytes = chunk
-                .checked_mul(core::mem::size_of::<Block>() as u64)
-                .ok_or(FrameInitError::Overflow)?;
-            let descriptor_physical = cursor
-                .allocate(descriptor_bytes, core::mem::align_of::<Block>() as u64)
-                .ok_or(FrameInitError::NoMetadataSpace)?;
-            let holds_bytes = chunk
-                .checked_mul(
-                    2u64.checked_mul(core::mem::size_of::<u16>() as u64)
-                        .and_then(|bytes| bytes.checked_add(core::mem::size_of::<u8>() as u64))
-                        .ok_or(FrameInitError::Overflow)?,
-                )
-                .ok_or(FrameInitError::Overflow)?;
-            let holds_physical = cursor
-                .allocate(holds_bytes, core::mem::align_of::<u16>() as u64)
-                .ok_or(FrameInitError::NoMetadataSpace)?;
-            let block_ptr = hhdm_pointer(hhdm, descriptor_physical)?.cast::<Block>();
-            let holds_ptr_u16 = hhdm_pointer(hhdm, holds_physical)?.cast::<u16>();
-            // SAFETY: the hold allocation reserves two u16 counters plus one state byte per
-            // frame; offsetting past the two counter arrays stays within that allocation.
-            let tables_ptr = unsafe {
-                hhdm_pointer(hhdm, holds_physical)?
-                    .add(chunk_len.saturating_mul(2 * core::mem::size_of::<u16>()))
-            };
-            // SAFETY: the backing range is a reserved usable-RAM tail mapped through the active
-            // direct map, and every descriptor, counter and table-state byte is initialized
-            // exactly once before typed slices are exposed.
-            unsafe {
-                for descriptor in 0..chunk_len {
-                    block_ptr.add(descriptor).write(Block::zeroed());
+    let summary = plan::walk_metadata_layout::<ORDERS>(
+        runs,
+        planned.metadata_frames,
+        planned.zone_max_frames,
+        |allocation| match allocation.kind {
+            plan::MetadataKind::Header => {
+                if allocation.bytes != planned.header_bytes || allocation.frame_count != 0 {
+                    placement_valid = false;
+                    return false;
                 }
-                core::ptr::write_bytes(holds_ptr_u16, 0, chunk_len * 2);
-                core::ptr::write_bytes(tables_ptr, 0, chunk_len);
+                let header_ptr = match hhdm_pointer(hhdm, allocation.physical) {
+                    Ok(pointer) => pointer,
+                    Err(_) => {
+                        placement_valid = false;
+                        return false;
+                    }
+                };
+                // The header offset was validated against the same zone count and stays inside
+                // the single allocation emitted by the shared layout walk.
+                let holds_ptr = header_ptr
+                    .wrapping_add(hold_offset)
+                    .cast::<HoldSegment<'static>>();
+                header_pointer = Some(header_ptr);
+                zones_pointer = Some(header_ptr.cast::<Buddy<'static>>());
+                holds_pointer = Some(holds_ptr);
+                true
             }
-            // SAFETY: the descriptor, pin, share and table-state ranges are disjoint, initialized
-            // allocations within this zone's reserved metadata backing.
-            let (block_chunk, pin_chunk, share_chunk, table_chunk) = unsafe {
-                (
-                    core::slice::from_raw_parts_mut(block_ptr, chunk_len),
-                    core::slice::from_raw_parts_mut(holds_ptr_u16, chunk_len),
-                    core::slice::from_raw_parts_mut(holds_ptr_u16.add(chunk_len), chunk_len),
-                    core::slice::from_raw_parts_mut(tables_ptr.cast::<u8>(), chunk_len),
-                )
-            };
-            let buddy = Buddy::with_pager(block_chunk, base, chunk, NoPager)
-                .map_err(|_| FrameInitError::Overflow)?;
-            let segment = HoldSegment {
-                base_frame: base,
-                frame_count: chunk,
-                pins: pin_chunk,
-                shares: share_chunk,
-                tables: table_chunk,
-            };
-            // SAFETY: `zones_written` and `holds_written` are bounded by the reserved header
-            // capacity and each array slot is written exactly once before slice publication.
-            unsafe {
-                zones_ptr.add(zones_written).write(buddy);
-                holds_ptr.add(holds_written).write(segment);
+            plan::MetadataKind::Descriptors => {
+                if pending_descriptor.is_some()
+                    || allocation.frame_count == 0
+                    || allocation.bytes
+                        != allocation
+                            .frame_count
+                            .saturating_mul(core::mem::size_of::<Block>() as u64)
+                {
+                    placement_valid = false;
+                    return false;
+                }
+                pending_descriptor = Some((
+                    allocation.physical,
+                    allocation.base_frame,
+                    allocation.frame_count,
+                ));
+                true
             }
-            zones_written = zones_written
-                .checked_add(1)
-                .ok_or(FrameInitError::Overflow)?;
-            holds_written = holds_written
-                .checked_add(1)
-                .ok_or(FrameInitError::Overflow)?;
-            base = base.checked_add(chunk).ok_or(FrameInitError::Overflow)?;
-            remaining = remaining
-                .checked_sub(chunk)
-                .ok_or(FrameInitError::Overflow)?;
-        }
-    }
-    if zones_written != zone_count || holds_written != zone_count {
+            plan::MetadataKind::Holds => {
+                let Some((descriptor_physical, base, chunk)) = pending_descriptor.take() else {
+                    placement_valid = false;
+                    return false;
+                };
+                if allocation.frame_count != chunk
+                    || allocation.base_frame != base
+                    || allocation.bytes != chunk.saturating_mul(plan::hold_bytes_per_frame())
+                    || zones_written >= zone_count
+                    || holds_written >= zone_count
+                {
+                    placement_valid = false;
+                    return false;
+                }
+                let Ok(chunk_len) = usize::try_from(chunk) else {
+                    placement_valid = false;
+                    return false;
+                };
+                let (Some(header_ptr), Some(zones_ptr), Some(holds_ptr)) =
+                    (header_pointer, zones_pointer, holds_pointer)
+                else {
+                    placement_valid = false;
+                    return false;
+                };
+                let Ok(block_ptr) =
+                    hhdm_pointer(hhdm, descriptor_physical).map(|p| p.cast::<Block>())
+                else {
+                    placement_valid = false;
+                    return false;
+                };
+                let Ok(holds_bytes_ptr) = hhdm_pointer(hhdm, allocation.physical) else {
+                    placement_valid = false;
+                    return false;
+                };
+                let holds_ptr_u16 = holds_bytes_ptr.cast::<u16>();
+                // SAFETY: the combined hold allocation reserves two u16 counters followed by the
+                // per-frame table-state byte; the offset stays inside it.
+                let tables_ptr = unsafe {
+                    holds_bytes_ptr.add(chunk_len.saturating_mul(2 * core::mem::size_of::<u16>()))
+                };
+                // SAFETY: the shared layout cursor placed every range inside reserved metadata
+                // tails; this visitor initializes each descriptor and counter/state byte once
+                // before exposing typed slices.
+                unsafe {
+                    for descriptor in 0..chunk_len {
+                        block_ptr.add(descriptor).write(Block::zeroed());
+                    }
+                    core::ptr::write_bytes(holds_ptr_u16, 0, chunk_len * 2);
+                    core::ptr::write_bytes(tables_ptr, 0, chunk_len);
+                }
+                // SAFETY: descriptor, pin, share and table-state ranges are disjoint,
+                // initialized allocations within this zone's reserved metadata backing.
+                let (block_chunk, pin_chunk, share_chunk, table_chunk) = unsafe {
+                    (
+                        core::slice::from_raw_parts_mut(block_ptr, chunk_len),
+                        core::slice::from_raw_parts_mut(holds_ptr_u16, chunk_len),
+                        core::slice::from_raw_parts_mut(holds_ptr_u16.add(chunk_len), chunk_len),
+                        core::slice::from_raw_parts_mut(tables_ptr.cast::<u8>(), chunk_len),
+                    )
+                };
+                let Ok(buddy) = Buddy::with_pager(block_chunk, base, chunk, NoPager) else {
+                    placement_valid = false;
+                    return false;
+                };
+                let segment = HoldSegment {
+                    base_frame: base,
+                    frame_count: chunk,
+                    pins: pin_chunk,
+                    shares: share_chunk,
+                    tables: table_chunk,
+                };
+                // SAFETY: `zones_written` and `holds_written` are bounded by the reserved
+                // header capacity computed from `zone_count`, and each slot is written once.
+                unsafe {
+                    zones_ptr.add(zones_written).write(buddy);
+                    holds_ptr.add(holds_written).write(segment);
+                }
+                zones_written += 1;
+                holds_written += 1;
+                let _ = header_ptr;
+                true
+            }
+        },
+    )
+    .ok_or(FrameInitError::NoMetadataSpace)?;
+    if !placement_valid
+        || pending_descriptor.is_some()
+        || summary.managed != planned.managed_frames
+        || summary.reserved != planned.reserved_frames
+        || summary.zones != planned.zone_count
+        || summary.header_bytes != planned.header_bytes
+        || summary.lowest != planned.lowest_managed_frame
+        || summary.highest != planned.highest_managed_frame
+        || zones_written != zone_count
+        || holds_written != zone_count
+    {
         return Err(FrameInitError::Overflow);
     }
+    let (Some(zones_ptr), Some(holds_ptr)) = (zones_pointer, holds_pointer) else {
+        return Err(FrameInitError::Overflow);
+    };
+
     // SAFETY: every element in both reserved header arrays was initialized above and neither
     // backing range can be reclaimed or aliased while the kernel is running.
     let (zones, segments) = unsafe {

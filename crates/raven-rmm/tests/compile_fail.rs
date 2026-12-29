@@ -98,7 +98,7 @@ fn removed_constructors_accessors_and_private_bindings_fail_to_compile() {
         ),
         (
             "private_literal_construction",
-            "extern crate raven_rmm; use raven_rmm::{DetachedTables, PhysAddr}; pub fn bad() { let _ = DetachedTables { frames: [PhysAddr(0); 16], len: 0, root: PhysAddr(4096), identity: 1, scope_start: 0x400000, scope_len: 4096, removed_start: None, removed_end: 0x401000, bound: true, sealed: false }; }",
+            "extern crate raven_rmm; use raven_rmm::{DetachedTables, PhysAddr}; pub fn bad() { let _ = DetachedTables { frames: [PhysAddr(0); 16], len: 0, root: PhysAddr(4096), identity: 1, scope_start: 0x400000, scope_len: 4096, removed_start: None, removed_end: 0x401000, bound: true, sealed: false, failed: false }; }",
             "private",
         ),
         (
@@ -111,6 +111,21 @@ fn removed_constructors_accessors_and_private_bindings_fail_to_compile() {
             "extern crate raven_rmm; use raven_rmm::DetachedTables; pub fn bad() { let d = DetachedTables::empty(); let _ = d.consume(|_| ()); let _ = d.consume(|_| ()); }",
             "use of moved value",
         ),
+        (
+            "consume_slice_cannot_escape",
+            "extern crate raven_rmm; use raven_rmm::{DetachedTables, PhysAddr}; pub fn bad() -> &'static [PhysAddr] { let mut d = DetachedTables::begin_removal(PhysAddr(4096), 1, 0x400000, 4096).unwrap(); assert!(d.seal()); d.consume(|frames| frames).unwrap() }",
+            "lifetime may not live long enough",
+        ),
+        (
+            "consume_slice_lifetime_escape",
+            "extern crate raven_rmm; use raven_rmm::{DetachedTables, PhysAddr}; pub fn bad() { let mut d = DetachedTables::begin_removal(PhysAddr(4096), 1, 0x400000, 4096).unwrap(); assert!(d.seal()); let escaped = d.consume(|frames| frames); let _ = escaped.map(|frames| frames[0]); }",
+            "lifetime",
+        ),
+        (
+            "begin_removal_is_not_constructible_without_physaddr",
+            "extern crate raven_rmm; use raven_rmm::DetachedTables; pub fn bad() { let _ = DetachedTables::begin_removal(0, 1, 0x400000, 4096); }",
+            "expected `PhysAddr`",
+        ),
     ];
     for (name, source, expected) in cases {
         let output = compile(&root, name, source);
@@ -121,8 +136,8 @@ fn removed_constructors_accessors_and_private_bindings_fail_to_compile() {
             "{name} failed without expected {expected:?}:\n{stderr}"
         );
         assert!(
-            stderr.contains("error[E"),
-            "{name} failed for a non-type error:\n{stderr}"
+            stderr.contains("error"),
+            "{name} failed without a compiler error:\n{stderr}"
         );
     }
 

@@ -816,19 +816,12 @@ impl CaptureRemoval {
             return removal;
         };
         removal.root = space.root().0;
-        let incarnation = space.root_incarnation();
-        let Some(lease) =
-            crate::memory::root_lifecycle::ROOT_LIFECYCLE.lease_root(removal.root, incarnation)
-        else {
-            return removal;
-        };
-        let Some(mut owner) = table_retire::RemovalOwner::begin(lease, base, removal.size) else {
+        let Some(mut owner) = table_retire::RemovalOwner::begin(space, base, removal.size) else {
             return removal;
         };
         let mut removed = false;
         if let Some(virt) = VirtAddr::new(base)
-            && let Ok(mut mapper) = space.mapper()
-            && let Ok(result) = mapper.unmap_range_retiring(virt, removal.size, owner.tables_mut())
+            && let Ok(result) = owner.unmap_range(space, virt, removal.size)
         {
             removal.unmap = result;
             removed = true;

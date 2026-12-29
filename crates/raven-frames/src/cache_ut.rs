@@ -221,3 +221,22 @@ fn four_cpu_million_operation_model() {
 fn single_cpu_model() {
     run_model(1, 200_000);
 }
+
+#[test]
+fn contains_detects_cached_and_remote_frames_and_free_ignores_duplicates() {
+    buddy!(storage, buddy);
+    let mut cache = FrameCache::<2, 8, 8>::new(2, 2, 4, 4, 4);
+    let frame = cache.alloc(&mut buddy, 0).expect("frame");
+    assert!(!cache.contains(frame));
+    cache.free(&mut buddy, 0, frame);
+    assert!(cache.contains(frame));
+    let cached = cache.cached(0);
+    cache.free(&mut buddy, 0, frame);
+    assert_eq!(
+        cache.cached(0),
+        cached,
+        "duplicate free must not grow the cache"
+    );
+    cache.remote_free(&mut buddy, 1, frame);
+    assert!(cache.contains(frame));
+}

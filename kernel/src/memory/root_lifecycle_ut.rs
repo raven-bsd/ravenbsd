@@ -214,6 +214,31 @@ fn retired_incarnation_cannot_cross_release_and_marker_does_not_follow_physical_
 }
 
 #[test]
+fn retirement_rejects_unaligned_root_before_touching_lifecycle_state() {
+    let lifecycle = RootLifecycle::new();
+    let root = register(&lifecycle, ROOT_A);
+    assert_eq!(
+        lifecycle.begin_retirement(ROOT_A + 0x800, root).err(),
+        Some(RetirementError::InvalidRoot)
+    );
+    assert!(lifecycle.validate_active_binding(ROOT_A, root));
+    assert!(lifecycle.root_inactive(root));
+    let retirement = lifecycle
+        .begin_retirement(ROOT_A, root)
+        .expect("aligned exclusive retirement");
+    assert!(!lifecycle.validate_active_binding(ROOT_A, root));
+    lifecycle.finish_retirement(retirement);
+    assert_eq!(
+        lifecycle.begin_retirement(ROOT_A + 0x800, root).err(),
+        Some(RetirementError::InvalidRoot)
+    );
+    assert_eq!(
+        lifecycle.begin_retirement(ROOT_A, root).err(),
+        Some(RetirementError::Stale)
+    );
+}
+
+#[test]
 fn never_published_root_gets_no_retirement_or_activation_exemption() {
     let lifecycle = RootLifecycle::new();
     let old = register(&lifecycle, ROOT_D);

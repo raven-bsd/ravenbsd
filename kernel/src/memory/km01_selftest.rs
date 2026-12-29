@@ -45,6 +45,10 @@ static TARGET_READY: AtomicBool = AtomicBool::new(false);
 static TARGET_STOP: AtomicBool = AtomicBool::new(false);
 static TARGET_DONE: AtomicBool = AtomicBool::new(false);
 static TARGET_CPU: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static RACE_READY: AtomicBool = AtomicBool::new(false);
+static RACE_DONE: AtomicBool = AtomicBool::new(false);
+static RACE_OK: AtomicBool = AtomicBool::new(false);
+static RACE_DURING_PAUSE: AtomicBool = AtomicBool::new(false);
 
 fn fail(step: u32) -> ! {
     kprintln!("km01: failed step={step}");
@@ -97,10 +101,7 @@ fn begin_owner(
     len: u64,
     step: u32,
 ) -> table_retire::RemovalOwner {
-    let Some(lease) = ROOT_LIFECYCLE.lease_root(space.root().0, space.root_incarnation()) else {
-        fail(step);
-    };
-    match table_retire::RemovalOwner::begin(lease, start, len) {
+    match table_retire::RemovalOwner::begin(space, start, len) {
         Some(owner) => owner,
         None => fail(step),
     }
@@ -114,11 +115,7 @@ fn unmap_retiring(
     let Some(virt) = VirtAddr::new(address) else {
         fail(6);
     };
-    let mut mapper = match space.mapper() {
-        Ok(mapper) => mapper,
-        Err(_) => fail(7),
-    };
-    match mapper.unmap_retiring(virt, owner.tables_mut()) {
+    match owner.unmap_page(space, virt) {
         Ok(physical) => physical,
         Err(_) => fail(8),
     }
@@ -176,7 +173,7 @@ fn test_single_without_pruning() {
     map_page(&mut space, LOCAL_BASE + PAGE, second);
     let mut owner = begin_owner(&space, LOCAL_BASE, PAGE, 9);
     let unmapped = unmap_retiring(&mut space, LOCAL_BASE, &mut owner);
-    if unmapped.0 != first.0 || !owner.tables_mut().is_empty() {
+    if unmapped.0 != first.0 || owner.detached_len() != 0 {
         fail(10);
     }
     if translate(&mut space, LOCAL_BASE).is_some()
@@ -202,7 +199,7 @@ fn test_pruning_and_completion_gate() {
     let mapped_free = frame::stats().free_bytes;
     let mut owner = begin_owner(&space, LOCAL_BASE, PAGE, 19);
     let unmapped = unmap_retiring(&mut space, LOCAL_BASE, &mut owner);
-    if unmapped.0 != data.0 || owner.tables_mut().len() != 3 {
+    if unmapped.0 != data.0 || owner.detached_len() != 3 {
         fail(20);
     }
     if frame::stats().free_bytes != mapped_free {
@@ -213,7 +210,7 @@ fn test_pruning_and_completion_gate() {
     let mut probe_count = 0usize;
     while probe_count < probes.len() {
         let probe = alloc_frame();
-        if owner.tables_mut().contains_frame(PhysAddr(probe.0)) {
+        if owner.contains_detached_frame(PhysAddr(probe.0)) {
             fail(22);
         }
         if let Some(slot) = probes.get_mut(probe_count) {
@@ -227,7 +224,7 @@ fn test_pruning_and_completion_gate() {
     if frame::stats().free_bytes != mapped_free {
         fail(23);
     }
-    let tables = owner.tables_mut().len();
+    let tables = owner.detached_len();
     release_confirmed(owner, tables, 24);
     let released_bytes = PAGE.saturating_mul(u64::try_from(tables).unwrap_or(u64::MAX));
     if frame::stats().free_bytes != mapped_free.saturating_add(released_bytes) {
@@ -251,14 +248,11 @@ fn test_range_and_partial_failure() {
     let Some(virt) = VirtAddr::new(LOCAL_BASE) else {
         fail(30);
     };
-    let result = {
-        let mut mapper = match space.mapper() {
-            Ok(mapper) => mapper,
-            Err(_) => fail(31),
-        };
-        mapper.unmap_range_retiring(virt, 2 * PAGE, owner.tables_mut())
-    };
-    if !matches!(result, Err(MapError::NotMapped)) || owner.tables_mut().len() != 3 {
+    let result = owner.unmap_range(&mut space, virt, 2 * PAGE);
+    if !matches!(result, Err(MapError::NotMapped))
+        || owner.detached_len() != 3
+        || !owner.is_failed()
+    {
         fail(32);
     }
     if translate(&mut space, LOCAL_BASE).is_some() {
@@ -266,7 +260,7 @@ fn test_range_and_partial_failure() {
     }
     let quarantined_before = table_retire::quarantined_tables();
     let abandoned_before = table_retire::abandoned_table_retirements();
-    let tables = owner.tables_mut().len();
+    let tables = owner.detached_len();
     let quarantined = owner.abandon();
     drop(quarantined);
     if table_retire::quarantined_tables().saturating_sub(quarantined_before)
@@ -314,18 +308,12 @@ fn test_range_and_partial_failure() {
         fail(39);
     }
     let mut range_owner = begin_owner(&range_space, LOCAL_BASE, pages * PAGE, 39);
-    let result = {
-        let mut mapper = match range_space.mapper() {
-            Ok(mapper) => mapper,
-            Err(_) => fail(40),
-        };
-        mapper.unmap_range_retiring(range_virt, pages * PAGE, range_owner.tables_mut())
-    };
+    let result = range_owner.unmap_range(&mut range_space, range_virt, pages * PAGE);
     match result {
         Ok(range) if range.leaves == pages => {}
         _ => fail(41),
     }
-    if range_owner.tables_mut().len() != 4 {
+    if range_owner.detached_len() != 4 {
         fail(42);
     }
     release_confirmed(range_owner, 4, 43);
@@ -403,7 +391,7 @@ fn test_capacity_and_conservation() {
         }
         index = index.saturating_add(1);
     }
-    if owner.tables_mut().len() != DETACHED_TABLES_CAPACITY {
+    if owner.detached_len() != DETACHED_TABLES_CAPACITY {
         fail(60);
     }
     let last = LOCAL_BASE
@@ -417,12 +405,12 @@ fn test_capacity_and_conservation() {
     map_page(&mut space, last, replacement);
     let mut last_owner = begin_owner(&space, last, PAGE, 61);
     let last_unmapped = unmap_retiring(&mut space, last, &mut last_owner);
-    if last_unmapped.0 != replacement.0 || last_owner.tables_mut().len() != 3 {
+    if last_unmapped.0 != replacement.0 || last_owner.detached_len() != 3 {
         fail(62);
     }
     release_confirmed(last_owner, 3, 63);
     free_frame(replacement);
-    let capacity = owner.tables_mut().len();
+    let capacity = owner.detached_len();
     release_confirmed(owner, capacity, 64);
     for physical in &unmapped_frames {
         free_frame(*physical);
@@ -455,7 +443,7 @@ fn test_address_space_quarantine_capacity() {
         map_page(&mut space, LOCAL_BASE, reusable);
         let mut owner = begin_owner(&space, LOCAL_BASE, PAGE, 69);
         let unmapped = unmap_retiring(&mut space, LOCAL_BASE, &mut owner);
-        if unmapped.0 != reusable.0 || owner.tables_mut().len() != 1 {
+        if unmapped.0 != reusable.0 || owner.detached_len() != 1 {
             fail(70);
         }
         let quarantined = owner.abandon();
@@ -500,7 +488,7 @@ fn test_abandoned_pending_quarantine() {
     map_page(&mut space, LOCAL_BASE, data);
     let mut owner = begin_owner(&space, LOCAL_BASE, PAGE, 79);
     let unmapped = unmap_retiring(&mut space, LOCAL_BASE, &mut owner);
-    if unmapped.0 != data.0 || owner.tables_mut().len() != 3 {
+    if unmapped.0 != data.0 || owner.detached_len() != 3 {
         fail(80);
     }
     let tables_before = table_retire::quarantined_tables();
@@ -605,7 +593,7 @@ fn test_confirmed_drop_quarantine() {
     let abandoned_before = table_retire::abandoned_table_retirements();
     let mut owner = begin_owner(&space, LOCAL_BASE, PAGE, 130);
     let _ = unmap_retiring(&mut space, LOCAL_BASE, &mut owner);
-    let tables = owner.tables_mut().len();
+    let tables = owner.detached_len();
     let Some(pending) = owner.seal() else {
         fail(131);
     };
@@ -637,6 +625,359 @@ fn test_confirmed_drop_quarantine() {
     free_frame(data);
     drop(space);
     kprintln!("km01: confirmed-quarantine ok tables={table_delta}");
+}
+
+fn release_race_helper() {
+    RACE_READY.store(true, Ordering::Release);
+    while !frame::test_release_pause_reached() {
+        core::hint::spin_loop();
+    }
+    let target = frame::PhysAddr(frame::test_release_pause_current());
+    if frame::free_frame(target).is_ok() {
+        RACE_OK.store(true, Ordering::Release);
+    }
+    if frame::test_release_pause_reached() {
+        RACE_DURING_PAUSE.store(true, Ordering::Release);
+    }
+    RACE_DONE.store(true, Ordering::Release);
+    sched::exit_thread(0);
+}
+
+fn run_release_race(target: frame::PhysAddr, operation: impl FnOnce()) {
+    RACE_READY.store(false, Ordering::Release);
+    RACE_DONE.store(false, Ordering::Release);
+    RACE_OK.store(false, Ordering::Release);
+    RACE_DURING_PAUSE.store(false, Ordering::Release);
+    let thread = match sched::spawn_kernel_on(1, "km01-race", release_race_helper) {
+        Ok(thread) => thread,
+        Err(_) => fail(140),
+    };
+    wait_until(141, || RACE_READY.load(Ordering::Acquire));
+    frame::test_arm_release_pause(target.0);
+    operation();
+    wait_until(142, || RACE_DONE.load(Ordering::Acquire));
+    wait_until(143, || thread.state() == ThreadState::Dead);
+    frame::test_disarm_release_pause();
+    if RACE_OK.load(Ordering::Acquire) || RACE_DURING_PAUSE.load(Ordering::Acquire) {
+        fail(144);
+    }
+    drop(thread);
+}
+
+fn test_rejected_release_quarantine() {
+    let free_before = frame::stats().free_bytes;
+    let mut space = new_root();
+    let data = alloc_frame();
+    map_page(&mut space, LOCAL_BASE, data);
+    let table_frames = table_path(space.root(), LOCAL_BASE);
+    if table_frames.len() != 3 {
+        fail(170);
+    }
+    let mut owner = begin_owner(&space, LOCAL_BASE, PAGE, 171);
+    let _ = unmap_retiring(&mut space, LOCAL_BASE, &mut owner);
+    if owner.detached_len() != 3 {
+        fail(172);
+    }
+    let Some(first_table) = table_frames.first() else {
+        fail(172);
+    };
+    let rejected = frame::PhysAddr(first_table.0);
+    if !frame::mark_table_reattached(rejected) {
+        fail(173);
+    }
+    let tables_before = table_retire::quarantined_tables();
+    let ranges_before = table_retire::quarantined_ranges();
+    let Some(pending) = owner.seal() else {
+        fail(174);
+    };
+    let released = match pending.complete() {
+        table_retire::TableCompletion::Released(confirmed) => confirmed.release(),
+        table_retire::TableCompletion::Failed(quarantined) => {
+            drop(quarantined);
+            fail(175);
+        }
+    };
+    let table_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
+    let range_delta = table_retire::quarantined_ranges().saturating_sub(ranges_before);
+    if released != 2 || table_delta != 1 || range_delta != 1 {
+        fail(176);
+    }
+    if !frame::is_table_frame(rejected)
+        || frame::free_frame(rejected) != Err(frame::FreeError::TableOwned)
+    {
+        fail(177);
+    }
+    free_frame(data);
+    drop(space);
+    if frame::stats().free_bytes != free_before.saturating_sub(PAGE) {
+        fail(178);
+    }
+    kprintln!("km01: rejected-release-quarantine ok tables={table_delta}");
+}
+
+fn test_concurrent_release_race() {
+    // Detached table release: the competing generic free must be serialized behind the
+    // table-ownership transition + allocator commit and must not double-free or crash.
+    let free_before = frame::stats().free_bytes;
+    let mut space = new_root();
+    let data = alloc_frame();
+    map_page(&mut space, LOCAL_BASE, data);
+    let table_frames = table_path(space.root(), LOCAL_BASE);
+    if table_frames.len() != 3 {
+        fail(145);
+    }
+    let mut owner = begin_owner(&space, LOCAL_BASE, PAGE, 146);
+    let _ = unmap_retiring(&mut space, LOCAL_BASE, &mut owner);
+    let Some(pending) = owner.seal() else {
+        fail(147);
+    };
+    let confirmed = match pending.complete() {
+        table_retire::TableCompletion::Released(confirmed) => confirmed,
+        table_retire::TableCompletion::Failed(quarantined) => {
+            drop(quarantined);
+            fail(148);
+        }
+    };
+    let Some(release_target) = table_frames.last() else {
+        fail(149);
+    };
+    let target = frame::PhysAddr(release_target.0);
+    let mut released = 0usize;
+    run_release_race(target, || released = confirmed.release());
+    if released != 3 {
+        fail(149);
+    }
+    free_frame(data);
+    drop(space);
+    if frame::stats().free_bytes != free_before {
+        fail(150);
+    }
+
+    // Construction unwind uses the same non-freeable release phase.
+    let mut alloc = paging::KernelFrameAllocator;
+    let Some(table) = RmmFrameAllocator::allocate(&mut alloc) else {
+        fail(151);
+    };
+    let target = frame::PhysAddr(table.0);
+    let mut unwound = false;
+    run_release_race(target, || {
+        unwound = frame::free_unlinked_table_frame(target).is_ok();
+    });
+    if !unwound || frame::is_table_frame(target) {
+        fail(152);
+    }
+
+    // Table allocation claims construction ownership while the competing generic free is
+    // serialized behind the holds lock.
+    let mut allocated = None;
+    run_release_race(frame::PhysAddr(0), || {
+        let mut alloc = paging::KernelFrameAllocator;
+        allocated =
+            RmmFrameAllocator::allocate(&mut alloc).map(|physical| frame::PhysAddr(physical.0));
+    });
+    let Some(table) = allocated else {
+        fail(185);
+    };
+    if !frame::is_table_frame(table) || frame::free_unlinked_table_frame(table).is_err() {
+        fail(186);
+    }
+    kprintln!("km01: concurrent-release ok");
+}
+
+fn test_partial_root_quarantine_freeslot() {
+    let free_before = frame::stats().free_bytes;
+    let mut space = new_root();
+    let data = alloc_frame();
+    map_page(&mut space, LOCAL_BASE, data);
+    let after_map = frame::stats().free_bytes;
+    let roots_before = table_retire::quarantined_roots();
+    let tables_before = table_retire::quarantined_tables();
+    table_retire::test_arm_partial_detach_failure(1);
+    drop(space);
+    table_retire::test_disarm_partial_detach_failure();
+    let roots_delta = table_retire::quarantined_roots().saturating_sub(roots_before);
+    let tables_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
+    if roots_delta != 1 || tables_delta != 4 || frame::stats().free_bytes != after_map {
+        fail(153);
+    }
+    free_frame(data);
+    if frame::stats().free_bytes != free_before.saturating_sub(4 * PAGE) {
+        fail(154);
+    }
+    kprintln!("km01: partial-root-quarantine ok tables={tables_delta}");
+}
+
+fn test_partial_root_quarantine_overflow() {
+    // Fill every fixed root-ledger slot with non-dereferenced records; the partial tree
+    // quarantine must take the overflow path without deadlocking on the same mutex.
+    let mut index = 0usize;
+    while index < table_retire::QUARANTINE_ROOT_SLOTS + 4 {
+        table_retire::quarantine_root(
+            PhysAddr(
+                0x0000_0000_1000_0000u64.saturating_add(
+                    u64::try_from(index)
+                        .unwrap_or(u64::MAX)
+                        .saturating_add(1)
+                        .saturating_mul(PAGE),
+                ),
+            ),
+            0,
+        );
+        index = index.saturating_add(1);
+    }
+    let free_before = frame::stats().free_bytes;
+    let mut space = new_root();
+    let data = alloc_frame();
+    map_page(&mut space, LOCAL_BASE, data);
+    let after_map = frame::stats().free_bytes;
+    let roots_before = table_retire::quarantined_roots();
+    let tables_before = table_retire::quarantined_tables();
+    let overflow_roots_before = table_retire::overflow_roots();
+    table_retire::test_arm_partial_detach_failure(1);
+    drop(space);
+    table_retire::test_disarm_partial_detach_failure();
+    let roots_delta = table_retire::quarantined_roots().saturating_sub(roots_before);
+    let tables_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
+    let overflow_roots = table_retire::overflow_roots().saturating_sub(overflow_roots_before);
+    if roots_delta != 1
+        || tables_delta != 4
+        || overflow_roots == 0
+        || frame::stats().free_bytes != after_map
+    {
+        fail(155);
+    }
+    free_frame(data);
+    if frame::stats().free_bytes != free_before.saturating_sub(4 * PAGE) {
+        fail(156);
+    }
+    kprintln!("km01: partial-root-overflow ok tables={tables_delta}");
+}
+
+fn test_refused_root_teardown() {
+    let free_before = frame::stats().free_bytes;
+    let mut space = new_root();
+    let data = alloc_frame();
+    map_page(&mut space, LOCAL_BASE, data);
+    let root = space.root();
+    let incarnation = space.root_incarnation();
+    let table_frames = table_path(root, LOCAL_BASE);
+    if table_frames.len() != 3 {
+        fail(165);
+    }
+    if ROOT_LIFECYCLE
+        .begin_retirement(root.0, incarnation)
+        .is_err()
+    {
+        fail(166);
+    }
+    let refused_before = table_retire::refused_root_teardowns();
+    let roots_before = table_retire::quarantined_roots();
+    let tables_before = table_retire::quarantined_tables();
+    drop(space);
+    if table_retire::refused_root_teardowns().saturating_sub(refused_before) != 1
+        || table_retire::quarantined_roots().saturating_sub(roots_before) != 1
+        || table_retire::quarantined_tables().saturating_sub(tables_before) != 0
+    {
+        fail(167);
+    }
+    for table in core::iter::once(&root).chain(table_frames.iter()) {
+        let physical = frame::PhysAddr(table.0);
+        if !frame::is_table_frame(physical)
+            || frame::free_frame(physical) != Err(frame::FreeError::TableOwned)
+        {
+            fail(168);
+        }
+    }
+    free_frame(data);
+    if frame::stats().free_bytes != free_before.saturating_sub(4 * PAGE) {
+        fail(169);
+    }
+    kprintln!("km01: refused-teardown ok tables=0");
+}
+
+fn test_owner_rejects_foreign_address_space() {
+    let free_before = frame::stats().free_bytes;
+    let mut space_a = new_root();
+    let mut space_b = new_root();
+    let data_a = alloc_frame();
+    let data_b = alloc_frame();
+    map_page(&mut space_a, LOCAL_BASE, data_a);
+    let foreign_address = LOCAL_BASE.saturating_add(2u64.saturating_mul(PageSize::Size2M.bytes()));
+    map_page(&mut space_b, foreign_address, data_b);
+    let mut owner = begin_owner(&space_a, LOCAL_BASE, PAGE, 179);
+    let Some(foreign_virt) = VirtAddr::new(foreign_address) else {
+        fail(180);
+    };
+    let abandoned_before = table_retire::abandoned_table_retirements();
+    if owner.unmap_page(&mut space_b, foreign_virt) != Err(MapError::RemovalBinding)
+        || !owner.is_failed()
+        || owner.detached_len() != 0
+    {
+        fail(181);
+    }
+    if translate(&mut space_b, foreign_address).is_none() {
+        fail(182);
+    }
+    let guard = owner.abandon();
+    drop(guard);
+    if table_retire::abandoned_table_retirements().saturating_sub(abandoned_before) != 1 {
+        fail(183);
+    }
+    free_frame(data_a);
+    free_frame(data_b);
+    drop(space_a);
+    drop(space_b);
+    if frame::stats().free_bytes != free_before {
+        fail(184);
+    }
+    kprintln!("km01: owner-foreign-binding ok");
+}
+
+fn test_failed_owner_cannot_seal() {
+    let free_before = frame::stats().free_bytes;
+    let mut space = new_root();
+    let data = alloc_frame();
+    map_page(&mut space, LOCAL_BASE, data);
+    let table_frames = table_path(space.root(), LOCAL_BASE);
+    if table_frames.len() != 3 {
+        fail(157);
+    }
+    let tables_before = table_retire::quarantined_tables();
+    let abandoned_before = table_retire::abandoned_table_retirements();
+    let mut owner = begin_owner(&space, LOCAL_BASE, 2 * PAGE, 158);
+    let Some(virt) = VirtAddr::new(LOCAL_BASE) else {
+        fail(159);
+    };
+    let result = owner.unmap_range(&mut space, virt, 2 * PAGE);
+    if !matches!(result, Err(MapError::NotMapped))
+        || owner.detached_len() != 3
+        || !owner.is_failed()
+    {
+        fail(160);
+    }
+    if owner.seal().is_some() {
+        fail(161);
+    }
+    let tables_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
+    let abandoned_delta =
+        table_retire::abandoned_table_retirements().saturating_sub(abandoned_before);
+    if tables_delta != 3 || abandoned_delta != 1 {
+        fail(162);
+    }
+    for table in &table_frames {
+        let physical = frame::PhysAddr(table.0);
+        if !frame::is_table_frame(physical)
+            || frame::free_frame(physical) != Err(frame::FreeError::TableOwned)
+        {
+            fail(163);
+        }
+    }
+    free_frame(data);
+    drop(space);
+    if frame::stats().free_bytes != free_before.saturating_sub(3 * PAGE) {
+        fail(164);
+    }
+    kprintln!("km01: failed-seal-quarantine ok tables={tables_delta}");
 }
 
 fn test_allocator_boundary() {
@@ -688,9 +1029,19 @@ fn test_allocator_boundary() {
     if table_frames.len() != 3 {
         fail(100);
     }
+    // Once linked, a published child has already lost construction authority.
+    for table in &table_frames {
+        let physical = frame::PhysAddr(table.0);
+        if !frame::is_table_frame(physical)
+            || frame::free_unlinked_table_frame(physical) != Err(frame::FreeError::TableOwned)
+            || frame::free_frame(physical) != Err(frame::FreeError::TableOwned)
+        {
+            fail(110);
+        }
+    }
     let mut owner = begin_owner(&space, LOCAL_BASE, PAGE, 101);
     let _ = unmap_retiring(&mut space, LOCAL_BASE, &mut owner);
-    if owner.tables_mut().len() != 3 {
+    if owner.detached_len() != 3 {
         fail(101);
     }
     for table in &table_frames {
@@ -962,11 +1313,18 @@ fn monitor() {
     test_mapping_replacement();
     test_capacity_and_conservation();
     test_remote_completion();
+    test_partial_root_quarantine_freeslot();
+    test_refused_root_teardown();
     test_address_space_quarantine_capacity();
+    test_partial_root_quarantine_overflow();
+    test_owner_rejects_foreign_address_space();
+    test_failed_owner_cannot_seal();
     test_abandoned_pending_quarantine();
     test_confirmed_drop_quarantine();
     test_capture_partial_removal_quarantines();
     test_allocator_boundary();
+    test_rejected_release_quarantine();
+    test_concurrent_release_race();
     kprintln!("km01: ok");
     boot::exit_qemu(0x10);
 }

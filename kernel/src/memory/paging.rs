@@ -233,8 +233,12 @@ impl RmmFrameAllocator for KernelFrameAllocator {
         }
     }
 
-    fn table_linked(&mut self, frame: PhysAddr) {
-        let _ = frame::mark_table_live(frame_phys(frame));
+    fn table_linked(&mut self, frame: PhysAddr) -> bool {
+        frame::mark_table_live(frame_phys(frame))
+    }
+
+    fn table_unlinked(&mut self, frame: PhysAddr) -> bool {
+        frame::mark_table_unlinked(frame_phys(frame))
     }
 
     fn table_detached(&mut self, frame: PhysAddr) -> bool {
@@ -397,8 +401,10 @@ pub fn init(
 
     let hhdm_bytes = map_direct_memory(&mut mapper, data.memory_map, module_range.or(fixture))?;
     map_kernel_image(&mut mapper, kernel_offset)?;
+    if !frame::mark_table_live(root) {
+        return Err(PagingError::OutOfFrames);
+    }
     activate(root, root_incarnation);
-    let _ = frame::mark_table_live(root);
     KERNEL_ROOT.store(root.0, Ordering::Release);
     KERNEL_ROOT_TOKEN.store(root_incarnation.raw(), Ordering::Release);
     if let Some(reserved) = fixture {
@@ -513,11 +519,12 @@ pub fn init(
     }
 
     map_kernel_image(&mut mapper, kernel_offset)?;
+    if !frame::mark_table_live(root) || !frame::mark_table_live(user_root) {
+        return Err(PagingError::OutOfFrames);
+    }
     // The switch runs in the kernel image mapping, which is identical in the old (loader) and new
     // tables, so instruction fetch cannot miss while the roots change.
     activate(root, user_root, user_root_incarnation);
-    let _ = frame::mark_table_live(root);
-    let _ = frame::mark_table_live(user_root);
     KERNEL_ROOT.store(root.0, Ordering::Release);
     EMPTY_USER_ROOT.store(user_root.0, Ordering::Release);
     EMPTY_USER_ROOT_TOKEN.store(user_root_incarnation.raw(), Ordering::Release);
@@ -797,20 +804,6 @@ pub fn selftest() {
     if violations != 0 {
         crate::boot::exit_qemu(0x11);
     }
-}
-
-/// Free the user half of an address-space root, including the root frame.
-///
-/// Mapped data frames are not freed; their ownership belongs to the address space owner. A root
-/// that is still published on any CPU is retained in the quarantine ledger instead of freed.
-/// The child tables are detached under one cleared parent entry at a time and released only
-/// after the root-quiescence proof completed the architecture walk requirement.
-#[allow(dead_code)] // Consumed by `AddressSpace::drop`.
-pub fn free_user_tables(
-    root: PhysAddr,
-    incarnation: crate::memory::root_lifecycle::RootIncarnation,
-) {
-    crate::memory::table_retire::free_user_tables(root, incarnation);
 }
 
 #[cfg(target_arch = "x86_64")]

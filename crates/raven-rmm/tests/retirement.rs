@@ -48,6 +48,10 @@ struct FakeAlloc {
     limit: u64,
     free: Vec<u64>,
     allocated: BTreeSet<u64>,
+    reject_link_at: Option<usize>,
+    linked_calls: usize,
+    unlinked_calls: usize,
+    free_unlinked_calls: usize,
 }
 
 impl FakeAlloc {
@@ -57,6 +61,10 @@ impl FakeAlloc {
             limit,
             free: Vec::new(),
             allocated: BTreeSet::new(),
+            reject_link_at: None,
+            linked_calls: 0,
+            unlinked_calls: 0,
+            free_unlinked_calls: 0,
         }
     }
 
@@ -99,6 +107,22 @@ impl FrameAllocator for FakeAlloc {
             "freeing unallocated frame {number}"
         );
         self.free.push(number);
+    }
+
+    fn free_unlinked(&mut self, frame: PhysAddr) {
+        self.free_unlinked_calls = self.free_unlinked_calls.saturating_add(1);
+        self.free(frame);
+    }
+
+    fn table_linked(&mut self, _frame: PhysAddr) -> bool {
+        let call = self.linked_calls;
+        self.linked_calls = self.linked_calls.saturating_add(1);
+        self.reject_link_at != Some(call)
+    }
+
+    fn table_unlinked(&mut self, _frame: PhysAddr) -> bool {
+        self.unlinked_calls = self.unlinked_calls.saturating_add(1);
+        true
     }
 }
 
@@ -144,9 +168,14 @@ impl Harness {
         &mut self,
         f: impl FnOnce(&mut Mapper<'_, FakeAlloc, FakePhys, FakeTlb, E>) -> R,
     ) -> R {
-        let mut mapper =
-            Mapper::with_encoding(self.root, &mut self.alloc, &self.phys, &mut self.tlb)
-                .expect("valid root");
+        let mut mapper = Mapper::with_encoding_and_identity(
+            self.root,
+            1,
+            &mut self.alloc,
+            &self.phys,
+            &mut self.tlb,
+        )
+        .expect("valid root");
         f(&mut mapper)
     }
 }
@@ -161,14 +190,20 @@ fn phys(frame: u64) -> PhysAddr {
 
 fn release_after_completion<A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding>(
     mapper: &mut Mapper<'_, A, M, T, E>,
-    detached: DetachedTables,
+    mut detached: DetachedTables,
 ) -> usize {
     let count = detached.len();
-    detached.consume(|frames| {
-        for frame in frames {
-            mapper.allocator_mut().free(*frame);
-        }
-    });
+    assert!(
+        detached.seal(),
+        "test completion seals the bound collection"
+    );
+    detached
+        .consume(|frames| {
+            for frame in frames {
+                mapper.allocator_mut().free(*frame);
+            }
+        })
+        .expect("sealed collection");
     count
 }
 
@@ -346,7 +381,6 @@ fn run_partial_range_failure<E: Encoding + 'static>() {
     assert_eq!(detached.len(), 3);
     assert_eq!(detached.removed_range(), Some((base, FRAME)));
     assert_eq!(detached.completion_range(), Some((base, FRAME)));
-    assert!(detached.seal());
     assert!(harness.tlb.ranges.contains(&(base, FRAME)));
     assert!(harness.with::<E, _>(|m| m.translate(virt(base))).is_none());
     assert!(
@@ -355,10 +389,10 @@ fn run_partial_range_failure<E: Encoding + 'static>() {
             .is_none()
     );
     assert_eq!(harness.alloc.freed(), 0);
-    // Confirm the frames stayed allocated until completion by checking the post-release count
-    // rather than exposing their copied addresses as a release shortcut.
-    let released = harness.with::<E, _>(|mapper| release_after_completion(mapper, detached));
-    assert_eq!(released, 3);
+    // A partial range failure is terminal: the collection cannot be sealed or consumed.
+    assert!(!detached.seal());
+    assert!(detached.consume(|_| ()).is_none());
+    assert_eq!(harness.alloc.freed(), 0);
 }
 
 fn run_mapping_replacement_keeps_tables<E: Encoding + 'static>() {
@@ -504,6 +538,36 @@ fn run_repeated_map_unmap_conservation<E: Encoding + 'static>() {
         1,
         "only the root remains after completed map/unmap churn"
     );
+}
+
+fn run_link_transition_failure<E: Encoding + 'static>() {
+    let mut harness = Harness::new(64);
+    let base = 0x0000_0040_0000_0000;
+    let before = harness.alloc.live();
+    harness.alloc.reject_link_at = Some(1);
+    let result = harness.with::<E, _>(|mapper| {
+        mapper.map(virt(base), phys(20), PageFlags::user_rw(), PageSize::Size4K)
+    });
+    assert_eq!(result, Err(MapError::OutOfFrames));
+    assert_eq!(harness.alloc.linked_calls, 2);
+    assert_eq!(harness.alloc.unlinked_calls, 1);
+    assert_eq!(harness.alloc.free_unlinked_calls, 3);
+    assert_eq!(harness.alloc.live(), before, "unpublished prefix unwound");
+    assert!(
+        harness
+            .with::<E, _>(|mapper| mapper.translate(virt(base)))
+            .is_none()
+    );
+}
+
+#[test]
+fn x86_64_link_transition_failure_unwinds_before_publication() {
+    run_link_transition_failure::<X86_64Encoding>();
+}
+
+#[test]
+fn aarch64_link_transition_failure_unwinds_before_publication() {
+    run_link_transition_failure::<Aarch64Encoding>();
 }
 
 #[test]

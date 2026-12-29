@@ -29,7 +29,7 @@ use raven_vma::{Backing, PAGE_SIZE, Vma, VmaError, Vmas};
 use crate::initfs;
 use crate::kdebug;
 use crate::memory::aslr;
-use crate::memory::aspace::AddressSpace;
+use crate::memory::aspace::{AddressSpace, AddressSpaceMapper};
 use crate::memory::frame;
 use crate::memory::paging;
 use crate::memory::program_break::{BreakAction, BreakChange};
@@ -811,14 +811,14 @@ impl UserAddressSpace {
     }
 
     /// A mapper over this address space's root.
-    pub fn mapper(&mut self) -> Result<paging::KernelMapper<'_>, MapError> {
+    pub fn mapper(&mut self) -> Result<AddressSpaceMapper<'_>, MapError> {
         self.aspace.mapper()
     }
 
     /// Inspect logical access and the leaf translation under the same address-space lock.
     pub(crate) fn user_mappings(
         &mut self,
-    ) -> Result<(&Vmas, &[ObjectMapping], paging::KernelMapper<'_>), MapError> {
+    ) -> Result<(&Vmas, &[ObjectMapping], AddressSpaceMapper<'_>), MapError> {
         Ok((&self.vmas, &self.objects, self.aspace.mapper()?))
     }
 
@@ -2316,10 +2316,6 @@ impl UserAddressSpace {
             return Err(Errno::EINVAL);
         }
         let pages = pages_in(len)?;
-        let root = self.root().0;
-        let Some(lease) = ROOT_LIFECYCLE.lease_root(root, self.root_incarnation()) else {
-            return Err(Errno::ENOMEM);
-        };
         // Defer owned frames, writable runs and overlapping object references
         // until remote TLB acknowledgement. Never reserve for absent pages.
         let mut to_free: Vec<u64> = Vec::new();
@@ -2336,48 +2332,49 @@ impl UserAddressSpace {
             .map_err(|_| Errno::ENOMEM)?;
         mappings.extend_from_slice(overlap);
         let pending_tables = {
-            let mut mapper = self.aspace.mapper().map_err(map_errno)?;
             // First pass: prove every page is present or backed by an unfaulted pager page before
             // changing any PTE. A rejected unmap therefore leaves the whole range untouched, as
             // the previous owned-work list did, without allocating per page.
-            let mut page = 0u64;
-            while page < pages {
-                let Some(virt) =
-                    VirtAddr::new(start.saturating_add(page.saturating_mul(PAGE_SIZE)))
-                else {
-                    return Err(Errno::EINVAL);
-                };
-                if let Some((_, flags, _)) = mapper.translate(virt) {
-                    if flags.is_writable() {
-                        writes.record(&mappings, virt.data())?;
-                    }
-                } else {
-                    // A pager-backed page that was never faulted has no PTE yet; it is still
-                    // part of the VMA and must be dropped with the range (C18). An unbacked
-                    // anonymous reservation is likewise part of the VMA with no page to free.
-                    let pager_page = self
-                        .objects
-                        .iter()
-                        .any(|mapping| mapping.contains(virt.data()) && mapping.object.is_paged());
-                    let reservation = self
-                        .vmas
-                        .find(virt.data())
-                        .is_some_and(|vma| vma.backing() == Backing::Anonymous);
-                    if !pager_page && !reservation {
+            {
+                let mut mapper = self.aspace.mapper().map_err(map_errno)?;
+                let mut page = 0u64;
+                while page < pages {
+                    let Some(virt) =
+                        VirtAddr::new(start.saturating_add(page.saturating_mul(PAGE_SIZE)))
+                    else {
                         return Err(Errno::EINVAL);
+                    };
+                    if let Some((_, flags, _)) = mapper.translate(virt) {
+                        if flags.is_writable() {
+                            writes.record(&mappings, virt.data())?;
+                        }
+                    } else {
+                        // A pager-backed page that was never faulted has no PTE yet; it is still
+                        // part of the VMA and must be dropped with the range (C18). An unbacked
+                        // anonymous reservation is likewise part of the VMA with no page to free.
+                        let pager_page = self.objects.iter().any(|mapping| {
+                            mapping.contains(virt.data()) && mapping.object.is_paged()
+                        });
+                        let reservation = self
+                            .vmas
+                            .find(virt.data())
+                            .is_some_and(|vma| vma.backing() == Backing::Anonymous);
+                        if !pager_page && !reservation {
+                            return Err(Errno::EINVAL);
+                        }
                     }
+                    page = page.saturating_add(1);
                 }
-                page = page.saturating_add(1);
             }
             // Bind ownership to this root incarnation and range before the first detach.
-            let mut owner = match table_retire::RemovalOwner::begin(lease, start, len) {
+            let mut owner = match table_retire::RemovalOwner::begin(&self.aspace, start, len) {
                 Some(owner) => owner,
                 None => return Err(Errno::ENOMEM),
             };
             // Second pass: recompute the ownership of each present page and unmap it. Absent
             // pages were proved pager-backed or anonymous reservations above, so they are
             // skipped.
-            page = 0;
+            let mut page = 0u64;
             while page < pages {
                 let Some(virt) =
                     VirtAddr::new(start.saturating_add(page.saturating_mul(PAGE_SIZE)))
@@ -2386,7 +2383,9 @@ impl UserAddressSpace {
                     table_retire::quarantine_unmap(to_free, mappings, tables);
                     return Err(Errno::EINVAL);
                 };
-                let Some((physical, _, _)) = mapper.translate(virt) else {
+                let Some((physical, _, _)) =
+                    self.aspace.mapper().map_err(map_errno)?.translate(virt)
+                else {
                     page = page.saturating_add(1);
                     continue;
                 };
@@ -2400,7 +2399,7 @@ impl UserAddressSpace {
                     !in_device_range && private_frame(vma, &self.objects, virt.data(), physical.0);
                 let owns = private && page_owned(vma, &self.objects, virt.data(), physical.0);
                 let shared = private && frame::is_shared(frame::PhysAddr(physical.0));
-                if let Err(error) = mapper.unmap_retiring(virt, owner.tables_mut()) {
+                if let Err(error) = owner.unmap_page(&mut self.aspace, virt) {
                     // The leaves removed before this failure are unreachable locally; retain
                     // every collected data/table frame in quarantine rather than losing or
                     // prematurely recycling ownership on the error path.
@@ -3509,10 +3508,6 @@ impl UserAddressSpace {
         let mut range_start = u64::MAX;
         let mut range_end = 0u64;
         let mut private_tails: Vec<(u64, usize)> = Vec::new();
-        let root = self.root().0;
-        let Some(lease) = ROOT_LIFECYCLE.lease_root(root, self.root_incarnation()) else {
-            return Err(Errno::ENOMEM);
-        };
         let mut scope_start = u64::MAX;
         let mut scope_end = 0u64;
         for mapping in self
@@ -3535,8 +3530,6 @@ impl UserAddressSpace {
         let mut frames = Vec::new();
         let mut mappings = Vec::new();
         let mut owner: Option<table_retire::RemovalOwner> = None;
-        let mut lease = Some(lease);
-        let mut mapper = self.aspace.mapper().map_err(map_errno)?;
         for mapping in self
             .objects
             .iter()
@@ -3565,23 +3558,27 @@ impl UserAddressSpace {
                     table_retire::quarantine_unmap(frames, mappings, tables);
                     return Err(Errno::EINVAL);
                 };
-                if let Some((physical, _, _)) = mapper.translate(virt) {
+                let translated = {
+                    let mut mapper = self.aspace.mapper().map_err(map_errno)?;
+                    mapper.translate(virt)
+                };
+                if let Some((physical, _, _)) = translated {
                     if owner.is_none() {
-                        let Some(held) = lease.take() else {
-                            return Err(Errno::ENOMEM);
+                        owner = match table_retire::RemovalOwner::begin(
+                            &self.aspace,
+                            scope_start,
+                            scope_len,
+                        ) {
+                            Some(owner) => Some(owner),
+                            None => {
+                                table_retire::quarantine_unmap(
+                                    frames,
+                                    mappings,
+                                    table_retire::QuarantinedTables::empty(),
+                                );
+                                return Err(Errno::ENOMEM);
+                            }
                         };
-                        owner =
-                            match table_retire::RemovalOwner::begin(held, scope_start, scope_len) {
-                                Some(owner) => Some(owner),
-                                None => {
-                                    table_retire::quarantine_unmap(
-                                        frames,
-                                        mappings,
-                                        table_retire::QuarantinedTables::empty(),
-                                    );
-                                    return Err(Errno::ENOMEM);
-                                }
-                            };
                     }
                     if !retained {
                         mappings.push(mapping.clone());
@@ -3595,7 +3592,7 @@ impl UserAddressSpace {
                         );
                         return Err(Errno::EINVAL);
                     };
-                    if let Err(error) = mapper.unmap_retiring(virt, owner_ref.tables_mut()) {
+                    if let Err(error) = owner_ref.unmap_page(&mut self.aspace, virt) {
                         let tables = owner
                             .take()
                             .map(table_retire::RemovalOwner::abandon)
@@ -3624,7 +3621,8 @@ impl UserAddressSpace {
                         continue;
                     };
                     if let Some(virt) = VirtAddr::new(address)
-                        && let Some((physical, _, _)) = mapper.translate(virt)
+                        && let Some((physical, _, _)) =
+                            self.aspace.mapper().map_err(map_errno)?.translate(virt)
                         && mapping.object.frame_at(page) != Some(physical.0)
                     {
                         private_tails
@@ -4267,7 +4265,7 @@ pub fn user_range_user_accessible(root: u64, address: u64, length: u64) -> bool 
 /// supervisor-only afterwards; otherwise a later `PROTECT` could change the leaf but the user
 /// access would still stop at a supervisor-only table.
 fn map_user_page(
-    mapper: &mut paging::KernelMapper<'_>,
+    mapper: &mut AddressSpaceMapper<'_>,
     virt: VirtAddr,
     physical: PhysAddr,
     prot: u8,

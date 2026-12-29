@@ -117,6 +117,7 @@ fn count_add(counter: &AtomicU64, value: u64) {
 pub struct Mapper<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding = X86_64Encoding>
 {
     root: PhysAddr,
+    identity: u64,
     allocator: &'a mut A,
     memory: &'a M,
     tlb: &'a mut T,
@@ -136,6 +137,17 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher> Mapper<'a, A, M, T, X8
     ) -> Result<Self, MapError> {
         Self::with_encoding(root, allocator, memory, tlb)
     }
+
+    /// Build a mapper bound to the address-space root incarnation identity.
+    pub fn with_identity(
+        root: PhysAddr,
+        identity: u64,
+        allocator: &'a mut A,
+        memory: &'a M,
+        tlb: &'a mut T,
+    ) -> Result<Self, MapError> {
+        Self::with_encoding_and_identity(root, identity, allocator, memory, tlb)
+    }
 }
 
 impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a, A, M, T, E> {
@@ -148,6 +160,17 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         memory: &'a M,
         tlb: &'a mut T,
     ) -> Result<Self, MapError> {
+        Self::with_encoding_and_identity(root, 0, allocator, memory, tlb)
+    }
+
+    /// Build a mapper with an explicit root incarnation identity.
+    pub fn with_encoding_and_identity(
+        root: PhysAddr,
+        identity: u64,
+        allocator: &'a mut A,
+        memory: &'a M,
+        tlb: &'a mut T,
+    ) -> Result<Self, MapError> {
         if !root.0.is_multiple_of(crate::PAGE_SIZE) {
             return Err(MapError::Misaligned);
         }
@@ -156,6 +179,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         }
         Ok(Self {
             root,
+            identity,
             allocator,
             memory,
             tlb,
@@ -166,6 +190,11 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
     /// The root frame.
     pub const fn root(&self) -> PhysAddr {
         self.root
+    }
+
+    /// The root incarnation identity bound to this mapper (zero for unbound host models).
+    pub const fn identity(&self) -> u64 {
+        self.identity
     }
 
     /// The frame allocator.
@@ -323,6 +352,21 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         // retain every new frame instead of returning a possibly walked table frame to the
         // allocator.
         let user = flags.is_user();
+        // Close construction ownership for every new frame before any parent link can publish
+        // a reachable pointer. If one transition fails, revert the still-unpublished prefix and
+        // unwind only frames that remain construction-owned.
+        let mut admitted = 0usize;
+        for slot in new_tables.iter().flatten() {
+            let frame = slot.3;
+            if !self.allocator.table_linked(frame) {
+                for previous in new_tables[..admitted].iter().flatten() {
+                    let _ = self.allocator.table_unlinked(previous.3);
+                }
+                self.free_unlinked(&new_tables);
+                return Err(MapError::OutOfFrames);
+            }
+            admitted = admitted.saturating_add(1);
+        }
         for (linked, slot) in new_tables.iter().flatten().enumerate() {
             let (parent_phys, parent_level, parent_index, frame) = *slot;
             let parent = PageTable::new(parent_phys, parent_level);
@@ -335,9 +379,10 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
                     let (pp, pl, pi, _) = *previous;
                     let _ = PageTable::new(pp, pl).set_entry(self.memory, pi, Entry::from_raw(0));
                 }
+                // Every frame is already live-owned; none may be returned through construction
+                // unwind after publication began. Fail closed by retaining them.
                 return Err(MapError::OutOfFrames);
             }
-            self.allocator.table_linked(frame);
         }
         Ok(())
     }
@@ -366,15 +411,29 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         virt: VirtAddr,
         detached: &mut DetachedTables,
     ) -> Result<PhysAddr, MapError> {
-        if !detached.accepts_removal(self.root, virt.data(), crate::PAGE_SIZE) {
+        if self.identity == 0
+            || !detached.accepts_removal(self.root, self.identity, virt.data(), crate::PAGE_SIZE)
+        {
             return Err(MapError::RemovalBinding);
         }
-        let mut sink = PruneSink::Detach(detached);
-        let phys = self.unmap_unflushed(virt, &mut sink)?;
-        count(&REMOVED_LEAVES);
-        count(&PAGE_INVALIDATIONS);
-        self.tlb.flush(virt);
-        Ok(phys)
+        let result = {
+            let mut sink = PruneSink::Detach(detached);
+            self.unmap_unflushed(virt, &mut sink)
+        };
+        match result {
+            Ok(phys) => {
+                count(&REMOVED_LEAVES);
+                count(&PAGE_INVALIDATIONS);
+                self.tlb.flush(virt);
+                Ok(phys)
+            }
+            Err(error) => {
+                if detached.removed_range().is_some() {
+                    detached.mark_failed();
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Remove one leaf and optionally prune empty tables without publishing the removal.
@@ -383,9 +442,12 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         virt: VirtAddr,
         sink: &mut PruneSink<'_>,
     ) -> Result<PhysAddr, MapError> {
-        let (table, index, entry, _size) = self.locate(virt).ok_or(MapError::NotMapped)?;
+        let (table, index, entry, size) = self.locate(virt).ok_or(MapError::NotMapped)?;
         if !E::is_present(entry.raw()) {
             return Err(MapError::NotMapped);
+        }
+        if matches!(sink, PruneSink::Detach(_)) && size != PageSize::Size4K {
+            return Err(MapError::HugePageConflict);
         }
         let phys = entry.address();
         if !table.set_entry(self.memory, index, Entry::from_raw(0)) {
@@ -437,11 +499,19 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
             return Err(MapError::Misaligned);
         }
         let len = page_align_up(len).ok_or(MapError::NotCanonical)?;
-        if !detached.accepts_removal(self.root, virt.data(), len) {
+        if self.identity == 0
+            || !detached.accepts_removal(self.root, self.identity, virt.data(), len)
+        {
             return Err(MapError::RemovalBinding);
         }
-        let mut sink = PruneSink::Detach(detached);
-        self.unmap_range_with_sink(virt, len, &mut sink)
+        let result = {
+            let mut sink = PruneSink::Detach(detached);
+            self.unmap_range_with_sink(virt, len, &mut sink)
+        };
+        if result.is_err() && detached.removed_range().is_some() {
+            detached.mark_failed();
+        }
+        result
     }
 
     fn unmap_range_with_sink(
@@ -901,7 +971,12 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
             PruneSink::Keep => false,
             PruneSink::Detach(detached) => {
                 !detached.is_full()
-                    && detached.accepts_removal(self.root, virt.data(), crate::PAGE_SIZE)
+                    && detached.accepts_removal(
+                        self.root,
+                        self.identity,
+                        virt.data(),
+                        crate::PAGE_SIZE,
+                    )
             }
         };
         if !capacity {

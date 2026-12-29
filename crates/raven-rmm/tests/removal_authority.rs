@@ -132,8 +132,32 @@ impl Harness {
         address: u64,
         detached: &mut raven_rmm::DetachedTables,
     ) -> Result<PhysAddr, MapError> {
-        let mut mapper =
-            Mapper::new(self.root, &mut self.alloc, &self.phys, &mut self.tlb).unwrap();
+        let identity = detached.identity();
+        let mut mapper = Mapper::with_identity(
+            self.root,
+            identity,
+            &mut self.alloc,
+            &self.phys,
+            &mut self.tlb,
+        )
+        .unwrap();
+        mapper.unmap_retiring(VirtAddr::new_raw(address).unwrap(), detached)
+    }
+
+    fn unmap_retiring_as(
+        &mut self,
+        address: u64,
+        identity: u64,
+        detached: &mut raven_rmm::DetachedTables,
+    ) -> Result<PhysAddr, MapError> {
+        let mut mapper = Mapper::with_identity(
+            self.root,
+            identity,
+            &mut self.alloc,
+            &self.phys,
+            &mut self.tlb,
+        )
+        .unwrap();
         mapper.unmap_retiring(VirtAddr::new_raw(address).unwrap(), detached)
     }
 }
@@ -199,7 +223,9 @@ fn sealed_removal_rejects_further_detachment_and_is_consumed_once() {
     );
     assert!(harness.translate(BASE + FRAME).is_some());
 
-    let frames = detached.consume(|frames| frames.to_vec());
+    let frames = detached
+        .consume(|frames| frames.to_vec())
+        .expect("sealed collection");
     assert_eq!(frames.len(), 3);
     assert!(frames.iter().all(|frame| frame.0 != 0));
 }
@@ -250,8 +276,12 @@ fn unrelated_removals_keep_distinct_frame_sets() {
     harness.unmap_retiring(BASE + stride, &mut second).unwrap();
     assert!(first.seal());
     assert!(second.seal());
-    let first_frames = first.consume(|frames| frames.to_vec());
-    let second_frames = second.consume(|frames| frames.to_vec());
+    let first_frames = first
+        .consume(|frames| frames.to_vec())
+        .expect("sealed collection");
+    let second_frames = second
+        .consume(|frames| frames.to_vec())
+        .expect("sealed collection");
     // The shared PDPT stays attached for the sibling mapping; the second removal detaches it.
     assert_eq!(first_frames.len(), 2);
     assert_eq!(second_frames.len(), 3);
@@ -271,8 +301,9 @@ fn range_removal_rejects_foreign_scope_before_any_leaf_and_records_prefix_on_par
     let mut wrong_range =
         raven_rmm::DetachedTables::begin_removal(harness.root, 3, BASE, FRAME).unwrap();
     {
-        let mut mapper = Mapper::new(
+        let mut mapper = Mapper::with_identity(
             harness.root,
+            3,
             &mut harness.alloc,
             &harness.phys,
             &mut harness.tlb,
@@ -295,8 +326,9 @@ fn range_removal_rejects_foreign_scope_before_any_leaf_and_records_prefix_on_par
     let mut partial =
         raven_rmm::DetachedTables::begin_removal(harness.root, 3, BASE, 4 * FRAME).unwrap();
     {
-        let mut mapper = Mapper::new(
+        let mut mapper = Mapper::with_identity(
             harness.root,
+            3,
             &mut harness.alloc,
             &harness.phys,
             &mut harness.tlb,
@@ -310,31 +342,24 @@ fn range_removal_rejects_foreign_scope_before_any_leaf_and_records_prefix_on_par
     assert_eq!(partial.len(), 3);
     assert_eq!(partial.removed_range(), Some((BASE, 2 * FRAME)));
     assert_eq!(partial.completion_range(), Some((BASE, 2 * FRAME)));
-    assert!(partial.seal());
+    // A partial range failure is terminal: the failed owner cannot be sealed or consumed.
+    assert!(!partial.seal());
+    assert!(!partial.is_sealed());
     // The failed operation's collection cannot accept the unrelated tail either.
     harness.map(BASE + 2 * FRAME, 22);
-    let second =
-        raven_rmm::DetachedTables::begin_removal(harness.root, 3, BASE, 4 * FRAME).unwrap();
-    let first_frames = partial.consume(|frames| frames.to_vec());
-    let mut second = second;
-    {
-        let mut mapper = Mapper::new(
-            harness.root,
-            &mut harness.alloc,
-            &harness.phys,
-            &mut harness.tlb,
-        )
-        .unwrap();
-        mapper
-            .unmap_retiring(VirtAddr::new_raw(BASE + 2 * FRAME).unwrap(), &mut second)
-            .unwrap();
-    }
-    let second_frames = second.consume(|frames| frames.to_vec());
-    assert!(
-        first_frames
-            .iter()
-            .all(|frame| !second_frames.contains(frame))
+    let mut second =
+        raven_rmm::DetachedTables::begin_removal(harness.root, 3, BASE + 2 * FRAME, FRAME).unwrap();
+    assert_eq!(
+        harness.unmap_retiring(BASE + 2 * FRAME, &mut partial),
+        Err(MapError::RemovalBinding)
     );
+    assert!(partial.consume(|_| ()).is_none());
+    assert_eq!(
+        harness.unmap_retiring(BASE + 2 * FRAME, &mut second),
+        Ok(PhysAddr(22 * FRAME))
+    );
+    assert!(second.seal());
+    assert!(second.consume(|frames| frames.len()).is_some());
 }
 
 #[test]
@@ -348,22 +373,91 @@ fn owner_kind_is_root_bound_and_cannot_be_relabelled() {
     assert_eq!(first.root(), Some(root_a));
     assert_eq!(first.identity(), 11);
     assert_eq!(stale.identity(), 10);
+    // The mapper's independent root-incarnation binding rejects a stale/foreign collection
+    // before removing anything, even when the physical root and range match.
     assert_eq!(
-        harness.unmap_retiring(BASE, &mut stale),
-        Ok(PhysAddr(20 * FRAME))
+        harness.unmap_retiring_as(BASE, 11, &mut stale),
+        Err(MapError::RemovalBinding)
     );
-    assert!(stale.seal());
+    assert_eq!(
+        harness.unmap_retiring_as(BASE, 0, &mut first),
+        Err(MapError::RemovalBinding)
+    );
+    assert!(stale.is_empty());
+    assert!(first.is_empty());
+    assert!(harness.translate(BASE).is_some());
     // The second owner bound to a different root/incarnation/range cannot consume the first's
     // removal scope or mutate its sealed coverage.
     assert!(!first.is_sealed());
     let mut foreign = raven_rmm::DetachedTables::begin_removal(root_b, 11, BASE, FRAME).unwrap();
-    harness.map(BASE, 21);
     assert_eq!(
         harness.unmap_retiring(BASE, &mut foreign),
         Err(MapError::RemovalBinding)
     );
     assert!(foreign.is_empty());
-    assert!(harness.unmap_retiring(BASE, &mut first).is_ok());
+    assert!(harness.unmap_retiring_as(BASE, 11, &mut first).is_ok());
     assert!(first.seal());
     assert_eq!(first.removed_range(), Some((BASE, FRAME)));
+}
+
+#[test]
+fn page_only_retiring_removal_rejects_a_large_leaf_before_mutation() {
+    let mut harness = Harness::new(4096);
+    let address = BASE;
+    let mut detector = raven_rmm::DetachedTables::begin_removal(
+        harness.root,
+        5,
+        address,
+        PageSize::Size2M.bytes(),
+    )
+    .unwrap();
+    {
+        let mut mapper = Mapper::with_identity(
+            harness.root,
+            5,
+            &mut harness.alloc,
+            &harness.phys,
+            &mut harness.tlb,
+        )
+        .unwrap();
+        mapper
+            .map(
+                VirtAddr::new_raw(address).unwrap(),
+                PhysAddr(512 * FRAME),
+                PageFlags::user_rw(),
+                PageSize::Size2M,
+            )
+            .unwrap();
+        assert_eq!(
+            mapper.unmap_retiring(VirtAddr::new_raw(address).unwrap(), &mut detector),
+            Err(MapError::HugePageConflict)
+        );
+    }
+    assert!(detector.is_empty());
+    assert_eq!(detector.removed_range(), None);
+    assert!(harness.translate(address).is_some());
+}
+
+#[test]
+fn unsealed_collection_exposes_no_frame_identities() {
+    let mut harness = Harness::new(256);
+    harness.map(BASE, 20);
+    let mut unsealed =
+        raven_rmm::DetachedTables::begin_removal(harness.root, 7, BASE, FRAME).unwrap();
+    assert_eq!(
+        harness.unmap_retiring(BASE, &mut unsealed),
+        Ok(PhysAddr(20 * FRAME))
+    );
+    assert!(!unsealed.is_sealed());
+    assert!(unsealed.consume(|_| ()).is_none());
+
+    harness.map(BASE, 21);
+    let mut sealed =
+        raven_rmm::DetachedTables::begin_removal(harness.root, 8, BASE, FRAME).unwrap();
+    assert_eq!(
+        harness.unmap_retiring(BASE, &mut sealed),
+        Ok(PhysAddr(21 * FRAME))
+    );
+    assert!(sealed.seal());
+    assert_eq!(sealed.consume(|frames| frames.len()), Some(3));
 }

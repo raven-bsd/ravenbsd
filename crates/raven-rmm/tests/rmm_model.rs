@@ -175,7 +175,8 @@ impl Harness {
 
     fn with<R>(&mut self, f: impl FnOnce(&mut Mapper<'_, FakeAlloc, FakePhys, FakeTlb>) -> R) -> R {
         let mut mapper =
-            Mapper::new(self.root, &mut self.alloc, &self.phys, &mut self.tlb).expect("valid root");
+            Mapper::with_identity(self.root, 1, &mut self.alloc, &self.phys, &mut self.tlb)
+                .expect("valid root");
         f(&mut mapper)
     }
 
@@ -184,8 +185,9 @@ impl Harness {
         root: PhysAddr,
         f: impl FnOnce(&mut Mapper<'_, FakeAlloc, FakePhys, FakeTlb, E>) -> R,
     ) -> R {
-        let mut mapper = Mapper::with_encoding(root, &mut self.alloc, &self.phys, &mut self.tlb)
-            .expect("valid root");
+        let mut mapper =
+            Mapper::with_encoding_and_identity(root, 1, &mut self.alloc, &self.phys, &mut self.tlb)
+                .expect("valid root");
         f(&mut mapper)
     }
 
@@ -208,14 +210,28 @@ fn unmap_completed<A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding>
     mapper: &mut Mapper<'_, A, M, T, E>,
     address: VirtAddr,
 ) -> Result<PhysAddr, MapError> {
+    if mapper
+        .translate(address)
+        .is_some_and(|(_, _, size)| size != PageSize::Size4K)
+    {
+        return mapper.unmap(address);
+    }
     let mut detached = DetachedTables::begin_removal(mapper.root(), 1, address.data(), FRAME)
         .expect("bound removal");
     let result = mapper.unmap_retiring(address, &mut detached);
-    detached.consume(|frames| {
-        for frame in frames {
-            mapper.allocator_mut().free(*frame);
-        }
-    });
+    if result.is_ok() {
+        assert!(
+            detached.seal(),
+            "test completion seals the bound collection"
+        );
+        detached
+            .consume(|frames| {
+                for frame in frames {
+                    mapper.allocator_mut().free(*frame);
+                }
+            })
+            .expect("sealed collection");
+    }
     result
 }
 
@@ -259,8 +275,14 @@ fn run_model<E: Encoding>(seed: u64, base: u64, allow_user: bool, ops: usize) ->
     let mut harness = Harness::new(ARENA_FRAMES);
     let root = harness.root;
     let mut mapper: Mapper<'_, FakeAlloc, FakePhys, FakeTlb, E> =
-        Mapper::with_encoding(root, &mut harness.alloc, &harness.phys, &mut harness.tlb)
-            .expect("valid root");
+        Mapper::with_encoding_and_identity(
+            root,
+            1,
+            &mut harness.alloc,
+            &harness.phys,
+            &mut harness.tlb,
+        )
+        .expect("valid root");
     let mut state = seed;
     let mut small: BTreeMap<u64, (PhysAddr, PageFlags)> = BTreeMap::new();
     let mut huge: BTreeMap<u64, (PhysAddr, PageFlags)> = BTreeMap::new();
@@ -610,11 +632,17 @@ fn tlb_flush_is_emitted_for_map_protect_unmap() {
         mapper
             .unmap_retiring(address, &mut detached)
             .expect("unmapped");
-        detached.consume(|frames| {
-            for frame in frames {
-                mapper.allocator_mut().free(*frame);
-            }
-        });
+        assert!(
+            detached.seal(),
+            "test completion seals the bound collection"
+        );
+        detached
+            .consume(|frames| {
+                for frame in frames {
+                    mapper.allocator_mut().free(*frame);
+                }
+            })
+            .expect("sealed collection");
     });
     let flushed = &harness.tlb.flushed[before..];
     assert!(flushed.contains(&address.data()));
