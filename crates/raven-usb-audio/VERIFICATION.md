@@ -13,7 +13,7 @@ acceptance is open. See [the class boundary decision](ARCHITECTURE.md).
 | USB-06 | Fractional scheduling, explicit feedback, implicit IN source association and measurement | Physical feedback, missing-feedback recovery and sharing a feedback source with a capture client |
 | USB-07 | `usbpcm:out0` shared mixer ring and location-based Pi preference with analogue fallback | Publish multiple concurrent USB outputs and use serial identity when available |
 | USB-08 | Master Feature Unit probing, readback and software fallback. Software microphone attenuation and mute | Physical gain, mute and per-channel hardware coverage |
-| USB-09 | Sound output choice, settings save and compensation test | Input selection, USB names, capabilities, counters, live device refresh and physical reboot persistence |
+| USB-09 | Named output list, per-device settings, compensation test, physical reboot persistence and HID volume updates | Input selection, capabilities, counters and live device list refresh |
 | USB-10 | `audio:in0` on-demand S16LE reads, `audio:mic` control/status, short frame and overrun tests | Capture waveform, latency and isolation on hardware; independent preferred input |
 | USB-11 | Separate capture and playback queues with independent formats and a shared-clock guard | Physical simultaneous streams, removal and drift |
 | USB-12 | Host tests and QEMU WAV, HID and HDA checks | Physical DTrace, 30-minute playback under CPU, network and filesystem load, analogue regression and measured reclamation |
@@ -58,13 +58,27 @@ An earlier run switched to analogue twice and accumulated 126 underruns.
 DTrace showed two threads receiving requests in the controller process;
 playback status returned alternating microphone and speaker identities.
 The live mixer rejects microphone records. The single `usbpcm` dispatcher
-requires a new boot image and a repeat of playback and capture checks.
+shipped in the next test image. Physical capture checks remain open.
 
 With the device profile update deployed over SSH on the same image, the
 Setup list restored 98% right on analogue and 96% right on USB across
 switches. Set default and Apply saved USB. Restarting `audiod` restored
 USB at 96%. The original unsaved analogue default was restored afterward.
-A full reboot, device strings and physical HID events remain unverified.
+
+On `b1cb5e1ec`, Setup displayed `eMeet M0` and the listener confirmed
+immediate volume button response and synchronized controls. The kernel
+log recorded Consumer Control events. After Apply and a physical reboot,
+USB was selected with the saved 95% level (analogue 85%).
+
+The original startup clip suffered 107 underruns on one boot and 123 on
+another. The latter reached getty at 9.717 s, before the sound service
+started at 12.678 s. The cause of the earlier boot delay is unresolved.
+With the `cf5c79cd6` player, mixer and WAV installed on `b1cb5e1ec`, a
+clean halt and physical restart reached getty at 2.700 s. USB selection
+occurred at 4.021 s and startup-sound launched at 4.081 s. The listener
+confirmed clean playback; 408000 frames completed at 18.262 s with zero
+underruns and the player exited successfully. The 8.5 s stereo S16LE
+clip measures -12.00 LUFS integrated and -1.70 dBTP at 48 kHz.
 
 During concurrent tracing, playback and SSH the console temporarily
 stalled. `dmesg` reported repeated CPU 1 TLB shootdown acknowledgement
