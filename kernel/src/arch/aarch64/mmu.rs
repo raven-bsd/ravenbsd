@@ -234,9 +234,14 @@ pub fn init_mair_tcr() {
 /// kernel image), `ttbr1` must be a valid kernel root built for the installed MAIR/TCR, and
 /// `ttbr0` must be a zeroed table (the kernel has no user half yet). After this call the loader's
 /// table frames may be reclaimed.
-pub unsafe fn switch_tables(ttbr0: u64, ttbr1: u64) {
+pub unsafe fn switch_tables(
+    ttbr0: u64,
+    ttbr1: u64,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+) {
     let cpu = crate::arch::percpu::this_cpu();
-    let Ok(activation) = crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(cpu, ttbr0)
+    let Ok(activation) =
+        crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(cpu, ttbr0, incarnation)
     else {
         crate::arch::halt();
     };
@@ -276,18 +281,35 @@ pub unsafe fn switch_tables(ttbr0: u64, ttbr1: u64) {
 ///
 /// `_requested_asid` is retained for the existing callers that still carry a saved ASID; it is
 /// ignored because ownership belongs to the root's generation.
-pub fn switch_ttbr0(root: u64, _requested_asid: u16) -> bool {
+pub fn switch_ttbr0(
+    root: u64,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+    _requested_asid: u16,
+) -> bool {
     let root = root & 0x0000_FFFF_FFFF_F000;
     let cpu = crate::arch::percpu::this_cpu();
-    let Ok(activation) = crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(cpu, root)
+    let Ok(activation) =
+        crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(cpu, root, incarnation)
     else {
         return false;
     };
+    if !activation.is_transition() {
+        crate::memory::root_lifecycle::ROOT_LIFECYCLE.complete_activation(activation);
+        return true;
+    }
+    crate::memory::root_lifecycle::switch_pause(
+        crate::memory::root_lifecycle::SwitchStage::TransitionPublished,
+        cpu,
+    );
     // The assignment and its publication are one critical section; the hardware install follows
     // with the ASID already visible to any rollover on another CPU. Root publication is deferred
     // until after the TTBR0 write and final isb below.
     let asid = assign_and_publish(root);
     let ttbr0 = (u64::from(asid) << 48) | root;
+    crate::memory::root_lifecycle::switch_pause(
+        crate::memory::root_lifecycle::SwitchStage::BeforeFinalSync,
+        cpu,
+    );
     SWITCHES.fetch_add(1, Ordering::Relaxed);
     // SAFETY: TTBR0_EL1 is an EL1 register and the caller passes a root built by the kernel's
     // mapper. The barriers order the switch before publishing the incoming root.
@@ -300,6 +322,10 @@ pub fn switch_ttbr0(root: u64, _requested_asid: u16) -> bool {
             options(nostack, preserves_flags),
         );
     }
+    crate::memory::root_lifecycle::switch_pause(
+        crate::memory::root_lifecycle::SwitchStage::AfterFinalSync,
+        cpu,
+    );
     crate::memory::root_lifecycle::ROOT_LIFECYCLE.complete_activation(activation);
     true
 }

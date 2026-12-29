@@ -907,6 +907,7 @@ fn commit_prepared_image(
         stack,
     };
     let new_root = new_space.root();
+    let new_root_incarnation = new_space.root_incarnation();
     failpoint(argv.first().copied(), b'K')?;
     let aliases = new_space.alias_snapshot()?;
     failpoint(argv.first().copied(), b'L')?;
@@ -976,16 +977,13 @@ fn commit_prepared_image(
     let asid = u16::try_from(caller.id & 0xff).unwrap_or(0);
     // SAFETY: `new_root` is the live root just installed in `caller.address_space`; the caller is
     // running on the shared kernel half, so switching CR3/TTBR0 cannot fault this code path.
-    if !unsafe { crate::memory::uspace::activate_user_root(new_root.0, asid) } {
+    if !unsafe { crate::memory::uspace::activate_user_root(new_root.0, new_root_incarnation, asid) }
+    {
         crate::arch::halt();
     }
-    // SAFETY: this is the current thread and there is no scheduling point between the root
-    // switch and updating its cached root. The store keeps the cached root in
-    // step with the active CR3/TTBR0.
-    unsafe {
-        let raw = Arc::as_ptr(thread).cast_mut();
-        (*raw).cr3 = new_root.0;
-    }
+    // This is the current thread and there is no scheduling point between the root switch and
+    // updating its cached binding; the atomic fields make the update safe through `&Thread`.
+    thread.set_root(new_root.0, new_root_incarnation);
     drop(state);
     drop(old);
     drop(lifecycle);

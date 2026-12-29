@@ -72,10 +72,16 @@ static CMDLINE: CmdlineCell = CmdlineCell(UnsafeCell::new([0; CMDLINE_MAX]));
 
 /// Active kernel root frame, or zero before [`init`].
 static KERNEL_ROOT: AtomicU64 = AtomicU64::new(0);
+/// Lifetime incarnation of the x86-64 kernel root.
+#[cfg(target_arch = "x86_64")]
+static KERNEL_ROOT_TOKEN: AtomicU64 = AtomicU64::new(0);
 
 /// aarch64 TTBR0 root used by kernel threads and for an empty user space.
 #[cfg(target_arch = "aarch64")]
 static EMPTY_USER_ROOT: AtomicU64 = AtomicU64::new(0);
+/// Lifetime incarnation of the aarch64 empty user root.
+#[cfg(target_arch = "aarch64")]
+static EMPTY_USER_ROOT_TOKEN: AtomicU64 = AtomicU64::new(0);
 
 /// Why paging initialisation failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +395,14 @@ pub fn init(
         .ok_or(PagingError::BadKernelAddress)?;
 
     let root = frame::alloc_zeroed_frame().ok_or(PagingError::OutOfFrames)?;
+    let root_incarnation = match crate::memory::root_lifecycle::ROOT_LIFECYCLE.register_root(root.0)
+    {
+        Ok(incarnation) => incarnation,
+        Err(_) => {
+            let _ = frame::free_frame(root);
+            return Err(PagingError::OutOfFrames);
+        }
+    };
     let mut allocator = KernelFrameAllocator;
     let memory = KernelPhysMemory;
     let mut tlb = InactiveKernelTlb;
@@ -396,8 +410,9 @@ pub fn init(
 
     let hhdm_bytes = map_direct_memory(&mut mapper, data.memory_map, module_range.or(fixture))?;
     map_kernel_image(&mut mapper, kernel_offset)?;
-    activate(root);
+    activate(root, root_incarnation);
     KERNEL_ROOT.store(root.0, Ordering::Release);
+    KERNEL_ROOT_TOKEN.store(root_incarnation.raw(), Ordering::Release);
     if let Some(reserved) = fixture {
         crate::module::mapping_selftest(reserved)?;
     }
@@ -443,6 +458,15 @@ pub fn init(
 
     let root = frame::alloc_zeroed_frame().ok_or(PagingError::OutOfFrames)?;
     let user_root = frame::alloc_zeroed_frame().ok_or(PagingError::OutOfFrames)?;
+    let user_root_incarnation =
+        match crate::memory::root_lifecycle::ROOT_LIFECYCLE.register_root(user_root.0) {
+            Ok(incarnation) => incarnation,
+            Err(_) => {
+                let _ = frame::free_frame(root);
+                let _ = frame::free_frame(user_root);
+                return Err(PagingError::OutOfFrames);
+            }
+        };
     let mut allocator = KernelFrameAllocator;
     let memory = KernelPhysMemory;
     let mut tlb = InactiveKernelTlb;
@@ -500,9 +524,10 @@ pub fn init(
     map_kernel_image(&mut mapper, kernel_offset)?;
     // The switch runs in the kernel image mapping, which is identical in the old (loader) and new
     // tables, so instruction fetch cannot miss while the roots change.
-    activate(root, user_root);
+    activate(root, user_root, user_root_incarnation);
     KERNEL_ROOT.store(root.0, Ordering::Release);
     EMPTY_USER_ROOT.store(user_root.0, Ordering::Release);
+    EMPTY_USER_ROOT_TOKEN.store(user_root_incarnation.raw(), Ordering::Release);
     if let Some(reserved) = fixture {
         crate::module::mapping_selftest(reserved)?;
     }
@@ -527,11 +552,41 @@ pub fn kernel_root() -> Option<PhysAddr> {
     (root != 0).then_some(PhysAddr(root))
 }
 
+/// The x86-64 kernel root's lifetime incarnation.
+#[cfg(target_arch = "x86_64")]
+pub fn kernel_root_incarnation() -> Option<crate::memory::root_lifecycle::RootIncarnation> {
+    let token = KERNEL_ROOT_TOKEN.load(Ordering::Acquire);
+    (token != 0).then_some(crate::memory::root_lifecycle::RootIncarnation::from_raw(
+        token,
+    ))
+}
+
 /// The aarch64 TTBR0 root that maps no user pages (kernel threads and a released process).
 #[cfg(target_arch = "aarch64")]
 pub fn empty_user_root() -> Option<PhysAddr> {
     let root = EMPTY_USER_ROOT.load(Ordering::Acquire);
     (root != 0).then_some(PhysAddr(root))
+}
+
+/// The aarch64 empty user root's lifetime incarnation.
+#[cfg(target_arch = "aarch64")]
+pub fn empty_user_root_incarnation() -> Option<crate::memory::root_lifecycle::RootIncarnation> {
+    let token = EMPTY_USER_ROOT_TOKEN.load(Ordering::Acquire);
+    (token != 0).then_some(crate::memory::root_lifecycle::RootIncarnation::from_raw(
+        token,
+    ))
+}
+
+/// The incarnation of the root kernel threads install on this architecture.
+pub fn kernel_thread_root_incarnation() -> Option<crate::memory::root_lifecycle::RootIncarnation> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        kernel_root_incarnation()
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        empty_user_root_incarnation()
+    }
 }
 
 /// The copied BootInfo.
@@ -762,7 +817,10 @@ const ROOT_FREE_BATCH: usize = 32;
 /// away first. The query then proves that no CPU publishes or is switching to/from the root and
 /// no deferred-operation lease retains the incarnation. A never-published root has no current,
 /// transition or lease entry and therefore satisfies the same inactive proof.
-fn root_unreferenced(root: PhysAddr) -> bool {
+fn root_unreferenced(
+    root: PhysAddr,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+) -> bool {
     let aligned = root.0 & !(frame::PAGE_SIZE - 1);
     if aligned == 0 {
         return false;
@@ -770,7 +828,7 @@ fn root_unreferenced(root: PhysAddr) -> bool {
     if kernel_root().is_some_and(|kernel| (kernel.0 & !(frame::PAGE_SIZE - 1)) == aligned) {
         return false;
     }
-    crate::memory::root_lifecycle::ROOT_LIFECYCLE.root_inactive(aligned)
+    crate::memory::root_lifecycle::ROOT_LIFECYCLE.root_inactive(incarnation)
 }
 
 /// Count the attached user-half table frames rooted at `root`, including the root.
@@ -913,7 +971,11 @@ fn detach_user_subtree<E: Encoding>(
     complete
 }
 
-fn free_user_tables_generic<E: Encoding>(root: PhysAddr, memory: &KernelPhysMemory) {
+fn free_user_tables_generic<E: Encoding>(
+    root: PhysAddr,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+    memory: &KernelPhysMemory,
+) {
     let aligned = root.0 & !(frame::PAGE_SIZE - 1);
     let can_retire = aligned != 0
         && !kernel_root().is_some_and(|kernel| (kernel.0 & !(frame::PAGE_SIZE - 1)) == aligned);
@@ -922,7 +984,8 @@ fn free_user_tables_generic<E: Encoding>(root: PhysAddr, memory: &KernelPhysMemo
         crate::memory::table_retire::quarantine_root(root, tables);
         return;
     }
-    let Ok(retirement) = crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_retirement(aligned)
+    let Ok(retirement) =
+        crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_retirement(aligned, incarnation)
     else {
         // Without a retirement marker no activation exclusion can be established; retain the
         // whole tree in the fail-stop quarantine instead of risking reuse.
@@ -933,14 +996,15 @@ fn free_user_tables_generic<E: Encoding>(root: PhysAddr, memory: &KernelPhysMemo
     // A switch already in progress remains represented until its hardware write, final
     // synchronization and publication complete. Destruction waits for that architectural
     // departure before deciding whether the root is inactive.
-    crate::memory::root_lifecycle::ROOT_LIFECYCLE.wait_for_switch_departure(aligned);
-    let disposition =
-        crate::memory::protect_complete::root_retirement_disposition(!root_unreferenced(root));
+    crate::memory::root_lifecycle::ROOT_LIFECYCLE.wait_for_switch_departure(incarnation);
+    let disposition = crate::memory::protect_complete::root_retirement_disposition(
+        !root_unreferenced(root, incarnation),
+    );
     if disposition == crate::memory::protect_complete::FrameDisposition::Quarantine {
         let tables = count_user_table_tree::<E>(root, memory);
         crate::memory::table_retire::quarantine_root(root, tables);
-        // Keeping `retirement` without finish leaves the marker occupied so the quarantined
-        // root can never be activated later.
+        // Keeping `retirement` without finish leaves the incarnation retiring forever so the
+        // quarantined root can never be activated later.
         return;
     }
     let mut batch = RootReleaseBatch::new();
@@ -952,9 +1016,13 @@ fn free_user_tables_generic<E: Encoding>(root: PhysAddr, memory: &KernelPhysMemo
         &mut batch,
     );
     if complete {
+        // The tree is detached and no CPU/lease references it. Invalidate the old incarnation
+        // before returning any frame to the allocator: stale admissions stay refused, the old
+        // marker cannot follow a recycled frame, and the frame cannot be reused before this
+        // retirement completion.
+        crate::memory::root_lifecycle::ROOT_LIFECYCLE.finish_retirement(retirement);
         batch.push(root);
         batch.flush();
-        crate::memory::root_lifecycle::ROOT_LIFECYCLE.finish_retirement(retirement);
     } else {
         let tables = count_user_table_tree::<E>(root, memory);
         crate::memory::table_retire::quarantine_root(root, tables);
@@ -969,12 +1037,15 @@ fn free_user_tables_generic<E: Encoding>(root: PhysAddr, memory: &KernelPhysMemo
 /// The child tables are detached under one cleared parent entry at a time and released only
 /// after the root-quiescence proof completed the architecture walk requirement.
 #[allow(dead_code)] // Consumed by `AddressSpace::drop`.
-pub fn free_user_tables(root: PhysAddr) {
+pub fn free_user_tables(
+    root: PhysAddr,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+) {
     let memory = KernelPhysMemory;
     #[cfg(target_arch = "x86_64")]
-    free_user_tables_generic::<raven_rmm::X86_64Encoding>(root, &memory);
+    free_user_tables_generic::<raven_rmm::X86_64Encoding>(root, incarnation, &memory);
     #[cfg(target_arch = "aarch64")]
-    free_user_tables_generic::<raven_rmm::Aarch64Encoding>(root, &memory);
+    free_user_tables_generic::<raven_rmm::Aarch64Encoding>(root, incarnation, &memory);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1193,8 +1264,9 @@ fn map_segment<T: TlbFlusher, E: raven_rmm::Encoding>(
 }
 
 #[cfg(target_arch = "x86_64")]
-fn activate(root: frame::PhysAddr) {
-    let Ok(activation) = crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(0, root.0)
+fn activate(root: frame::PhysAddr, incarnation: crate::memory::root_lifecycle::RootIncarnation) {
+    let Ok(activation) =
+        crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(0, root.0, incarnation)
     else {
         crate::arch::halt();
     };
@@ -1241,12 +1313,16 @@ fn activate(root: frame::PhysAddr) {
 /// The caller must be executing in the kernel image mapping, which is identical in the old and
 /// new tables; `root` is the kernel TTBR1 root and `user_root` a zeroed table.
 #[cfg(target_arch = "aarch64")]
-fn activate(root: frame::PhysAddr, user_root: frame::PhysAddr) {
+fn activate(
+    root: frame::PhysAddr,
+    user_root: frame::PhysAddr,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+) {
     // SAFETY: both roots were just built by this init; the switch runs from the kernel image
     // mapping, present in the loader's and the kernel's tables, so no fetch can miss while the
     // roots change.
     unsafe {
-        crate::arch::mmu::switch_tables(user_root.0, root.0);
+        crate::arch::mmu::switch_tables(user_root.0, root.0, incarnation);
     }
 }
 

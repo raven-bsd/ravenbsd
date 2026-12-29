@@ -137,6 +137,7 @@ impl CpuSched {
 struct Global {
     kernel_process: Arc<Process>,
     kernel_cr3: u64,
+    kernel_root_incarnation: crate::memory::root_lifecycle::RootIncarnation,
 }
 
 struct GlobalCell(UnsafeCell<Option<Global>>);
@@ -493,8 +494,26 @@ pub fn init() -> Result<(), Errno> {
     }
     let kernel_process = crate::process::new_kernel_process()?;
     let kernel_cr3 = context::read_cr3();
-    crate::memory::root_lifecycle::ROOT_LIFECYCLE.initialize_current(0, kernel_cr3);
-    let idle = Thread::new_idle(Arc::clone(&kernel_process), context::read_rsp(), kernel_cr3);
+    let kernel_root_incarnation =
+        crate::memory::paging::kernel_thread_root_incarnation().ok_or(Errno::EINVAL)?;
+    if crate::memory::root_lifecycle::ROOT_LIFECYCLE.registered_root(kernel_root_incarnation)
+        != Some(kernel_cr3 & !0xfff)
+    {
+        return Err(Errno::EINVAL);
+    }
+    if !crate::memory::root_lifecycle::ROOT_LIFECYCLE.initialize_current(
+        0,
+        kernel_cr3,
+        kernel_root_incarnation,
+    ) {
+        return Err(Errno::EINVAL);
+    }
+    let idle = Thread::new_idle(
+        Arc::clone(&kernel_process),
+        context::read_rsp(),
+        kernel_cr3,
+        kernel_root_incarnation,
+    );
     #[cfg(feature = "boot-modules")]
     idle.module_runtime.start(crate::time::now_ns());
     // SAFETY: the scheduler has not been published yet; this is the only writer.
@@ -502,6 +521,7 @@ pub fn init() -> Result<(), Errno> {
         GLOBAL.0.get().write(Some(Global {
             kernel_process,
             kernel_cr3,
+            kernel_root_incarnation,
         }));
     }
     let idle_pointer = Arc::as_ptr(&idle) as u64;
@@ -531,6 +551,11 @@ pub fn kernel_process() -> Option<Arc<Process>> {
 /// Kernel page-table root used by kernel threads.
 pub fn kernel_cr3() -> Option<u64> {
     global().map(|global| global.kernel_cr3)
+}
+
+/// Registered lifetime incarnation of [`kernel_cr3`].
+pub fn kernel_root_incarnation() -> Option<crate::memory::root_lifecycle::RootIncarnation> {
+    global().map(|global| global.kernel_root_incarnation)
 }
 
 fn this_cpu() -> usize {
@@ -565,7 +590,8 @@ pub fn init_cpu(cpu: usize, idle: Arc<Thread>) -> Result<(), Errno> {
 pub fn new_ap_idle() -> Result<Arc<Thread>, Errno> {
     let process = kernel_process().ok_or(Errno::EINVAL)?;
     let cr3 = kernel_cr3().ok_or(Errno::EINVAL)?;
-    Thread::new_idle_ap(process, cr3)
+    let incarnation = kernel_root_incarnation().ok_or(Errno::EINVAL)?;
+    Thread::new_idle_ap(process, cr3, incarnation)
 }
 
 /// Adopt the AP's already-running stack as its idle thread and enter the idle loop.
@@ -852,12 +878,20 @@ pub(crate) fn spawn_kernel_on_root(
     name: &str,
     entry: fn(),
     root: u64,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
 ) -> Result<Arc<Thread>, Errno> {
     if cpu >= smp::online_cpus() {
         return Err(Errno::EINVAL);
     }
     let process = kernel_process().ok_or(Errno::EINVAL)?;
-    let thread = Thread::new_kernel(String::from(name), process, entry, root, PRIORITY_DEFAULT)?;
+    let thread = Thread::new_kernel(
+        String::from(name),
+        process,
+        entry,
+        root,
+        incarnation,
+        PRIORITY_DEFAULT,
+    )?;
     thread.pinned.store(true, Ordering::Release);
     if !enqueue_on(cpu, Arc::clone(&thread)) {
         return Err(Errno::EAGAIN);
@@ -866,11 +900,22 @@ pub(crate) fn spawn_kernel_on_root(
 }
 
 fn new_kernel_thread(name: &str, entry: fn()) -> Result<Arc<Thread>, Errno> {
-    let (process, cr3) = {
+    let (process, cr3, incarnation) = {
         let global = global().ok_or(Errno::EINVAL)?;
-        (Arc::clone(&global.kernel_process), global.kernel_cr3)
+        (
+            Arc::clone(&global.kernel_process),
+            global.kernel_cr3,
+            global.kernel_root_incarnation,
+        )
     };
-    Thread::new_kernel(String::from(name), process, entry, cr3, PRIORITY_DEFAULT)
+    Thread::new_kernel(
+        String::from(name),
+        process,
+        entry,
+        cr3,
+        incarnation,
+        PRIORITY_DEFAULT,
+    )
 }
 
 /// Create a ring-3 thread in `process`, without enqueueing it.
@@ -880,11 +925,11 @@ pub fn new_user_thread(
     stack_top: u64,
     arg: u64,
 ) -> Result<Arc<Thread>, Errno> {
-    let cr3 = process
+    let (cr3, incarnation) = process
         .address_space
         .lock()
         .as_ref()
-        .map(|address_space| address_space.root().0)
+        .map(|address_space| (address_space.root().0, address_space.root_incarnation()))
         .ok_or(Errno::EINVAL)?;
     let name = format!("{}-thread", process.id);
     let priority = crate::process::priority::nice_to_priority(process.nice());
@@ -895,6 +940,7 @@ pub fn new_user_thread(
         stack_top,
         arg,
         cr3,
+        incarnation,
         priority,
     )?;
     process.register_thread(&thread);
@@ -990,13 +1036,8 @@ fn retire_terminal(mut next: Arc<Thread>, state: &mut CpuSched, cpu: usize) -> A
             // frames may be released by the concurrent teardown. Run it on the kernel page
             // tables: a user access then fails closed through the usercopy fixup instead of
             // touching released frames.
-            if let Some(root) = kernel_cr3() {
-                // SAFETY: the thread is not current and is queued to this CPU only; the slot
-                // lock above serialises the switch, the sole reader of `cr3`. The write mirrors
-                // the raw install in `process::exec` when it adopts a new address space.
-                unsafe {
-                    (*(Arc::as_ptr(&next) as *mut Thread)).cr3 = root;
-                }
+            if let (Some(root), Some(incarnation)) = (kernel_cr3(), kernel_root_incarnation()) {
+                next.set_root(root, incarnation);
             }
             return next;
         }
@@ -1107,13 +1148,21 @@ fn schedule_locked(reason: SwitchReason) {
         let to = Arc::as_ptr(&next);
         // Represent the handoff before the terminal handoff counter can reach zero: the
         // outgoing hardware root remains current until context::switch completes it.
-        crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_handoff(cpu, next.cr3);
+        crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_handoff(
+            cpu,
+            next.cr3(),
+            next.root_incarnation(),
+        );
         state.current = Some(next);
         state.publish_runnable(cpu);
         terminal_switch_out(&current, cpu);
         (current, to)
     };
 
+    crate::memory::root_lifecycle::switch_pause(
+        crate::memory::root_lifecycle::SwitchStage::AfterTerminalHandoff,
+        cpu,
+    );
     if let Some((cpu, pid, tid)) = first_user {
         kprintln!("smp-user: cpu {cpu} first user thread pid={pid} tid={tid}");
     }
@@ -2062,7 +2111,11 @@ pub fn exit_thread(code: i32) -> ! {
             .store(u32::try_from(cpu).unwrap_or(u32::MAX), Ordering::Release);
         state.switches = state.switches.saturating_add(1);
         let to = Arc::as_ptr(&next);
-        crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_handoff(cpu, next.cr3);
+        crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_handoff(
+            cpu,
+            next.cr3(),
+            next.root_incarnation(),
+        );
         state.current = Some(next);
         state.publish_runnable(cpu);
         terminal_switch_out(dead, cpu);
@@ -2075,6 +2128,10 @@ pub fn exit_thread(code: i32) -> ! {
         state.reap_handoff = Some(raw as usize);
         to
     };
+    crate::memory::root_lifecycle::switch_pause(
+        crate::memory::root_lifecycle::SwitchStage::AfterTerminalHandoff,
+        cpu,
+    );
     if crate::process::s194_trace() && dead.process.threads.load(Ordering::Acquire) == 0 {
         kprintln!(
             "s194: last-exit pid={} code={}",

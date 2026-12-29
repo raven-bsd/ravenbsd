@@ -98,13 +98,13 @@ fn write_user(address: u64, bytes: &[u8], step: u32) {
     }
 }
 
-fn space_root(step: u32) -> u64 {
+fn space_binding(step: u32) -> (u64, crate::memory::root_lifecycle::RootIncarnation) {
     let process = kernel_process();
     let guard = process.address_space.lock();
     let Some(space) = guard.as_ref() else {
         fail(step);
     };
-    space.root().0
+    (space.root().0, space.root_incarnation())
 }
 
 fn unmap_page(address: u64, step: u32) -> crate::memory::uspace::UnmapDeferred {
@@ -366,7 +366,7 @@ fn run_race_case_with_setup(
             fail(step.saturating_add(2));
         }
     }
-    let root = space_root(step.saturating_add(1));
+    let (root, root_incarnation) = space_binding(step.saturating_add(1));
     let tables = table_path(PhysAddr(root), address, step.saturating_add(2));
 
     reset_case();
@@ -385,7 +385,13 @@ fn run_race_case_with_setup(
         CONTROLLER_READY.load(Ordering::Acquire)
     });
 
-    let reader = match sched::spawn_kernel_on_root(1, "km01-a01-reader", reader_entry, root) {
+    let reader = match sched::spawn_kernel_on_root(
+        1,
+        "km01-a01-reader",
+        reader_entry,
+        root,
+        root_incarnation,
+    ) {
         Ok(thread) => thread,
         Err(_) => fail(step.saturating_add(6)),
     };
@@ -436,14 +442,16 @@ fn run_race_case_with_setup(
 }
 
 fn run_reader_only(address: u64, mode: u8, expected_status: i32, step: u32) {
-    let root = space_root(step);
+    let (root, root_incarnation) = space_binding(step);
     reset_case();
     READER_MODE.store(u32::from(mode), Ordering::Release);
     CASE_ADDRESS.store(address, Ordering::Release);
-    let reader = match sched::spawn_kernel_on_root(1, "km01-a01-copy", reader_entry, root) {
-        Ok(thread) => thread,
-        Err(_) => fail(step.saturating_add(1)),
-    };
+    let reader =
+        match sched::spawn_kernel_on_root(1, "km01-a01-copy", reader_entry, root, root_incarnation)
+        {
+            Ok(thread) => thread,
+            Err(_) => fail(step.saturating_add(1)),
+        };
     wait_until(step.saturating_add(2), || {
         READER_DONE.load(Ordering::Acquire)
     });
@@ -466,7 +474,7 @@ fn run_new_child_publication(phase: u64, step: u32) {
     let mapped = region.saturating_add(0x20_0000);
     let sibling = mapped.saturating_add(PAGE);
     map_page(anchor, (prot::READ | prot::WRITE) as u8, step);
-    let root = space_root(step.saturating_add(1));
+    let (root, root_incarnation) = space_binding(step.saturating_add(1));
     let tables = table_path(PhysAddr(root), anchor, step.saturating_add(2));
 
     reset_case();
@@ -478,7 +486,13 @@ fn run_new_child_publication(phase: u64, step: u32) {
     // the target's leaf-table link in that table is absent. Pause the production walker before
     // it reads that parent slot, then create and release-publish only the new leaf table.
     table_reader::arm_reader_pause(PhysAddr(tables[1]));
-    let reader = match sched::spawn_kernel_on_root(1, "km01-a01-pub", reader_entry, root) {
+    let reader = match sched::spawn_kernel_on_root(
+        1,
+        "km01-a01-pub",
+        reader_entry,
+        root,
+        root_incarnation,
+    ) {
         Ok(thread) => thread,
         Err(_) => fail(step.saturating_add(3)),
     };

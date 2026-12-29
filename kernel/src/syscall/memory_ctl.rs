@@ -592,10 +592,11 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
         target.authorize_image_write(addr, end, 0, !Arc::ptr_eq(&caller, &target))?;
         let shared_range = address_space.shared_futex_range(addr, len);
         let root = address_space.root().0;
+        let root_incarnation = address_space.root_incarnation();
         // Retain this root incarnation through the alias flushes below, including after the
         // deferred unmap drops its own completion lease.
         let root_lease = crate::memory::root_lifecycle::ROOT_LIFECYCLE
-            .lease_root(root)
+            .lease_root(root, root_incarnation)
             .ok_or(Errno::ENOMEM)?;
         // Collect before the mapping disappears; the object Arcs keep the pages alive for the
         // PageOut requests below. Collection also revokes write access on every alias.
@@ -707,8 +708,9 @@ pub fn msync(frame: &SyscallFrame) -> Result<usize, Errno> {
         let mut guard = target.address_space.lock();
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
         let root = address_space.root().0;
+        let root_incarnation = address_space.root_incarnation();
         let root_lease = crate::memory::root_lifecycle::ROOT_LIFECYCLE
-            .lease_root(root)
+            .lease_root(root, root_incarnation)
             .ok_or(Errno::ENOMEM)?;
         let (dirty, flush, covered) = address_space.collect_pager_writeback(addr, len);
         (dirty, flush, covered, root, root_lease)

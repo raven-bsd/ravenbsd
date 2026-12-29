@@ -5631,7 +5631,7 @@ pub fn page_fault(cr2: u64, rip: u64) -> ! {
     let mut thread_cr3 = 0u64;
     if let Some(thread) = crate::sched::current_thread() {
         running_cr3 = crate::sched::context::read_cr3();
-        thread_cr3 = thread.cr3;
+        thread_cr3 = thread.cr3();
         let frame_base = thread.kernel_stack_top.saturating_sub(176);
         // SAFETY: the kernel stack is mapped and the ISR frame occupies its top 176 bytes; the
         // address is aligned and readable in kernel mode.

@@ -497,11 +497,14 @@ fn root_target() {
     sched::exit_thread(0);
 }
 
-fn start_root_target(root: u64) -> alloc::sync::Arc<sched::thread::Thread> {
+fn start_root_target(
+    root: u64,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+) -> alloc::sync::Arc<sched::thread::Thread> {
     TARGET_READY.store(false, Ordering::Release);
     TARGET_STOP.store(false, Ordering::Release);
     TARGET_DONE.store(false, Ordering::Release);
-    let thread = match sched::spawn_kernel_on_root(1, "km01-root", root_target, root) {
+    let thread = match sched::spawn_kernel_on_root(1, "km01-root", root_target, root, incarnation) {
         Ok(thread) => thread,
         Err(_) => fail(80),
     };
@@ -537,7 +540,8 @@ fn test_remote_completion() {
         fail(91);
     }
     let root = space.root().0;
-    let target = start_root_target(root);
+    let incarnation = space.root_incarnation();
+    let target = start_root_target(root, incarnation);
     let free_before = frame::stats().free_bytes;
 
     // Delayed remote acknowledgement: no frame is returned before finish returns, and the

@@ -100,15 +100,15 @@ pub fn walk_thread() -> Result<(), Errno> {
 /// and are ignored because the process is already terminal.
 pub fn walk_process(process: &Arc<Process>) {
     while let Some(entry) = take_process(process.id) {
-        let root = process
+        let binding = process
             .address_space
             .lock()
             .as_ref()
-            .map(|space| space.root().0);
-        let Some(root) = root else {
+            .map(|space| (space.root().0, space.root_incarnation()));
+        let Some((root, incarnation)) = binding else {
             continue;
         };
-        with_address_space(root, || {
+        let _ = with_address_space(root, incarnation, || {
             let _ = walk_entry(entry.head, entry.len, process);
         });
     }
@@ -160,45 +160,51 @@ fn write_u32(address: u64, value: u32) -> Result<(), Errno> {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn with_address_space<R>(root: u64, function: impl FnOnce() -> R) -> R {
+fn with_address_space<R>(
+    root: u64,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+    function: impl FnOnce() -> R,
+) -> Option<R> {
     let _guard = crate::sync::critical();
-    let saved: u64;
-    // SAFETY: CR3 selects another process's user root; kernel mappings are shared in the upper
-    // half, the current kernel stack is mapped there, and the target is not running user code.
-    unsafe {
-        core::arch::asm!("mov {}, cr3", out(reg) saved, options(nomem, nostack, preserves_flags));
-    }
-    // Temporary activations participate in the same root-lifetime protocol as scheduler
-    // switches and fail closed if the target root is already retiring.
-    // SAFETY: the target root is a live user root with the shared kernel half mapped.
-    if !unsafe { crate::memory::uspace::activate_user_root(root, 0) } {
-        crate::arch::halt();
+    let cpu = crate::sched::smp::percpu::this_cpu();
+    let saved = crate::sched::context::read_cr3();
+    let saved_incarnation = crate::memory::root_lifecycle::ROOT_LIFECYCLE.current_incarnation(cpu);
+    // SAFETY: the target root is a live user root with the shared kernel half mapped; admission
+    // validates the incarnation token captured under the target address-space lock.
+    if !unsafe { crate::memory::uspace::activate_user_root(root, incarnation, 0) } {
+        return None;
     }
     let result = function();
-    // SAFETY: `saved` is the caller's existing root captured after disabling interrupts.
-    if !unsafe { crate::memory::uspace::activate_user_root(saved, 0) } {
+    // SAFETY: `saved` and `saved_incarnation` captured the caller's live root before the switch.
+    if !unsafe { crate::memory::uspace::activate_user_root(saved, saved_incarnation, 0) } {
         crate::arch::halt();
     }
-    result
+    Some(result)
 }
 
 #[cfg(target_arch = "aarch64")]
-fn with_address_space<R>(root: u64, function: impl FnOnce() -> R) -> R {
+fn with_address_space<R>(
+    root: u64,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+    function: impl FnOnce() -> R,
+) -> Option<R> {
     let _guard = crate::sync::critical();
+    let cpu = crate::arch::percpu::this_cpu();
     let saved: u64;
     // SAFETY: TTBR0 selects another process's user root; TTBR1 (kernel) is unchanged and the
     // target is not running user code.
     unsafe {
         core::arch::asm!("mrs {}, ttbr0_el1", out(reg) saved, options(nomem, nostack, preserves_flags));
     }
-    if !crate::arch::mmu::switch_ttbr0(root, 0) {
-        crate::arch::halt();
+    let saved_incarnation = crate::memory::root_lifecycle::ROOT_LIFECYCLE.current_incarnation(cpu);
+    if !crate::arch::mmu::switch_ttbr0(root, incarnation, 0) {
+        return None;
     }
     let result = function();
-    if !crate::arch::mmu::switch_ttbr0(saved, ((saved >> 48) & 0xff) as u16) {
+    if !crate::arch::mmu::switch_ttbr0(saved, saved_incarnation, ((saved >> 48) & 0xff) as u16) {
         crate::arch::halt();
     }
-    result
+    Some(result)
 }
 
 const _: () = assert!(HEAD_SIZE == 24);

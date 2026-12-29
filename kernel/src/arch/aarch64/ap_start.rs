@@ -386,7 +386,12 @@ extern "C" fn ap_entry(cpu: u64) -> ! {
         crate::arch::halt();
     }
     // The BSP published the empty user root before releasing this CPU.
-    crate::arch::mmu::switch_ttbr0(read_mailbox(MAIL_USER_ROOT), 0);
+    let Some(empty_incarnation) = crate::memory::paging::empty_user_root_incarnation() else {
+        crate::arch::halt();
+    };
+    if !crate::arch::mmu::switch_ttbr0(read_mailbox(MAIL_USER_ROOT), empty_incarnation, 0) {
+        crate::arch::halt();
+    }
     let timer_irq = crate::arch::aarch64::irq::timer_irq();
     if timer_irq == 0
         || gic::set_priority(timer_irq, gic::PRIORITY).is_err()

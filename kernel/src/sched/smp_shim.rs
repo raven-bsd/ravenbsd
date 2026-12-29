@@ -394,13 +394,26 @@ pub mod shootdown {
         LENGTH.store(len, Ordering::SeqCst);
         ROOT_ASID.store(u64::from(local_asid), Ordering::SeqCst);
 
+        let target_mask = if by_root && target_root != 0 {
+            crate::memory::root_lifecycle::ROOT_LIFECYCLE.root_target_mask(target_root)
+        } else {
+            u64::MAX
+        };
         let mut targeted = [false; MAX_CPUS];
         let mut cpu = 0usize;
         while cpu < online {
+            let bit = 1u64
+                .checked_shl(u32::try_from(cpu).unwrap_or(u32::MAX))
+                .unwrap_or(0);
+            let cpu_root = if by_root && target_mask & bit != 0 {
+                target_root
+            } else {
+                0
+            };
             let target = crate::memory::protect_complete::targets_cpu(
                 by_root,
                 target_root,
-                crate::arch::mmu::current_user_root(cpu),
+                cpu_root,
                 cpu == me,
             );
             if let Some(slot) = targeted.get_mut(cpu) {
@@ -885,8 +898,22 @@ pub mod asid_rollover {
     static FAIL_CPU: AtomicU32 = AtomicU32::new(0);
     static FAIL_ROOT: AtomicU64 = AtomicU64::new(0);
     static FAIL_ASID: AtomicU32 = AtomicU32::new(0);
+    const ROOT_POOL: usize = 280;
+    const ROOT_POOL_MOD: u64 = 280;
+    static ROOT_TOKENS: [AtomicU64; ROOT_POOL] = [const { AtomicU64::new(0) }; ROOT_POOL];
 
     pub fn run(online: usize) -> bool {
+        for index in 0..ROOT_POOL {
+            let root = synthetic_root(index);
+            let Ok(token) = crate::memory::root_lifecycle::ROOT_LIFECYCLE.register_root(root)
+            else {
+                kprintln!("aarch64-smp: asid-rollover root registration failed");
+                return false;
+            };
+            if let Some(slot) = ROOT_TOKENS.get(index) {
+                slot.store(token.raw(), Ordering::Release);
+            }
+        }
         let workers = online.saturating_sub(1).min(MAX_CPUS.saturating_sub(1));
         if workers < 2 {
             kprintln!("aarch64-smp: asid-rollover skipped cpus={online}");
@@ -939,7 +966,6 @@ pub mod asid_rollover {
 
     fn worker_entry() {
         let cpu = crate::sched::smp::percpu::this_cpu();
-        let index = cpu.saturating_sub(1);
         let flags = save_and_disable_interrupts();
         while !START.load(Ordering::Acquire) {
             core::hint::spin_loop();
@@ -954,9 +980,21 @@ pub mod asid_rollover {
                 fail(cpu, root, asid);
                 break;
             }
-            root = synthetic_root(index, trial);
+            let pool_index = usize::try_from(trial.wrapping_rem(ROOT_POOL_MOD)).unwrap_or(0);
             trial = trial.saturating_add(1);
-            crate::arch::mmu::switch_ttbr0(root, 0);
+            root = synthetic_root(pool_index);
+            let token = ROOT_TOKENS
+                .get(pool_index)
+                .map(|slot| {
+                    crate::memory::root_lifecycle::RootIncarnation::from_raw(
+                        slot.load(Ordering::Acquire),
+                    )
+                })
+                .unwrap_or(crate::memory::root_lifecycle::RootIncarnation::NONE);
+            if !crate::arch::mmu::switch_ttbr0(root, token, 0) {
+                fail(cpu, root, asid);
+                break;
+            }
             asid = crate::arch::mmu::current_asid(cpu);
             SWITCHES.fetch_add(1, Ordering::Relaxed);
             // And the new assignment must still own the ASID that was just installed.
@@ -965,21 +1003,22 @@ pub mod asid_rollover {
                 break;
             }
         }
-        if let Some(empty) = crate::memory::paging::empty_user_root() {
-            crate::arch::mmu::switch_ttbr0(empty.0, 0);
+        if let (Some(empty), Some(empty_incarnation)) = (
+            crate::memory::paging::empty_user_root(),
+            crate::memory::paging::empty_user_root_incarnation(),
+        ) {
+            let _ = crate::arch::mmu::switch_ttbr0(empty.0, empty_incarnation, 0);
         }
         restore_interrupts(flags);
         DONE.fetch_add(1, Ordering::AcqRel);
         sched::exit_thread(0)
     }
 
-    /// A fresh synthetic root per switch; distinct for every worker and every trial.
+    /// A synthetic root from the bounded registered pool.
     ///
     /// The root is never dereferenced: the kernel runs from TTBR1 and no user address is touched.
-    fn synthetic_root(index: usize, trial: u64) -> u64 {
-        0x0000_0000_4000_0000u64
-            .saturating_add(((index as u64).saturating_add(1)) << 24)
-            .saturating_add(trial << 12)
+    fn synthetic_root(index: usize) -> u64 {
+        0x0000_0000_4000_0000u64.saturating_add((index as u64).saturating_mul(4096))
     }
 
     /// True when the installed `(root, asid)` lease is still owned by `root`.
@@ -1035,7 +1074,7 @@ pub mod asid_rollover {
 /// ASID that ownership already protects, and a known-root range must invalidate that ASID rather
 /// than walk every ASID. The p50/p95/p99 samples are recorded for the ticket's measured row.
 pub mod tlb_cost {
-    use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
     use crate::arch::mmu::{self, TlbCostCounters};
     use crate::kprintln;
@@ -1060,6 +1099,9 @@ pub mod tlb_cost {
     static STOP: AtomicBool = AtomicBool::new(false);
     static READY: AtomicU32 = AtomicU32::new(0);
     static DONE: AtomicU32 = AtomicU32::new(0);
+    const ROOT_POOL: usize = 280;
+    static ROOT_TOKEN: AtomicU64 = AtomicU64::new(0);
+    static ROOT_TOKENS: [AtomicU64; ROOT_POOL] = [const { AtomicU64::new(0) }; ROOT_POOL];
 
     pub fn run(online: usize) -> bool {
         if online < 4 {
@@ -1071,6 +1113,23 @@ pub mod tlb_cost {
         STOP.store(false, Ordering::Release);
         READY.store(0, Ordering::Release);
         DONE.store(0, Ordering::Release);
+        let Ok(root_token) = crate::memory::root_lifecycle::ROOT_LIFECYCLE.register_root(ROOT)
+        else {
+            kprintln!("aarch64-smp: tlb-cost root registration failed");
+            return false;
+        };
+        ROOT_TOKEN.store(root_token.raw(), Ordering::Release);
+        for index in 0..ROOT_POOL {
+            let root = synthetic_root(index);
+            let Ok(token) = crate::memory::root_lifecycle::ROOT_LIFECYCLE.register_root(root)
+            else {
+                kprintln!("aarch64-smp: tlb-cost pool registration failed");
+                return false;
+            };
+            if let Some(slot) = ROOT_TOKENS.get(index) {
+                slot.store(token.raw(), Ordering::Release);
+            }
+        }
 
         let mut cpu = 1usize;
         while cpu <= workers {
@@ -1107,7 +1166,12 @@ pub mod tlb_cost {
             cpu = cpu.saturating_add(1);
         }
 
-        mmu::switch_ttbr0(ROOT, 0);
+        let root_token = crate::memory::root_lifecycle::RootIncarnation::from_raw(
+            ROOT_TOKEN.load(Ordering::Acquire),
+        );
+        if !mmu::switch_ttbr0(ROOT, root_token, 0) {
+            return false;
+        }
         let one_before = mmu::tlb_cost_counters();
         let remote_before = remote_completions(online);
         let mut one_samples = [0u64; ONE_PAGE_SAMPLES];
@@ -1154,7 +1218,16 @@ pub mod tlb_cost {
             sample = 0;
             while sample < SWITCH_SAMPLES {
                 let start = time::now_ns();
-                mmu::switch_ttbr0(synthetic_root(sample), 0);
+                let pool_index = sample.wrapping_rem(ROOT_POOL);
+                let token = ROOT_TOKENS
+                    .get(pool_index)
+                    .map(|slot| {
+                        crate::memory::root_lifecycle::RootIncarnation::from_raw(
+                            slot.load(Ordering::Acquire),
+                        )
+                    })
+                    .unwrap_or(crate::memory::root_lifecycle::RootIncarnation::NONE);
+                let _ = mmu::switch_ttbr0(synthetic_root(pool_index), token, 0);
                 if let Some(slot) = switch_samples.get_mut(sample) {
                     *slot = time::now_ns().saturating_sub(start);
                 }
@@ -1241,7 +1314,10 @@ pub mod tlb_cost {
         while !START.load(Ordering::Acquire) {
             core::hint::spin_loop();
         }
-        mmu::switch_ttbr0(ROOT, 0);
+        let token = crate::memory::root_lifecycle::RootIncarnation::from_raw(
+            ROOT_TOKEN.load(Ordering::Acquire),
+        );
+        let _ = mmu::switch_ttbr0(ROOT, token, 0);
         READY.fetch_add(1, Ordering::AcqRel);
         while !STOP.load(Ordering::Acquire) {
             core::hint::spin_loop();
@@ -1252,8 +1328,12 @@ pub mod tlb_cost {
     }
 
     fn restore_empty_root() {
-        let root = crate::memory::paging::empty_user_root().map_or(0, |empty| empty.0);
-        mmu::switch_ttbr0(root, 0);
+        if let (Some(root), Some(incarnation)) = (
+            crate::memory::paging::empty_user_root(),
+            crate::memory::paging::empty_user_root_incarnation(),
+        ) {
+            let _ = mmu::switch_ttbr0(root.0, incarnation, 0);
+        }
     }
 
     fn synthetic_root(sample: usize) -> u64 {

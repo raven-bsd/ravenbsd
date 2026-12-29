@@ -33,7 +33,7 @@ use crate::memory::aspace::AddressSpace;
 use crate::memory::frame;
 use crate::memory::paging;
 use crate::memory::program_break::{BreakAction, BreakChange};
-use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootLease};
+use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootIncarnation, RootLease};
 use crate::memory::table_retire;
 use crate::process::handle::MemObject;
 use spin::Mutex;
@@ -790,6 +790,11 @@ impl UserAddressSpace {
         self.aspace.root()
     }
 
+    /// Registered lifetime incarnation of this address space's root.
+    pub fn root_incarnation(&self) -> RootIncarnation {
+        self.aspace.root_incarnation()
+    }
+
     /// A mapper over this address space's root.
     pub fn mapper(&mut self) -> Result<paging::KernelMapper<'_>, MapError> {
         self.aspace.mapper()
@@ -1445,7 +1450,7 @@ impl UserAddressSpace {
         }
         let pages = pages_in(len)?;
         let root = self.root().0;
-        let Some(lease) = ROOT_LIFECYCLE.lease_root(root) else {
+        let Some(lease) = ROOT_LIFECYCLE.lease_root(root, self.root_incarnation()) else {
             return Err(Errno::ENOMEM);
         };
         let flags = leaf_flags(prot, false);
@@ -2297,7 +2302,7 @@ impl UserAddressSpace {
         }
         let pages = pages_in(len)?;
         let root = self.root().0;
-        let Some(lease) = ROOT_LIFECYCLE.lease_root(root) else {
+        let Some(lease) = ROOT_LIFECYCLE.lease_root(root, self.root_incarnation()) else {
             return Err(Errno::ENOMEM);
         };
         // Defer owned frames, writable runs and overlapping object references
@@ -2455,7 +2460,7 @@ impl UserAddressSpace {
         let trace = trace_s931();
         let mut find_probes = 0usize;
         let root = self.root().0;
-        let Some(lease) = ROOT_LIFECYCLE.lease_root(root) else {
+        let Some(lease) = ROOT_LIFECYCLE.lease_root(root, self.root_incarnation()) else {
             return Err(Errno::ENOMEM);
         };
         let end = start.checked_add(len).ok_or(Errno::EINVAL)?;
@@ -3465,7 +3470,7 @@ impl UserAddressSpace {
         let mut range_end = 0u64;
         let mut private_tails: Vec<(u64, usize)> = Vec::new();
         let root = self.root().0;
-        let Some(lease) = ROOT_LIFECYCLE.lease_root(root) else {
+        let Some(lease) = ROOT_LIFECYCLE.lease_root(root, self.root_incarnation()) else {
             return Err(Errno::ENOMEM);
         };
         let mut frames = Vec::new();
@@ -4223,12 +4228,12 @@ fn map_errno(error: MapError) -> Errno {
 /// `root` must be the live root of an `AddressSpace` owned by the caller, and this code and its
 /// kernel stack must be mapped in the shared kernel half of both the old and the new root. The
 /// caller must not touch the old user mappings after the switch.
-pub unsafe fn activate_user_root(root: u64, asid: u16) -> bool {
+pub unsafe fn activate_user_root(root: u64, incarnation: RootIncarnation, asid: u16) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         let _ = asid;
         let cpu = crate::sched::smp::percpu::this_cpu();
-        let Ok(activation) = ROOT_LIFECYCLE.begin_activation(cpu, root) else {
+        let Ok(activation) = ROOT_LIFECYCLE.begin_activation(cpu, root, incarnation) else {
             return false;
         };
         // SAFETY: the caller guarantees `root` is a live page-table root; reloading CR3 also
@@ -4246,7 +4251,7 @@ pub unsafe fn activate_user_root(root: u64, asid: u16) -> bool {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        crate::arch::mmu::switch_ttbr0(root, asid)
+        crate::arch::mmu::switch_ttbr0(root, incarnation, asid)
     }
 }
 
@@ -4256,9 +4261,12 @@ fn activate_kernel_space() {
     let Some(root) = paging::kernel_root() else {
         crate::arch::halt();
     };
+    let Some(incarnation) = paging::kernel_root_incarnation() else {
+        crate::arch::halt();
+    };
     // SAFETY: `root` is the kernel page-table root; the current kernel stack and code are mapped
     // in the kernel half of every address space.
-    if !unsafe { activate_root(root.0) } {
+    if !unsafe { activate_root(root.0, incarnation) } {
         crate::arch::halt();
     }
 }
@@ -4269,15 +4277,18 @@ fn activate_kernel_space() {
     let Some(root) = paging::empty_user_root() else {
         crate::arch::halt();
     };
-    if !crate::arch::mmu::switch_ttbr0(root.0, 0) {
+    let Some(incarnation) = paging::empty_user_root_incarnation() else {
+        crate::arch::halt();
+    };
+    if !crate::arch::mmu::switch_ttbr0(root.0, incarnation, 0) {
         crate::arch::halt();
     }
 }
 
 #[cfg(target_arch = "x86_64")]
-unsafe fn activate_root(root: u64) -> bool {
+unsafe fn activate_root(root: u64, incarnation: RootIncarnation) -> bool {
     let cpu = crate::sched::smp::percpu::this_cpu();
-    let Ok(activation) = ROOT_LIFECYCLE.begin_activation(cpu, root) else {
+    let Ok(activation) = ROOT_LIFECYCLE.begin_activation(cpu, root, incarnation) else {
         return false;
     };
     // SAFETY: `root` is the kernel page-table root; the current kernel stack and code are mapped

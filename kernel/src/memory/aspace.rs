@@ -16,10 +16,12 @@ use raven_rmm::{MapError, PhysAddr};
 use crate::memory::paging::{
     self, KernelFrameAllocator, KernelMapper, KernelPhysMemory, KernelTlb,
 };
+use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootIncarnation};
 
 /// A user address space root.
 pub struct AddressSpace {
     root: PhysAddr,
+    incarnation: RootIncarnation,
     #[allow(dead_code)] // The mappers borrow these owners for their lifetimes.
     allocator: KernelFrameAllocator,
     #[allow(dead_code)]
@@ -34,8 +36,16 @@ impl AddressSpace {
     pub fn new() -> Result<Self, MapError> {
         let source = paging::kernel_root().ok_or(MapError::OutOfFrames)?;
         let root = paging::with_kernel_mapper(|mapper| mapper.new_address_space(source))??;
+        let incarnation = match ROOT_LIFECYCLE.register_root(root.0) {
+            Ok(incarnation) => incarnation,
+            Err(_) => {
+                let _ = crate::memory::frame::free_frame(crate::memory::frame::PhysAddr(root.0));
+                return Err(MapError::OutOfFrames);
+            }
+        };
         Ok(Self {
             root,
+            incarnation,
             allocator: KernelFrameAllocator,
             memory: KernelPhysMemory,
             tlb: KernelTlb,
@@ -46,8 +56,16 @@ impl AddressSpace {
     #[cfg(target_arch = "aarch64")]
     pub fn new() -> Result<Self, MapError> {
         let root = crate::memory::frame::alloc_zeroed_frame().ok_or(MapError::OutOfFrames)?;
+        let incarnation = match ROOT_LIFECYCLE.register_root(root.0) {
+            Ok(incarnation) => incarnation,
+            Err(_) => {
+                let _ = crate::memory::frame::free_frame(root);
+                return Err(MapError::OutOfFrames);
+            }
+        };
         Ok(Self {
             root: PhysAddr(root.0),
+            incarnation,
             allocator: KernelFrameAllocator,
             memory: KernelPhysMemory,
             tlb: KernelTlb,
@@ -57,6 +75,11 @@ impl AddressSpace {
     /// The root frame.
     pub const fn root(&self) -> PhysAddr {
         self.root
+    }
+
+    /// The registered lifetime incarnation of this root.
+    pub const fn root_incarnation(&self) -> RootIncarnation {
+        self.incarnation
     }
 
     /// A mapper over this address space with the architecture's descriptor encoding.
@@ -79,6 +102,6 @@ impl AddressSpace {
 
 impl Drop for AddressSpace {
     fn drop(&mut self) {
-        paging::free_user_tables(self.root);
+        paging::free_user_tables(self.root, self.incarnation);
     }
 }

@@ -254,33 +254,58 @@ pub unsafe fn switch(from: &Thread, to: &Thread) {
 
     let current = read_cr3();
     let cpu = crate::sched::smp::percpu::this_cpu();
-    match crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(cpu, to.cr3) {
+    let target_root = to.cr3();
+    let target_incarnation = to.root_incarnation();
+    let rejected = match crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(
+        cpu,
+        target_root,
+        target_incarnation,
+    ) {
         Ok(activation) => {
-            // Publish the transition before the CR3 write; the incoming root becomes the
-            // published current root only after the hardware installation completed.
-            if current != to.cr3 {
-                write_cr3(to.cr3);
+            crate::memory::root_lifecycle::switch_pause(
+                crate::memory::root_lifecycle::SwitchStage::TransitionPublished,
+                cpu,
+            );
+            crate::memory::root_lifecycle::switch_pause(
+                crate::memory::root_lifecycle::SwitchStage::BeforeFinalSync,
+                cpu,
+            );
+            if current != target_root {
+                write_cr3(target_root);
             }
+            crate::memory::root_lifecycle::switch_pause(
+                crate::memory::root_lifecycle::SwitchStage::AfterFinalSync,
+                cpu,
+            );
             crate::memory::root_lifecycle::ROOT_LIFECYCLE.complete_activation(activation);
+            false
         }
-        Err(_) => {
-            // A retiring root must never become current. Fail closed onto the shared kernel
-            // root (which never retires); the rejected thread cannot safely resume on its old
-            // address space and will fault or unwind through the kernel half.
-            let fallback = crate::sched::kernel_cr3().unwrap_or(current);
-            if fallback != current
-                && let Ok(activation) =
-                    crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(cpu, fallback)
-            {
-                write_cr3(fallback);
+        Err(_) => true,
+    };
+    if rejected {
+        // A retiring or stale root must never become current. The fallback is only cached on
+        // the thread after its own lifecycle activation and hardware installation are confirmed;
+        // any failure stops the switch fail-closed.
+        let Some(fallback) = crate::sched::kernel_cr3() else {
+            crate::arch::halt();
+        };
+        let Some(fallback_incarnation) = crate::sched::kernel_root_incarnation() else {
+            crate::arch::halt();
+        };
+        match crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(
+            cpu,
+            fallback,
+            fallback_incarnation,
+        ) {
+            Ok(activation) => {
+                if current != fallback {
+                    write_cr3(fallback);
+                }
                 crate::memory::root_lifecycle::ROOT_LIFECYCLE.complete_activation(activation);
             }
-            // SAFETY: the scheduler critical section owns `to` and no other CPU reads its
-            // cached root until it is switched in again.
-            unsafe {
-                (*(to as *const Thread as *mut Thread)).cr3 = fallback;
-            }
+            Err(_) => crate::arch::halt(),
         }
+        to.set_root(fallback, fallback_incarnation);
     }
     crate::memory::root_lifecycle::ROOT_LIFECYCLE.end_handoff(cpu);
 
@@ -341,27 +366,25 @@ pub unsafe fn switch(from: &Thread, to: &Thread) {
     unsafe {
         sync::set_preempt_count(to.preempt_count.load(Ordering::SeqCst));
     }
-    let current = read_cr3();
     let cpu = crate::sched::smp::percpu::this_cpu();
-    if current != to.cr3 {
-        // User pages carry `nG`; the ASID is generation-owned by the address-space root, so the
-        // switch resolves it instead of deriving it from the process id. Kernel threads use
-        // ASID 0 with the empty TTBR0 root.
-        if !crate::arch::mmu::switch_ttbr0(to.cr3, 0) {
-            // A retiring root must never become current. Fail closed onto the empty user root,
-            // which is owned by the kernel and never retired.
-            let fallback = crate::memory::paging::empty_user_root()
-                .map(|root| root.0)
-                .unwrap_or(current);
-            if fallback != current && !crate::arch::mmu::switch_ttbr0(fallback, 0) {
-                crate::arch::halt();
-            }
-            // SAFETY: the scheduler critical section owns `to` and no other CPU reads its cached
-            // root until it is switched in again.
-            unsafe {
-                (*(to as *const Thread as *mut Thread)).cr3 = fallback;
-            }
+    // User pages carry `nG`; the ASID is generation-owned by the address-space root, so the
+    // switch resolves it instead of deriving it from the process id. Kernel threads use
+    // ASID 0 with the empty TTBR0 root. Same-root switches still pass admission so a retiring
+    // or stale root cannot bypass exclusion on a no-op hardware switch.
+    if !crate::arch::mmu::switch_ttbr0(to.cr3(), to.root_incarnation(), 0) {
+        // A retiring/stale root must never become current. Fail closed onto the empty user root,
+        // which is owned by the kernel and never retired; require its installation to succeed.
+        let Some(fallback) = crate::memory::paging::empty_user_root().map(|root| root.0) else {
+            crate::arch::halt();
+        };
+        let Some(fallback_incarnation) = crate::memory::paging::empty_user_root_incarnation()
+        else {
+            crate::arch::halt();
+        };
+        if !crate::arch::mmu::switch_ttbr0(fallback, fallback_incarnation, 0) {
+            crate::arch::halt();
         }
+        to.set_root(fallback, fallback_incarnation);
     }
     crate::memory::root_lifecycle::ROOT_LIFECYCLE.end_handoff(cpu);
     crate::arch::percpu::set_current_thread(to as *const Thread as u64);

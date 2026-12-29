@@ -114,12 +114,11 @@ fn check_signal_mailbox(process: &Arc<crate::process::Process>) {
     use crate::sched::thread::{PRIORITY_DEFAULT, Thread};
     use core::sync::atomic::Ordering;
 
-    let root = process
-        .address_space
-        .lock()
-        .as_ref()
-        .expect("fixture address space")
-        .root();
+    let (root, incarnation) = {
+        let guard = process.address_space.lock();
+        let space = guard.as_ref().expect("fixture address space");
+        (space.root(), space.root_incarnation())
+    };
     let thread = Thread::new_user(
         "module-signal-selftest".into(),
         Arc::clone(process),
@@ -127,6 +126,7 @@ fn check_signal_mailbox(process: &Arc<crate::process::Process>) {
         0,
         0,
         root.0,
+        incarnation,
         PRIORITY_DEFAULT,
     )
     .expect("fixture user thread");
@@ -167,10 +167,14 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
         .expect("module selftest device page");
 
     #[cfg(target_arch = "aarch64")]
-    let boot_root = paging::empty_user_root();
+    let (boot_root, boot_incarnation) = (
+        paging::empty_user_root(),
+        paging::empty_user_root_incarnation(),
+    );
     #[cfg(target_arch = "x86_64")]
-    let boot_root = paging::kernel_root();
+    let (boot_root, boot_incarnation) = (paging::kernel_root(), paging::kernel_root_incarnation());
     let boot_root = boot_root.expect("module selftest boot root");
+    let boot_incarnation = boot_incarnation.expect("module selftest boot incarnation");
 
     let process = crate::sched::current_process().expect("module selftest process");
     // Keep in sync with tests/fixtures/module/fixture.c.
@@ -206,12 +210,13 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
 
     super::record_syscall_result(&Err(Errno::EINVAL));
     let root = space.root();
+    let root_incarnation = space.root_incarnation();
     let saved_space = process.address_space.lock().replace(space);
     // SAFETY: the monitor is pinned to the BSP and holds a critical guard.
     // The fixture only runs on this CPU. Both roots and the RX module remain
     // live throughout; restore the native kernel root before dropping `space`.
     let result = unsafe {
-        activate_user_root(root.0, 0);
+        activate_user_root(root.0, root_incarnation, 0);
         {
             let _held = process.address_space.lock();
             let mut byte = 0xff;
@@ -221,7 +226,7 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
             assert_eq!((byte, fault), (0xff, BASE));
         }
         let result = finish_with_registers(fini);
-        activate_user_root(boot_root.0, 0);
+        activate_user_root(boot_root.0, boot_incarnation, 0);
         result
     };
     let space = core::mem::replace(&mut *process.address_space.lock(), saved_space);

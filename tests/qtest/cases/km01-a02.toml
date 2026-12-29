@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# KM01-A02: real architectural switch/destruction races. CPU 1 is paused at each switch phase
+# while CPU 2 attempts address-space destruction; CPU 0 observes the departure wait and physical
+# allocator exclusion. Also exercises incoming targeted shootdown, deferred lease quarantine,
+# retirement refusal and recycled-frame incarnation reuse.
+name = "km01-a02"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+boot_cmdline = "console=ttyS0 test-exit=1 selftest=km01-a02"
+qemu_extra = ["-smp", "3"]
+expect_exit = "success"
+
+[[expect]]
+regex = 'km01-a02 +incoming-terminal-handoff ok$'
+
+[[expect]]
+regex = 'km01-a02 +incoming-transition-published ok$'
+
+[[expect]]
+regex = 'km01-a02 +incoming-before-final-sync ok$'
+
+[[expect]]
+regex = 'km01-a02 +incoming-after-final-sync ok$'
+
+[[expect]]
+regex = 'km01-a02 +outgoing-terminal-handoff ok$'
+
+[[expect]]
+regex = 'km01-a02 +outgoing-transition-published ok$'
+
+[[expect]]
+regex = 'km01-a02 +outgoing-before-final-sync ok$'
+
+[[expect]]
+regex = 'km01-a02 +outgoing-after-final-sync ok$'
+
+[[expect]]
+regex = 'km01-a02 +lease-quarantine ok$'
+
+[[expect]]
+regex = 'km01-a02 +refusal ok$'
+
+[[expect]]
+regex = 'km01-a02 +recycled-root ok$'
+
+[[expect]]
+regex = 'km01-a02 +ok$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|km01-a02 +failed step'

@@ -85,12 +85,18 @@ pub fn set_current_thread(value: u64) {
 /// Enter ring 3.
 ///
 /// `root` must be the process address space whose upper half contains the kernel mappings.
-pub fn enter(entry: u64, stack: u64, kernel_stack_top: u64, root: PhysAddr) -> ! {
+pub fn enter(
+    entry: u64,
+    stack: u64,
+    kernel_stack_top: u64,
+    root: PhysAddr,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+) -> ! {
     crate::arch::x86_64::gdt::set_rsp0(0, kernel_stack_top);
     set_kernel_rsp(kernel_stack_top);
     // SAFETY: all kernel mappings are present in the user root's upper half; this legacy
     // trampoline still participates in the root-lifetime protocol instead of bypassing it.
-    if !unsafe { crate::memory::uspace::activate_user_root(root.0, 0) } {
+    if !unsafe { crate::memory::uspace::activate_user_root(root.0, incarnation, 0) } {
         crate::arch::halt();
     }
     // SAFETY: the TSS rsp0 and per-CPU kernel stack are installed, the root is active, and the

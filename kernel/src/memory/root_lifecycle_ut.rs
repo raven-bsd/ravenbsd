@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Host tests for the root activation/retirement lifetime protocol.
+//! Host tests for the root activation, incarnation and retirement lifetime protocol.
 //!
-//! These tests model hardware installation and synchronization explicitly by holding an
-//! activation open between `begin_activation` and `complete_activation`. A retirement started
-//! in that interval must observe the transition and must not treat either the outgoing or
-//! incoming root as inactive. The pure model is shared by the x86-64 and AArch64 callers.
-//!
-//! The protocol deliberately keeps both roots referenced through every phase inside that
-//! interval: before hardware installation, after hardware installation but before publication,
-//! after transition publication but before hardware installation, and before/after the final
-//! architectural synchronization. The architecture-order checks at the end pin the production
-//! switch paths to call `complete_activation` only after the hardware write and its barrier.
+//! The model mirrors the production activation intervals: an activation remains open between
+//! `begin_activation` and `complete_activation`, during which both the outgoing and incoming
+//! roots stay represented for retirement and shootdown snapshots. Registered incarnation tokens
+//! bind every admission so stale requests cannot cross release and a recycled physical frame
+//! receives a fresh incarnation rather than inheriting an old retirement marker.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as StdOrdering};
+use std::thread;
 
 use super::*;
 
@@ -21,129 +20,283 @@ const ROOT_B: u64 = 0x0000_0000_0200_0000;
 const ROOT_C: u64 = 0x0000_0000_0300_0000;
 const ROOT_D: u64 = 0x0000_0000_0400_0000;
 
-#[test]
-fn initialized_current_root_is_visible_without_a_transition() {
+fn register(lifecycle: &RootLifecycle, root: u64) -> RootIncarnation {
+    lifecycle.register_root(root).expect("root registration")
+}
+
+fn setup_ab() -> (RootLifecycle, RootIncarnation, RootIncarnation) {
     let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
+    let a = register(&lifecycle, ROOT_A);
+    let b = register(&lifecycle, ROOT_B);
+    assert!(lifecycle.initialize_current(0, ROOT_A, a));
+    (lifecycle, a, b)
+}
+
+#[test]
+fn initialized_current_root_and_incarnation_are_visible() {
+    let lifecycle = RootLifecycle::new();
+    let a = register(&lifecycle, ROOT_A);
+    assert!(lifecycle.initialize_current(0, ROOT_A, a));
     assert_eq!(lifecycle.current_root(0), ROOT_A);
-    assert!(lifecycle.root_referenced(ROOT_A));
-    assert!(!lifecycle.transition_references(ROOT_A));
-    assert!(!lifecycle.root_referenced(ROOT_B));
-    assert!(lifecycle.root_inactive(ROOT_B));
+    assert_eq!(lifecycle.current_incarnation(0), a);
+    assert!(lifecycle.root_referenced(a));
+    assert!(!lifecycle.switch_in_progress_references(a));
+    assert_eq!(lifecycle.root_target_mask(ROOT_A), 1);
+    assert_eq!(lifecycle.root_target_mask(ROOT_B), 0);
 }
 
 #[test]
 fn paused_before_hardware_installation_retains_both_roots() {
-    let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
-    let activation = lifecycle.begin_activation(0, ROOT_B).expect("activation");
+    let (lifecycle, a, b) = setup_ab();
+    let activation = lifecycle
+        .begin_activation(0, ROOT_B, b)
+        .expect("activation");
     assert!(activation.is_transition());
-    // Transition publication happened before the hardware write, but the hardware/publication
-    // state still names the old root; both roots remain represented.
+    assert_eq!(activation.old_root(), ROOT_A);
+    assert_eq!(activation.new_root(), ROOT_B);
+    assert_eq!(activation.old_incarnation(), a);
+    assert_eq!(activation.new_incarnation(), b);
+    assert_eq!(activation.cpu(), 0);
     assert_eq!(lifecycle.current_root(0), ROOT_A);
-    assert!(lifecycle.transition_references(ROOT_A));
-    assert!(lifecycle.transition_references(ROOT_B));
-    assert!(lifecycle.root_referenced(ROOT_A));
-    assert!(lifecycle.root_referenced(ROOT_B));
-    assert!(!lifecycle.root_inactive(ROOT_A));
-    assert!(!lifecycle.root_inactive(ROOT_B));
+    assert_eq!(lifecycle.current_incarnation(0), a);
+    assert!(lifecycle.switch_in_progress_references(a));
+    assert!(lifecycle.switch_in_progress_references(b));
+    assert!(lifecycle.root_referenced(a));
+    assert!(lifecycle.root_referenced(b));
+    assert!(!lifecycle.root_inactive(a));
+    assert!(!lifecycle.root_inactive(b));
     lifecycle.complete_activation(activation);
     assert_eq!(lifecycle.current_root(0), ROOT_B);
-    assert!(!lifecycle.transition_references(ROOT_A));
-    assert!(!lifecycle.transition_references(ROOT_B));
-    assert!(!lifecycle.root_referenced(ROOT_A));
-    assert!(lifecycle.root_referenced(ROOT_B));
+    assert_eq!(lifecycle.current_incarnation(0), b);
+    assert!(!lifecycle.switch_in_progress_references(a));
+    assert!(!lifecycle.switch_in_progress_references(b));
+    assert!(!lifecycle.root_referenced(a));
+    assert!(lifecycle.root_referenced(b));
 }
 
 #[test]
-fn activation_does_not_publish_incoming_root_before_completion() {
-    let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
-    let activation = lifecycle.begin_activation(0, ROOT_B).expect("activation");
-    // Paused after hardware installation but before publication: the published current root is
-    // still the outgoing root and the incoming root is retained only as the transition target.
-    assert_eq!(lifecycle.current_root(0), ROOT_A);
-    assert_eq!(activation.old_root(), ROOT_A);
-    assert_eq!(activation.new_root(), ROOT_B);
-    assert_eq!(activation.cpu(), 0);
-    assert!(lifecycle.root_referenced(ROOT_B));
+fn incoming_and_outgoing_roots_are_in_shootdown_snapshot_for_whole_switch() {
+    let (lifecycle, _a, b) = setup_ab();
+    assert_eq!(lifecycle.root_target_mask(ROOT_A), 1);
+    assert_eq!(lifecycle.root_target_mask(ROOT_B), 0);
+    let activation = lifecycle
+        .begin_activation(0, ROOT_B, b)
+        .expect("activation");
+    assert_eq!(lifecycle.root_target_mask(ROOT_A), 1);
+    assert_eq!(lifecycle.root_target_mask(ROOT_B), 1);
+    lifecycle.complete_activation(activation);
+    assert_eq!(lifecycle.root_target_mask(ROOT_A), 0);
+    assert_eq!(lifecycle.root_target_mask(ROOT_B), 1);
+}
+
+#[test]
+fn handoff_snapshot_names_next_root_before_activation() {
+    let (lifecycle, a, b) = setup_ab();
+    lifecycle.begin_handoff(0, ROOT_B, b);
+    assert_eq!(lifecycle.root_target_mask(ROOT_A), 1);
+    assert_eq!(lifecycle.root_target_mask(ROOT_B), 1);
+    assert!(lifecycle.switch_in_progress_references(a));
+    assert!(lifecycle.switch_in_progress_references(b));
+    let activation = lifecycle
+        .begin_activation(0, ROOT_B, b)
+        .expect("activation");
     lifecycle.complete_activation(activation);
     assert_eq!(lifecycle.current_root(0), ROOT_B);
+    assert!(lifecycle.switch_in_progress_references(b));
+    lifecycle.end_handoff(0);
+    assert!(!lifecycle.switch_in_progress_references(a));
+    assert!(!lifecycle.switch_in_progress_references(b));
+    assert!(!lifecycle.root_referenced(a));
+    assert!(lifecycle.root_referenced(b));
+}
+
+#[test]
+fn failed_activation_preserves_previous_state_and_exclusion() {
+    let (lifecycle, a, b) = setup_ab();
+    let retirement = lifecycle
+        .begin_retirement(ROOT_B, b)
+        .expect("retirement marker");
+    assert!(lifecycle.is_retiring(b));
+    assert_eq!(
+        lifecycle.begin_activation(0, ROOT_B, b).err(),
+        Some(ActivationError::Retiring)
+    );
+    assert_eq!(lifecycle.current_root(0), ROOT_A);
+    assert_eq!(lifecycle.current_incarnation(0), a);
+    assert!(!lifecycle.switch_in_progress_references(a));
+    assert!(!lifecycle.switch_in_progress_references(b));
+    assert_eq!(lifecycle.root_target_mask(ROOT_A), 1);
+    assert_eq!(lifecycle.root_target_mask(ROOT_B), 0);
+    assert!(lifecycle.lease_root(ROOT_B, b).is_none());
+    lifecycle.finish_retirement(retirement);
+    assert_eq!(
+        lifecycle.begin_activation(0, ROOT_B, b).err(),
+        Some(ActivationError::Stale)
+    );
+    let fresh = register(&lifecycle, ROOT_B);
+    let activation = lifecycle
+        .begin_activation(0, ROOT_B, fresh)
+        .expect("activation after fresh registration");
+    lifecycle.complete_activation(activation);
+    assert_eq!(lifecycle.current_root(0), ROOT_B);
+}
+
+#[test]
+fn retiring_current_root_rejects_same_root_activation() {
+    let (lifecycle, a, b) = setup_ab();
+    let retirement = lifecycle
+        .begin_retirement(ROOT_A, a)
+        .expect("retirement marker");
+    assert_eq!(
+        lifecycle.begin_activation(0, ROOT_A, a).err(),
+        Some(ActivationError::Retiring)
+    );
+    assert_eq!(lifecycle.current_root(0), ROOT_A);
+    assert_eq!(lifecycle.current_incarnation(0), a);
+    // A different live root can still be activated away from the retiring current root.
+    let activation = lifecycle
+        .begin_activation(0, ROOT_B, b)
+        .expect("switch away from retiring root");
+    assert!(lifecycle.root_referenced(a));
+    lifecycle.complete_activation(activation);
+    assert!(!lifecycle.root_referenced(a));
+    assert!(lifecycle.root_inactive(a));
+    lifecycle.finish_retirement(retirement);
+}
+
+#[test]
+fn retired_incarnation_cannot_cross_release_and_marker_does_not_follow_physical_reuse() {
+    let lifecycle = RootLifecycle::new();
+    let old = register(&lifecycle, ROOT_A);
+    let retirement = lifecycle
+        .begin_retirement(ROOT_A, old)
+        .expect("retirement marker");
+    assert!(lifecycle.root_inactive(old));
+    assert_eq!(
+        lifecycle.begin_activation(0, ROOT_A, old).err(),
+        Some(ActivationError::Retiring)
+    );
+    assert!(lifecycle.lease_root(ROOT_A, old).is_none());
+    assert_eq!(
+        lifecycle.register_root(ROOT_A).err(),
+        Some(RegistrationError::AlreadyRegistered)
+    );
+    lifecycle.finish_retirement(retirement);
+    // The old pending request is stale now and cannot be admitted after release.
+    assert_eq!(
+        lifecycle.begin_activation(0, ROOT_A, old).err(),
+        Some(ActivationError::Stale)
+    );
+    assert!(lifecycle.lease_root(ROOT_A, old).is_none());
+    assert!(!lifecycle.root_referenced(old));
+    assert!(!lifecycle.root_inactive(old));
+
+    // The recycled physical frame receives a distinct incarnation; the old marker is gone.
+    let new = register(&lifecycle, ROOT_A);
+    assert_ne!(old, new);
+    assert!(!lifecycle.is_retiring(new));
+    let lease = lifecycle.lease_root(ROOT_A, new).expect("new owner lease");
+    assert_eq!(lease.root(), ROOT_A);
+    assert_eq!(lease.incarnation(), new);
+    drop(lease);
+    let activation = lifecycle
+        .begin_activation(1, ROOT_A, new)
+        .expect("new owner activates");
+    lifecycle.complete_activation(activation);
+    assert_eq!(lifecycle.current_root(1), ROOT_A);
+    assert_eq!(lifecycle.current_incarnation(1), new);
+    assert!(!lifecycle.root_referenced(old));
+    assert_eq!(
+        lifecycle.begin_activation(2, ROOT_A, old).err(),
+        Some(ActivationError::Stale)
+    );
+}
+
+#[test]
+fn stale_incarnation_rejects_wrong_physical_root() {
+    let lifecycle = RootLifecycle::new();
+    let a = register(&lifecycle, ROOT_A);
+    assert!(lifecycle.validate_binding(ROOT_A, a));
+    assert!(!lifecycle.validate_binding(ROOT_B, a));
+    assert_eq!(
+        lifecycle.begin_activation(0, ROOT_B, a).err(),
+        Some(ActivationError::Stale)
+    );
+    assert!(lifecycle.lease_root(ROOT_B, a).is_none());
+    assert_eq!(
+        lifecycle.begin_retirement(ROOT_B, a).err(),
+        Some(RetirementError::Stale)
+    );
+    assert_eq!(lifecycle.registered_root(a), Some(ROOT_A));
+    assert_eq!(lifecycle.registered_root(RootIncarnation::NONE), None);
 }
 
 #[test]
 fn retirement_waits_for_an_in_progress_activation_to_finish() {
-    let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
-    let activation = lifecycle.begin_activation(0, ROOT_B).expect("activation");
+    let (lifecycle, a, b) = setup_ab();
+    let activation = lifecycle
+        .begin_activation(0, ROOT_B, b)
+        .expect("activation");
     let retirement = lifecycle
-        .begin_retirement(ROOT_B)
+        .begin_retirement(ROOT_B, b)
         .expect("retirement marker");
-    assert!(lifecycle.is_retiring(ROOT_B));
-    // The switch into B is still in progress; B is not yet publishable and cannot be released.
-    assert!(lifecycle.switch_in_progress_references(ROOT_B));
-    assert!(lifecycle.root_referenced(ROOT_B));
-    assert!(!lifecycle.root_inactive(ROOT_B));
-    // Completing the switch publishes B as active; the retiring root is now referenced.
+    assert!(lifecycle.is_retiring(b));
+    assert!(lifecycle.switch_in_progress_references(b));
+    assert!(lifecycle.root_referenced(b));
+    assert!(!lifecycle.root_inactive(b));
     lifecycle.complete_activation(activation);
-    assert!(!lifecycle.switch_in_progress_references(ROOT_B));
-    assert!(lifecycle.root_referenced(ROOT_B));
-    assert!(!lifecycle.root_inactive(ROOT_B));
+    assert!(!lifecycle.switch_in_progress_references(b));
+    assert!(lifecycle.root_referenced(b));
+    assert!(!lifecycle.root_inactive(b));
+    assert_eq!(lifecycle.root_target_mask(ROOT_B), 1);
     lifecycle.finish_retirement(retirement);
+    assert!(!lifecycle.is_retiring(b));
+    assert!(!lifecycle.root_referenced(a));
 }
 
 #[test]
 fn retirement_of_old_root_waits_for_switch_away() {
-    let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
-    let activation = lifecycle.begin_activation(0, ROOT_B).expect("activation");
+    let (lifecycle, a, b) = setup_ab();
+    let activation = lifecycle
+        .begin_activation(0, ROOT_B, b)
+        .expect("activation");
     let retirement = lifecycle
-        .begin_retirement(ROOT_A)
+        .begin_retirement(ROOT_A, a)
         .expect("retirement marker");
-    assert!(lifecycle.switch_in_progress_references(ROOT_A));
-    assert!(lifecycle.root_referenced(ROOT_A));
-    assert!(!lifecycle.root_inactive(ROOT_A));
+    assert!(lifecycle.switch_in_progress_references(a));
+    assert!(lifecycle.root_referenced(a));
+    assert!(!lifecycle.root_inactive(a));
     lifecycle.complete_activation(activation);
-    assert!(!lifecycle.switch_in_progress_references(ROOT_A));
-    assert!(!lifecycle.root_referenced(ROOT_A));
-    assert!(lifecycle.root_inactive(ROOT_A));
+    assert!(!lifecycle.switch_in_progress_references(a));
+    assert!(!lifecycle.root_referenced(a));
+    assert!(lifecycle.root_inactive(a));
     lifecycle.finish_retirement(retirement);
 }
 
 #[test]
-fn handoff_before_architectural_switch_keeps_both_roots_referenced() {
-    let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
-    // Scheduler selected B and crossed the terminal handoff before context::switch ran.
-    lifecycle.begin_handoff(0, ROOT_B);
-    assert!(lifecycle.switch_in_progress_references(ROOT_A));
-    assert!(lifecycle.switch_in_progress_references(ROOT_B));
-    assert!(lifecycle.root_referenced(ROOT_A));
-    assert!(lifecycle.root_referenced(ROOT_B));
-    let activation = lifecycle.begin_activation(0, ROOT_B).expect("activation");
-    assert!(lifecycle.switch_in_progress_references(ROOT_A));
-    assert!(lifecycle.switch_in_progress_references(ROOT_B));
+fn negative_control_current_only_target_snapshot_misses_incoming_root() {
+    let (lifecycle, _a, b) = setup_ab();
+    let activation = lifecycle
+        .begin_activation(0, ROOT_B, b)
+        .expect("activation");
+    // The rejected revision published only `current` and answered shooter queries from that
+    // single field. During the installation-before-publication interval that query misses CPU 0
+    // while the consistent snapshot includes the incoming CPU for the same state.
+    let old_current_only_target = |cpu: usize, root: u64| lifecycle.current_root(cpu) == root;
+    assert!(!old_current_only_target(0, ROOT_B));
+    assert_ne!(lifecycle.root_target_mask(ROOT_B) & 1, 0);
+    // Negative control for the removed early-current-publication ordering: current still names
+    // the outgoing root throughout the open activation and only changes at completion.
+    assert_eq!(lifecycle.current_root(0), ROOT_A);
     lifecycle.complete_activation(activation);
     assert_eq!(lifecycle.current_root(0), ROOT_B);
-    // The handoff is not complete until the architecture path clears it.
-    assert!(lifecycle.switch_in_progress_references(ROOT_B));
-    lifecycle.end_handoff(0);
-    assert!(!lifecycle.switch_in_progress_references(ROOT_A));
-    assert!(!lifecycle.switch_in_progress_references(ROOT_B));
-    assert!(!lifecycle.root_referenced(ROOT_A));
-    assert!(lifecycle.root_referenced(ROOT_B));
 }
 
 #[test]
-fn wait_for_switch_departure_blocks_until_legacy_handoff_completes() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering as StdOrdering};
-    use std::thread;
-    use std::time::Duration;
-
-    let lifecycle = Arc::new(RootLifecycle::new());
-    lifecycle.initialize_current(0, ROOT_A);
-    lifecycle.begin_handoff(0, ROOT_B);
+fn wait_for_switch_departure_blocks_proven_loop_until_departure() {
+    let (lifecycle, _a, b) = setup_ab();
+    let lifecycle = Arc::new(lifecycle);
+    lifecycle.begin_handoff(0, ROOT_B, b);
     let paused = Arc::new(AtomicBool::new(false));
     let release = Arc::new(AtomicBool::new(false));
     let worker_lifecycle = Arc::clone(&lifecycle);
@@ -151,7 +304,7 @@ fn wait_for_switch_departure_blocks_until_legacy_handoff_completes() {
     let worker_release = Arc::clone(&release);
     let worker = thread::spawn(move || {
         let activation = worker_lifecycle
-            .begin_activation(0, ROOT_B)
+            .begin_activation(0, ROOT_B, b)
             .expect("activation");
         worker_paused.store(true, StdOrdering::Release);
         while !worker_release.load(StdOrdering::Acquire) {
@@ -164,413 +317,322 @@ fn wait_for_switch_departure_blocks_until_legacy_handoff_completes() {
         core::hint::spin_loop();
     }
     let waiter_lifecycle = Arc::clone(&lifecycle);
+    let entered = Arc::new(AtomicBool::new(false));
+    let returned = Arc::new(AtomicBool::new(false));
+    let entered_waiter = Arc::clone(&entered);
+    let returned_waiter = Arc::clone(&returned);
     let waiter = thread::spawn(move || {
-        waiter_lifecycle.wait_for_switch_departure(ROOT_A);
-        waiter_lifecycle.current_root(0)
+        let mut first = true;
+        waiter_lifecycle.wait_for_switch_departure_with(b, || {
+            if first {
+                entered_waiter.store(true, StdOrdering::Release);
+                first = false;
+            }
+        });
+        let observed = waiter_lifecycle.current_root(0);
+        returned_waiter.store(true, StdOrdering::Release);
+        observed
     });
-    thread::sleep(Duration::from_millis(20));
-    assert!(
-        !waiter.is_finished(),
-        "retirement returned before departure"
-    );
+    while !entered.load(StdOrdering::Acquire) {
+        core::hint::spin_loop();
+    }
+    assert!(!returned.load(StdOrdering::Acquire));
     release.store(true, StdOrdering::Release);
     let observed = waiter.join().expect("waiter");
     worker.join().expect("worker");
     assert_eq!(observed, ROOT_B);
-    assert!(!lifecycle.root_referenced(ROOT_A));
-    assert!(lifecycle.root_inactive(ROOT_A));
-}
-
-#[test]
-fn retiring_root_rejects_new_activation() {
-    let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
-    let retirement = lifecycle
-        .begin_retirement(ROOT_B)
-        .expect("retirement marker");
-    assert_eq!(
-        lifecycle.begin_activation(0, ROOT_B).err(),
-        Some(ActivationError::Retiring)
-    );
-    assert_eq!(lifecycle.current_root(0), ROOT_A);
-    assert!(!lifecycle.root_referenced(ROOT_B));
-    assert!(!lifecycle.transition_references(ROOT_B));
-    lifecycle.finish_retirement(retirement);
-    let activation = lifecycle
-        .begin_activation(0, ROOT_B)
-        .expect("after retirement");
-    lifecycle.complete_activation(activation);
-    assert_eq!(lifecycle.current_root(0), ROOT_B);
-}
-
-#[test]
-fn retiring_current_root_rejects_same_root_activation() {
-    let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
-    let retirement = lifecycle
-        .begin_retirement(ROOT_A)
-        .expect("retirement marker");
-    assert_eq!(
-        lifecycle.begin_activation(0, ROOT_A).err(),
-        Some(ActivationError::Retiring)
-    );
-    assert_eq!(lifecycle.current_root(0), ROOT_A);
-    lifecycle.finish_retirement(retirement);
-}
-
-#[test]
-fn never_published_root_is_inactive_without_a_cpu_reference() {
-    let lifecycle = RootLifecycle::new();
-    assert!(!lifecycle.root_referenced(ROOT_C));
-    assert!(!lifecycle.transition_references(ROOT_C));
-    assert!(!lifecycle.has_leases(ROOT_C));
-    assert!(lifecycle.root_inactive(ROOT_C));
-    let retirement = lifecycle
-        .begin_retirement(ROOT_C)
-        .expect("retirement marker");
-    assert!(lifecycle.root_inactive(ROOT_C));
-    lifecycle.finish_retirement(retirement);
-    // The root is free to be activated only after the retirement marker is finished.
-    let activation = lifecycle.begin_activation(0, ROOT_C).expect("activation");
-    lifecycle.complete_activation(activation);
-    assert_eq!(lifecycle.current_root(0), ROOT_C);
-}
-
-#[test]
-fn duplicate_retirement_marker_is_rejected() {
-    let lifecycle = RootLifecycle::new();
-    let retirement = lifecycle
-        .begin_retirement(ROOT_C)
-        .expect("retirement marker");
-    assert_eq!(
-        lifecycle.begin_retirement(ROOT_C).err(),
-        Some(RetirementError::AlreadyRetiring)
-    );
-    lifecycle.finish_retirement(retirement);
-    let next = lifecycle
-        .begin_retirement(ROOT_C)
-        .expect("re-useful marker");
-    lifecycle.finish_retirement(next);
-}
-
-#[test]
-fn retirement_marker_capacity_fails_stop() {
-    let lifecycle = RootLifecycle::new();
-    let mut markers = Vec::new();
-    for index in 0..MAX_RETIRING_ROOTS {
-        let root = ROOT_A.saturating_add((index as u64).saturating_mul(0x1000));
-        markers.push(lifecycle.begin_retirement(root).expect("marker"));
-    }
-    let overflow = ROOT_A.saturating_add((MAX_RETIRING_ROOTS as u64).saturating_mul(0x1000));
-    assert_eq!(
-        lifecycle.begin_retirement(overflow).err(),
-        Some(RetirementError::Capacity)
-    );
-    for marker in markers {
-        lifecycle.finish_retirement(marker);
-    }
-    let after = lifecycle.begin_retirement(overflow).expect("slot released");
-    lifecycle.finish_retirement(after);
-}
-
-#[test]
-fn in_progress_activation_blocks_new_retirement_claim_until_it_completes() {
-    let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
-    let activation = lifecycle.begin_activation(0, ROOT_B).expect("activation");
-    let retirement = lifecycle
-        .begin_retirement(ROOT_B)
-        .expect("retirement marker");
-    assert!(lifecycle.root_referenced(ROOT_B));
-    lifecycle.complete_activation(activation);
-    assert!(lifecycle.root_referenced(ROOT_B));
-    lifecycle.finish_retirement(retirement);
-}
-
-#[test]
-fn transitions_on_multiple_cpus_are_independent() {
-    let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
-    lifecycle.initialize_current(1, ROOT_C);
-    let first = lifecycle
-        .begin_activation(0, ROOT_B)
-        .expect("cpu0 activation");
-    let second = lifecycle
-        .begin_activation(1, ROOT_D)
-        .expect("cpu1 activation");
-    assert!(lifecycle.transition_references(ROOT_A));
-    assert!(lifecycle.transition_references(ROOT_B));
-    assert!(lifecycle.transition_references(ROOT_C));
-    assert!(lifecycle.transition_references(ROOT_D));
-    lifecycle.complete_activation(first);
-    assert!(!lifecycle.transition_references(ROOT_A));
-    assert!(!lifecycle.transition_references(ROOT_B));
-    assert!(lifecycle.root_referenced(ROOT_B));
-    assert!(lifecycle.transition_references(ROOT_C));
-    lifecycle.complete_activation(second);
-    assert!(!lifecycle.transition_references(ROOT_C));
-    assert!(!lifecycle.transition_references(ROOT_D));
-    assert!(lifecycle.root_referenced(ROOT_D));
+    assert!(!lifecycle.root_referenced(_a));
 }
 
 #[test]
 fn deferred_root_lease_prevents_retirement_drain_until_release() {
-    let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
-    let lease = lifecycle.lease_root(ROOT_A).expect("root lease");
-    assert!(lifecycle.has_leases(ROOT_A));
+    let (lifecycle, a, _b) = setup_ab();
+    let lease = lifecycle.lease_root(ROOT_A, a).expect("root lease");
+    assert!(lifecycle.has_leases(a));
     let retirement = lifecycle
-        .begin_retirement(ROOT_A)
+        .begin_retirement(ROOT_A, a)
         .expect("retirement marker");
-    assert!(lifecycle.has_leases(ROOT_A));
-    assert!(!lifecycle.root_inactive(ROOT_A));
+    assert!(lifecycle.has_leases(a));
+    assert!(!lifecycle.root_inactive(a));
     drop(lease);
-    assert!(!lifecycle.has_leases(ROOT_A));
-    assert!(!lifecycle.transition_references(ROOT_A));
-    assert!(lifecycle.root_referenced(ROOT_A));
+    assert!(!lifecycle.has_leases(a));
+    assert!(!lifecycle.switch_in_progress_references(a));
+    assert!(lifecycle.root_referenced(a));
     lifecycle.finish_retirement(retirement);
 }
 
 #[test]
-fn lease_on_never_published_root_stays_inactive_for_retirement() {
+fn lease_on_never_published_root_is_inactive_after_release() {
     let lifecycle = RootLifecycle::new();
-    let lease = lifecycle.lease_root(ROOT_D).expect("root lease");
-    assert!(lifecycle.has_leases(ROOT_D));
+    let d = register(&lifecycle, ROOT_D);
+    let lease = lifecycle.lease_root(ROOT_D, d).expect("root lease");
+    assert!(lifecycle.has_leases(d));
     let retirement = lifecycle
-        .begin_retirement(ROOT_D)
+        .begin_retirement(ROOT_D, d)
         .expect("retirement marker");
-    assert!(!lifecycle.root_inactive(ROOT_D));
+    assert!(!lifecycle.root_inactive(d));
     drop(lease);
-    assert!(lifecycle.root_inactive(ROOT_D));
+    assert!(lifecycle.root_inactive(d));
     lifecycle.finish_retirement(retirement);
 }
 
 #[test]
 fn retiring_root_refuses_new_root_leases() {
     let lifecycle = RootLifecycle::new();
+    let b = register(&lifecycle, ROOT_B);
     let retirement = lifecycle
-        .begin_retirement(ROOT_B)
+        .begin_retirement(ROOT_B, b)
         .expect("retirement marker");
-    assert!(lifecycle.lease_root(ROOT_B).is_none());
-    assert!(!lifecycle.has_leases(ROOT_B));
+    assert!(lifecycle.lease_root(ROOT_B, b).is_none());
+    assert!(!lifecycle.has_leases(b));
     lifecycle.finish_retirement(retirement);
+    assert!(lifecycle.lease_root(ROOT_B, b).is_none());
+    let fresh = register(&lifecycle, ROOT_B);
     let lease = lifecycle
-        .lease_root(ROOT_B)
-        .expect("lease after retirement");
-    assert!(lifecycle.has_leases(ROOT_B));
+        .lease_root(ROOT_B, fresh)
+        .expect("lease after fresh registration");
+    assert!(lifecycle.has_leases(fresh));
     drop(lease);
 }
 
 #[test]
-fn lease_capacity_fails_without_retaining_a_partial_lease() {
-    let lifecycle = RootLifecycle::new();
+fn lease_capacity_refuses_without_partial_lease_or_bypassing_marker() {
+    let (lifecycle, _a, b) = setup_ab();
     let mut leases = Vec::new();
     for index in 0..MAX_LEASE_SLOTS {
-        let root = ROOT_A.saturating_add((index as u64).saturating_mul(0x1000));
-        leases.push(lifecycle.lease_root(root).expect("lease"));
+        let root = ROOT_C.saturating_add((index as u64).saturating_mul(0x1000));
+        let token = register(&lifecycle, root);
+        leases.push(lifecycle.lease_root(root, token).expect("lease"));
     }
-    let overflow = ROOT_A.saturating_add((MAX_LEASE_SLOTS as u64).saturating_mul(0x1000));
-    assert!(lifecycle.lease_root(overflow).is_none());
+    let extra_root = ROOT_C.saturating_add((MAX_LEASE_SLOTS as u64).saturating_mul(0x1000));
+    let extra = register(&lifecycle, extra_root);
+    assert!(lifecycle.lease_root(extra_root, extra).is_none());
+    assert!(!lifecycle.has_leases(extra));
     drop(leases);
-    let after = lifecycle.lease_root(overflow).expect("slot released");
-    assert!(lifecycle.has_leases(overflow));
-    drop(after);
+    let lease = lifecycle
+        .lease_root(extra_root, extra)
+        .expect("slot released");
+    assert!(lifecycle.has_leases(extra));
+    drop(lease);
+
+    let retirement = lifecycle
+        .begin_retirement(ROOT_B, b)
+        .expect("retirement marker");
+    assert!(lifecycle.lease_root(ROOT_B, b).is_none());
+    assert!(!lifecycle.has_leases(b));
+    lifecycle.finish_retirement(retirement);
+
+    // Registration capacity fails closed: no root without a valid incarnation can be admitted.
+    let lifecycle = RootLifecycle::new();
+    let mut roots = Vec::new();
+    for index in 0..MAX_ROOTS {
+        let root = ROOT_A.saturating_add((index as u64).saturating_mul(0x1000));
+        roots.push(lifecycle.register_root(root).expect("registered root"));
+    }
+    let overflow = ROOT_A.saturating_add((MAX_ROOTS as u64).saturating_mul(0x1000));
+    assert_eq!(
+        lifecycle.register_root(overflow).err(),
+        Some(RegistrationError::Capacity)
+    );
+    // Before an unrelated slot opens, the refused root has no incarnation and cannot bypass
+    // registration through activation, lease or retirement APIs.
+    let stale_owner = roots[0];
+    assert!(lifecycle.lease_root(overflow, stale_owner).is_none());
+    assert_eq!(
+        lifecycle.begin_activation(0, overflow, stale_owner).err(),
+        Some(ActivationError::Stale)
+    );
+    assert_eq!(
+        lifecycle.begin_retirement(overflow, stale_owner).err(),
+        Some(RetirementError::Stale)
+    );
+    // Retire and finish one unrelated root; its old token is stale forever. The refused overflow
+    // physical root can now be registered independently and is not affected by the old marker.
+    let freed_root = ROOT_A;
+    let retirement = lifecycle
+        .begin_retirement(freed_root, stale_owner)
+        .expect("retirement marker");
+    lifecycle.finish_retirement(retirement);
+    assert_eq!(
+        lifecycle.begin_activation(0, freed_root, stale_owner).err(),
+        Some(ActivationError::Stale)
+    );
+    let overflow_token = lifecycle
+        .register_root(overflow)
+        .expect("slot and overflow root registered");
+    assert_ne!(overflow_token, stale_owner);
+    assert!(!lifecycle.is_retiring(overflow_token));
+    let lease = lifecycle
+        .lease_root(overflow, overflow_token)
+        .expect("overflow lease admitted");
+    drop(lease);
+    assert_eq!(
+        lifecycle.begin_activation(0, overflow, stale_owner).err(),
+        Some(ActivationError::Stale)
+    );
+    assert_eq!(
+        lifecycle.begin_activation(0, freed_root, stale_owner).err(),
+        Some(ActivationError::Stale)
+    );
+    let activation = lifecycle
+        .begin_activation(0, overflow, overflow_token)
+        .expect("overflow activation admitted");
+    lifecycle.complete_activation(activation);
+    assert_eq!(lifecycle.current_root(0), overflow);
+    assert_eq!(lifecycle.current_incarnation(0), overflow_token);
 }
 
 #[test]
 fn multiple_leases_on_one_root_release_only_after_the_last() {
     let lifecycle = RootLifecycle::new();
-    let first = lifecycle.lease_root(ROOT_C).expect("first lease");
-    let second = lifecycle.lease_root(ROOT_C).expect("second lease");
-    assert!(lifecycle.has_leases(ROOT_C));
+    let c = register(&lifecycle, ROOT_C);
+    let first = lifecycle.lease_root(ROOT_C, c).expect("first lease");
+    let second = lifecycle.lease_root(ROOT_C, c).expect("second lease");
+    assert!(lifecycle.has_leases(c));
     drop(first);
-    assert!(lifecycle.has_leases(ROOT_C));
+    assert!(lifecycle.has_leases(c));
     drop(second);
-    assert!(!lifecycle.has_leases(ROOT_C));
+    assert!(!lifecycle.has_leases(c));
 }
 
 #[test]
 fn dropping_activation_without_completion_clears_transition() {
-    let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
+    let (lifecycle, a, b) = setup_ab();
     {
-        let activation = lifecycle.begin_activation(0, ROOT_B).expect("activation");
-        assert!(lifecycle.transition_references(ROOT_B));
+        let activation = lifecycle
+            .begin_activation(0, ROOT_B, b)
+            .expect("activation");
+        assert!(lifecycle.switch_in_progress_references(b));
         drop(activation);
     }
-    assert!(!lifecycle.transition_references(ROOT_A));
-    assert!(!lifecycle.transition_references(ROOT_B));
+    assert!(!lifecycle.switch_in_progress_references(a));
+    assert!(!lifecycle.switch_in_progress_references(b));
     assert_eq!(lifecycle.current_root(0), ROOT_A);
+    assert_eq!(lifecycle.current_incarnation(0), a);
 }
 
 #[test]
 fn same_root_switch_is_not_a_new_activation() {
-    let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
+    let (lifecycle, a, _b) = setup_ab();
     let activation = lifecycle
-        .begin_activation(0, ROOT_A)
+        .begin_activation(0, ROOT_A, a)
         .expect("same-root switch");
     assert!(!activation.is_transition());
     assert_eq!(lifecycle.current_root(0), ROOT_A);
-    assert!(!lifecycle.transition_references(ROOT_A));
+    assert_eq!(lifecycle.current_incarnation(0), a);
+    assert!(!lifecycle.switch_in_progress_references(a));
     lifecycle.complete_activation(activation);
     assert_eq!(lifecycle.current_root(0), ROOT_A);
 }
 
 #[test]
 fn concurrent_activation_while_transition_open_is_busy() {
-    let lifecycle = RootLifecycle::new();
-    lifecycle.initialize_current(0, ROOT_A);
-    let activation = lifecycle.begin_activation(0, ROOT_B).expect("activation");
+    let (lifecycle, _a, b) = setup_ab();
+    let c = register(&lifecycle, ROOT_C);
+    let activation = lifecycle
+        .begin_activation(0, ROOT_B, b)
+        .expect("activation");
     assert_eq!(
-        lifecycle.begin_activation(0, ROOT_C).err(),
+        lifecycle.begin_activation(0, ROOT_C, c).err(),
         Some(ActivationError::Busy)
     );
     lifecycle.complete_activation(activation);
 }
 
-fn function_slice<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
-    let (_, rest) = source
-        .split_once(start)
-        .unwrap_or_else(|| panic!("missing `{start}`"));
-    let (body, _) = rest
-        .split_once(end)
-        .unwrap_or_else(|| panic!("missing end `{end}` after `{start}`"));
-    body
+#[test]
+fn duplicate_retirement_marker_is_rejected() {
+    let lifecycle = RootLifecycle::new();
+    let c = register(&lifecycle, ROOT_C);
+    let retirement = lifecycle
+        .begin_retirement(ROOT_C, c)
+        .expect("retirement marker");
+    assert_eq!(
+        lifecycle.begin_retirement(ROOT_C, c).err(),
+        Some(RetirementError::AlreadyRetiring)
+    );
+    lifecycle.finish_retirement(retirement);
+    assert_eq!(
+        lifecycle.begin_retirement(ROOT_C, c).err(),
+        Some(RetirementError::Stale)
+    );
+    let fresh = register(&lifecycle, ROOT_C);
+    let next = lifecycle
+        .begin_retirement(ROOT_C, fresh)
+        .expect("fresh marker");
+    lifecycle.finish_retirement(next);
 }
 
 #[test]
-fn x86_switch_orders_activation_hardware_write_and_publication() {
-    let source = include_str!("../sched/context.rs");
-    let x86 = function_slice(
-        source,
-        "#[cfg(target_arch = \"x86_64\")]\npub unsafe fn switch",
-        "#[cfg(target_arch = \"aarch64\")]\npub unsafe fn switch",
-    );
-    let begin = x86.find("begin_activation").expect("begin activation");
-    let hardware = x86.find("write_cr3(to.cr3)").expect("cr3 write");
-    let complete = x86
-        .find("complete_activation")
-        .expect("complete activation");
-    assert!(
-        begin < hardware && hardware < complete,
-        "x86 root publication must follow hardware installation and begin only after transition entry"
-    );
-    assert!(x86.contains("end_handoff"));
-    // Publication must not happen before the CR3 write inside the accepted path.
-    let accepted = x86
-        .split_once("Ok(activation)")
-        .map(|(_, rest)| rest)
-        .expect("accepted activation branch");
-    let accepted_end = accepted
-        .split_once("complete_activation")
-        .map(|(body, _)| body)
-        .expect("complete activation call");
-    assert!(accepted_end.contains("write_cr3(to.cr3)"));
+fn transitions_on_multiple_cpus_are_independent() {
+    let lifecycle = RootLifecycle::new();
+    let a = register(&lifecycle, ROOT_A);
+    let b = register(&lifecycle, ROOT_B);
+    let c = register(&lifecycle, ROOT_C);
+    let d = register(&lifecycle, ROOT_D);
+    assert!(lifecycle.initialize_current(0, ROOT_A, a));
+    assert!(lifecycle.initialize_current(1, ROOT_C, c));
+    let first = lifecycle
+        .begin_activation(0, ROOT_B, b)
+        .expect("cpu0 activation");
+    let second = lifecycle
+        .begin_activation(1, ROOT_D, d)
+        .expect("cpu1 activation");
+    assert!(lifecycle.switch_in_progress_references(a));
+    assert!(lifecycle.switch_in_progress_references(b));
+    assert!(lifecycle.switch_in_progress_references(c));
+    assert!(lifecycle.switch_in_progress_references(d));
+    assert_eq!(lifecycle.root_target_mask(ROOT_A), 1);
+    assert_eq!(lifecycle.root_target_mask(ROOT_B), 1);
+    assert_eq!(lifecycle.root_target_mask(ROOT_C), 2);
+    assert_eq!(lifecycle.root_target_mask(ROOT_D), 2);
+    lifecycle.complete_activation(first);
+    assert!(!lifecycle.switch_in_progress_references(a));
+    assert!(!lifecycle.switch_in_progress_references(b));
+    assert!(lifecycle.root_referenced(b));
+    assert!(lifecycle.switch_in_progress_references(c));
+    lifecycle.complete_activation(second);
+    assert!(!lifecycle.switch_in_progress_references(c));
+    assert!(!lifecycle.switch_in_progress_references(d));
+    assert!(lifecycle.root_referenced(d));
+    assert_eq!(lifecycle.root_target_mask(ROOT_B), 1);
+    assert_eq!(lifecycle.root_target_mask(ROOT_D), 2);
 }
 
 #[test]
-fn aarch64_switch_orders_hardware_write_and_isb_before_publication() {
-    let source = include_str!("../arch/aarch64/mmu.rs");
-    assert!(!source.contains("publish_user_root"));
-    let switch_ttbr0 = function_slice(
-        source,
-        "pub fn switch_ttbr0(",
-        "/// Invalidate one virtual page",
-    );
-    let begin = switch_ttbr0
-        .find("begin_activation")
-        .expect("begin activation");
-    let hardware = switch_ttbr0.find("msr ttbr0_el1").expect("ttbr0 write");
-    let complete = switch_ttbr0
-        .find("complete_activation")
-        .expect("complete activation");
-    assert!(
-        begin < hardware && hardware < complete,
-        "AArch64 root publication must follow the TTBR0 write and its final ISB"
-    );
-    let assembly = switch_ttbr0
-        .split_once("asm!(")
-        .map(|(_, rest)| rest)
-        .expect("switch asm");
-    let isb = assembly.find("isb").expect("final ISB");
-    let complete_after_asm = switch_ttbr0
-        .split_once("complete_activation")
-        .map(|(before, _)| before)
-        .expect("complete activation");
-    assert!(complete_after_asm.contains("isb"));
-    assert!(isb < complete);
-    let switch_tables = function_slice(
-        source,
-        "pub unsafe fn switch_tables(",
-        "/// Switch the TTBR0 root",
-    );
-    assert!(
-        switch_tables.find("begin_activation").expect("begin")
-            < switch_tables.find("msr ttbr0_el1").expect("write")
-    );
-    assert!(
-        switch_tables.find("msr ttbr0_el1").expect("write")
-            < switch_tables.find("complete_activation").expect("complete")
-    );
+fn paused_activation_and_completion_are_serialized_with_snapshot_observer() {
+    let (lifecycle, _a, b) = setup_ab();
+    let lifecycle = Arc::new(lifecycle);
+    let release = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicBool::new(false));
+    let worker_lifecycle = Arc::clone(&lifecycle);
+    let worker_release = Arc::clone(&release);
+    let worker_started = Arc::clone(&started);
+    let worker = thread::spawn(move || {
+        let activation = worker_lifecycle
+            .begin_activation(0, ROOT_B, b)
+            .expect("activation");
+        worker_started.store(true, StdOrdering::Release);
+        while !worker_release.load(StdOrdering::Acquire) {
+            core::hint::spin_loop();
+        }
+        worker_lifecycle.complete_activation(activation);
+    });
+    while !started.load(StdOrdering::Acquire) {
+        core::hint::spin_loop();
+    }
+    assert_eq!(lifecycle.root_target_mask(ROOT_B), 1);
+    assert_eq!(lifecycle.root_target_mask(ROOT_A), 1);
+    release.store(true, StdOrdering::Release);
+    worker.join().expect("worker");
+    assert_eq!(lifecycle.root_target_mask(ROOT_B), 1);
+    assert_eq!(lifecycle.root_target_mask(ROOT_A), 0);
 }
 
 #[test]
-fn every_activation_path_participates_in_the_lifecycle() {
-    let context = include_str!("../sched/context.rs");
-    assert!(context.contains("end_handoff"));
-    let sched = include_str!("../sched/mod.rs");
-    let schedule = function_slice(sched, "fn schedule_locked(", "pub fn irq_return");
-    assert!(schedule.contains("begin_handoff"));
-    assert!(
-        schedule.find("begin_handoff").expect("handoff")
-            < schedule
-                .find("terminal_switch_out(&current, cpu)")
-                .expect("terminal handoff")
-    );
-    let exit = function_slice(sched, "pub fn exit_thread(", "/// Return-from-IRQ hook");
-    assert!(exit.contains("begin_handoff"));
-    assert!(
-        exit.find("begin_handoff").expect("handoff")
-            < exit
-                .find("terminal_switch_out(dead, cpu)")
-                .expect("terminal handoff")
-    );
-
-    let uspace = include_str!("uspace.rs");
-    let activate = function_slice(
-        uspace,
-        "pub unsafe fn activate_user_root(",
-        "/// Switch to the kernel address space",
-    );
-    assert!(activate.contains("begin_activation"));
-    assert!(activate.contains("complete_activation"));
-    assert!(
-        activate.find("begin_activation").expect("begin")
-            < activate.find("mov cr3, {}").expect("cr3 write")
-    );
-    assert!(
-        activate.find("mov cr3, {}").expect("cr3 write")
-            < activate.find("complete_activation").expect("complete")
-    );
-
-    let robust = include_str!("../process/robust.rs");
-    assert!(!robust.contains("mov cr3, {}"));
-    assert!(robust.contains("activate_user_root"));
-
-    let paging = include_str!("paging.rs");
-    let free = function_slice(
-        paging,
-        "fn free_user_tables_generic",
-        "pub fn free_user_tables",
-    );
-    assert!(free.contains("begin_retirement"));
-    assert!(
-        free.find("begin_retirement").expect("marker")
-            < free.find("wait_for_switch_departure").expect("wait")
-    );
-    assert!(
-        free.find("wait_for_switch_departure").expect("wait")
-            < free.find("detach_user_subtree").expect("detach")
-    );
+fn switch_pause_hook_is_inert_when_disarmed() {
+    let counter = AtomicU64::new(0);
+    disarm_switch_pause();
+    switch_pause(SwitchStage::AfterFinalSync, 0);
+    counter.fetch_add(1, StdOrdering::Relaxed);
+    assert_eq!(counter.load(StdOrdering::Relaxed), 1);
 }

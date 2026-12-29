@@ -3,6 +3,11 @@
 
 //! Page-table root lifetime protocol shared by the schedulers and MMU switch paths.
 //!
+//! Each live user root is registered with the lifetime table and receives an opaque
+//! [`RootIncarnation`] token. Every activation, retirement and deferred-operation lease validates
+//! that token, so a stale request cannot cross release and a recycled physical frame receives a
+//! fresh incarnation that cannot inherit an old retirement marker.
+//!
 //! A root has three relevant lifetimes that must overlap safely:
 //!
 //! * an activation transition (`begin_activation` through `complete_activation`), during which
@@ -13,34 +18,94 @@
 //! * a deferred operation lease (`lease_root`) that keeps a root incarnation alive while a
 //!   completion or shootdown is pending.
 //!
-//! Retirement first publishes a fixed retiring marker, which rejects new activations and leases.
-//! It then waits for in-progress switches to reach their architectural completion, and only then
-//! checks whether any CPU still has the root current or any deferred lease still retains it. A
-//! root with no published state (including one that was never active) has an independently
-//! established inactive state under that marker. A root that remains referenced is quarantined
-//! fail-stop: the marker is retained and its table frames are never returned to the allocator.
+//! All lifetime state mutations and snapshot queries are serialized by one short spin interlock.
+//! Retirement first marks the root's registered incarnation retiring, which refuses new
+//! activations and leases. It then waits for in-progress switches to reach architectural
+//! completion, proves the explicit inactive state under the marker, and invalidates the old
+//! incarnation before the physical root frames are returned to the allocator. A root that remains
+//! referenced is quarantined fail-stop: its retired marker/incarnation slot is retained forever.
 //!
-//! The activation/retirement interlock uses sequentially consistent stores and loads:
-//! `begin_activation` publishes the transition before checking the retiring marker, while
-//! retirement publishes the marker before scanning transitions. An activation therefore either
-//! observes the retirement or is observed by the retirement scan. No inter-thread synchronization
-//! is supplied by the caller's address-space lock for scheduler switches.
+//! The same interlock provides shootdown target snapshots: a CPU switching into a root remains
+//! visible as an incoming target until completion publishes it, and a CPU switching away remains
+//! visible as current until the hardware switch completes. A shooter therefore either targets the
+//! CPU or the entrant's lock acquire orders its hardware installation after the page-table changes.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Maximum CPUs tracked by the per-CPU root state.
 pub const MAX_CPUS: usize = 64;
-/// Maximum simultaneously retiring roots (bounded by the number of CPUs that can execute
-/// destruction; overflow is a fail-stop quarantine).
-pub const MAX_RETIRING_ROOTS: usize = 64;
+/// Maximum registered root incarnations. Registration fails closed when exhausted.
+pub const MAX_ROOTS: usize = 1024;
 /// Maximum distinct roots with outstanding deferred-operation leases.
 pub const MAX_LEASE_SLOTS: usize = 256;
+
+const SLOT_BITS: u32 = 10;
+const SLOT_MASK: u64 = (1u64 << SLOT_BITS) - 1;
+const GENERATION_MASK: u64 = (1u64 << (64 - SLOT_BITS)) - 1;
+const ENTRY_STATE_MASK: u64 = 0xfff;
+const ENTRY_STATE_ACTIVE: u64 = 1;
+const ENTRY_STATE_RETIRING: u64 = 2;
+const ENTRY_PHYS_MASK: u64 = !ENTRY_STATE_MASK;
+
+/// Opaque identity of one registered root incarnation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootIncarnation(u64);
+
+impl RootIncarnation {
+    /// No incarnation.
+    pub const NONE: Self = Self(0);
+
+    /// Raw representation for interior-mutable carriers.
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+
+    /// Reconstruct from its raw representation.
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// True when the value is the none sentinel.
+    pub const fn is_none(self) -> bool {
+        self.0 == 0
+    }
+
+    fn encode(slot: usize, generation: u64) -> Self {
+        let slot_bits = u64::try_from(slot).unwrap_or(u64::MAX) & SLOT_MASK;
+        Self(((generation & GENERATION_MASK) << SLOT_BITS) | slot_bits)
+    }
+
+    fn slot(self) -> Option<usize> {
+        if self.0 == 0 {
+            return None;
+        }
+        let index = usize::try_from(self.0 & SLOT_MASK).ok()?;
+        (index < MAX_ROOTS).then_some(index)
+    }
+
+    fn generation(self) -> u64 {
+        (self.0 >> SLOT_BITS) & GENERATION_MASK
+    }
+}
+
+/// A root registration could not be created.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistrationError {
+    /// The root frame address was zero/invalid.
+    InvalidRoot,
+    /// The physical root already has a live or retiring incarnation.
+    AlreadyRegistered,
+    /// Every registered-root slot is occupied.
+    Capacity,
+}
 
 /// A root activation was refused. A refused activation must not change the hardware root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivationError {
-    /// The incoming root has a live retirement marker.
+    /// The incoming root incarnation has a live retirement marker.
     Retiring,
+    /// The incarnation token is stale, free, or names a different physical root.
+    Stale,
     /// A root switch is already in progress on this CPU.
     Busy,
     /// The CPU index is outside `MAX_CPUS`.
@@ -50,33 +115,45 @@ pub enum ActivationError {
 /// A root retirement marker could not be installed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetirementError {
-    /// The root was zero/invalid.
+    /// The root was zero/invalid or the token was the none sentinel.
     InvalidRoot,
+    /// The incarnation token is stale/free or names a different physical root.
+    Stale,
     /// The root already has a retirement marker.
     AlreadyRetiring,
-    /// All fixed retirement slots are occupied (caller must retain/quarantine the root).
-    Capacity,
+}
+
+struct RootSlot {
+    generation: AtomicU64,
+    /// `phys | state`, or zero when the slot is free.
+    entry: AtomicU64,
+}
+
+impl RootSlot {
+    const fn new() -> Self {
+        Self {
+            generation: AtomicU64::new(0),
+            entry: AtomicU64::new(0),
+        }
+    }
 }
 
 struct CpuRootState {
-    /// Root published for the CPU. During a switch this remains the outgoing root until
-    /// `complete_activation` publishes the incoming root after architectural completion.
-    current: AtomicU64,
-    /// Incoming root of an in-progress switch, or the next root selected by the scheduler during
-    /// the pre-switch handoff interval.
-    incoming: AtomicU64,
-    /// Hardware activation transition in progress (`begin_activation`..`complete_activation`).
+    current_root: AtomicU64,
+    current_incarnation: AtomicU64,
+    incoming_root: AtomicU64,
+    incoming_incarnation: AtomicU64,
     transitioning: AtomicBool,
-    /// Scheduler committed to switching away from `current` (set before the terminal handoff and
-    /// cleared only after the architectural switch completes).
     handoff: AtomicBool,
 }
 
 impl CpuRootState {
     const fn new() -> Self {
         Self {
-            current: AtomicU64::new(0),
-            incoming: AtomicU64::new(0),
+            current_root: AtomicU64::new(0),
+            current_incarnation: AtomicU64::new(0),
+            incoming_root: AtomicU64::new(0),
+            incoming_incarnation: AtomicU64::new(0),
             transitioning: AtomicBool::new(false),
             handoff: AtomicBool::new(false),
         }
@@ -84,14 +161,14 @@ impl CpuRootState {
 }
 
 struct LeaseSlot {
-    root: AtomicU64,
+    incarnation: AtomicU64,
     refs: AtomicU64,
 }
 
 impl LeaseSlot {
     const fn new() -> Self {
         Self {
-            root: AtomicU64::new(0),
+            incarnation: AtomicU64::new(0),
             refs: AtomicU64::new(0),
         }
     }
@@ -101,8 +178,7 @@ impl LeaseSlot {
 /// implementation; instances are independent.
 pub struct RootLifecycle {
     cpus: [CpuRootState; MAX_CPUS],
-    retiring: [AtomicU64; MAX_RETIRING_ROOTS],
-    retiring_count: AtomicUsize,
+    roots: [RootSlot; MAX_ROOTS],
     lease_lock: AtomicBool,
     leases: [LeaseSlot; MAX_LEASE_SLOTS],
 }
@@ -112,8 +188,7 @@ impl RootLifecycle {
     pub const fn new() -> Self {
         Self {
             cpus: [const { CpuRootState::new() }; MAX_CPUS],
-            retiring: [const { AtomicU64::new(0) }; MAX_RETIRING_ROOTS],
-            retiring_count: AtomicUsize::new(0),
+            roots: [const { RootSlot::new() }; MAX_ROOTS],
             lease_lock: AtomicBool::new(false),
             leases: [const { LeaseSlot::new() }; MAX_LEASE_SLOTS],
         }
@@ -137,90 +212,210 @@ impl RootLifecycle {
         self.lease_lock.store(false, Ordering::Release);
     }
 
-    /// Establish the initial current root of a CPU during boot before the scheduler publishes
-    /// the first thread context. Later changes must use [`Self::begin_activation`].
-    pub fn initialize_current(&self, cpu: usize, root: u64) {
-        let Some(slot) = self.cpus.get(cpu) else {
-            return;
-        };
+    fn slot_live_locked(&self, incarnation: RootIncarnation) -> Option<(usize, u64, u64)> {
+        let index = incarnation.slot()?;
+        let slot = self.roots.get(index)?;
+        if slot.generation.load(Ordering::SeqCst) != incarnation.generation() {
+            return None;
+        }
+        let entry = slot.entry.load(Ordering::SeqCst);
+        let state = entry & ENTRY_STATE_MASK;
+        if state != ENTRY_STATE_ACTIVE && state != ENTRY_STATE_RETIRING {
+            return None;
+        }
+        Some((index, entry & ENTRY_PHYS_MASK, state))
+    }
+
+    /// Register a freshly allocated physical root and return its unique incarnation token.
+    pub fn register_root(&self, root: u64) -> Result<RootIncarnation, RegistrationError> {
         let root = Self::align(root);
         if root == 0 {
-            return;
+            return Err(RegistrationError::InvalidRoot);
         }
-        let _ = slot
-            .current
-            .compare_exchange(0, root, Ordering::SeqCst, Ordering::SeqCst);
+        self.lock();
+        let mut free = None;
+        let mut index = 0usize;
+        while index < MAX_ROOTS {
+            if let Some(slot) = self.roots.get(index) {
+                let entry = slot.entry.load(Ordering::SeqCst);
+                let state = entry & ENTRY_STATE_MASK;
+                if (state == ENTRY_STATE_ACTIVE || state == ENTRY_STATE_RETIRING)
+                    && (entry & ENTRY_PHYS_MASK) == root
+                {
+                    self.unlock();
+                    return Err(RegistrationError::AlreadyRegistered);
+                }
+                if entry == 0 && free.is_none() {
+                    free = Some(index);
+                }
+            }
+            index = index.saturating_add(1);
+        }
+        let Some(index) = free else {
+            self.unlock();
+            return Err(RegistrationError::Capacity);
+        };
+        let Some(slot) = self.roots.get(index) else {
+            self.unlock();
+            return Err(RegistrationError::Capacity);
+        };
+        let old = slot.generation.load(Ordering::SeqCst);
+        let mut generation = old.wrapping_add(1) & GENERATION_MASK;
+        if generation == 0 {
+            generation = 1;
+        }
+        slot.generation.store(generation, Ordering::SeqCst);
+        slot.entry
+            .store(root | ENTRY_STATE_ACTIVE, Ordering::SeqCst);
+        self.unlock();
+        Ok(RootIncarnation::encode(index, generation))
+    }
+
+    /// Validate that `incarnation` is a live/registered incarnation for `root`.
+    #[allow(dead_code)]
+    pub fn validate_binding(&self, root: u64, incarnation: RootIncarnation) -> bool {
+        let root = Self::align(root);
+        self.lock();
+        let valid = self
+            .slot_live_locked(incarnation)
+            .is_some_and(|(_, phys, _)| phys == root);
+        self.unlock();
+        valid
+    }
+
+    /// Physical root address registered for `incarnation`, if the incarnation is live.
+    pub fn registered_root(&self, incarnation: RootIncarnation) -> Option<u64> {
+        self.lock();
+        let root = self.slot_live_locked(incarnation).map(|(_, phys, _)| phys);
+        self.unlock();
+        root
+    }
+
+    /// Establish the initial current root and incarnation of a CPU during boot before the
+    /// scheduler publishes the first thread context.
+    pub fn initialize_current(&self, cpu: usize, root: u64, incarnation: RootIncarnation) -> bool {
+        let root = Self::align(root);
+        let Some(slot) = self.cpus.get(cpu) else {
+            return false;
+        };
+        self.lock();
+        let valid = self
+            .slot_live_locked(incarnation)
+            .is_some_and(|(_, phys, state)| {
+                phys == root && state == ENTRY_STATE_ACTIVE && root != 0
+            });
+        if !valid {
+            self.unlock();
+            return false;
+        }
+        let old_root = slot.current_root.load(Ordering::SeqCst);
+        let old_incarnation = slot.current_incarnation.load(Ordering::SeqCst);
+        if old_root == 0 {
+            slot.current_root.store(root, Ordering::SeqCst);
+            slot.current_incarnation
+                .store(incarnation.raw(), Ordering::SeqCst);
+            self.unlock();
+            return true;
+        }
+        let same = old_root == root && old_incarnation == incarnation.raw();
+        self.unlock();
+        same
     }
 
     /// Mark the scheduler handoff interval before a CPU publishes a replacement and crosses the
-    /// terminal handoff. `next_root` is retained so a concurrent retirement observes the
-    /// intended incoming root even before `context::switch` enters `begin_activation`.
-    pub fn begin_handoff(&self, cpu: usize, next_root: u64) {
+    /// terminal handoff.
+    pub fn begin_handoff(&self, cpu: usize, next_root: u64, next_incarnation: RootIncarnation) {
         let Some(slot) = self.cpus.get(cpu) else {
             return;
         };
-        slot.incoming
+        self.lock();
+        slot.incoming_root
             .store(Self::align(next_root), Ordering::SeqCst);
+        slot.incoming_incarnation
+            .store(next_incarnation.raw(), Ordering::SeqCst);
         slot.handoff.store(true, Ordering::SeqCst);
+        self.unlock();
     }
 
     /// Complete the scheduler handoff after the architectural root switch and its publication
     /// boundary have finished.
     pub fn end_handoff(&self, cpu: usize) {
         if let Some(slot) = self.cpus.get(cpu) {
+            self.lock();
             slot.handoff.store(false, Ordering::SeqCst);
             if !slot.transitioning.load(Ordering::SeqCst) {
-                slot.incoming.store(0, Ordering::SeqCst);
+                slot.incoming_root.store(0, Ordering::SeqCst);
+                slot.incoming_incarnation.store(0, Ordering::SeqCst);
             }
+            self.unlock();
         }
     }
 
-    /// Begin a hardware root transition to `new_root`.
+    /// Begin a hardware root transition to `(new_root, new_incarnation)`.
     ///
     /// The transition remains represented until [`Self::complete_activation`] is called after
-    /// the hardware switch and its required synchronization. If `new_root` is retiring the
-    /// activation is rejected before any hardware change and no transition is left behind.
+    /// the hardware switch and its required synchronization. Retiring or stale incarnations and
+    /// same-root activations of a retiring incarnation are refused before any transition state
+    /// is changed.
     pub fn begin_activation(
         &self,
         cpu: usize,
         new_root: u64,
+        new_incarnation: RootIncarnation,
     ) -> Result<Activation<'_>, ActivationError> {
+        let new_root = Self::align(new_root);
         let Some(slot) = self.cpus.get(cpu) else {
             return Err(ActivationError::InvalidCpu);
         };
-        let new_root = Self::align(new_root);
-        let old_root = slot.current.load(Ordering::SeqCst);
+        self.lock();
         if slot.transitioning.load(Ordering::SeqCst) {
+            self.unlock();
             return Err(ActivationError::Busy);
         }
+        let Some((_, registered_root, state)) = self.slot_live_locked(new_incarnation) else {
+            self.unlock();
+            return Err(ActivationError::Stale);
+        };
+        if registered_root != new_root || new_root == 0 {
+            self.unlock();
+            return Err(ActivationError::Stale);
+        }
+        if state == ENTRY_STATE_RETIRING {
+            self.unlock();
+            return Err(ActivationError::Retiring);
+        }
+        let old_root = slot.current_root.load(Ordering::SeqCst);
+        let old_incarnation =
+            RootIncarnation::from_raw(slot.current_incarnation.load(Ordering::SeqCst));
         if new_root == old_root {
-            if new_root != 0 && self.is_retiring(new_root) {
-                return Err(ActivationError::Retiring);
+            if old_incarnation != new_incarnation {
+                self.unlock();
+                return Err(ActivationError::Stale);
             }
+            self.unlock();
             return Ok(Activation {
                 lifecycle: self,
                 cpu,
                 old_root,
                 new_root,
+                old_incarnation,
+                new_incarnation,
                 changed: false,
                 completed: false,
             });
         }
-        // A1: publish the transition before A2 checks the retiring markers. This is the
-        // activation half of the SC interlock with retirement's marker-publication/scan sequence.
-        slot.incoming.store(new_root, Ordering::SeqCst);
+        slot.incoming_root.store(new_root, Ordering::SeqCst);
+        slot.incoming_incarnation
+            .store(new_incarnation.raw(), Ordering::SeqCst);
         slot.transitioning.store(true, Ordering::SeqCst);
-        // A2: a retirement marker published before this check rejects the activation.
-        if self.is_retiring(new_root) {
-            slot.transitioning.store(false, Ordering::SeqCst);
-            slot.incoming.store(0, Ordering::SeqCst);
-            return Err(ActivationError::Retiring);
-        }
+        self.unlock();
         Ok(Activation {
             lifecycle: self,
             cpu,
             old_root,
             new_root,
+            old_incarnation,
+            new_incarnation,
             changed: true,
             completed: false,
         })
@@ -233,26 +428,47 @@ impl RootLifecycle {
         if activation.changed
             && let Some(slot) = self.cpus.get(activation.cpu)
         {
-            slot.current.store(activation.new_root, Ordering::SeqCst);
+            self.lock();
+            slot.current_root
+                .store(activation.new_root, Ordering::SeqCst);
+            slot.current_incarnation
+                .store(activation.new_incarnation.raw(), Ordering::SeqCst);
             slot.transitioning.store(false, Ordering::SeqCst);
-            slot.incoming.store(0, Ordering::SeqCst);
+            slot.incoming_root.store(0, Ordering::SeqCst);
+            slot.incoming_incarnation.store(0, Ordering::SeqCst);
+            self.unlock();
         }
         activation.completed = true;
     }
 
-    /// Current published root for `cpu`, or zero when not initialized.
+    /// Current published physical root for `cpu`, or zero when not initialized.
     pub fn current_root(&self, cpu: usize) -> u64 {
-        self.cpus
-            .get(cpu)
-            .map(|slot| slot.current.load(Ordering::SeqCst))
-            .unwrap_or(0)
+        if let Some(slot) = self.cpus.get(cpu) {
+            self.lock();
+            let root = slot.current_root.load(Ordering::SeqCst);
+            self.unlock();
+            root
+        } else {
+            0
+        }
     }
 
-    /// True when an in-progress switch or handoff on any CPU still names `root` as either its
-    /// outgoing current root or its incoming root.
-    pub fn switch_in_progress_references(&self, root: u64) -> bool {
-        let root = Self::align(root);
-        if root == 0 {
+    /// Current published incarnation for `cpu`.
+    pub fn current_incarnation(&self, cpu: usize) -> RootIncarnation {
+        if let Some(slot) = self.cpus.get(cpu) {
+            self.lock();
+            let incarnation =
+                RootIncarnation::from_raw(slot.current_incarnation.load(Ordering::SeqCst));
+            self.unlock();
+            incarnation
+        } else {
+            RootIncarnation::NONE
+        }
+    }
+
+    fn switch_in_progress_locked(&self, incarnation: RootIncarnation) -> bool {
+        let raw = incarnation.raw();
+        if raw == 0 {
             return false;
         }
         let mut cpu = 0usize;
@@ -260,8 +476,8 @@ impl RootLifecycle {
             if let Some(slot) = self.cpus.get(cpu)
                 && (slot.transitioning.load(Ordering::SeqCst)
                     || slot.handoff.load(Ordering::SeqCst))
-                && (slot.current.load(Ordering::SeqCst) == root
-                    || slot.incoming.load(Ordering::SeqCst) == root)
+                && (slot.current_incarnation.load(Ordering::SeqCst) == raw
+                    || slot.incoming_incarnation.load(Ordering::SeqCst) == raw)
             {
                 return true;
             }
@@ -270,30 +486,83 @@ impl RootLifecycle {
         false
     }
 
-    /// Wait until every in-progress activation or scheduler handoff naming `root` has reached its
-    /// architectural completion. A silent CPU that is merely current (without a switch in
-    /// progress) is not waited for; destruction observes it as referenced and quarantines instead.
-    pub fn wait_for_switch_departure(&self, root: u64) {
+    /// Consistent snapshot of CPUs that currently run or are switching to/from `root`.
+    ///
+    /// The returned bitmask is taken under the same interlock as activation publication, so a
+    /// shooter either observes the incoming CPU or the later hardware installation is ordered
+    /// after the shooter's page-table changes.
+    pub fn root_target_mask(&self, root: u64) -> u64 {
         let root = Self::align(root);
         if root == 0 {
+            return 0;
+        }
+        self.lock();
+        let mut mask = 0u64;
+        let mut cpu = 0usize;
+        while cpu < MAX_CPUS {
+            if let Some(slot) = self.cpus.get(cpu) {
+                let switching = slot.transitioning.load(Ordering::SeqCst)
+                    || slot.handoff.load(Ordering::SeqCst);
+                let current = slot.current_root.load(Ordering::SeqCst) == root;
+                let incoming = switching && slot.incoming_root.load(Ordering::SeqCst) == root;
+                if (current || incoming)
+                    && let Some(bit) = 1u64.checked_shl(u32::try_from(cpu).unwrap_or(u32::MAX))
+                {
+                    mask |= bit;
+                }
+            }
+            cpu = cpu.saturating_add(1);
+        }
+        self.unlock();
+        mask
+    }
+
+    /// True when an in-progress switch or handoff on any CPU still names the incarnation.
+    pub fn switch_in_progress_references(&self, incarnation: RootIncarnation) -> bool {
+        self.lock();
+        let referenced = self.switch_in_progress_locked(incarnation);
+        self.unlock();
+        referenced
+    }
+
+    /// Wait until every in-progress activation or scheduler handoff naming the incarnation has
+    /// reached architectural completion. A silent CPU merely current without a switch in progress
+    /// is not waited for; destruction observes it as referenced and quarantines instead.
+    #[allow(dead_code)]
+    pub fn wait_for_switch_departure(&self, incarnation: RootIncarnation) {
+        self.wait_for_switch_departure_with(incarnation, || {});
+    }
+
+    /// Wait for switch departure while invoking `on_spin` once per observed in-progress scan.
+    /// The production wait supplies a no-op observer; deterministic host tests use it to prove
+    /// the waiter actually entered its loop before releasing the paused switch.
+    pub fn wait_for_switch_departure_with(
+        &self,
+        incarnation: RootIncarnation,
+        mut on_spin: impl FnMut(),
+    ) {
+        if incarnation.is_none() {
             return;
         }
-        while self.switch_in_progress_references(root) {
-            core::hint::spin_loop();
+        loop {
+            // The spin uses atomic state reads without taking the lifecycle interlock, so a
+            // departing CPU can always acquire it to publish `complete_activation`.
+            if self.switch_in_progress_scan(incarnation) {
+                note_departure_wait(incarnation);
+                on_spin();
+                core::hint::spin_loop();
+                continue;
+            }
+            // Validate the quiet observation once under the lock before returning.
+            if !self.switch_in_progress_references(incarnation) {
+                return;
+            }
         }
     }
 
-    /// Compatibility query: true when an in-progress switch or handoff references `root`.
-    #[allow(dead_code)]
-    pub fn transition_references(&self, root: u64) -> bool {
-        self.switch_in_progress_references(root)
-    }
-
-    /// True when any CPU currently publishes `root` or an in-progress transition/handoff names
-    /// it as the incoming root.
-    pub fn root_referenced(&self, root: u64) -> bool {
-        let root = Self::align(root);
-        if root == 0 {
+    fn switch_in_progress_scan(&self, incarnation: RootIncarnation) -> bool {
+        let raw = incarnation.raw();
+        if raw == 0 {
             return false;
         }
         let mut cpu = 0usize;
@@ -301,10 +570,10 @@ impl RootLifecycle {
             if let Some(slot) = self.cpus.get(cpu) {
                 let switching = slot.transitioning.load(Ordering::SeqCst)
                     || slot.handoff.load(Ordering::SeqCst);
-                if slot.current.load(Ordering::SeqCst) == root {
-                    return true;
-                }
-                if switching && slot.incoming.load(Ordering::SeqCst) == root {
+                if switching
+                    && (slot.current_incarnation.load(Ordering::SeqCst) == raw
+                        || slot.incoming_incarnation.load(Ordering::SeqCst) == raw)
+                {
                     return true;
                 }
             }
@@ -313,49 +582,48 @@ impl RootLifecycle {
         false
     }
 
-    /// Explicit inactive-state proof used after switch departure: no current/referenced root,
-    /// no in-progress switch, and no deferred lease retains the incarnation.
-    pub fn root_inactive(&self, root: u64) -> bool {
-        let root = Self::align(root);
-        if root == 0 {
+    fn root_referenced_locked(&self, incarnation: RootIncarnation) -> bool {
+        let raw = incarnation.raw();
+        if raw == 0 {
             return false;
         }
-        !self.switch_in_progress_references(root)
-            && !self.root_referenced(root)
-            && !self.has_leases(root)
+        let mut cpu = 0usize;
+        while cpu < MAX_CPUS {
+            if let Some(slot) = self.cpus.get(cpu) {
+                let switching = slot.transitioning.load(Ordering::SeqCst)
+                    || slot.handoff.load(Ordering::SeqCst);
+                if slot.current_incarnation.load(Ordering::SeqCst) == raw {
+                    return true;
+                }
+                if switching && slot.incoming_incarnation.load(Ordering::SeqCst) == raw {
+                    return true;
+                }
+            }
+            cpu = cpu.saturating_add(1);
+        }
+        false
     }
 
-    /// True when `cpu` currently publishes `root` or is transitioning to/from it.
+    /// True when any CPU currently publishes the incarnation or an in-progress transition names
+    /// it as the incoming root.
     #[allow(dead_code)]
-    pub fn cpu_references_root(&self, cpu: usize, root: u64) -> bool {
-        let root = Self::align(root);
-        if root == 0 {
-            return false;
-        }
-        let Some(slot) = self.cpus.get(cpu) else {
-            return false;
-        };
-        let switching =
-            slot.transitioning.load(Ordering::SeqCst) || slot.handoff.load(Ordering::SeqCst);
-        slot.current.load(Ordering::SeqCst) == root
-            || (switching && slot.incoming.load(Ordering::SeqCst) == root)
+    pub fn root_referenced(&self, incarnation: RootIncarnation) -> bool {
+        self.lock();
+        let referenced = self.root_referenced_locked(incarnation);
+        self.unlock();
+        referenced
     }
 
-    /// True when a retirement marker exists for `root`.
-    pub fn is_retiring(&self, root: u64) -> bool {
-        let root = Self::align(root);
-        if root == 0 {
-            return false;
-        }
-        if self.retiring_count.load(Ordering::SeqCst) == 0 {
+    fn has_leases_locked(&self, incarnation: RootIncarnation) -> bool {
+        let raw = incarnation.raw();
+        if raw == 0 {
             return false;
         }
         let mut index = 0usize;
-        while index < MAX_RETIRING_ROOTS {
-            if self
-                .retiring
-                .get(index)
-                .is_some_and(|slot| slot.load(Ordering::SeqCst) == root)
+        while index < MAX_LEASE_SLOTS {
+            if let Some(slot) = self.leases.get(index)
+                && slot.incarnation.load(Ordering::SeqCst) == raw
+                && slot.refs.load(Ordering::SeqCst) != 0
             {
                 return true;
             }
@@ -364,88 +632,144 @@ impl RootLifecycle {
         false
     }
 
-    /// Publish a retirement marker for `root`. The marker rejects new activations/leases and
-    /// must remain occupied until the caller has established that no transition, lease or
-    /// current CPU references the root and has released its page-table frames. Keeping the
-    /// returned value without calling `finish_retirement` intentionally retains the marker.
-    pub fn begin_retirement(&self, root: u64) -> Result<Retirement<'_>, RetirementError> {
+    /// Explicit inactive-state proof used after switch departure: the registered incarnation is
+    /// valid, no CPU references it, no switch is in progress and no deferred lease retains it.
+    pub fn root_inactive(&self, incarnation: RootIncarnation) -> bool {
+        self.lock();
+        let valid = self.slot_live_locked(incarnation).is_some();
+        let inactive = valid
+            && !self.switch_in_progress_locked(incarnation)
+            && !self.root_referenced_locked(incarnation)
+            && !self.has_leases_locked(incarnation);
+        self.unlock();
+        inactive
+    }
+
+    /// True when `cpu` currently publishes the incarnation or is switching to/from it.
+    #[allow(dead_code)]
+    pub fn cpu_references_incarnation(&self, cpu: usize, incarnation: RootIncarnation) -> bool {
+        let raw = incarnation.raw();
+        if raw == 0 {
+            return false;
+        }
+        let Some(slot) = self.cpus.get(cpu) else {
+            return false;
+        };
+        self.lock();
+        let switching =
+            slot.transitioning.load(Ordering::SeqCst) || slot.handoff.load(Ordering::SeqCst);
+        let referenced = slot.current_incarnation.load(Ordering::SeqCst) == raw
+            || (switching && slot.incoming_incarnation.load(Ordering::SeqCst) == raw);
+        self.unlock();
+        referenced
+    }
+
+    /// True when a retirement marker exists for the incarnation.
+    #[allow(dead_code)]
+    pub fn is_retiring(&self, incarnation: RootIncarnation) -> bool {
+        self.lock();
+        let retiring = self
+            .slot_live_locked(incarnation)
+            .is_some_and(|(_, _, state)| state == ENTRY_STATE_RETIRING);
+        self.unlock();
+        retiring
+    }
+
+    /// Publish a retirement marker for `(root, incarnation)`.
+    ///
+    /// The marker keeps the registered slot occupied and rejects new activations/leases until
+    /// [`Self::finish_retirement`] invalidates the incarnation. Abandoning the returned value
+    /// intentionally retains the marker/incarnation for fail-stop quarantine.
+    pub fn begin_retirement(
+        &self,
+        root: u64,
+        incarnation: RootIncarnation,
+    ) -> Result<Retirement<'_>, RetirementError> {
         let root = Self::align(root);
-        if root == 0 {
+        if root == 0 || incarnation.is_none() {
             return Err(RetirementError::InvalidRoot);
         }
         self.lock();
-        if self.is_retiring(root) {
+        let Some((index, registered_root, state)) = self.slot_live_locked(incarnation) else {
+            self.unlock();
+            return Err(RetirementError::Stale);
+        };
+        if registered_root != root {
+            self.unlock();
+            return Err(RetirementError::Stale);
+        }
+        if state == ENTRY_STATE_RETIRING {
             self.unlock();
             return Err(RetirementError::AlreadyRetiring);
         }
-        let mut index = 0usize;
-        let mut chosen = None;
-        while index < MAX_RETIRING_ROOTS {
-            if self
-                .retiring
-                .get(index)
-                .is_some_and(|slot| slot.load(Ordering::SeqCst) == 0)
-            {
-                chosen = Some(index);
-                break;
-            }
-            index = index.saturating_add(1);
-        }
-        let Some(index) = chosen else {
-            self.unlock();
-            return Err(RetirementError::Capacity);
-        };
-        // Increment before publication so the fast-path count can never hide a marker; marker
-        // publication remains the interlock point against a concurrent activation check.
-        self.retiring_count.fetch_add(1, Ordering::SeqCst);
-        if let Some(slot) = self.retiring.get(index) {
-            slot.store(root, Ordering::SeqCst);
+        if let Some(slot) = self.roots.get(index) {
+            slot.entry
+                .store(root | ENTRY_STATE_RETIRING, Ordering::SeqCst);
         }
         self.unlock();
         Ok(Retirement {
             _lifecycle: self,
-            slot: index,
+            incarnation,
             root,
         })
     }
 
-    /// Clear a retirement marker after all references have drained and the root frames have been
-    /// released. Quarantined roots deliberately do not call this, so their marker remains a
-    /// permanent activation exclusion until reboot.
+    /// Invalidate and free the retirement marker after the old tree is safe.
+    ///
+    /// The slot becomes free while the old generation is retained; a future registration of the
+    /// same physical frame allocates a new generation, so stale admission requests remain
+    /// refused and the recycled frame cannot inherit this marker.
     pub fn finish_retirement(&self, retirement: Retirement<'_>) {
         self.lock();
-        if let Some(slot) = self.retiring.get(retirement.slot)
-            && slot.load(Ordering::SeqCst) == retirement.root
+        if let Some((index, phys, state)) = self.slot_live_locked(retirement.incarnation)
+            && phys == retirement.root
+            && state == ENTRY_STATE_RETIRING
+            && let Some(slot) = self.roots.get(index)
         {
-            slot.store(0, Ordering::SeqCst);
-            self.retiring_count.fetch_sub(1, Ordering::SeqCst);
+            slot.entry.store(0, Ordering::SeqCst);
         }
         self.unlock();
     }
 
-    /// Retain a lease on `root` while a deferred operation uses its root identity. Returns
-    /// `None` when a retiring root rejects the lease or the bounded lease table is full.
-    pub fn lease_root<'a>(&'a self, root: u64) -> Option<RootLease<'a>> {
+    /// Retain a lease on the registered incarnation while a deferred operation uses its root.
+    /// Returns `None` when the incarnation is stale, retiring, physically mismatched, or the
+    /// bounded lease table is full.
+    pub fn lease_root<'a>(
+        &'a self,
+        root: u64,
+        incarnation: RootIncarnation,
+    ) -> Option<RootLease<'a>> {
         let root = Self::align(root);
-        if root == 0 {
+        if root == 0 || incarnation.is_none() {
             return None;
         }
         self.lock();
-        if self.is_retiring(root) {
+        let Some((_, registered_root, state)) = self.slot_live_locked(incarnation) else {
+            self.unlock();
+            return None;
+        };
+        if registered_root != root {
             self.unlock();
             return None;
         }
+        if state == ENTRY_STATE_RETIRING {
+            self.unlock();
+            return None;
+        }
+        let raw = incarnation.raw();
         let mut chosen = None;
         let mut index = 0usize;
         while index < MAX_LEASE_SLOTS {
             if let Some(slot) = self.leases.get(index) {
-                if slot.root.load(Ordering::SeqCst) == root {
+                if slot.incarnation.load(Ordering::SeqCst) == raw {
                     slot.refs.fetch_add(1, Ordering::SeqCst);
                     chosen = Some(index);
                     break;
                 }
-                if slot.root.load(Ordering::SeqCst) == 0 && slot.refs.load(Ordering::SeqCst) == 0 {
-                    slot.root.store(root, Ordering::SeqCst);
+                if slot.incarnation.load(Ordering::SeqCst) == 0
+                    && slot.refs.load(Ordering::SeqCst) == 0
+                {
+                    slot.incarnation.store(raw, Ordering::SeqCst);
                     slot.refs.store(1, Ordering::SeqCst);
                     chosen = Some(index);
                     break;
@@ -458,18 +782,19 @@ impl RootLifecycle {
             lifecycle: self,
             slot,
             root,
+            incarnation,
         })
     }
 
-    fn release_lease(&self, slot: usize, root: u64) {
+    fn release_lease(&self, slot: usize, incarnation: RootIncarnation) {
         self.lock();
         if let Some(entry) = self.leases.get(slot)
-            && entry.root.load(Ordering::SeqCst) == root
+            && entry.incarnation.load(Ordering::SeqCst) == incarnation.raw()
         {
             let old = entry.refs.load(Ordering::SeqCst);
             if old <= 1 {
                 entry.refs.store(0, Ordering::SeqCst);
-                entry.root.store(0, Ordering::SeqCst);
+                entry.incarnation.store(0, Ordering::SeqCst);
             } else {
                 entry.refs.store(old.saturating_sub(1), Ordering::SeqCst);
             }
@@ -477,25 +802,11 @@ impl RootLifecycle {
         self.unlock();
     }
 
-    /// True while any deferred-operation lease retains `root`.
-    pub fn has_leases(&self, root: u64) -> bool {
-        let root = Self::align(root);
-        if root == 0 {
-            return false;
-        }
+    /// True while any deferred-operation lease retains the incarnation.
+    #[allow(dead_code)]
+    pub fn has_leases(&self, incarnation: RootIncarnation) -> bool {
         self.lock();
-        let mut held = false;
-        let mut index = 0usize;
-        while index < MAX_LEASE_SLOTS {
-            if let Some(slot) = self.leases.get(index)
-                && slot.root.load(Ordering::SeqCst) == root
-                && slot.refs.load(Ordering::SeqCst) != 0
-            {
-                held = true;
-                break;
-            }
-            index = index.saturating_add(1);
-        }
+        let held = self.has_leases_locked(incarnation);
         self.unlock();
         held
     }
@@ -514,6 +825,8 @@ pub struct Activation<'a> {
     cpu: usize,
     old_root: u64,
     new_root: u64,
+    old_incarnation: RootIncarnation,
+    new_incarnation: RootIncarnation,
     changed: bool,
     completed: bool,
 }
@@ -535,6 +848,16 @@ impl Activation<'_> {
         self.new_root
     }
 
+    /// Outgoing incarnation.
+    pub fn old_incarnation(&self) -> RootIncarnation {
+        self.old_incarnation
+    }
+
+    /// Incoming incarnation.
+    pub fn new_incarnation(&self) -> RootIncarnation {
+        self.new_incarnation
+    }
+
     /// True when the activation changes the hardware root.
     pub fn is_transition(&self) -> bool {
         self.changed
@@ -547,17 +870,24 @@ impl Drop for Activation<'_> {
             && !self.completed
             && let Some(slot) = self.lifecycle.cpus.get(self.cpu)
         {
-            slot.transitioning.store(false, Ordering::SeqCst);
-            slot.incoming.store(0, Ordering::SeqCst);
+            self.lifecycle.lock();
+            if slot.incoming_incarnation.load(Ordering::SeqCst) == self.new_incarnation.raw()
+                && slot.transitioning.load(Ordering::SeqCst)
+            {
+                slot.transitioning.store(false, Ordering::SeqCst);
+                slot.incoming_root.store(0, Ordering::SeqCst);
+                slot.incoming_incarnation.store(0, Ordering::SeqCst);
+            }
+            self.lifecycle.unlock();
         }
     }
 }
 
 /// A live retirement marker. It deliberately has no clearing `Drop`: abandoning it retains the
-/// marker and keeps the root unavailable for activation (fail-stop ownership).
+/// marker and keeps the incarnation unavailable for activation (fail-stop ownership).
 pub struct Retirement<'a> {
     _lifecycle: &'a RootLifecycle,
-    slot: usize,
+    incarnation: RootIncarnation,
     root: u64,
 }
 
@@ -567,13 +897,19 @@ impl Retirement<'_> {
     pub fn root(&self) -> u64 {
         self.root
     }
+
+    /// Incarnation retained by this marker.
+    pub fn incarnation(&self) -> RootIncarnation {
+        self.incarnation
+    }
 }
 
-/// A deferred-operation lease keeping a root identity alive until dropped.
+/// A deferred-operation lease keeping a root incarnation alive until dropped.
 pub struct RootLease<'a> {
     lifecycle: &'a RootLifecycle,
     slot: usize,
     root: u64,
+    incarnation: RootIncarnation,
 }
 
 #[allow(dead_code)]
@@ -582,11 +918,110 @@ impl RootLease<'_> {
     pub fn root(&self) -> u64 {
         self.root
     }
+
+    /// Incarnation kept alive by this lease.
+    pub fn incarnation(&self) -> RootIncarnation {
+        self.incarnation
+    }
 }
 
 impl Drop for RootLease<'_> {
     fn drop(&mut self) {
-        self.lifecycle.release_lease(self.slot, self.root);
+        self.lifecycle.release_lease(self.slot, self.incarnation);
+    }
+}
+
+static WAIT_PROBE_INCARNATION: AtomicU64 = AtomicU64::new(0);
+static WAIT_PROBE_SEEN: AtomicBool = AtomicBool::new(false);
+
+/// Arm observation of the retirement departure spin for `incarnation`.
+#[allow(dead_code)]
+pub fn arm_departure_wait_probe(incarnation: RootIncarnation) {
+    WAIT_PROBE_SEEN.store(false, Ordering::SeqCst);
+    WAIT_PROBE_INCARNATION.store(incarnation.raw(), Ordering::SeqCst);
+}
+
+/// True once a retirement waited for switch departure on the armed incarnation.
+#[allow(dead_code)]
+pub fn departure_wait_seen() -> bool {
+    WAIT_PROBE_SEEN.load(Ordering::Acquire)
+}
+
+/// Disarm the departure-wait observation.
+#[allow(dead_code)]
+pub fn disarm_departure_wait_probe() {
+    WAIT_PROBE_INCARNATION.store(0, Ordering::SeqCst);
+    WAIT_PROBE_SEEN.store(false, Ordering::SeqCst);
+}
+
+fn note_departure_wait(incarnation: RootIncarnation) {
+    if WAIT_PROBE_INCARNATION.load(Ordering::Relaxed) == incarnation.raw() {
+        WAIT_PROBE_SEEN.store(true, Ordering::Release);
+    }
+}
+
+/// Switch phases exposed to bounded deterministic regression fixtures.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchStage {
+    /// After the scheduler terminal handoff and before the architectural switch starts.
+    AfterTerminalHandoff = 1,
+    /// After activation transition publication and before hardware installation.
+    TransitionPublished = 2,
+    /// Immediately before the final architecture write/barrier sequence.
+    BeforeFinalSync = 3,
+    /// After the final architecture write/barrier sequence and before current publication.
+    AfterFinalSync = 4,
+}
+
+static TEST_STAGE: AtomicU64 = AtomicU64::new(0);
+static TEST_CPU: AtomicU64 = AtomicU64::new(u64::MAX);
+static TEST_REACHED: AtomicBool = AtomicBool::new(false);
+static TEST_RELEASE: AtomicBool = AtomicBool::new(false);
+
+/// Arm one deterministic switch-phase pause on `cpu`. Production paths execute only a relaxed
+/// load when no fixture has armed a pause.
+#[allow(dead_code)]
+pub fn arm_switch_pause(cpu: usize, stage: SwitchStage) {
+    TEST_REACHED.store(false, Ordering::SeqCst);
+    TEST_RELEASE.store(false, Ordering::SeqCst);
+    TEST_CPU.store(u64::try_from(cpu).unwrap_or(u64::MAX), Ordering::SeqCst);
+    TEST_STAGE.store(stage as u64, Ordering::SeqCst);
+}
+
+/// True when the armed switch phase was reached.
+#[allow(dead_code)]
+pub fn switch_pause_reached() -> bool {
+    TEST_REACHED.load(Ordering::Acquire)
+}
+
+/// Release a switch suspended at its armed phase.
+#[allow(dead_code)]
+pub fn release_switch_pause() {
+    TEST_RELEASE.store(true, Ordering::SeqCst);
+}
+
+/// Disarm every switch-phase pause.
+#[allow(dead_code)]
+pub fn disarm_switch_pause() {
+    TEST_STAGE.store(0, Ordering::SeqCst);
+    TEST_CPU.store(u64::MAX, Ordering::SeqCst);
+    TEST_RELEASE.store(true, Ordering::SeqCst);
+    TEST_REACHED.store(false, Ordering::SeqCst);
+}
+
+/// Deterministic switch-phase hook called from the production scheduler/architecture paths.
+pub fn switch_pause(stage: SwitchStage, cpu: usize) {
+    if TEST_STAGE.load(Ordering::Relaxed) != stage as u64 {
+        return;
+    }
+    let armed_cpu = TEST_CPU.load(Ordering::Relaxed);
+    if armed_cpu != u64::try_from(cpu).unwrap_or(u64::MAX) {
+        return;
+    }
+    TEST_REACHED.store(true, Ordering::Release);
+    while !TEST_RELEASE.load(Ordering::Acquire) {
+        core::hint::spin_loop();
     }
 }
 

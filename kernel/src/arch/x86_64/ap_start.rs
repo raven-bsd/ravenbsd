@@ -717,9 +717,19 @@ pub extern "C" fn ap_entry(cpu: u64) -> ! {
     let cpu = usize::try_from(cpu)
         .unwrap_or(0)
         .min(MAX_CPUS.saturating_sub(1));
-    if let Some(root) = paging::kernel_root() {
+    if let (Some(root), Some(incarnation)) =
+        (paging::kernel_root(), paging::kernel_root_incarnation())
+    {
         write_cr3(root.0);
-        crate::memory::root_lifecycle::ROOT_LIFECYCLE.initialize_current(cpu, root.0);
+        if !crate::memory::root_lifecycle::ROOT_LIFECYCLE.initialize_current(
+            cpu,
+            root.0,
+            incarnation,
+        ) {
+            crate::arch::halt();
+        }
+    } else {
+        crate::arch::halt();
     }
     install_gs(cpu);
     // Load the boot processor's IDT base. The table content is shared and the BSP has already

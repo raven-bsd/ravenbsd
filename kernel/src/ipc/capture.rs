@@ -781,10 +781,11 @@ impl Drop for Capture {
             let mut space = self.server.address_space.lock();
             if let Some(space) = space.as_mut() {
                 server_root = space.root().0;
+                let server_incarnation = space.root_incarnation();
                 // Retain the server root incarnation until the detached tables are released or
                 // quarantined after the targeted shootdown.
-                server_lease =
-                    crate::memory::root_lifecycle::ROOT_LIFECYCLE.lease_root(server_root);
+                server_lease = crate::memory::root_lifecycle::ROOT_LIFECYCLE
+                    .lease_root(server_root, server_incarnation);
                 if server_lease.is_some() {
                     match space.mapper() {
                         Ok(mut mapper) => match VirtAddr::new(self.base) {

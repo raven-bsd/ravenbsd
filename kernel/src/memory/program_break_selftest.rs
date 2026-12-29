@@ -312,16 +312,16 @@ fn exec_check() -> Result<(), i32> {
 
     *caller.state.lock() = ProcessState::Running;
     caller.threads.store(1, Ordering::Release);
-    let root = caller
+    let (root, root_incarnation) = caller
         .address_space
         .lock()
         .as_ref()
-        .map(|space| space.root().0)
+        .map(|space| (space.root().0, space.root_incarnation()))
         .ok_or(62)?;
     // SAFETY: `root` is the live root of `caller`'s address space; the kernel stack and code are
     // mapped in the kernel half of every root, so the switch cannot fault this path.
-    unsafe {
-        uspace::activate_user_root(root, 0);
+    if !unsafe { uspace::activate_user_root(root, root_incarnation, 0) } {
+        return Err(62);
     }
     let result = process::exec::replace_image_from_user(
         &caller,
@@ -338,17 +338,13 @@ fn exec_check() -> Result<(), i32> {
     // Always return to the kernel root before touching or dropping the process: on success the
     // exec installed a new root and on failure the staged root is still active.
     let kernel_root = paging::kernel_root().ok_or(63)?;
+    let kernel_incarnation = paging::kernel_root_incarnation().ok_or(63)?;
     // SAFETY: `kernel_root` is the kernel page-table root published at boot.
-    unsafe {
-        uspace::activate_user_root(kernel_root.0, 0);
+    if !unsafe { uspace::activate_user_root(kernel_root.0, kernel_incarnation, 0) } {
+        return Err(63);
     }
     if let Some(thread) = crate::sched::current_thread() {
-        // SAFETY: this is the current thread; the store keeps its cached root in step with the
-        // active CR3 after the temporary user-root switch.
-        unsafe {
-            let raw = Arc::as_ptr(&thread).cast_mut();
-            (*raw).cr3 = kernel_root.0;
-        }
+        thread.set_root(kernel_root.0, kernel_incarnation);
     }
     result.map_err(|_| 64)?;
 

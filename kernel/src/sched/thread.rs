@@ -28,6 +28,7 @@ use crate::arch::aarch64::fpu::FpuArea;
 #[cfg(target_arch = "x86_64")]
 use crate::arch::x86_64::fpu::FpuArea;
 use crate::memory::paging;
+use crate::memory::root_lifecycle::RootIncarnation;
 use crate::process::Process;
 
 /// Lowest priority (idle).
@@ -449,8 +450,11 @@ pub struct Thread {
     pub arg: u64,
     /// Kernel entry function (kernel threads).
     pub kernel_entry: Option<fn()>,
-    /// Address-space root used while this thread runs.
-    pub cr3: u64,
+    /// Address-space root used while this thread runs (interior-mutable so fallback/exec
+    /// transitions never write through a shared `&Thread` cast).
+    cr3: AtomicU64,
+    /// Registered lifetime incarnation bound to `cr3`.
+    root_incarnation: AtomicU64,
     /// Exit code once the thread is dead.
     pub exit_code: AtomicI32,
     /// Saved preemption depth, transferred by the context switch.
@@ -573,6 +577,25 @@ unsafe impl Send for Thread {}
 unsafe impl Sync for Thread {}
 
 impl Thread {
+    /// Physical page-table root currently cached for this thread.
+    #[inline]
+    pub fn cr3(&self) -> u64 {
+        self.cr3.load(Ordering::Acquire)
+    }
+
+    /// Registered lifetime incarnation of the cached root.
+    #[inline]
+    pub fn root_incarnation(&self) -> RootIncarnation {
+        RootIncarnation::from_raw(self.root_incarnation.load(Ordering::Acquire))
+    }
+
+    /// Atomically update both the cached root and its registered incarnation.
+    pub fn set_root(&self, root: u64, incarnation: RootIncarnation) {
+        self.cr3.store(root, Ordering::Release);
+        self.root_incarnation
+            .store(incarnation.raw(), Ordering::Release);
+    }
+
     /// Current state.
     #[inline]
     pub fn state(&self) -> ThreadState {
@@ -676,6 +699,7 @@ impl Thread {
         priority: u8,
         user: bool,
         cr3: u64,
+        incarnation: RootIncarnation,
         idle: bool,
     ) -> Result<Arc<Thread>, Errno> {
         if !crate::sched::runqueue::valid_priority(priority) {
@@ -706,7 +730,8 @@ impl Thread {
             user_stack: 0,
             arg: 0,
             kernel_entry: None,
-            cr3,
+            cr3: AtomicU64::new(cr3),
+            root_incarnation: AtomicU64::new(incarnation.raw()),
             exit_code: AtomicI32::new(0),
             preempt_count: AtomicU32::new(0),
             slice_ticks: AtomicU32::new(crate::sched::SLICE_TICKS),
@@ -761,6 +786,7 @@ impl Thread {
     }
 
     /// Create a ring-3 thread in `process`.
+    #[allow(clippy::too_many_arguments)]
     pub fn new_user(
         name: String,
         process: Arc<Process>,
@@ -768,9 +794,18 @@ impl Thread {
         stack_top: u64,
         arg: u64,
         cr3: u64,
+        incarnation: RootIncarnation,
         priority: u8,
     ) -> Result<Arc<Thread>, Errno> {
-        let thread = Self::new(name, Arc::clone(&process), priority, true, cr3, false)?;
+        let thread = Self::new(
+            name,
+            Arc::clone(&process),
+            priority,
+            true,
+            cr3,
+            incarnation,
+            false,
+        )?;
         // SAFETY: the thread is not shared yet, so mutable access through the raw pointer is
         // exclusive. All fields are plain data published before the first schedule.
         unsafe {
@@ -807,9 +842,18 @@ impl Thread {
         process: Arc<Process>,
         entry: fn(),
         cr3: u64,
+        incarnation: RootIncarnation,
         priority: u8,
     ) -> Result<Arc<Thread>, Errno> {
-        let thread = Self::new(name, Arc::clone(&process), priority, false, cr3, false)?;
+        let thread = Self::new(
+            name,
+            Arc::clone(&process),
+            priority,
+            false,
+            cr3,
+            incarnation,
+            false,
+        )?;
         // SAFETY: the thread is not shared yet; see `new_user`.
         unsafe {
             let pointer = Arc::as_ptr(&thread) as *mut Thread;
@@ -825,7 +869,12 @@ impl Thread {
     }
 
     /// Create the in-place idle thread for the boot CPU.
-    pub fn new_idle(process: Arc<Process>, current_rsp: u64, cr3: u64) -> Arc<Thread> {
+    pub fn new_idle(
+        process: Arc<Process>,
+        current_rsp: u64,
+        cr3: u64,
+        incarnation: RootIncarnation,
+    ) -> Arc<Thread> {
         let thread = Arc::new(Thread {
             id: NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed),
             tid: next_tid(),
@@ -847,7 +896,8 @@ impl Thread {
             user_stack: 0,
             arg: 0,
             kernel_entry: None,
-            cr3,
+            cr3: AtomicU64::new(cr3),
+            root_incarnation: AtomicU64::new(incarnation.raw()),
             exit_code: AtomicI32::new(0),
             preempt_count: AtomicU32::new(0),
             slice_ticks: AtomicU32::new(crate::sched::SLICE_TICKS),
@@ -907,7 +957,11 @@ impl Thread {
     /// The AP is already executing on the returned kernel stack when this object is published, so
     /// the stack is not prepared with [`crate::sched::context::prepare_stack`]: the first
     /// `sched_switch` saves the live stack pointer.
-    pub fn new_idle_ap(process: Arc<Process>, cr3: u64) -> Result<Arc<Thread>, Errno> {
+    pub fn new_idle_ap(
+        process: Arc<Process>,
+        cr3: u64,
+        incarnation: RootIncarnation,
+    ) -> Result<Arc<Thread>, Errno> {
         let (base, top) = allocate_kernel_stack().ok_or(Errno::ENOMEM)?;
         let thread = Arc::new(Thread {
             id: NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed),
@@ -930,7 +984,8 @@ impl Thread {
             user_stack: 0,
             arg: 0,
             kernel_entry: None,
-            cr3,
+            cr3: AtomicU64::new(cr3),
+            root_incarnation: AtomicU64::new(incarnation.raw()),
             exit_code: AtomicI32::new(0),
             preempt_count: AtomicU32::new(0),
             slice_ticks: AtomicU32::new(crate::sched::SLICE_TICKS),

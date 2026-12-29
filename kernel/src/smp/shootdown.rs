@@ -235,15 +235,27 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
     LENGTH.store(len, Ordering::SeqCst);
 
     let known_root = root != 0;
+    // Snapshot the target set under the root lifetime interlock. A CPU switching into the
+    // changed root is included through its incoming transition/handoff state; if the switch
+    // starts after this snapshot, the same interlock orders its hardware installation after the
+    // page-table stores published above.
+    let target_mask = if known_root {
+        crate::memory::root_lifecycle::ROOT_LIFECYCLE.root_target_mask(root)
+    } else {
+        u64::MAX
+    };
     let mut targeted = [false; MAX_CPUS];
     let mut cpu = 0usize;
     while cpu < online {
-        let target = targets_cpu(
-            known_root,
-            root,
-            crate::sched::context::published_user_root(cpu),
-            cpu == me,
-        );
+        let bit = 1u64
+            .checked_shl(u32::try_from(cpu).unwrap_or(u32::MAX))
+            .unwrap_or(0);
+        let cpu_root = if known_root && target_mask & bit != 0 {
+            root
+        } else {
+            0
+        };
+        let target = targets_cpu(known_root, root, cpu_root, cpu == me);
         if let Some(slot) = targeted.get_mut(cpu) {
             *slot = target;
         }
