@@ -577,6 +577,10 @@ impl TransferType {
 /// The standard endpoint descriptor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EndpointDescriptor {
+    /// Additional transactions in a high-bandwidth periodic service interval.
+    pub additional: u8,
+    /// Optional synchronization endpoint of an extended endpoint descriptor.
+    pub sync_address: Option<u8>,
     /// `bEndpointAddress`.
     pub address: EndpointAddress,
     /// Raw `bmAttributes`.
@@ -624,6 +628,12 @@ impl EndpointDescriptor {
             return Err(DescriptorError::ZeroPacketSize);
         }
         Ok(Self {
+            additional: (descriptor[5] >> 3) & 3,
+            sync_address: if descriptor[0] == 9 {
+                Some(bytes[8])
+            } else {
+                None
+            },
             address,
             attributes,
             max_packet_size,
@@ -639,7 +649,9 @@ impl EndpointDescriptor {
         out[1] = TYPE_ENDPOINT;
         out[2] = self.address.to_byte();
         out[3] = self.attributes;
-        out[4..6].copy_from_slice(&self.max_packet_size.to_le_bytes());
+        out[4..6].copy_from_slice(
+            &(self.max_packet_size | (u16::from(self.additional) << 11)).to_le_bytes(),
+        );
         out[6] = self.interval;
         out
     }
@@ -687,6 +699,8 @@ impl Interface {
 /// One complete configuration and its interfaces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Configuration {
+    /// Interface association descriptors, including function class and protocol.
+    pub associations: Vec<[u8; 8]>,
     /// The configuration header.
     pub header: ConfigurationHeader,
     /// Interfaces in descriptor order.
@@ -711,6 +725,7 @@ impl Configuration {
             });
         }
         let mut interfaces: Vec<Interface> = Vec::new();
+        let mut associations = Vec::new();
         let mut current: Option<Interface> = None;
         let mut offset = CONFIG_LEN;
         while offset < total {
@@ -767,7 +782,11 @@ impl Configuration {
                 }
                 TYPE_CONFIG => return Err(DescriptorError::NestedConfiguration),
                 // Interface association descriptors precede their interface group.
-                11 if length == 8 => {}
+                11 if length == 8 => associations.push(
+                    descriptor
+                        .try_into()
+                        .map_err(|_| DescriptorError::Truncated { offset })?,
+                ),
                 _ => {
                     let Some(interface) = current.as_mut() else {
                         return Err(DescriptorError::ClassDescriptorBeforeInterface);
@@ -798,7 +817,11 @@ impl Configuration {
                 found: unique.len(),
             });
         }
-        Ok(Self { header, interfaces })
+        Ok(Self {
+            header,
+            interfaces,
+            associations,
+        })
     }
 
     /// Find an interface by number and alternate setting.

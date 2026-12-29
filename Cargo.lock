@@ -4901,6 +4901,7 @@ dependencies = [
  "raven-fdt-lite",
  "raven-proto-audio",
  "raven-rp1-xhci",
+ "raven-usb-core",
 ]
 
 [[package]]

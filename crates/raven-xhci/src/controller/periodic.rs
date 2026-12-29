@@ -131,6 +131,7 @@ impl<S: Seam> Controller<S> {
         let dci = ep.address.dci();
         let max = usize::from(ep.max_packet_size);
         if ep.attributes & 3 != 1
+            || ep.additional != 0
             || max == 0
             || max > STRIDE
             || (self.speed == 1 && max > 1023)
