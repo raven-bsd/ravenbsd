@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+name = "startup-sound"
+description = "Play the RavenBSD startup sound once through the configured mixer."
+exec = "/usr/bin/play"
+args = ["/usr/bin/play", "/usr/share/sounds/raven-startup.wav"]
+needs = ["vfsd", "audiod"]
+readiness = "none"
+restart = "never"
+max_restarts = 0
+required = false
+
+[env]
+RAVEN_BOOT_SOUND = "1"

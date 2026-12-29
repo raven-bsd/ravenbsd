@@ -13,6 +13,27 @@ use raven_abi::errno::Errno;
 mod decode;
 pub use decode::decode;
 
+/// During boot the audio scheme may appear before the first USB poll.
+/// A platform default is ready immediately. A preferred USB device must
+/// be active and match the requested identity.
+pub fn boot_route_ready(status: &[u8; 21]) -> bool {
+    status[13..21] == [0; 8] || (status[4] == 3 && status[5..13] == status[13..21])
+}
+
+#[test]
+fn boot_output_waits_only_for_a_preferred_usb_device() {
+    let mut status = [0; 21];
+    status[4] = 1;
+    assert!(boot_route_ready(&status));
+    status[13] = 9;
+    assert!(!boot_route_ready(&status));
+    status[4] = 3;
+    status[5] = 8;
+    assert!(!boot_route_ready(&status));
+    status[5] = 9;
+    assert!(boot_route_ready(&status));
+}
+
 /// Parsed `play` options.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Options {

@@ -65,7 +65,25 @@ mod program {
         Ok(())
     }
 
-    fn run(options: &Options) -> Result<(), Errno> {
+    fn wait_for_boot_route(client: &Client) -> Result<(), Errno> {
+        let control = client.open("audio:master", 1)?;
+        let mut status = [0; 21];
+        // Allow two seconds for late enumeration, then use audiod's fallback.
+        // Only this optional player waits; login and other services continue.
+        for _ in 0..20 {
+            if client.read(control, 0, &mut status) != Ok(status.len())
+                || raven_play::boot_route_ready(&status)
+            {
+                break;
+            }
+            if raven_rt::nanosleep(100_000_000).is_err() {
+                break;
+            }
+        }
+        client.close(control)
+    }
+
+    fn run(options: &Options, boot: bool) -> Result<(), Errno> {
         let resolved = raven_rt::fs::resolve(&options.path);
         let full = if resolved.contains(':') {
             resolved
@@ -74,6 +92,9 @@ mod program {
         };
         let mut file = raven_rt::fs::open(&full, 0)?;
         let client = Client::new();
+        if boot {
+            wait_for_boot_route(&client)?;
+        }
         let handle = client.open("audio:out0", 3)?;
         let mut active = None;
         let mut frames = 0;
@@ -118,7 +139,9 @@ mod program {
         });
         result.and(client.close(handle))?;
         let (rate, channels) = active.ok_or(Errno::EINVAL)?;
-        raven_rt::println!("{}", summary(frames, rate, u16::from(channels)));
+        if !boot {
+            raven_rt::println!("{}", summary(frames, rate, u16::from(channels)));
+        }
         Ok(())
     }
 
@@ -135,7 +158,7 @@ mod program {
                 return 2;
             }
         };
-        match run(&options) {
+        match run(&options, args.env_get("RAVEN_BOOT_SOUND") == Some("1")) {
             Ok(()) => 0,
             Err(error) => {
                 raven_rt::eprintln!("play: {}: {}", options.path, error.description());
