@@ -66,9 +66,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 
 use crate::arch::x86_64::{ap_start, ipi};
 use crate::kprintln;
-use crate::memory::protect_complete::{
-    RetirementRequest, RetirementScope, TlbCompletion, TlbWait, targets_cpu,
-};
+use crate::memory::protect_complete::{TlbWait, targets_cpu};
 use crate::sched::smp::percpu;
 use crate::time;
 
@@ -198,18 +196,6 @@ fn acked(cpu: usize, sequence: u64) -> bool {
 /// online CPU is a candidate because the range cannot be attributed to one root.
 pub fn flush_range(addr: u64, len: u64) -> bool {
     flush_range_for_root(0, addr, len)
-}
-
-/// Invalidate the range of a bound table-retirement request and return its opaque receipt.
-///
-/// The receipt carries the exact root, incarnation, operation and range that were flushed; table
-/// release validation compares those fields and the receipt sequence before releasing any frame.
-pub fn flush_range_for_root_request(request: RetirementRequest) -> TlbCompletion {
-    let completed = match request.scope() {
-        RetirementScope::Range { start, len } => flush_range_for_root(request.root(), start, len),
-        RetirementScope::WholeRoot => false,
-    };
-    TlbCompletion::from_flush(request, completed)
 }
 
 /// Invalidate `addr..addr + len` in the address space rooted at `root`.

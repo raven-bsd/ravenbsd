@@ -76,35 +76,6 @@ fn paused_before_hardware_installation_retains_both_roots() {
 }
 
 #[test]
-fn published_flag_distinguishes_never_published_and_resets_on_reuse() {
-    let lifecycle = RootLifecycle::new();
-    let first = register(&lifecycle, ROOT_A);
-    assert!(!lifecycle.ever_published(first));
-    let retirement = lifecycle
-        .begin_retirement(ROOT_A, first)
-        .expect("retirement marker");
-    assert!(!lifecycle.ever_published(first));
-    lifecycle.finish_retirement(retirement);
-    let reused = register(&lifecycle, ROOT_A);
-    assert!(!lifecycle.ever_published(reused));
-    assert!(lifecycle.initialize_current(0, ROOT_A, reused));
-    assert!(lifecycle.ever_published(reused));
-}
-
-#[test]
-fn activation_admission_marks_the_incoming_root_published() {
-    let (lifecycle, a, b) = setup_ab();
-    assert!(lifecycle.ever_published(a));
-    assert!(!lifecycle.ever_published(b));
-    let activation = lifecycle
-        .begin_activation(0, ROOT_B, b)
-        .expect("activation");
-    assert!(lifecycle.ever_published(b));
-    lifecycle.complete_activation(activation);
-    assert!(lifecycle.ever_published(b));
-}
-
-#[test]
 fn incoming_and_outgoing_roots_are_in_shootdown_snapshot_for_whole_switch() {
     let (lifecycle, _a, b) = setup_ab();
     assert_eq!(lifecycle.root_target_mask(ROOT_A), 1);
@@ -240,6 +211,35 @@ fn retired_incarnation_cannot_cross_release_and_marker_does_not_follow_physical_
         lifecycle.begin_activation(2, ROOT_A, old).err(),
         Some(ActivationError::Stale)
     );
+}
+
+#[test]
+fn never_published_root_gets_no_retirement_or_activation_exemption() {
+    let lifecycle = RootLifecycle::new();
+    let old = register(&lifecycle, ROOT_D);
+    assert!(!lifecycle.root_referenced(old));
+    let retirement = lifecycle
+        .begin_retirement(ROOT_D, old)
+        .expect("exclusive retirement marker");
+    // The removed ever-published shortcut would have labeled this never-published root as
+    // exempt and let a later activation proceed under the old incarnation.
+    assert_eq!(
+        lifecycle.begin_activation(0, ROOT_D, old).err(),
+        Some(ActivationError::Retiring)
+    );
+    assert!(lifecycle.root_inactive(old));
+    lifecycle.finish_retirement(retirement);
+    assert_eq!(
+        lifecycle.begin_activation(0, ROOT_D, old).err(),
+        Some(ActivationError::Stale)
+    );
+    assert!(lifecycle.lease_root(ROOT_D, old).is_none());
+    let fresh = register(&lifecycle, ROOT_D);
+    let activation = lifecycle
+        .begin_activation(0, ROOT_D, fresh)
+        .expect("fresh incarnation activates without inheriting the old marker");
+    lifecycle.complete_activation(activation);
+    assert_eq!(lifecycle.current_incarnation(0), fresh);
 }
 
 #[test]

@@ -44,6 +44,15 @@ regex = 'km01 +quarantine-capacity ok overflow=[1-9][0-9]* leaked-tables=50$'
 regex = 'km01 +abandon-quarantine ok tables=3$'
 
 [[expect]]
+regex = 'km01 +confirmed-quarantine ok tables=3$'
+
+[[expect]]
+regex = 'km01 +capture-partial-quarantine ok tables=3$'
+
+[[expect]]
+regex = 'km01 +allocator-boundary ok$'
+
+[[expect]]
 regex = 'km01 +ok$'
 
 [[forbid]]

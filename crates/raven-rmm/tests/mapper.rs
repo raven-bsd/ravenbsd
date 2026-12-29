@@ -297,7 +297,8 @@ fn unmap_defers_empty_table_release_until_completion() {
             .map(address, phys(20), PageFlags::kernel_rw(), PageSize::Size4K)
             .unwrap();
         assert_eq!(mapper.allocator_mut().freed_count(), before);
-        let mut detached = DetachedTables::new();
+        let mut detached = DetachedTables::begin_removal(mapper.root(), 1, address.data(), FRAME)
+            .expect("bound removal");
         mapper.unmap_retiring(address, &mut detached).unwrap();
         assert_eq!(detached.len(), 3, "one table at each intermediate level");
         assert_eq!(
@@ -306,9 +307,11 @@ fn unmap_defers_empty_table_release_until_completion() {
             "detached table frames stay unavailable before completion"
         );
         // Simulate a successful architecture completion: only now do the frames become reusable.
-        for index in 0..detached.len() {
-            mapper.allocator_mut().free(detached.get(index).unwrap());
-        }
+        detached.consume(|frames| {
+            for frame in frames {
+                mapper.allocator_mut().free(*frame);
+            }
+        });
         assert_eq!(mapper.allocator_mut().freed_count(), before + 3);
     });
 }

@@ -279,18 +279,18 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
                     }
                 };
                 if !frame.0.is_multiple_of(crate::PAGE_SIZE) || frame.0 > E::PHYS_ADDR_MASK {
-                    self.allocator.free(frame);
+                    self.allocator.free_unlinked(frame);
                     self.free_unlinked(&new_tables);
                     return Err(MapError::NotCanonical);
                 }
                 if let Err(error) = self.zero_frame(frame) {
-                    self.allocator.free(frame);
+                    self.allocator.free_unlinked(frame);
                     self.free_unlinked(&new_tables);
                     return Err(error);
                 }
                 let parent = table;
                 let Some(slot) = new_tables.iter_mut().find(|slot| slot.is_none()) else {
-                    self.allocator.free(frame);
+                    self.allocator.free_unlinked(frame);
                     self.free_unlinked(&new_tables);
                     return Err(MapError::OutOfFrames);
                 };
@@ -337,6 +337,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
                 }
                 return Err(MapError::OutOfFrames);
             }
+            self.allocator.table_linked(frame);
         }
         Ok(())
     }
@@ -365,6 +366,9 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         virt: VirtAddr,
         detached: &mut DetachedTables,
     ) -> Result<PhysAddr, MapError> {
+        if !detached.accepts_removal(self.root, virt.data(), crate::PAGE_SIZE) {
+            return Err(MapError::RemovalBinding);
+        }
         let mut sink = PruneSink::Detach(detached);
         let phys = self.unmap_unflushed(virt, &mut sink)?;
         count(&REMOVED_LEAVES);
@@ -386,6 +390,12 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         let phys = entry.address();
         if !table.set_entry(self.memory, index, Entry::from_raw(0)) {
             return Err(MapError::NotMapped);
+        }
+        if let PruneSink::Detach(detached) = sink
+            && !detached.record_removed(virt.data(), crate::PAGE_SIZE)
+        {
+            let _ = table.set_entry_release(self.memory, index, entry);
+            return Err(MapError::RemovalBinding);
         }
         self.prune_unflushed(
             PageTable::new(self.root, (E::PAGE_LEVELS - 1) as u8),
@@ -420,6 +430,16 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         len: u64,
         detached: &mut DetachedTables,
     ) -> Result<UnmapRange, MapError> {
+        if len == 0 {
+            return Ok(UnmapRange::default());
+        }
+        if !virt.data().is_multiple_of(crate::PAGE_SIZE) {
+            return Err(MapError::Misaligned);
+        }
+        let len = page_align_up(len).ok_or(MapError::NotCanonical)?;
+        if !detached.accepts_removal(self.root, virt.data(), len) {
+            return Err(MapError::RemovalBinding);
+        }
         let mut sink = PruneSink::Detach(detached);
         self.unmap_range_with_sink(virt, len, &mut sink)
     }
@@ -810,24 +830,24 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         }
         let root = self.allocator.allocate().ok_or(MapError::OutOfFrames)?;
         if !root.0.is_multiple_of(crate::PAGE_SIZE) || root.0 > E::PHYS_ADDR_MASK {
-            self.allocator.free(root);
+            self.allocator.free_unlinked(root);
             return Err(MapError::NotCanonical);
         }
         if let Err(error) = self.zero_frame(root) {
-            self.allocator.free(root);
+            self.allocator.free_unlinked(root);
             return Err(error);
         }
         let source = match self.frame_pointer(copy_kernel_half_from) {
             Ok(pointer) => pointer,
             Err(error) => {
-                self.allocator.free(root);
+                self.allocator.free_unlinked(root);
                 return Err(error);
             }
         };
         let destination = match self.frame_pointer(root) {
             Ok(pointer) => pointer,
             Err(error) => {
-                self.allocator.free(root);
+                self.allocator.free_unlinked(root);
                 return Err(error);
             }
         };
@@ -879,7 +899,10 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         }
         let capacity = match sink {
             PruneSink::Keep => false,
-            PruneSink::Detach(detached) => !detached.is_full(),
+            PruneSink::Detach(detached) => {
+                !detached.is_full()
+                    && detached.accepts_removal(self.root, virt.data(), crate::PAGE_SIZE)
+            }
         };
         if !capacity {
             // Bounded refusal: the empty table stays attached, so its frame remains owned by the
@@ -891,9 +914,13 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         }
         let mut retained = false;
         if let PruneSink::Detach(detached) = sink
-            && detached.push_within_capacity(child.phys())
+            && self.allocator.table_detached(child.phys())
         {
-            retained = true;
+            if detached.push_within_capacity(child.phys(), virt.data()) {
+                retained = true;
+            } else {
+                self.allocator.table_reattached(child.phys());
+            }
         }
         if !retained {
             // Capacity was checked immediately above; a failed push must not lose the frame.
@@ -904,7 +931,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
 
     fn free_unlinked(&mut self, tables: &[Option<(PhysAddr, u8, usize, PhysAddr)>; 3]) {
         for entry in tables.iter().flatten() {
-            self.allocator.free(entry.3);
+            self.allocator.free_unlinked(entry.3);
         }
     }
 

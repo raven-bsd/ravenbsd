@@ -3,47 +3,41 @@
 
 //! Page-table retirement ownership and allocation-independent failure quarantine.
 //!
-//! A page-table frame has four explicit ownership phases:
+//! A page-table frame has explicit ownership phases:
 //!
 //! 1. **Attached** — linked from a live root and owned by the address space.
-//! 2. **Detached but retained** — unlinked by the mapper into [`raven_rmm::DetachedTables`]; the
-//!    frame is still allocated and may not be reused yet.
-//! 3. **Pending retirement** — every removed collection is bound to its root identity,
-//!    incarnation, removal operation and range/whole-root scope in [`PendingTableRetirement`].
-//!    Only a validated opaque completion receipt resolves it; a matching failure or abandoned
-//!    pending owner quarantines the frames with accounting.
-//! 4. **Completion-confirmed / reusable** — [`ConfirmedTables`] can only be constructed by a
-//!    validated successful receipt (or a quiesced whole-root retirement permit), and the
-//!    allocator release entry accepts only the private [`AllocatorReleaseAuthority`] minted by
-//!    this module.
+//! 2. **Detaching** — bound before pruning to the mapper root, retained root-incarnation lease and
+//!    declared range in [`RemovalOwner`]; the mapper rejects foreign roots, out-of-range or
+//!    post-seal removals and records actual removed coverage.
+//! 3. **Pending retirement** — [`PendingTableRetirement`] owns the sealed collection and its
+//!    lease. Completion drives the architectural shootdown itself; no caller-supplied receipt or
+//!    Boolean can authorize release. A matching failure moves into [`QuarantinedTables`].
+//! 4. **Completion-confirmed** — [`ConfirmedTables`] is produced only after the operation's own
+//!    successful completion. It either consumes the frames for validated allocator release or,
+//!    if dropped, quarantines and accounts them automatically.
 //!
-//! Failure is fail-stop: a failed completion moves the frames/tables/mappings into a fixed-size
-//! static quarantine ledger. The ledger stores the already-owned vectors by move, so recording a
-//! failure never allocates. If the fixed record table itself is exhausted, the owned record is
-//! deliberately leaked (never freed), the frame ownership remains allocated in the frame layer,
-//! and monotonic overflow counters record the event. No failed record is discarded and no
-//! quarantined frame can re-enter the allocator. Recovery requires a reboot; a stale translation
-//! cannot be proven gone by retrying only part of the operation.
+//! Whole-root destruction runs as one exclusive retirement operation holding the
+//! [`Retirement`] token returned by `begin_retirement` through switch departure, inactivity,
+//! A03 architectural retirement and the private tree walk. Its detach loop owns every frame it
+//! removed; no arbitrary slice can be passed to its release path.
 //!
-//! Resource bounds: [`QUARANTINE_RECORD_SLOTS`] records, each with an inline
-//! [`raven_rmm::DetachedTables`] capacity of [`raven_rmm::DETACHED_TABLES_CAPACITY`] frames; the
-//! frame and mapping vectors are the caller's pre-existing operation storage and are moved, not
-//! copied. Up to [`QUARANTINE_ROOT_SLOTS`] destroyed roots are recorded separately. Overflow is
-//! bounded only by the frames that were already owned by the failed operation.
+//! Failure is fail-stop: failed, abandoned and partially completed operations move their owned
+//! tables into a fixed-size static quarantine ledger. The ledger stores already-owned vectors by
+//! move, so recording a failure never allocates. If the fixed record table is exhausted, the
+//! owned record is deliberately leaked (never freed), the frame ownership remains allocated in
+//! the frame layer, and monotonic overflow counters record the event. No failed record is
+//! discarded and no quarantined frame can re-enter the allocator.
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use raven_kmem::Shared as Arc;
-use raven_rmm::{DetachedTables, PhysAddr};
+use raven_rmm::{DetachedTables, Encoding, Entry, PageList, PageTable, PhysAddr};
 
 use crate::kprintln;
+use crate::memory::frame;
 use crate::memory::paging;
-use crate::memory::protect_complete::{
-    CompletionError, FrameDisposition, RetirementRequest, RetirementScope, RetirementState,
-    RootIdentity, TlbCompletion, current_completion_sequence,
-};
-use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootIncarnation};
+use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, Retirement, RootIncarnation, RootLease};
 use crate::memory::uspace::ObjectMapping;
 use crate::process::handle::MemObject;
 
@@ -55,21 +49,29 @@ pub(crate) const QUARANTINE_ROOT_SLOTS: usize = 16;
 /// One failed unmap or capture retirement retained for the lifetime of the boot.
 struct QuarantineRecord {
     frames: Option<Vec<u64>>,
+    capture_frames: PageList,
     mappings: Option<Vec<ObjectMapping>>,
     tables: DetachedTables,
+    detached_tables: Option<Vec<PhysAddr>>,
 }
 
 impl QuarantineRecord {
     const fn new() -> Self {
         Self {
             frames: None,
+            capture_frames: PageList::new(),
             mappings: None,
-            tables: DetachedTables::new(),
+            tables: DetachedTables::empty(),
+            detached_tables: None,
         }
     }
 
     fn is_free(&self) -> bool {
-        self.frames.is_none() && self.mappings.is_none() && self.tables.is_empty()
+        self.frames.is_none()
+            && self.capture_frames.is_empty()
+            && self.mappings.is_none()
+            && self.tables.is_empty()
+            && self.detached_tables.is_none()
     }
 }
 
@@ -119,13 +121,24 @@ static OVERFLOW_ROOTS: AtomicU64 = AtomicU64::new(0);
 static NEXT_RETIREMENT_OPERATION: AtomicU64 = AtomicU64::new(0);
 static ABANDONED_TABLE_RETIREMENTS: AtomicU64 = AtomicU64::new(0);
 
-fn next_retirement_operation() -> u64 {
-    NEXT_RETIREMENT_OPERATION
-        .fetch_add(1, Ordering::AcqRel)
-        .saturating_add(1)
+/// Allocate a non-wrapping removal operation identifier; `None` fails closed on exhaustion.
+fn next_retirement_operation() -> Option<u64> {
+    let mut current = NEXT_RETIREMENT_OPERATION.load(Ordering::Relaxed);
+    loop {
+        let next = current.checked_add(1)?;
+        match NEXT_RETIREMENT_OPERATION.compare_exchange_weak(
+            current,
+            next,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return Some(next),
+            Err(observed) => current = observed,
+        }
+    }
 }
 
-/// Number of pending table retirements dropped without an explicit completion decision.
+/// Number of table retirement guards dropped without an explicit disposition.
 pub fn abandoned_table_retirements() -> u64 {
     ABANDONED_TABLE_RETIREMENTS.load(Ordering::Acquire)
 }
@@ -172,9 +185,6 @@ pub fn overflow_roots() -> u64 {
 }
 
 /// True when `object` has a retained mapping grant in the quarantine ledger.
-///
-/// After an overflowed record the object set cannot be reconstructed from the fixed slots, so
-/// callers conservatively treat every backing as quarantined until reboot.
 pub(crate) fn has_quarantined_mapping(object: &Arc<MemObject>) -> bool {
     if OVERFLOW_RECORDS.load(Ordering::Acquire) != 0 {
         return true;
@@ -195,8 +205,9 @@ pub(crate) fn has_quarantined_mapping(object: &Arc<MemObject>) -> bool {
 pub(crate) fn quarantine_unmap(
     frames: Vec<u64>,
     mappings: Vec<ObjectMapping>,
-    tables: DetachedTables,
+    mut tables: QuarantinedTables,
 ) {
+    let tables = tables.take_tables();
     let frame_count = u64::try_from(frames.len()).unwrap_or(u64::MAX);
     let table_count = u64::try_from(tables.len()).unwrap_or(u64::MAX);
     let mapping_count = mappings.len();
@@ -208,10 +219,30 @@ pub(crate) fn quarantine_unmap(
     QUARANTINED_RANGES.fetch_add(1, Ordering::AcqRel);
     let record = QuarantineRecord {
         frames: (!frames.is_empty()).then_some(frames),
+        capture_frames: PageList::new(),
         mappings: (!mappings.is_empty()).then_some(mappings),
         tables,
+        detached_tables: None,
     };
     store_record(record, frame_count, table_count);
+}
+
+/// Retain capture data frames whose unmap or completion was unconfirmed.
+pub(crate) fn quarantine_capture_frames(frames: PageList) {
+    let frame_count = u64::try_from(frames.len()).unwrap_or(u64::MAX);
+    if frame_count == 0 {
+        return;
+    }
+    QUARANTINED_FRAMES.fetch_add(frame_count, Ordering::AcqRel);
+    QUARANTINED_RANGES.fetch_add(1, Ordering::AcqRel);
+    let record = QuarantineRecord {
+        frames: None,
+        capture_frames: frames,
+        mappings: None,
+        tables: DetachedTables::empty(),
+        detached_tables: None,
+    };
+    store_record(record, frame_count, 0);
 }
 
 /// Retain detached page-table frames whose completion failed.
@@ -224,8 +255,10 @@ pub(crate) fn quarantine_tables(tables: DetachedTables) {
     QUARANTINED_RANGES.fetch_add(1, Ordering::AcqRel);
     let record = QuarantineRecord {
         frames: None,
+        capture_frames: PageList::new(),
         mappings: None,
         tables,
+        detached_tables: None,
     };
     store_record(record, 0, table_count);
 }
@@ -274,189 +307,568 @@ pub(crate) fn quarantine_root(root: PhysAddr, table_count: u64) {
     }
 }
 
-/// Unforgeable allocator-release authority passed by validated table owners.
-///
-/// The field is private to this module, so no other kernel module can manufacture the token
-/// accepted by `paging::release_page_table_frames`. One token is minted only after a validated
-/// completion or after the whole-root quiescence protocol resolved its retirement request.
-pub(crate) struct AllocatorReleaseAuthority {
+/// Retain a partially detached root tree plus the exact frames already detached from it.
+fn quarantine_root_with_frames(root: PhysAddr, remaining_tables: u64, detached: Vec<PhysAddr>) {
+    let detached_count = u64::try_from(detached.len()).unwrap_or(u64::MAX);
+    QUARANTINED_ROOTS.fetch_add(1, Ordering::AcqRel);
+    QUARANTINED_TABLES.fetch_add(
+        remaining_tables.saturating_add(detached_count),
+        Ordering::AcqRel,
+    );
+    let mut ledger = LEDGER.lock();
+    if let Some(slot) = ledger.roots.iter_mut().find(|slot| slot.is_free()) {
+        *slot = RootRecord {
+            root,
+            tables: remaining_tables,
+        };
+    } else {
+        drop(ledger);
+        let overflow = OVERFLOW_ROOTS.fetch_add(1, Ordering::AcqRel);
+        OVERFLOW_TABLES.fetch_add(remaining_tables, Ordering::AcqRel);
+        if overflow == 0 {
+            kprintln!(
+                "km01: quarantine root table full; retaining root={:#x} tables={remaining_tables}",
+                root.0
+            );
+        }
+    }
+    if detached.is_empty() {
+        return;
+    }
+    let record = QuarantineRecord {
+        frames: None,
+        capture_frames: PageList::new(),
+        mappings: None,
+        tables: DetachedTables::empty(),
+        detached_tables: Some(detached),
+    };
+    store_record(record, 0, detached_count);
+}
+
+/// Unforgeable allocator-release authority created only inside this module after validated
+/// completion or whole-root retirement. The type name is visible to the frame allocator for its
+/// type-checked release API; its field is private so no other module can construct it.
+pub(crate) struct TableReleaseAuthority {
     _private: (),
 }
 
-impl AllocatorReleaseAuthority {
-    fn confirmed() -> Self {
-        Self { _private: () }
-    }
-
-    fn whole_root() -> Self {
-        Self { _private: () }
-    }
-
-    fn never_published() -> Self {
+impl TableReleaseAuthority {
+    fn new() -> Self {
         Self { _private: () }
     }
 }
 
-/// Detached frames whose validated completion authorized release.
-///
-/// This type has no public constructor and is not `Clone`; it is produced only by
-/// [`PendingTableRetirement::complete`] consuming a matching successful receipt.
-pub(crate) struct ConfirmedTables {
-    tables: DetachedTables,
-    authority: AllocatorReleaseAuthority,
+fn release_authorized_frames(authority: &TableReleaseAuthority, frames: &[PhysAddr]) -> usize {
+    if frames.is_empty() {
+        return 0;
+    }
+    // Hardware completion alone is not sufficient for software page-table readers: a walker may
+    // have retained a child-table physical address across the shootdown interrupt. Drain A01
+    // readers after architectural completion and before any detached table enters the allocator.
+    crate::memory::table_reader::quiesce_readers();
+    const RELEASE_BATCH: usize = 32;
+    let mut freed = 0usize;
+    let mut rejected = 0usize;
+    let mut batch = [frame::PhysAddr(0); RELEASE_BATCH];
+    for chunk in frames.chunks(RELEASE_BATCH) {
+        let count = chunk.len();
+        for (slot, frame) in batch.iter_mut().zip(chunk.iter()) {
+            *slot = frame::PhysAddr(frame.0);
+        }
+        let Some(slice) = batch.get(..count) else {
+            rejected = rejected.saturating_add(count);
+            continue;
+        };
+        let (batch_freed, batch_rejected) = frame::release_table_frames(authority, slice);
+        freed = freed.saturating_add(batch_freed);
+        rejected = rejected.saturating_add(batch_rejected);
+    }
+    if freed > 0 {
+        paging::note_page_table_frames_released(freed as u64);
+    }
+    if rejected > 0 {
+        paging::note_table_release_failures(rejected as u64);
+    }
+    freed
 }
 
-impl ConfirmedTables {
-    fn new(tables: DetachedTables) -> Self {
+/// Opaque failure guard: failed completion moves tables here, and dropping it accounts them in
+/// the quarantine ledger. It cannot be rebound into a new removal or released.
+#[must_use]
+pub(crate) struct QuarantinedTables {
+    tables: Option<DetachedTables>,
+    lease: Option<RootLease<'static>>,
+}
+
+impl QuarantinedTables {
+    fn from_parts(tables: DetachedTables, lease: Option<RootLease<'static>>) -> Self {
         Self {
-            tables,
-            authority: AllocatorReleaseAuthority::confirmed(),
+            tables: Some(tables),
+            lease,
         }
     }
 
-    /// Return every confirmed frame to the physical allocator in bounded batches.
-    pub(crate) fn release(self) -> usize {
-        let Self { tables, authority } = self;
-        paging::release_page_table_frames(&authority, tables.as_slice())
+    pub(crate) fn empty() -> Self {
+        Self {
+            tables: Some(DetachedTables::empty()),
+            lease: None,
+        }
+    }
+
+    fn take_tables(&mut self) -> DetachedTables {
+        self.tables.take().unwrap_or_else(DetachedTables::empty)
+    }
+}
+
+impl Drop for QuarantinedTables {
+    fn drop(&mut self) {
+        if let Some(tables) = self.tables.take() {
+            quarantine_tables(tables);
+        }
+        self.lease.take();
+    }
+}
+
+/// Successful completion owner. It can only be produced by [`PendingTableRetirement::complete`]
+/// after the operation's own architectural invalidation succeeded. Release consumes it; dropping
+/// it without release quarantines and accounts the retained frames.
+#[must_use]
+pub(crate) struct ConfirmedTables {
+    tables: Option<DetachedTables>,
+    lease: Option<RootLease<'static>>,
+}
+
+impl ConfirmedTables {
+    fn new(tables: DetachedTables, lease: RootLease<'static>) -> Self {
+        Self {
+            tables: Some(tables),
+            lease: Some(lease),
+        }
+    }
+
+    /// Consume the confirmed owner and release every frame exactly once.
+    pub(crate) fn release(mut self) -> usize {
+        let Some(tables) = self.tables.take() else {
+            return 0;
+        };
+        let authority = TableReleaseAuthority::new();
+        let released = tables.consume(|frames| release_authorized_frames(&authority, frames));
+        self.lease.take();
+        released
+    }
+}
+
+impl Drop for ConfirmedTables {
+    fn drop(&mut self) {
+        if let Some(tables) = self.tables.take() {
+            ABANDONED_TABLE_RETIREMENTS.fetch_add(1, Ordering::AcqRel);
+            quarantine_tables(tables);
+        }
+        self.lease.take();
     }
 }
 
 /// Resolution of one pending table retirement.
-pub(crate) enum TableDisposition {
-    /// The validated completion authorized release; the frames are owned by this value.
-    Release(ConfirmedTables),
-    /// Completion failed while matching the request; the frames must be quarantined.
-    Quarantine(DetachedTables),
+#[must_use]
+pub(crate) enum TableCompletion {
+    /// The operation's own architectural completion succeeded; the frames may be consumed.
+    Released(ConfirmedTables),
+    /// Completion failed or was rejected before any release; drop or merge into quarantine.
+    Failed(QuarantinedTables),
 }
 
-/// Binding of one detached-table removal to the completion that may resolve it.
-///
-/// Every live detached collection moves into this owner before the shootdown starts. The owner
-/// captures root identity, incarnation, operation identity, range/whole-root scope and a
-/// completion-sequence watermark. It resolves exactly once; dropping it unresolved quarantines
-/// the frames and records the abandonment.
+/// Private binding derived internally from a sealed removal owner.
+#[derive(Clone, Copy, Debug)]
+struct RemovalRequest {
+    root: u64,
+    incarnation: u64,
+    operation: u64,
+    start: u64,
+    len: u64,
+}
+
+/// Owner that binds table removal to the mapper root, retained incarnation lease and declared
+/// range before the first pruning operation.
+#[must_use]
+pub(crate) struct RemovalOwner {
+    lease: Option<RootLease<'static>>,
+    tables: Option<DetachedTables>,
+}
+
+impl RemovalOwner {
+    /// Begin a bound removal. The caller must pass the retained root lease for the mapper's root.
+    pub(crate) fn begin(lease: RootLease<'static>, start: u64, len: u64) -> Option<Self> {
+        let root = lease.root();
+        let incarnation = lease.incarnation();
+        if !ROOT_LIFECYCLE.validate_binding(root, incarnation) {
+            return None;
+        }
+        let tables = DetachedTables::begin_removal(PhysAddr(root), incarnation.raw(), start, len)?;
+        Some(Self {
+            lease: Some(lease),
+            tables: Some(tables),
+        })
+    }
+
+    /// Mutable binding handed to the mapper for this removal operation only.
+    pub(crate) fn tables_mut(&mut self) -> &mut DetachedTables {
+        self.tables
+            .as_mut()
+            .expect("removal owner tables are only taken on consumption")
+    }
+
+    /// Seal the removal and convert it into a single-use completion owner.
+    pub(crate) fn seal(mut self) -> Option<PendingTableRetirement> {
+        let sealed = self.tables.as_mut().is_some_and(DetachedTables::seal);
+        if !sealed {
+            self.fail_quarantine();
+            return None;
+        }
+        let Some((start, len)) = self
+            .tables
+            .as_ref()
+            .and_then(DetachedTables::completion_range)
+        else {
+            self.fail_quarantine();
+            return None;
+        };
+        let Some(operation) = next_retirement_operation() else {
+            self.fail_quarantine();
+            return None;
+        };
+        let Some(lease) = self.lease.as_ref() else {
+            self.fail_quarantine();
+            return None;
+        };
+        let root = lease.root();
+        let incarnation = lease.incarnation();
+        let binding_ok = root != 0
+            && incarnation.raw() != 0
+            && start != 0
+            && len != 0
+            && self.tables.as_ref().is_some_and(|tables| {
+                tables.is_sealed()
+                    && tables.root() == Some(PhysAddr(root))
+                    && tables.identity() == incarnation.raw()
+            });
+        if !binding_ok {
+            self.fail_quarantine();
+            return None;
+        }
+        let request = RemovalRequest {
+            root,
+            incarnation: incarnation.raw(),
+            operation,
+            start,
+            len,
+        };
+        let tables = self.tables.take()?;
+        let lease = self.lease.take()?;
+        Some(PendingTableRetirement {
+            lease: Some(lease),
+            tables: Some(tables),
+            request,
+        })
+    }
+
+    /// Explicitly abandon this removal into a quarantine guard without completing it.
+    pub(crate) fn abandon(mut self) -> QuarantinedTables {
+        ABANDONED_TABLE_RETIREMENTS.fetch_add(1, Ordering::AcqRel);
+        QuarantinedTables::from_parts(
+            self.tables.take().unwrap_or_else(DetachedTables::empty),
+            self.lease.take(),
+        )
+    }
+
+    fn fail_quarantine(&mut self) {
+        ABANDONED_TABLE_RETIREMENTS.fetch_add(1, Ordering::AcqRel);
+        if let Some(tables) = self.tables.take() {
+            quarantine_tables(tables);
+        }
+        self.lease.take();
+    }
+}
+
+impl Drop for RemovalOwner {
+    fn drop(&mut self) {
+        if self.tables.is_some() {
+            self.fail_quarantine();
+        }
+    }
+}
+
+/// Sealed single-use owner that drives its own architectural completion and release/quarantine
+/// transition. It cannot be labeled externally or resolved by a caller-supplied receipt.
+#[must_use]
 pub(crate) struct PendingTableRetirement {
-    state: RetirementState,
-    tables: DetachedTables,
+    lease: Option<RootLease<'static>>,
+    tables: Option<DetachedTables>,
+    request: RemovalRequest,
 }
 
 impl PendingTableRetirement {
-    /// Bind a detached collection to its root incarnation and removed scope.
-    pub(crate) fn new(
-        root: u64,
-        incarnation: RootIncarnation,
-        scope: RetirementScope,
-        tables: DetachedTables,
-    ) -> Self {
-        let request = RetirementRequest::new(
-            RootIdentity::new(root, incarnation.raw()),
-            scope,
-            next_retirement_operation(),
-            current_completion_sequence(),
-        );
-        let nonempty = !tables.is_empty();
-        Self {
-            state: RetirementState::new(request, nonempty),
-            tables,
+    /// Drive the actual architectural shootdown for the sealed request and resolve exactly once.
+    pub(crate) fn complete(mut self) -> TableCompletion {
+        let request = self.request;
+        let Some(tables) = self.tables.take() else {
+            return TableCompletion::Failed(self.fail_guard());
+        };
+        let Some(lease) = self.lease.take() else {
+            return TableCompletion::Failed(QuarantinedTables::from_parts(tables, None));
+        };
+        let binding_matches = lease.root() == request.root
+            && lease.incarnation().raw() == request.incarnation
+            && request.operation != 0
+            && request.len != 0
+            && tables.is_sealed()
+            && tables.root() == Some(PhysAddr(request.root))
+            && tables.identity() == request.incarnation
+            && tables.completion_range() == Some((request.start, request.len));
+        let completed = binding_matches
+            && tables_is_nonempty_or_clean(&tables)
+            && crate::sched::smp::shootdown::flush_range_for_root(
+                request.root,
+                request.start,
+                request.len,
+            );
+        if completed {
+            TableCompletion::Released(ConfirmedTables::new(tables, lease))
+        } else {
+            TableCompletion::Failed(QuarantinedTables::from_parts(tables, Some(lease)))
         }
     }
 
-    /// The exact request the architectural flush must cover.
-    pub(crate) fn request(&self) -> RetirementRequest {
-        self.state.request()
+    /// Abandon the sealed removal without invoking completion; accounted as abandonment and
+    /// returned into a quarantine guard so callers can merge it with payload quarantine.
+    pub(crate) fn abandon(mut self) -> QuarantinedTables {
+        ABANDONED_TABLE_RETIREMENTS.fetch_add(1, Ordering::AcqRel);
+        QuarantinedTables::from_parts(
+            self.tables.take().unwrap_or_else(DetachedTables::empty),
+            self.lease.take(),
+        )
     }
 
-    /// Resolve with an architectural completion receipt.
-    ///
-    /// Mismatched receipts return an error and leave the retirement pending (its eventual drop
-    /// quarantines the frames). A matching receipt resolves once to release or quarantine.
-    pub(crate) fn complete(
-        &mut self,
-        completion: TlbCompletion,
-    ) -> Result<TableDisposition, CompletionError> {
-        let disposition = self.state.complete(completion)?;
-        let tables = core::mem::replace(&mut self.tables, DetachedTables::new());
-        match disposition {
-            FrameDisposition::Release => {
-                Ok(TableDisposition::Release(ConfirmedTables::new(tables)))
-            }
-            FrameDisposition::Quarantine => Ok(TableDisposition::Quarantine(tables)),
-        }
+    fn fail_guard(&mut self) -> QuarantinedTables {
+        ABANDONED_TABLE_RETIREMENTS.fetch_add(1, Ordering::AcqRel);
+        QuarantinedTables::from_parts(
+            self.tables.take().unwrap_or_else(DetachedTables::empty),
+            self.lease.take(),
+        )
     }
+}
 
-    /// Explicitly resolve the pending retirement into quarantine ownership.
-    pub(crate) fn quarantine(&mut self) -> DetachedTables {
-        let _ = self.state.abandon();
-        core::mem::replace(&mut self.tables, DetachedTables::new())
-    }
+fn tables_is_nonempty_or_clean(tables: &DetachedTables) -> bool {
+    // An empty bound removal whose declared range is nonempty is valid for payload completion;
+    // a nonempty detached collection must have recorded coverage equal to its completion range.
+    tables.is_empty() || tables.removed_range().is_some()
 }
 
 impl Drop for PendingTableRetirement {
     fn drop(&mut self) {
-        if !self.state.is_resolved() {
-            let _ = self.state.abandon();
+        if self.tables.is_some() || self.lease.is_some() {
             ABANDONED_TABLE_RETIREMENTS.fetch_add(1, Ordering::AcqRel);
-            let tables = core::mem::replace(&mut self.tables, DetachedTables::new());
-            quarantine_tables(tables);
+            if let Some(tables) = self.tables.take() {
+                quarantine_tables(tables);
+            }
+            self.lease.take();
         }
     }
 }
 
-/// Validated authority to release one quiesced root's entire detached tree.
-///
-/// Minting re-validates the registered root incarnation, inactive lifecycle proof and
-/// whole-root retirement request under the root lifetime interlock. The binding keeps root
-/// identity and incarnation distinct from range-completion authority.
-pub(crate) struct RootReleasePermit {
-    _identity: RootIdentity,
-    authority: AllocatorReleaseAuthority,
+/// Whole-root destruction, exclusive retirement proof and private tree walk.
+const USER_ROOT_ENTRIES: usize = 256;
+
+fn root_unreferenced(retirement: &Retirement<'_>) -> bool {
+    let aligned = retirement.root() & !(frame::PAGE_SIZE - 1);
+    if aligned == 0 || aligned != retirement.root() {
+        return false;
+    }
+    if paging::kernel_root().is_some_and(|kernel| (kernel.0 & !(frame::PAGE_SIZE - 1)) == aligned) {
+        return false;
+    }
+    retirement.root_inactive()
 }
 
-impl RootReleasePermit {
-    /// Mint after the caller has established root inactivity and completed architectural
-    /// retirement. Returns `None` if any quiescence precondition no longer holds.
-    pub(crate) fn after_quiet_retirement(
-        root: PhysAddr,
-        incarnation: RootIncarnation,
-    ) -> Option<Self> {
-        let aligned = root.0 & !(crate::memory::frame::PAGE_SIZE - 1);
-        if aligned == 0
-            || ROOT_LIFECYCLE
-                .registered_root(incarnation)
-                .map(|value| value & !(crate::memory::frame::PAGE_SIZE - 1))
-                != Some(aligned)
-            || !ROOT_LIFECYCLE.root_inactive(incarnation)
-        {
-            return None;
-        }
-        let identity = RootIdentity::new(aligned, incarnation.raw());
-        if !ROOT_LIFECYCLE.ever_published(incarnation) {
-            // Exclusive construction ownership: a root that was never admitted for hardware
-            // activation has never had a cached translation. This is a distinct authority from
-            // a range or whole-root completion; it cannot release a published root's tables.
-            return Some(Self {
-                _identity: identity,
-                authority: AllocatorReleaseAuthority::never_published(),
-            });
-        }
-        let request = RetirementRequest::new(
-            identity,
-            RetirementScope::WholeRoot,
-            next_retirement_operation(),
-            current_completion_sequence(),
-        );
-        let mut state = RetirementState::new(request, true);
-        match state.complete(TlbCompletion::from_whole_root_retirement(request)) {
-            Ok(FrameDisposition::Release) => Some(Self {
-                _identity: identity,
-                authority: AllocatorReleaseAuthority::whole_root(),
-            }),
-            _ => None,
-        }
+fn retire_root_translations(root: PhysAddr) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let _ = crate::arch::mmu::retire_user_root(root.0);
     }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = root;
+    }
+}
 
-    /// Release a bounded batch of frames belonging to this quiesced root.
-    pub(crate) fn release_frames(&self, frames: &[PhysAddr]) -> usize {
-        paging::release_page_table_frames(&self.authority, frames)
+fn count_user_table_tree<E: Encoding>(root: PhysAddr, memory: &paging::KernelPhysMemory) -> u64 {
+    let root_table = PageTable::new(root, E::PAGE_LEVELS.saturating_sub(1) as u8);
+    let mut count = 1u64;
+    let mut index = 0usize;
+    while index < USER_ROOT_ENTRIES {
+        let Some(entry) = root_table.entry_acquire(memory, index) else {
+            index = index.saturating_add(1);
+            continue;
+        };
+        if entry_is_child::<E>(entry, root_table.level()) {
+            count = count.saturating_add(count_table_tree::<E>(
+                entry.address(),
+                root_table.level().saturating_sub(1),
+                memory,
+            ));
+        }
+        index = index.saturating_add(1);
     }
+    count
+}
+
+fn count_table_tree<E: Encoding>(
+    table_phys: PhysAddr,
+    level: u8,
+    memory: &paging::KernelPhysMemory,
+) -> u64 {
+    let table = PageTable::new(table_phys, level);
+    let mut count = 1u64;
+    if level == 0 {
+        return count;
+    }
+    let mut index = 0usize;
+    while index < raven_rmm::PAGE_ENTRIES {
+        let Some(entry) = table.entry_acquire(memory, index) else {
+            index = index.saturating_add(1);
+            continue;
+        };
+        if entry_is_child::<E>(entry, table.level()) {
+            count = count.saturating_add(count_table_tree::<E>(
+                entry.address(),
+                level.saturating_sub(1),
+                memory,
+            ));
+        }
+        index = index.saturating_add(1);
+    }
+    count
+}
+
+fn entry_is_child<E: Encoding>(entry: Entry, level: u8) -> bool {
+    E::is_present(entry.raw()) && E::is_table(entry.raw(), level)
+}
+
+fn detach_user_subtree<E: Encoding>(
+    table_phys: PhysAddr,
+    level: u8,
+    root_entries: usize,
+    memory: &paging::KernelPhysMemory,
+    detached: &mut Vec<PhysAddr>,
+) -> bool {
+    let table = PageTable::new(table_phys, level);
+    if level == 0 {
+        return true;
+    }
+    let mut complete = true;
+    let mut index = 0usize;
+    while index < root_entries {
+        let Some(entry) = table.entry_acquire(memory, index) else {
+            complete = false;
+            index = index.saturating_add(1);
+            continue;
+        };
+        if entry_is_child::<E>(entry, level) {
+            let child = entry.address();
+            if table.set_entry(memory, index, Entry::from_raw(0)) {
+                let child_level = level.saturating_sub(1);
+                if detach_user_subtree::<E>(
+                    child,
+                    child_level,
+                    raven_rmm::PAGE_ENTRIES,
+                    memory,
+                    detached,
+                ) && frame::mark_table_detached(crate::memory::frame::PhysAddr(child.0))
+                {
+                    detached.push(child);
+                } else {
+                    let _ = table.set_entry_release(memory, index, entry);
+                    complete = false;
+                }
+            } else {
+                complete = false;
+            }
+        }
+        index = index.saturating_add(1);
+    }
+    complete
+}
+
+fn free_user_tables_generic<E: Encoding>(
+    root: PhysAddr,
+    incarnation: RootIncarnation,
+    memory: &paging::KernelPhysMemory,
+) {
+    let aligned = root.0 & !(frame::PAGE_SIZE - 1);
+    let can_retire = aligned != 0
+        && !paging::kernel_root()
+            .is_some_and(|kernel| (kernel.0 & !(frame::PAGE_SIZE - 1)) == aligned);
+    if !can_retire {
+        let tables = count_user_table_tree::<E>(root, memory);
+        quarantine_root(root, tables);
+        return;
+    }
+    let Ok(retirement) = ROOT_LIFECYCLE.begin_retirement(aligned, incarnation) else {
+        let tables = count_user_table_tree::<E>(root, memory);
+        quarantine_root(root, tables);
+        return;
+    };
+    if retirement.root() != aligned || retirement.incarnation() != incarnation {
+        let tables = count_user_table_tree::<E>(root, memory);
+        quarantine_root(root, tables);
+        return;
+    }
+    retirement.wait_for_departure();
+    if !root_unreferenced(&retirement) {
+        let tables = count_user_table_tree::<E>(root, memory);
+        quarantine_root(root, tables);
+        return;
+    }
+    // Completed architectural root retirement before any detach or release.
+    retire_root_translations(PhysAddr(retirement.root()));
+    let table_count = count_user_table_tree::<E>(root, memory);
+    let Ok(capacity) = usize::try_from(table_count) else {
+        quarantine_root(root, table_count);
+        return;
+    };
+    let mut frames: Vec<PhysAddr> = Vec::new();
+    if frames.try_reserve_exact(capacity).is_err() {
+        quarantine_root(root, table_count);
+        return;
+    }
+    let complete = detach_user_subtree::<E>(
+        root,
+        E::PAGE_LEVELS.saturating_sub(1) as u8,
+        USER_ROOT_ENTRIES,
+        memory,
+        &mut frames,
+    );
+    if !complete {
+        let remaining = count_user_table_tree::<E>(root, memory);
+        quarantine_root_with_frames(root, remaining, frames);
+        return;
+    }
+    if !frame::mark_table_detached(crate::memory::frame::PhysAddr(retirement.root())) {
+        let remaining = count_user_table_tree::<E>(root, memory);
+        quarantine_root_with_frames(root, remaining, frames);
+        return;
+    }
+    frames.push(root);
+    // Retire the old incarnation before the root frame can enter the allocator.
+    ROOT_LIFECYCLE.finish_retirement(retirement);
+    let authority = TableReleaseAuthority::new();
+    let _ = release_authorized_frames(&authority, frames.as_slice());
+}
+
+/// Free the user half of an address-space root, including the root frame.
+pub fn free_user_tables(root: PhysAddr, incarnation: RootIncarnation) {
+    let memory = paging::KernelPhysMemory;
+    #[cfg(target_arch = "x86_64")]
+    free_user_tables_generic::<raven_rmm::X86_64Encoding>(root, incarnation, &memory);
+    #[cfg(target_arch = "aarch64")]
+    free_user_tables_generic::<raven_rmm::Aarch64Encoding>(root, incarnation, &memory);
 }

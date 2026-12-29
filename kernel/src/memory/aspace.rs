@@ -39,10 +39,15 @@ impl AddressSpace {
         let incarnation = match ROOT_LIFECYCLE.register_root(root.0) {
             Ok(incarnation) => incarnation,
             Err(_) => {
-                let _ = crate::memory::frame::free_frame(crate::memory::frame::PhysAddr(root.0));
+                let _ = crate::memory::frame::free_unlinked_table_frame(
+                    crate::memory::frame::PhysAddr(root.0),
+                );
                 return Err(MapError::OutOfFrames);
             }
         };
+        if !crate::memory::frame::mark_table_live(crate::memory::frame::PhysAddr(root.0)) {
+            return Err(MapError::OutOfFrames);
+        }
         Ok(Self {
             root,
             incarnation,
@@ -55,14 +60,17 @@ impl AddressSpace {
     /// Create a new empty address space with its own zeroed TTBR0 root.
     #[cfg(target_arch = "aarch64")]
     pub fn new() -> Result<Self, MapError> {
-        let root = crate::memory::frame::alloc_zeroed_frame().ok_or(MapError::OutOfFrames)?;
+        let root = crate::memory::frame::alloc_zeroed_table_frame().ok_or(MapError::OutOfFrames)?;
         let incarnation = match ROOT_LIFECYCLE.register_root(root.0) {
             Ok(incarnation) => incarnation,
             Err(_) => {
-                let _ = crate::memory::frame::free_frame(root);
+                let _ = crate::memory::frame::free_unlinked_table_frame(root);
                 return Err(MapError::OutOfFrames);
             }
         };
+        if !crate::memory::frame::mark_table_live(root) {
+            return Err(MapError::OutOfFrames);
+        }
         Ok(Self {
             root: PhysAddr(root.0),
             incarnation,

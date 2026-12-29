@@ -125,30 +125,41 @@ pub(super) fn build_pool_and_holds(
                 .allocate(descriptor_bytes, core::mem::align_of::<Block>() as u64)
                 .ok_or(FrameInitError::NoMetadataSpace)?;
             let holds_bytes = chunk
-                .checked_mul(2)
-                .and_then(|count| count.checked_mul(core::mem::size_of::<u16>() as u64))
+                .checked_mul(
+                    2u64.checked_mul(core::mem::size_of::<u16>() as u64)
+                        .and_then(|bytes| bytes.checked_add(core::mem::size_of::<u8>() as u64))
+                        .ok_or(FrameInitError::Overflow)?,
+                )
                 .ok_or(FrameInitError::Overflow)?;
             let holds_physical = cursor
                 .allocate(holds_bytes, core::mem::align_of::<u16>() as u64)
                 .ok_or(FrameInitError::NoMetadataSpace)?;
             let block_ptr = hhdm_pointer(hhdm, descriptor_physical)?.cast::<Block>();
             let holds_ptr_u16 = hhdm_pointer(hhdm, holds_physical)?.cast::<u16>();
-            // SAFETY: both backing ranges are reserved usable-RAM tails mapped through the active
-            // direct map, and every descriptor and hold counter is initialized exactly once before
-            // typed slices are exposed.
+            // SAFETY: the hold allocation reserves two u16 counters plus one state byte per
+            // frame; offsetting past the two counter arrays stays within that allocation.
+            let tables_ptr = unsafe {
+                hhdm_pointer(hhdm, holds_physical)?
+                    .add(chunk_len.saturating_mul(2 * core::mem::size_of::<u16>()))
+            };
+            // SAFETY: the backing range is a reserved usable-RAM tail mapped through the active
+            // direct map, and every descriptor, counter and table-state byte is initialized
+            // exactly once before typed slices are exposed.
             unsafe {
                 for descriptor in 0..chunk_len {
                     block_ptr.add(descriptor).write(Block::zeroed());
                 }
                 core::ptr::write_bytes(holds_ptr_u16, 0, chunk_len * 2);
+                core::ptr::write_bytes(tables_ptr, 0, chunk_len);
             }
-            // SAFETY: the two hold-counter halves and descriptor range are disjoint, initialized
+            // SAFETY: the descriptor, pin, share and table-state ranges are disjoint, initialized
             // allocations within this zone's reserved metadata backing.
-            let (block_chunk, pin_chunk, share_chunk) = unsafe {
+            let (block_chunk, pin_chunk, share_chunk, table_chunk) = unsafe {
                 (
                     core::slice::from_raw_parts_mut(block_ptr, chunk_len),
                     core::slice::from_raw_parts_mut(holds_ptr_u16, chunk_len),
                     core::slice::from_raw_parts_mut(holds_ptr_u16.add(chunk_len), chunk_len),
+                    core::slice::from_raw_parts_mut(tables_ptr.cast::<u8>(), chunk_len),
                 )
             };
             let buddy = Buddy::with_pager(block_chunk, base, chunk, NoPager)
@@ -158,6 +169,7 @@ pub(super) fn build_pool_and_holds(
                 frame_count: chunk,
                 pins: pin_chunk,
                 shares: share_chunk,
+                tables: table_chunk,
             };
             // SAFETY: `zones_written` and `holds_written` are bounded by the reserved header
             // capacity and each array slot is written exactly once before slice publication.

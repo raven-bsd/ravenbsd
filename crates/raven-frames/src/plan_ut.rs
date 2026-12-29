@@ -95,6 +95,11 @@ fn verify_layout(runs: &[Run], planned: &Plan) {
                 .allocate(holds, core::mem::align_of::<u16>() as u64)
                 .expect("hold backing");
             metadata_ranges.push(check_metadata_range(runs, holds_start, holds));
+            let tables = frames * core::mem::size_of::<u8>() as u64;
+            let tables_start = cursor
+                .allocate(tables, core::mem::align_of::<u8>() as u64)
+                .expect("table-state backing");
+            metadata_ranges.push(check_metadata_range(runs, tables_start, tables));
             remaining -= frames;
             zones += 1;
         }
@@ -148,8 +153,10 @@ fn capacities_through_128_gib_use_exact_frames_without_padding() {
         let planned = plan::<ORDERS>(&runs).expect("plan");
         assert_eq!(planned.eligible_frames, mib * MIB / PAGE_SIZE);
         verify_layout(&runs, &planned);
+        // The per-frame table-ownership byte adds roughly one aligned metadata frame at 128 MiB;
+        // keep the total descriptor/counter/state overhead below 0.33% of eligible frames.
         assert!(
-            planned.metadata_frames * 10_000 < planned.eligible_frames * 32,
+            planned.metadata_frames * 10_000 <= planned.eligible_frames * 33,
             "{mib} MiB metadata unexpectedly large: {} frames",
             planned.metadata_frames
         );

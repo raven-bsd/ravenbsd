@@ -164,13 +164,16 @@ fn release_after_completion<A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: 
     detached: DetachedTables,
 ) -> usize {
     let count = detached.len();
-    for index in 0..count {
-        let Some(frame) = detached.get(index) else {
-            continue;
-        };
-        mapper.allocator_mut().free(frame);
-    }
+    detached.consume(|frames| {
+        for frame in frames {
+            mapper.allocator_mut().free(*frame);
+        }
+    });
     count
+}
+
+fn begin_removal(harness: &Harness, start: u64, len: u64) -> DetachedTables {
+    DetachedTables::begin_removal(harness.root, 1, start, len).expect("bound removal")
 }
 
 fn leaf_table_phys<M: PhysMemory, E: Encoding>(
@@ -236,7 +239,7 @@ fn run_single_unmap_without_pruning<E: Encoding + 'static>() {
         PageSize::Size4K,
     );
     let table = leaf_table_phys::<_, E>(harness.root, &harness.phys, base, 0).expect("leaf table");
-    let mut detached = DetachedTables::new();
+    let mut detached = begin_removal(&harness, base, FRAME);
     let unmapped = unmap_detached::<E>(&mut harness, base, &mut detached);
     assert_eq!(unmapped, phys(20));
     assert!(detached.is_empty(), "sibling leaf keeps the table attached");
@@ -260,17 +263,12 @@ fn run_single_unmap_with_pruning<E: Encoding + 'static>() {
         PageSize::Size4K,
     );
     let tables = harness.alloc.live() - 1; // root is also allocated
-    let mut detached = DetachedTables::new();
+    let mut detached = begin_removal(&harness, base, FRAME);
     unmap_detached::<E>(&mut harness, base, &mut detached);
     assert_eq!(detached.len(), 3, "PML4 -> PDPT -> PD -> PT path");
     assert_eq!(detached.len(), tables);
-    for index in 0..detached.len() {
-        let frame = detached.get(index).expect("detached frame");
-        assert!(harness.alloc.is_allocated(frame));
-    }
-    // Before completion every detached table remains unavailable.
-    let freed = harness.alloc.freed();
-    assert_eq!(freed, 0);
+    // Before completion every detached table remains allocated and unavailable.
+    assert_eq!(harness.alloc.freed(), 0);
     let released = harness.with::<E, _>(|mapper| release_after_completion(mapper, detached));
     assert_eq!(released, 3);
     assert_eq!(harness.alloc.freed(), 3);
@@ -290,18 +288,14 @@ fn run_multi_level_pruning<E: Encoding + 'static>() {
     let before = harness.alloc.live();
     // One 4 KiB leaf in a new top-level region created three intermediate tables plus the
     // mapping; unmapping must detach all three in bottom-up order and keep them allocated.
-    let mut detached = DetachedTables::new();
+    let mut detached = begin_removal(&harness, base, FRAME);
     unmap_detached::<E>(&mut harness, base, &mut detached);
     assert_eq!(detached.len(), 3);
     assert_eq!(harness.alloc.live(), before);
-    assert!(
-        detached
-            .as_slice()
-            .iter()
-            .all(|frame| harness.alloc.is_allocated(*frame))
-    );
+    assert_eq!(harness.alloc.freed(), 0);
     let released = harness.with::<E, _>(|mapper| release_after_completion(mapper, detached));
     assert_eq!(released, 3);
+    assert_eq!(harness.alloc.freed(), 3);
     assert_eq!(harness.alloc.live(), 1);
 }
 
@@ -316,16 +310,13 @@ fn run_range_unmap<E: Encoding + 'static>() {
             .map_fresh_pages(virt(base), &rmm_frames, PageFlags::user_rw())
             .expect("fresh pages");
     });
-    let mut detached = DetachedTables::new();
+    let mut detached = begin_removal(&harness, base, (pages as u64) * FRAME);
     let result = harness.with::<E, _>(|mapper| {
         mapper.unmap_range_retiring(virt(base), (pages as u64) * FRAME, &mut detached)
     });
     let range = result.expect("range unmap");
     assert_eq!(range.leaves, pages as u64);
     assert_eq!(detached.len(), 4, "two PTs, one PD and one PDPT");
-    for index in 0..detached.len() {
-        assert!(harness.alloc.is_allocated(detached.get(index).unwrap()));
-    }
     assert_eq!(
         harness.alloc.freed(),
         0,
@@ -348,11 +339,14 @@ fn run_partial_range_failure<E: Encoding + 'static>() {
     );
     // base + PAGE is a hole: the first leaf and its three tables are removed/detached, then the
     // range reports NotMapped and publishes the removed prefix.
-    let mut detached = DetachedTables::new();
+    let mut detached = begin_removal(&harness, base, 2 * FRAME);
     let result = harness
         .with::<E, _>(|mapper| mapper.unmap_range_retiring(virt(base), 2 * FRAME, &mut detached));
     assert_eq!(result, Err(MapError::NotMapped));
     assert_eq!(detached.len(), 3);
+    assert_eq!(detached.removed_range(), Some((base, FRAME)));
+    assert_eq!(detached.completion_range(), Some((base, FRAME)));
+    assert!(detached.seal());
     assert!(harness.tlb.ranges.contains(&(base, FRAME)));
     assert!(harness.with::<E, _>(|m| m.translate(virt(base))).is_none());
     assert!(
@@ -360,10 +354,9 @@ fn run_partial_range_failure<E: Encoding + 'static>() {
             .with::<E, _>(|m| m.translate(virt(base + FRAME)))
             .is_none()
     );
-    for index in 0..detached.len() {
-        assert!(harness.alloc.is_allocated(detached.get(index).unwrap()));
-    }
     assert_eq!(harness.alloc.freed(), 0);
+    // Confirm the frames stayed allocated until completion by checking the post-release count
+    // rather than exposing their copied addresses as a release shortcut.
     let released = harness.with::<E, _>(|mapper| release_after_completion(mapper, detached));
     assert_eq!(released, 3);
 }
@@ -447,7 +440,11 @@ fn run_capacity_exhaustion<E: Encoding + 'static>() {
         );
         frames.push(address);
     }
-    let mut detached = DetachedTables::new();
+    let mut detached = begin_removal(
+        &harness,
+        base,
+        (frames.len() as u64) * PageSize::Size2M.bytes(),
+    );
     for address in &frames {
         unmap_detached::<E>(&mut harness, *address, &mut detached);
     }
@@ -458,7 +455,7 @@ fn run_capacity_exhaustion<E: Encoding + 'static>() {
         .expect("last table stays attached");
     assert!(harness.alloc.is_allocated(last_table));
     assert!(
-        !detached.as_slice().contains(&last_table),
+        !detached.contains_frame(last_table),
         "overflow table is not detached"
     );
     // Its frame cannot be reused; remapping reuses the attached table identity.
@@ -476,7 +473,7 @@ fn run_capacity_exhaustion<E: Encoding + 'static>() {
     let released = harness.with::<E, _>(|mapper| release_after_completion(mapper, detached));
     assert_eq!(released, DETACHED_TABLES_CAPACITY);
     // Finish the attached path through a fresh completion.
-    let mut final_detached = DetachedTables::new();
+    let mut final_detached = begin_removal(&harness, last, FRAME);
     unmap_detached::<E>(&mut harness, last, &mut final_detached);
     let released = harness.with::<E, _>(|mapper| release_after_completion(mapper, final_detached));
     assert_eq!(released, 3);
@@ -495,10 +492,12 @@ fn run_repeated_map_unmap_conservation<E: Encoding + 'static>() {
             PageFlags::user_rw(),
             PageSize::Size4K,
         );
-        let mut detached = DetachedTables::new();
+        let mut detached = begin_removal(&harness, address, FRAME);
         unmap_detached::<E>(&mut harness, address, &mut detached);
         let released = harness.with::<E, _>(|mapper| release_after_completion(mapper, detached));
-        assert!(released >= 1 || released == 0);
+        if released != 0 {
+            assert_eq!(released, 3);
+        }
     }
     assert_eq!(
         harness.alloc.live(),

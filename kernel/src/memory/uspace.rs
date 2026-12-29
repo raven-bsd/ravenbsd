@@ -23,7 +23,7 @@ use raven_pager::PageState;
 #[cfg(target_arch = "x86_64")]
 use raven_rmm::Mapper;
 use raven_rmm::page::{NO_EXECUTE, PRESENT};
-use raven_rmm::{DetachedTables, MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
+use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_vma::{Backing, PAGE_SIZE, Vma, VmaError, Vmas};
 
 use crate::initfs;
@@ -487,17 +487,14 @@ pub struct UserAddressSpace {
 /// remote TLB acknowledgement there: a peer blocked on that mutex would never reach its SGI
 /// handler. The caller drops the mutex and then calls [`UnmapDeferred::finish`].
 pub struct UnmapDeferred {
-    frames: Vec<u64>,
+    frames: Option<Vec<u64>>,
     // A foreign frame belongs to the object. Its grant must also exclude
     // conflicting opens until the last CPU has discarded the old translation.
-    mappings: Vec<ObjectMapping>,
-    writes: DeferredWrites,
-    /// Detached intermediate-table frames bound to this removal's root identity, incarnation
-    /// and range. Dropping this operation unresolved quarantines the frames and records the
-    /// abandonment.
-    pending_tables: table_retire::PendingTableRetirement,
-    /// Root lifetime lease retained through the deferred completion.
-    _lease: RootLease<'static>,
+    mappings: Option<Vec<ObjectMapping>>,
+    writes: Option<DeferredWrites>,
+    /// Sealed removal owner bound before the first detachment. It retains the root lease and
+    /// drives its own architectural completion; dropping it unresolved quarantines the tables.
+    pending_tables: Option<table_retire::PendingTableRetirement>,
 }
 
 /// Group consecutive writable leaves so that revoking a dense shared mapping
@@ -593,19 +590,15 @@ impl UnmapDeferred {
 
     /// Keep grants, including the shared-writer exclusion, until the caller
     /// has finished writing back dirty pages outside the address-space lock.
-    pub(crate) fn finish_holding_mappings(self) -> (bool, Vec<ObjectMapping>) {
-        let Self {
-            frames,
-            mappings,
-            writes,
-            mut pending_tables,
-            _lease,
-            ..
-        } = self;
-        let completion =
-            crate::sched::smp::shootdown::flush_range_for_root_request(pending_tables.request());
-        match pending_tables.complete(completion) {
-            Ok(table_retire::TableDisposition::Release(confirmed)) => {
+    pub(crate) fn finish_holding_mappings(mut self) -> (bool, Vec<ObjectMapping>) {
+        let Some(pending_tables) = self.pending_tables.take() else {
+            return (false, Vec::new());
+        };
+        let frames = self.frames.take().unwrap_or_default();
+        let mappings = self.mappings.take().unwrap_or_default();
+        let writes = self.writes.take().unwrap_or_default();
+        match pending_tables.complete() {
+            table_retire::TableCompletion::Released(confirmed) => {
                 writes.confirm();
                 for physical in frames {
                     let physical = frame::PhysAddr(physical);
@@ -618,13 +611,8 @@ impl UnmapDeferred {
                 let _ = confirmed.release();
                 (true, mappings)
             }
-            Ok(table_retire::TableDisposition::Quarantine(tables)) => {
-                table_retire::quarantine_unmap(frames, mappings, tables);
-                (false, Vec::new())
-            }
-            Err(_) => {
-                let tables = pending_tables.quarantine();
-                table_retire::quarantine_unmap(frames, mappings, tables);
+            table_retire::TableCompletion::Failed(quarantined) => {
+                table_retire::quarantine_unmap(frames, mappings, quarantined);
                 (false, Vec::new())
             }
         }
@@ -637,30 +625,44 @@ impl UnmapDeferred {
     /// private copy-on-write pages the restore just remapped. Detached intermediate tables are no
     /// longer reachable from the restored tree, so they follow the completion disposition: release
     /// after confirmation, quarantine on failure.
-    pub fn flush_without_release(self) -> bool {
-        let Self {
-            mut pending_tables,
-            _lease,
-            ..
-        } = self;
-        let completion =
-            crate::sched::smp::shootdown::flush_range_for_root_request(pending_tables.request());
-        let completed = completion.is_complete();
-        match pending_tables.complete(completion) {
-            Ok(table_retire::TableDisposition::Release(confirmed)) => {
+    pub fn flush_without_release(mut self) -> bool {
+        let Some(pending_tables) = self.pending_tables.take() else {
+            return false;
+        };
+        let _frames = self.frames.take();
+        let _mappings = self.mappings.take();
+        let _writes = self.writes.take();
+        match pending_tables.complete() {
+            table_retire::TableCompletion::Released(confirmed) => {
                 let _ = confirmed.release();
-                completed
+                true
             }
-            Ok(table_retire::TableDisposition::Quarantine(tables)) => {
-                table_retire::quarantine_tables(tables);
-                false
-            }
-            Err(_) => {
-                let tables = pending_tables.quarantine();
-                table_retire::quarantine_tables(tables);
+            table_retire::TableCompletion::Failed(quarantined) => {
+                drop(quarantined);
                 false
             }
         }
+    }
+}
+
+impl Drop for UnmapDeferred {
+    fn drop(&mut self) {
+        if self.pending_tables.is_none()
+            && self.frames.is_none()
+            && self.mappings.is_none()
+            && self.writes.is_none()
+        {
+            return;
+        }
+        let tables = self
+            .pending_tables
+            .take()
+            .map(table_retire::PendingTableRetirement::abandon)
+            .unwrap_or_else(table_retire::QuarantinedTables::empty);
+        let frames = self.frames.take().unwrap_or_default();
+        let mappings = self.mappings.take().unwrap_or_default();
+        self.writes.take();
+        table_retire::quarantine_unmap(frames, mappings, tables);
     }
 }
 
@@ -801,6 +803,11 @@ impl UserAddressSpace {
     /// Registered lifetime incarnation of this address space's root.
     pub fn root_incarnation(&self) -> RootIncarnation {
         self.aspace.root_incarnation()
+    }
+
+    /// The live address-space root owner used by capture mapping retirement.
+    pub(crate) fn aspace_mut(&mut self) -> &mut AddressSpace {
+        &mut self.aspace
     }
 
     /// A mapper over this address space's root.
@@ -2318,7 +2325,6 @@ impl UserAddressSpace {
         let mut to_free: Vec<u64> = Vec::new();
         let mut writes = DeferredWrites::default();
         let mut mappings = Vec::new();
-        let mut tables = DetachedTables::new();
         let end = start.checked_add(len).ok_or(Errno::EINVAL)?;
         let first = self
             .objects
@@ -2329,7 +2335,7 @@ impl UserAddressSpace {
             .try_reserve_exact(overlap.len())
             .map_err(|_| Errno::ENOMEM)?;
         mappings.extend_from_slice(overlap);
-        {
+        let pending_tables = {
             let mut mapper = self.aspace.mapper().map_err(map_errno)?;
             // First pass: prove every page is present or backed by an unfaulted pager page before
             // changing any PTE. A rejected unmap therefore leaves the whole range untouched, as
@@ -2363,6 +2369,11 @@ impl UserAddressSpace {
                 }
                 page = page.saturating_add(1);
             }
+            // Bind ownership to this root incarnation and range before the first detach.
+            let mut owner = match table_retire::RemovalOwner::begin(lease, start, len) {
+                Some(owner) => owner,
+                None => return Err(Errno::ENOMEM),
+            };
             // Second pass: recompute the ownership of each present page and unmap it. Absent
             // pages were proved pager-backed or anonymous reservations above, so they are
             // skipped.
@@ -2371,22 +2382,29 @@ impl UserAddressSpace {
                 let Some(virt) =
                     VirtAddr::new(start.saturating_add(page.saturating_mul(PAGE_SIZE)))
                 else {
+                    let tables = owner.abandon();
+                    table_retire::quarantine_unmap(to_free, mappings, tables);
                     return Err(Errno::EINVAL);
                 };
                 let Some((physical, _, _)) = mapper.translate(virt) else {
                     page = page.saturating_add(1);
                     continue;
                 };
-                let vma = self.vmas.find(virt.data()).ok_or(Errno::EINVAL)?;
+                let Some(vma) = self.vmas.find(virt.data()) else {
+                    let tables = owner.abandon();
+                    table_retire::quarantine_unmap(to_free, mappings, tables);
+                    return Err(Errno::EINVAL);
+                };
                 let in_device_range = address_in_device_range(virt.data(), &self.mmio, &self.dma);
                 let private =
                     !in_device_range && private_frame(vma, &self.objects, virt.data(), physical.0);
                 let owns = private && page_owned(vma, &self.objects, virt.data(), physical.0);
                 let shared = private && frame::is_shared(frame::PhysAddr(physical.0));
-                if let Err(error) = mapper.unmap_retiring(virt, &mut tables) {
+                if let Err(error) = mapper.unmap_retiring(virt, owner.tables_mut()) {
                     // The leaves removed before this failure are unreachable locally; retain
                     // every collected data/table frame in quarantine rather than losing or
                     // prematurely recycling ownership on the error path.
+                    let tables = owner.abandon();
                     table_retire::quarantine_unmap(to_free, mappings, tables);
                     return Err(map_errno(error));
                 }
@@ -2395,8 +2413,26 @@ impl UserAddressSpace {
                 }
                 page = page.saturating_add(1);
             }
-        }
-        let removed = self.vmas.remove(start, len).map_err(vma_errno)?;
+            match owner.seal() {
+                Some(pending) => pending,
+                None => {
+                    table_retire::quarantine_unmap(
+                        to_free,
+                        mappings,
+                        table_retire::QuarantinedTables::empty(),
+                    );
+                    return Err(Errno::ENOMEM);
+                }
+            }
+        };
+        let removed = match self.vmas.remove(start, len) {
+            Ok(removed) => removed,
+            Err(error) => {
+                let tables = pending_tables.abandon();
+                table_retire::quarantine_unmap(to_free, mappings, tables);
+                return Err(vma_errno(error));
+            }
+        };
         let objects = self.remove_object_range(start, len);
         let inherit = self.remove_inherit_range(start, len);
         let mmio = self.remove_mmio_range(start, len);
@@ -2418,20 +2454,13 @@ impl UserAddressSpace {
             );
         }
         self.bump_generation();
-        let pending_tables = table_retire::PendingTableRetirement::new(
-            root,
-            lease.incarnation(),
-            crate::memory::protect_complete::RetirementScope::range(start, len),
-            tables,
-        );
         // The caller drops the address-space mutex before `finish`; waiting for a remote TLB
         // acknowledgement under that mutex can starve an aarch64 peer that is blocked on it.
         Ok(UnmapDeferred {
-            frames: to_free,
-            mappings,
-            writes,
-            pending_tables,
-            _lease: lease,
+            frames: Some(to_free),
+            mappings: Some(mappings),
+            writes: Some(writes),
+            pending_tables: Some(pending_tables),
         })
     }
 
@@ -3484,9 +3513,29 @@ impl UserAddressSpace {
         let Some(lease) = ROOT_LIFECYCLE.lease_root(root, self.root_incarnation()) else {
             return Err(Errno::ENOMEM);
         };
+        let mut scope_start = u64::MAX;
+        let mut scope_end = 0u64;
+        for mapping in self
+            .objects
+            .iter()
+            .filter(|mapping| mapping.object.id() == object_id)
+        {
+            scope_start = scope_start.min(mapping.start);
+            scope_end = scope_end.max(
+                mapping
+                    .start
+                    .saturating_add(mapping.len)
+                    .max(mapping.start.saturating_add(PAGE_SIZE)),
+            );
+        }
+        if scope_start == u64::MAX {
+            return Ok(None);
+        }
+        let scope_len = scope_end.saturating_sub(scope_start);
         let mut frames = Vec::new();
         let mut mappings = Vec::new();
-        let mut tables = DetachedTables::new();
+        let mut owner: Option<table_retire::RemovalOwner> = None;
+        let mut lease = Some(lease);
         let mut mapper = self.aspace.mapper().map_err(map_errno)?;
         for mapping in self
             .objects
@@ -3508,13 +3557,49 @@ impl UserAddressSpace {
                 let Some(address) = mapping.start.checked_add(offset) else {
                     break;
                 };
-                let virt = VirtAddr::new(address).ok_or(Errno::EINVAL)?;
+                let Some(virt) = VirtAddr::new(address) else {
+                    let tables = owner
+                        .take()
+                        .map(table_retire::RemovalOwner::abandon)
+                        .unwrap_or_else(table_retire::QuarantinedTables::empty);
+                    table_retire::quarantine_unmap(frames, mappings, tables);
+                    return Err(Errno::EINVAL);
+                };
                 if let Some((physical, _, _)) = mapper.translate(virt) {
+                    if owner.is_none() {
+                        let Some(held) = lease.take() else {
+                            return Err(Errno::ENOMEM);
+                        };
+                        owner =
+                            match table_retire::RemovalOwner::begin(held, scope_start, scope_len) {
+                                Some(owner) => Some(owner),
+                                None => {
+                                    table_retire::quarantine_unmap(
+                                        frames,
+                                        mappings,
+                                        table_retire::QuarantinedTables::empty(),
+                                    );
+                                    return Err(Errno::ENOMEM);
+                                }
+                            };
+                    }
                     if !retained {
                         mappings.push(mapping.clone());
                         retained = true;
                     }
-                    if let Err(error) = mapper.unmap_retiring(virt, &mut tables) {
+                    let Some(owner_ref) = owner.as_mut() else {
+                        table_retire::quarantine_unmap(
+                            frames,
+                            mappings,
+                            table_retire::QuarantinedTables::empty(),
+                        );
+                        return Err(Errno::EINVAL);
+                    };
+                    if let Err(error) = mapper.unmap_retiring(virt, owner_ref.tables_mut()) {
+                        let tables = owner
+                            .take()
+                            .map(table_retire::RemovalOwner::abandon)
+                            .unwrap_or_else(table_retire::QuarantinedTables::empty);
                         table_retire::quarantine_unmap(frames, mappings, tables);
                         return Err(map_errno(error));
                     }
@@ -3566,21 +3651,26 @@ impl UserAddressSpace {
         if range_start == u64::MAX {
             return Ok(None);
         }
-        let range_len = range_end.saturating_sub(range_start);
-        let pending_tables = table_retire::PendingTableRetirement::new(
-            root,
-            lease.incarnation(),
-            crate::memory::protect_complete::RetirementScope::range(range_start, range_len),
-            tables,
-        );
+        let Some(owner) = owner else {
+            let tables = table_retire::QuarantinedTables::empty();
+            table_retire::quarantine_unmap(frames, mappings, tables);
+            return Err(Errno::ENOMEM);
+        };
+        let Some(pending_tables) = owner.seal() else {
+            table_retire::quarantine_unmap(
+                frames,
+                mappings,
+                table_retire::QuarantinedTables::empty(),
+            );
+            return Err(Errno::ENOMEM);
+        };
         Ok(Some(UnmapDeferred {
-            frames,
-            mappings,
-            pending_tables,
+            frames: Some(frames),
+            mappings: Some(mappings),
+            pending_tables: Some(pending_tables),
             // These page records disappear with their frames after all
             // aliases are retired. They cannot be made writable again.
-            writes: DeferredWrites::default(),
-            _lease: lease,
+            writes: Some(DeferredWrites::default()),
         }))
     }
 

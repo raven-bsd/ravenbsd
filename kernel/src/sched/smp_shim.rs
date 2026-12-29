@@ -210,7 +210,6 @@ pub mod shootdown {
 
     use crate::arch::aarch64::gic;
     use crate::kprintln;
-    use crate::memory::protect_complete::{RetirementRequest, RetirementScope, TlbCompletion};
     use crate::sched::smp::percpu;
     use crate::time;
 
@@ -349,21 +348,6 @@ pub mod shootdown {
     /// recycling them.
     pub fn flush_range(start: u64, len: u64) -> bool {
         flush_range_for_root(0, start, len)
-    }
-
-    /// Invalidate the range of a bound table-retirement request and return its opaque receipt.
-    ///
-    /// The receipt carries the exact root, incarnation, operation and range that were flushed;
-    /// table release validation compares those fields and the receipt sequence before releasing
-    /// any frame.
-    pub fn flush_range_for_root_request(request: RetirementRequest) -> TlbCompletion {
-        let completed = match request.scope() {
-            RetirementScope::Range { start, len } => {
-                flush_range_for_root(request.root(), start, len)
-            }
-            RetirementScope::WholeRoot => false,
-        };
-        TlbCompletion::from_flush(request, completed)
     }
 
     /// Invalidate `start..start + len` in the address space rooted at `root`.

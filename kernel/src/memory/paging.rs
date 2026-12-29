@@ -28,8 +28,8 @@ use raven_abi::layout::aarch64::HHDM_BASE;
 use raven_abi::layout::x86_64::HHDM_BASE;
 use raven_bootinfo::{BootInfo, MemoryKind, MemoryRegion, PhysRange};
 use raven_rmm::{
-    Encoding, Entry, FrameAllocator as RmmFrameAllocator, MapError, Mapper, PageFlags, PageSize,
-    PageTable, PhysAddr, PhysMemory, TlbFlusher, VirtAddr, page_align_down, page_align_up,
+    FrameAllocator as RmmFrameAllocator, MapError, Mapper, PageFlags, PageSize, PageTable,
+    PhysAddr, PhysMemory, TlbFlusher, VirtAddr, page_align_down, page_align_up,
 };
 
 use crate::boot::BootData;
@@ -181,8 +181,23 @@ pub fn page_table_frames() -> u64 {
     PAGE_TABLE_FRAMES.load(Ordering::Acquire)
 }
 
-/// Page-table frames handed to the frame allocator in one bounded batch.
-const PAGE_TABLE_FREE_BATCH: usize = 32;
+/// Record page-table frames returned to the allocator after validated retirement.
+pub(crate) fn note_page_table_frames_released(freed: u64) {
+    let _ = PAGE_TABLE_FRAMES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+        Some(count.saturating_sub(freed))
+    });
+}
+
+/// Record page-table frames rejected by the allocator during validated release.
+pub(crate) fn note_table_release_failures(failed: u64) {
+    if failed == 0 {
+        return;
+    }
+    let first = TABLE_RELEASE_FAILURES.fetch_add(failed, Ordering::AcqRel);
+    if first == 0 {
+        kprintln!("paging: {failed} page-table frames rejected by allocator");
+    }
+}
 
 static TABLE_RELEASE_FAILURES: AtomicU64 = AtomicU64::new(0);
 
@@ -192,62 +207,12 @@ pub fn table_release_failures() -> u64 {
     TABLE_RELEASE_FAILURES.load(Ordering::Acquire)
 }
 
-/// Release completion-confirmed page-table frames in bounded batches.
-///
-/// The live table counter is updated only for frames the allocator actually returned. A frame
-/// the allocator rejects stays owned/allocated and is counted as a failed release rather than
-/// being silently lost or double-freed. Release requires an `AllocatorReleaseAuthority` minted
-/// only by a validated completed or whole-root retirement owner in `table_retire`.
-pub(crate) fn release_page_table_frames(
-    _authority: &crate::memory::table_retire::AllocatorReleaseAuthority,
-    frames: &[PhysAddr],
-) -> usize {
-    if frames.is_empty() {
-        return 0;
-    }
-    // Hardware completion is not sufficient for software page-table readers: a walker may have
-    // retained a child-table physical address across the shootdown interrupt. The epoch advance
-    // and reader drain happen before any frame can enter the allocator batch.
-    crate::memory::table_reader::quiesce_readers();
-    let mut released = 0usize;
-    let mut batch = [frame::PhysAddr(0); PAGE_TABLE_FREE_BATCH];
-    for chunk in frames.chunks(PAGE_TABLE_FREE_BATCH) {
-        let mut count = 0usize;
-        for (slot, physical) in batch.iter_mut().zip(chunk.iter()) {
-            *slot = frame_phys(*physical);
-            count = count.saturating_add(1);
-        }
-        let Some(slice) = batch.get(..count) else {
-            let failed = u64::try_from(count).unwrap_or(u64::MAX);
-            TABLE_RELEASE_FAILURES.fetch_add(failed, Ordering::AcqRel);
-            continue;
-        };
-        let freed = frame::free_batch(slice);
-        if freed > 0 {
-            let freed_u64 = u64::try_from(freed).unwrap_or(u64::MAX);
-            let _ = PAGE_TABLE_FRAMES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                Some(count.saturating_sub(freed_u64))
-            });
-            released = released.saturating_add(freed);
-        }
-        let failed = count.saturating_sub(freed);
-        if failed > 0 {
-            let failed_u64 = u64::try_from(failed).unwrap_or(u64::MAX);
-            let first = TABLE_RELEASE_FAILURES.fetch_add(failed_u64, Ordering::AcqRel);
-            if first == 0 {
-                kprintln!("paging: {failed} page-table frames rejected by allocator");
-            }
-        }
-    }
-    released
-}
-
 /// A frame allocator backed by the kernel's own bitmap allocator.
 pub struct KernelFrameAllocator;
 
 impl RmmFrameAllocator for KernelFrameAllocator {
     fn allocate(&mut self) -> Option<PhysAddr> {
-        let physical = frame::alloc_zeroed_frame().map(rmm_phys);
+        let physical = frame::alloc_zeroed_table_frame().map(rmm_phys);
         if physical.is_some() {
             PAGE_TABLE_FRAMES.fetch_add(1, Ordering::AcqRel);
         }
@@ -255,10 +220,29 @@ impl RmmFrameAllocator for KernelFrameAllocator {
     }
 
     fn free(&mut self, frame: PhysAddr) {
-        let _ = PAGE_TABLE_FRAMES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-            count.checked_sub(1)
-        });
+        // The trait `free` is the generic mapped-frame path. Page-table frames are rejected
+        // here so a caller cannot bypass validated retirement or construction-unwind authority.
         let _ = frame::free_frame(frame_phys(frame));
+    }
+
+    fn free_unlinked(&mut self, frame: PhysAddr) {
+        if frame::free_unlinked_table_frame(frame_phys(frame)).is_ok() {
+            let _ = PAGE_TABLE_FRAMES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                count.checked_sub(1)
+            });
+        }
+    }
+
+    fn table_linked(&mut self, frame: PhysAddr) {
+        let _ = frame::mark_table_live(frame_phys(frame));
+    }
+
+    fn table_detached(&mut self, frame: PhysAddr) -> bool {
+        frame::mark_table_detached(frame_phys(frame))
+    }
+
+    fn table_reattached(&mut self, frame: PhysAddr) {
+        let _ = frame::mark_table_reattached(frame_phys(frame));
     }
 }
 
@@ -397,12 +381,12 @@ pub fn init(
         .checked_sub(data.info.kernel_phys_base)
         .ok_or(PagingError::BadKernelAddress)?;
 
-    let root = frame::alloc_zeroed_frame().ok_or(PagingError::OutOfFrames)?;
+    let root = frame::alloc_zeroed_table_frame().ok_or(PagingError::OutOfFrames)?;
     let root_incarnation = match crate::memory::root_lifecycle::ROOT_LIFECYCLE.register_root(root.0)
     {
         Ok(incarnation) => incarnation,
         Err(_) => {
-            let _ = frame::free_frame(root);
+            let _ = frame::free_unlinked_table_frame(root);
             return Err(PagingError::OutOfFrames);
         }
     };
@@ -414,6 +398,7 @@ pub fn init(
     let hhdm_bytes = map_direct_memory(&mut mapper, data.memory_map, module_range.or(fixture))?;
     map_kernel_image(&mut mapper, kernel_offset)?;
     activate(root, root_incarnation);
+    let _ = frame::mark_table_live(root);
     KERNEL_ROOT.store(root.0, Ordering::Release);
     KERNEL_ROOT_TOKEN.store(root_incarnation.raw(), Ordering::Release);
     if let Some(reserved) = fixture {
@@ -459,14 +444,17 @@ pub fn init(
 
     crate::arch::mmu::init_mair_tcr();
 
-    let root = frame::alloc_zeroed_frame().ok_or(PagingError::OutOfFrames)?;
-    let user_root = frame::alloc_zeroed_frame().ok_or(PagingError::OutOfFrames)?;
+    let root = frame::alloc_zeroed_table_frame().ok_or(PagingError::OutOfFrames)?;
+    let Some(user_root) = frame::alloc_zeroed_table_frame() else {
+        let _ = frame::free_unlinked_table_frame(root);
+        return Err(PagingError::OutOfFrames);
+    };
     let user_root_incarnation =
         match crate::memory::root_lifecycle::ROOT_LIFECYCLE.register_root(user_root.0) {
             Ok(incarnation) => incarnation,
             Err(_) => {
-                let _ = frame::free_frame(root);
-                let _ = frame::free_frame(user_root);
+                let _ = frame::free_unlinked_table_frame(root);
+                let _ = frame::free_unlinked_table_frame(user_root);
                 return Err(PagingError::OutOfFrames);
             }
         };
@@ -528,6 +516,8 @@ pub fn init(
     // The switch runs in the kernel image mapping, which is identical in the old (loader) and new
     // tables, so instruction fetch cannot miss while the roots change.
     activate(root, user_root, user_root_incarnation);
+    let _ = frame::mark_table_live(root);
+    let _ = frame::mark_table_live(user_root);
     KERNEL_ROOT.store(root.0, Ordering::Release);
     EMPTY_USER_ROOT.store(user_root.0, Ordering::Release);
     EMPTY_USER_ROOT_TOKEN.store(user_root_incarnation.raw(), Ordering::Release);
@@ -809,270 +799,6 @@ pub fn selftest() {
     }
 }
 
-/// User-half root entries; the upper half is shared kernel state or unused for TTBR0.
-const USER_ROOT_ENTRIES: usize = 256;
-/// Frames accumulated by recursive root destruction before one batched release.
-const ROOT_FREE_BATCH: usize = 32;
-
-/// True when the root lifetime protocol has an explicit inactive state for `root`.
-///
-/// The caller must have published the retirement marker and waited for any in-progress switch
-/// away first. The query then proves that no CPU publishes or is switching to/from the root and
-/// no deferred-operation lease retains the incarnation. A never-published root has no current,
-/// transition or lease entry and therefore satisfies the same inactive proof.
-fn root_unreferenced(
-    root: PhysAddr,
-    incarnation: crate::memory::root_lifecycle::RootIncarnation,
-) -> bool {
-    let aligned = root.0 & !(frame::PAGE_SIZE - 1);
-    if aligned == 0 {
-        return false;
-    }
-    if kernel_root().is_some_and(|kernel| (kernel.0 & !(frame::PAGE_SIZE - 1)) == aligned) {
-        return false;
-    }
-    crate::memory::root_lifecycle::ROOT_LIFECYCLE.root_inactive(incarnation)
-}
-
-/// Retire architecture translation state for a root proven inactive and about to be released.
-///
-/// x86-64 reloads CR3 on every switch and user leaves are not global, so the architectural
-/// departure already invalidated its translations. AArch64 retires the root's ASID lease and
-/// performs a completed broadcast all-ASID/global invalidation under the ASID assignment
-/// interlock before any old intermediate table or the root frame can return to the allocator.
-fn retire_root_translations(root: PhysAddr) {
-    #[cfg(target_arch = "aarch64")]
-    {
-        let _ = crate::arch::mmu::retire_user_root(root.0);
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        let _ = root;
-    }
-}
-
-/// Count the attached user-half table frames rooted at `root`, including the root.
-fn count_user_table_tree<E: Encoding>(root: PhysAddr, memory: &KernelPhysMemory) -> u64 {
-    let root_table = PageTable::new(root, E::PAGE_LEVELS.saturating_sub(1) as u8);
-    let mut count = 1u64;
-    let mut index = 0usize;
-    while index < USER_ROOT_ENTRIES {
-        let Some(entry) = root_table.entry_acquire(memory, index) else {
-            index = index.saturating_add(1);
-            continue;
-        };
-        if entry_is_child::<E>(entry, root_table.level()) {
-            count = count.saturating_add(count_table_tree::<E>(
-                entry.address(),
-                root_table.level().saturating_sub(1),
-                memory,
-            ));
-        }
-        index = index.saturating_add(1);
-    }
-    count
-}
-
-fn count_table_tree<E: Encoding>(
-    table_phys: PhysAddr,
-    level: u8,
-    memory: &KernelPhysMemory,
-) -> u64 {
-    let table = PageTable::new(table_phys, level);
-    let mut count = 1u64;
-    if level == 0 {
-        return count;
-    }
-    let mut index = 0usize;
-    while index < raven_rmm::PAGE_ENTRIES {
-        let Some(entry) = table.entry_acquire(memory, index) else {
-            index = index.saturating_add(1);
-            continue;
-        };
-        if entry_is_child::<E>(entry, table.level()) {
-            count = count.saturating_add(count_table_tree::<E>(
-                entry.address(),
-                level.saturating_sub(1),
-                memory,
-            ));
-        }
-        index = index.saturating_add(1);
-    }
-    count
-}
-
-fn entry_is_child<E: Encoding>(entry: Entry, level: u8) -> bool {
-    E::is_present(entry.raw()) && E::is_table(entry.raw(), level)
-}
-
-/// Accumulates detached table frames for one bounded release batch during root destruction.
-struct RootReleaseBatch {
-    permit: crate::memory::table_retire::RootReleasePermit,
-    frames: [PhysAddr; ROOT_FREE_BATCH],
-    len: usize,
-}
-
-impl RootReleaseBatch {
-    const fn new(permit: crate::memory::table_retire::RootReleasePermit) -> Self {
-        Self {
-            permit,
-            frames: [PhysAddr(0); ROOT_FREE_BATCH],
-            len: 0,
-        }
-    }
-
-    fn push(&mut self, frame: PhysAddr) {
-        if self.len >= ROOT_FREE_BATCH {
-            self.flush();
-        }
-        if let Some(slot) = self.frames.get_mut(self.len) {
-            *slot = frame;
-            self.len = self.len.saturating_add(1);
-        } else {
-            // Capacity was flushed immediately above; retain ownership if that invariant is
-            // ever broken by counting the frame as a failed release instead of dropping it.
-            TABLE_RELEASE_FAILURES.fetch_add(1, Ordering::AcqRel);
-        }
-    }
-
-    fn flush(&mut self) {
-        if self.len == 0 {
-            return;
-        }
-        let slice = self.frames.get(..self.len).unwrap_or(&[]);
-        let _ = self.permit.release_frames(slice);
-        self.len = 0;
-    }
-}
-
-impl Drop for RootReleaseBatch {
-    fn drop(&mut self) {
-        // Any early return that abandons a root-release batch still releases the frames it
-        // already detached under the validated whole-root permit.
-        self.flush();
-    }
-}
-
-/// Detach and release a user-subtree whose root completion is already confirmed.
-///
-/// Returns true when every child entry was cleared and its frame moved into `batch`; false means
-/// a parent entry could not be cleared and the tree rooted at this table must stay retained.
-fn detach_user_subtree<E: Encoding>(
-    table_phys: PhysAddr,
-    level: u8,
-    root_entries: usize,
-    memory: &KernelPhysMemory,
-    batch: &mut RootReleaseBatch,
-) -> bool {
-    let table = PageTable::new(table_phys, level);
-    if level == 0 {
-        return true;
-    }
-    let mut complete = true;
-    let mut index = 0usize;
-    while index < root_entries {
-        let Some(entry) = table.entry_acquire(memory, index) else {
-            index = index.saturating_add(1);
-            continue;
-        };
-        if entry_is_child::<E>(entry, level) {
-            let child = entry.address();
-            if table.set_entry(memory, index, Entry::from_raw(0)) {
-                let child_level = level.saturating_sub(1);
-                if detach_user_subtree::<E>(
-                    child,
-                    child_level,
-                    raven_rmm::PAGE_ENTRIES,
-                    memory,
-                    batch,
-                ) {
-                    batch.push(child);
-                } else {
-                    // Keep the child attached if its own subtree could not be fully detached.
-                    let _ = table.set_entry_release(memory, index, entry);
-                    complete = false;
-                }
-            } else {
-                complete = false;
-            }
-        }
-        index = index.saturating_add(1);
-    }
-    complete
-}
-
-fn free_user_tables_generic<E: Encoding>(
-    root: PhysAddr,
-    incarnation: crate::memory::root_lifecycle::RootIncarnation,
-    memory: &KernelPhysMemory,
-) {
-    let aligned = root.0 & !(frame::PAGE_SIZE - 1);
-    let can_retire = aligned != 0
-        && !kernel_root().is_some_and(|kernel| (kernel.0 & !(frame::PAGE_SIZE - 1)) == aligned);
-    if !can_retire {
-        let tables = count_user_table_tree::<E>(root, memory);
-        crate::memory::table_retire::quarantine_root(root, tables);
-        return;
-    }
-    let Ok(retirement) =
-        crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_retirement(aligned, incarnation)
-    else {
-        // Without a retirement marker no activation exclusion can be established; retain the
-        // whole tree in the fail-stop quarantine instead of risking reuse.
-        let tables = count_user_table_tree::<E>(root, memory);
-        crate::memory::table_retire::quarantine_root(root, tables);
-        return;
-    };
-    // A switch already in progress remains represented until its hardware write, final
-    // synchronization and publication complete. Destruction waits for that architectural
-    // departure before deciding whether the root is inactive.
-    crate::memory::root_lifecycle::ROOT_LIFECYCLE.wait_for_switch_departure(incarnation);
-    let disposition = crate::memory::protect_complete::root_retirement_disposition(
-        !root_unreferenced(root, incarnation),
-    );
-    if disposition == crate::memory::protect_complete::FrameDisposition::Quarantine {
-        let tables = count_user_table_tree::<E>(root, memory);
-        crate::memory::table_retire::quarantine_root(root, tables);
-        // Keeping `retirement` without finish leaves the incarnation retiring forever so the
-        // quarantined root can never be activated later.
-        return;
-    }
-    // New activations are refused and the architectural switch-away completed. Retire the
-    // root's translation context before detaching or releasing any table frame; on AArch64 this
-    // synchronizes with ASID assignment/rollover and completes the broadcast invalidation that
-    // also covers cached intermediate descriptors and global TTBR0 entries.
-    retire_root_translations(root);
-    let Some(permit) =
-        crate::memory::table_retire::RootReleasePermit::after_quiet_retirement(root, incarnation)
-    else {
-        // The root stopped satisfying the inactive/incarnation proof; retain the tree.
-        let tables = count_user_table_tree::<E>(root, memory);
-        crate::memory::table_retire::quarantine_root(root, tables);
-        return;
-    };
-    let mut batch = RootReleaseBatch::new(permit);
-    let complete = detach_user_subtree::<E>(
-        root,
-        E::PAGE_LEVELS.saturating_sub(1) as u8,
-        USER_ROOT_ENTRIES,
-        memory,
-        &mut batch,
-    );
-    if complete {
-        // The tree is detached and no CPU/lease references it. Invalidate the old incarnation
-        // before returning any frame to the allocator: stale admissions stay refused, the old
-        // marker cannot follow a recycled frame, and the frame cannot be reused before this
-        // retirement completion.
-        crate::memory::root_lifecycle::ROOT_LIFECYCLE.finish_retirement(retirement);
-        batch.push(root);
-        batch.flush();
-    } else {
-        let tables = count_user_table_tree::<E>(root, memory);
-        crate::memory::table_retire::quarantine_root(root, tables);
-        batch.flush();
-    }
-}
-
 /// Free the user half of an address-space root, including the root frame.
 ///
 /// Mapped data frames are not freed; their ownership belongs to the address space owner. A root
@@ -1084,11 +810,7 @@ pub fn free_user_tables(
     root: PhysAddr,
     incarnation: crate::memory::root_lifecycle::RootIncarnation,
 ) {
-    let memory = KernelPhysMemory;
-    #[cfg(target_arch = "x86_64")]
-    free_user_tables_generic::<raven_rmm::X86_64Encoding>(root, incarnation, &memory);
-    #[cfg(target_arch = "aarch64")]
-    free_user_tables_generic::<raven_rmm::Aarch64Encoding>(root, incarnation, &memory);
+    crate::memory::table_retire::free_user_tables(root, incarnation);
 }
 
 #[cfg(target_arch = "x86_64")]

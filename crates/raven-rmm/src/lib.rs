@@ -126,7 +126,33 @@ pub trait FrameAllocator {
     fn allocate(&mut self) -> Option<PhysAddr>;
 
     /// Return a frame previously returned by [`FrameAllocator::allocate`].
+    ///
+    /// The mapper uses [`Self::free_unlinked`] for never-linked construction cleanup; kernel
+    /// allocators enforce table ownership on both paths.
     fn free(&mut self, frame: PhysAddr);
+
+    /// Return a never-linked construction frame after a mapper allocation/link failure.
+    ///
+    /// The default forwards to [`Self::free`] so host models and existing allocators keep their
+    /// original accounting. The kernel implementation overrides this to confine construction
+    /// unwind to frames that were never published or detached.
+    fn free_unlinked(&mut self, frame: PhysAddr) {
+        self.free(frame);
+    }
+
+    /// Notify the allocator that a newly allocated table frame was linked into a live tree.
+    fn table_linked(&mut self, _frame: PhysAddr) {}
+
+    /// Notify the allocator that an attached table frame is being detached into a removal owner.
+    ///
+    /// Returning false leaves the table attached; the kernel implementation enforces its table
+    /// ownership state machine here.
+    fn table_detached(&mut self, _frame: PhysAddr) -> bool {
+        true
+    }
+
+    /// Undo a just-attempted detachment when linking the detached collection fails.
+    fn table_reattached(&mut self, _frame: PhysAddr) {}
 }
 
 /// Access to physical memory through a direct map.
@@ -185,6 +211,8 @@ pub enum MapError {
     NotDeviceMemory,
     /// A user-accessible mapping was requested outside the user virtual-address half.
     UserKernelSplit,
+    /// A retiring removal was bound to a different root, a different range, or was sealed.
+    RemovalBinding,
 }
 
 impl fmt::Display for MapError {
@@ -199,6 +227,7 @@ impl fmt::Display for MapError {
             MapError::HugePageConflict => f.write_str("huge page conflicts with the mapping"),
             MapError::NotDeviceMemory => f.write_str("refusing to map RAM as device memory"),
             MapError::UserKernelSplit => f.write_str("user mapping outside the user half"),
+            MapError::RemovalBinding => f.write_str("table removal does not match its bound owner"),
         }
     }
 }

@@ -19,7 +19,10 @@ mod pool;
 
 pub use buddy::{Block, BuddyAllocator, BuddyError, BuddyStats, FrameState, NoPager, Pager};
 pub use cache::{CpuFrameStats, FrameCache, FrameSource};
-pub use hold::{HoldError, HoldSegment, HoldTable, PIN_COUNT_MASK, PIN_PENDING_FREE, PinBatch};
+pub use hold::{
+    HoldError, HoldSegment, HoldTable, PIN_COUNT_MASK, PIN_PENDING_FREE, PinBatch,
+    TABLE_CONSTRUCTION, TABLE_DETACHED, TABLE_LIVE, TABLE_NORMAL,
+};
 pub use imp::*;
 pub use plan::{
     MAX_BACKING_RUNS, ManagedRun, MetadataCursor, PAGE_SIZE, Plan, PlanError, RegionClass, Run,

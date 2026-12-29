@@ -127,9 +127,11 @@ pub struct ManagedRun {
     pub reserved: bool,
 }
 
-/// Bytes of per-frame descriptor and hold-counter metadata.
+/// Bytes of per-frame descriptor, hold-counter and table-ownership metadata.
 pub const fn metadata_bytes_per_frame() -> u64 {
-    core::mem::size_of::<Block>() as u64 + 2 * core::mem::size_of::<u16>() as u64
+    core::mem::size_of::<Block>() as u64
+        + 2 * core::mem::size_of::<u16>() as u64
+        + core::mem::size_of::<u8>() as u64
 }
 
 /// Largest number of frames one buddy instance can manage for `ORDERS`.

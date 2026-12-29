@@ -40,205 +40,90 @@ fn confirmed_revocation_releases_the_frames() {
     assert_eq!(unmap_disposition(true), FrameDisposition::Release);
 }
 
-fn retirement_request(
-    root: u64,
-    incarnation: u64,
-    scope: RetirementScope,
-    operation: u64,
-    after_sequence: u64,
-) -> RetirementRequest {
-    RetirementRequest::new(
-        RootIdentity::new(root, incarnation),
-        scope,
-        operation,
-        after_sequence,
-    )
-}
-
 #[test]
-fn matching_success_completion_releases_once_and_rejects_repeated_release() {
-    let request = retirement_request(
-        0x1000_0000,
-        7,
-        RetirementScope::range(0x4000, 4096),
-        11,
-        current_completion_sequence(),
-    );
-    let mut state = RetirementState::new(request, true);
-    let completion = TlbCompletion::from_flush(request, true);
-    assert_eq!(state.complete(completion), Ok(FrameDisposition::Release));
-    assert!(state.is_resolved());
-    assert_eq!(
-        state.complete(completion),
-        Err(CompletionError::AlreadyResolved)
-    );
-}
-
-#[test]
-fn matching_failed_completion_quarantines_once() {
-    let request = retirement_request(
-        0x1000_0000,
-        7,
-        RetirementScope::range(0x4000, 4096),
-        12,
-        current_completion_sequence(),
-    );
-    let mut state = RetirementState::new(request, true);
-    let completion = TlbCompletion::from_flush(request, false);
-    assert_eq!(state.complete(completion), Ok(FrameDisposition::Quarantine));
-    assert!(state.is_resolved());
-    assert_eq!(
-        state.complete(completion),
-        Err(CompletionError::AlreadyResolved)
-    );
-}
-
-#[test]
-fn completion_rejects_wrong_root_and_keeps_pending() {
-    let scope = RetirementScope::range(0x4000, 4096);
-    let request = retirement_request(0x1000_0000, 7, scope, 13, current_completion_sequence());
-    let mut state = RetirementState::new(request, true);
-    let wrong = retirement_request(0x2000_0000, 7, scope, 13, current_completion_sequence());
-    assert_eq!(
-        state.complete(TlbCompletion::from_flush(wrong, true)),
-        Err(CompletionError::WrongRoot)
-    );
-    assert!(!state.is_resolved());
-    assert_eq!(
-        state.complete(TlbCompletion::from_flush(request, true)),
-        Ok(FrameDisposition::Release)
-    );
-}
-
-#[test]
-fn completion_rejects_wrong_range() {
-    let request = retirement_request(
-        0x1000_0000,
-        7,
-        RetirementScope::range(0x4000, 4096),
-        14,
-        current_completion_sequence(),
-    );
-    let mut state = RetirementState::new(request, true);
-    let wrong = retirement_request(
-        0x1000_0000,
-        7,
-        RetirementScope::range(0x4000, 8192),
-        14,
-        current_completion_sequence(),
-    );
-    assert_eq!(
-        state.complete(TlbCompletion::from_flush(wrong, true)),
-        Err(CompletionError::WrongScope)
-    );
-    assert!(!state.is_resolved());
-}
-
-#[test]
-fn completion_rejects_earlier_root_generation() {
-    let scope = RetirementScope::range(0x4000, 4096);
-    let request = retirement_request(0x1000_0000, 8, scope, 15, current_completion_sequence());
-    let mut state = RetirementState::new(request, true);
-    let earlier = retirement_request(0x1000_0000, 7, scope, 15, current_completion_sequence());
-    assert_eq!(
-        state.complete(TlbCompletion::from_flush(earlier, true)),
-        Err(CompletionError::WrongGeneration)
-    );
-    assert!(!state.is_resolved());
-}
-
-#[test]
-fn completion_rejects_completion_from_an_earlier_sequence() {
-    let scope = RetirementScope::range(0x4000, 4096);
-    let token_request = retirement_request(0x1000_0000, 7, scope, 16, 0);
-    let stale = TlbCompletion::from_flush(token_request, true);
-    let request = retirement_request(0x1000_0000, 7, scope, 16, current_completion_sequence());
-    let mut state = RetirementState::new(request, true);
-    assert_eq!(state.complete(stale), Err(CompletionError::StaleCompletion));
-    assert!(!state.is_resolved());
-}
-
-#[test]
-fn completion_rejects_empty_range_for_a_nonempty_retirement() {
-    let request = retirement_request(
-        0x1000_0000,
-        7,
-        RetirementScope::range(0x4000, 4096),
-        17,
-        current_completion_sequence(),
-    );
-    let mut state = RetirementState::new(request, true);
-    let empty = retirement_request(0x1000_0000, 7, RetirementScope::range(0x4000, 0), 17, 0);
-    assert_eq!(
-        state.complete(TlbCompletion::from_flush(empty, true)),
-        Err(CompletionError::EmptyRange)
-    );
-    assert!(!state.is_resolved());
-}
-
-#[test]
-fn completion_rejects_a_different_operation() {
-    let scope = RetirementScope::range(0x4000, 4096);
-    let request = retirement_request(0x1000_0000, 7, scope, 18, current_completion_sequence());
-    let mut state = RetirementState::new(request, true);
-    let other = retirement_request(0x1000_0000, 7, scope, 19, current_completion_sequence());
-    assert_eq!(
-        state.complete(TlbCompletion::from_flush(other, true)),
-        Err(CompletionError::WrongOperation)
-    );
-    assert!(!state.is_resolved());
-}
-
-#[test]
-fn whole_root_completion_is_distinct_from_range_completion() {
-    let request = retirement_request(
-        0x1000_0000,
-        7,
-        RetirementScope::whole_root(),
-        20,
-        current_completion_sequence(),
-    );
-    let mut state = RetirementState::new(request, true);
-    let range = retirement_request(0x1000_0000, 7, RetirementScope::range(0x4000, 4096), 20, 0);
-    assert_eq!(
-        state.complete(TlbCompletion::from_flush(range, true)),
-        Err(CompletionError::WrongScope)
-    );
-    assert!(!state.is_resolved());
-    assert_eq!(
-        state.complete(TlbCompletion::from_whole_root_retirement(request)),
-        Ok(FrameDisposition::Release)
-    );
-}
-
-#[test]
-fn abandoned_pending_retirement_is_accounted_and_cannot_release_later() {
-    let request = retirement_request(
-        0x1000_0000,
-        7,
-        RetirementScope::range(0x4000, 4096),
-        21,
-        current_completion_sequence(),
-    );
-    let mut state = RetirementState::new(request, true);
-    assert_eq!(state.abandon(), Some(FrameDisposition::Quarantine));
-    assert!(state.is_resolved());
-    assert_eq!(state.abandon(), None);
-    assert_eq!(
-        state.complete(TlbCompletion::from_flush(request, true)),
-        Err(CompletionError::AlreadyResolved)
-    );
-}
-
-#[test]
-fn boolean_only_table_completion_api_is_removed() {
+fn completion_receipt_constructors_and_boolean_table_release_are_removed() {
     let table_retire = include_str!("table_retire.rs");
     let protect_complete = include_str!("protect_complete.rs");
-    assert!(!table_retire.contains("fn complete_tables("));
-    assert!(!table_retire.contains("fn confirm(completed: bool"));
+    let x86_shootdown = include_str!("../smp/shootdown.rs");
+    let arm_shootdown = include_str!("../sched/smp_shim.rs");
+    for removed in [
+        "TlbCompletion::from_flush",
+        "from_whole_root_retirement",
+        "flush_range_for_root_request",
+        "struct TlbCompletion",
+        "struct RetirementState",
+        "struct RootReleasePermit",
+        "struct AllocatorReleaseAuthority",
+        "fn complete_tables(",
+        "fn confirm(completed: bool",
+        "ever_published",
+        "mark_published",
+        "as_slice(&self) -> &[PhysAddr]",
+        "pub const fn get(",
+    ] {
+        assert!(
+            !table_retire.contains(removed),
+            "table_retire still exposes {removed}"
+        );
+        assert!(
+            !protect_complete.contains(removed),
+            "protect_complete still exposes {removed}"
+        );
+        assert!(
+            !x86_shootdown.contains(removed),
+            "x86 shootdown still exposes {removed}"
+        );
+        assert!(
+            !arm_shootdown.contains(removed),
+            "aarch64 shootdown still exposes {removed}"
+        );
+    }
+    // The production completion owner must itself call the architectural shootdown, seal the
+    // removal before doing so, and drain A01 readers before any allocator release.
+    assert!(table_retire.contains("pub(crate) fn complete(mut self) -> TableCompletion"));
+    assert!(table_retire.contains("flush_range_for_root("));
+    assert!(table_retire.contains("table_reader::quiesce_readers();"));
     assert!(table_retire.contains("struct PendingTableRetirement"));
-    assert!(table_retire.contains("struct RootReleasePermit"));
+    assert!(table_retire.contains("struct TableReleaseAuthority"));
+    assert!(table_retire.contains("checked_add(1)"));
+    assert!(!table_retire.contains("NEXT_RETIREMENT_OPERATION.fetch_add"));
+    assert!(table_retire.contains("pub(crate) struct TableReleaseAuthority {"));
+    assert!(table_retire.contains("    _private: (),"));
+    assert!(!table_retire.contains("pub(crate) fn new() -> Self"));
+    assert!(table_retire.contains("ROOT_LIFECYCLE.begin_retirement("));
+    assert!(table_retire.contains("root_inactive()"));
+    assert!(table_retire.contains("finish_retirement(retirement)"));
+    assert!(table_retire.contains("impl Drop for RemovalOwner"));
+    assert!(table_retire.contains("impl Drop for PendingTableRetirement"));
+    assert!(table_retire.contains("impl Drop for ConfirmedTables"));
+    assert!(table_retire.contains("impl Drop for QuarantinedTables"));
+    assert!(!table_retire.contains("fn into_tables"));
+    assert!(!table_retire.contains("pub(crate) fn new("));
+    assert!(
+        table_retire.contains("pub(crate) fn seal(mut self) -> Option<PendingTableRetirement>")
+    );
+    assert!(protect_complete.contains("pub struct TlbWait"));
     assert!(!protect_complete.contains("fn table_retirement_disposition(completed: bool)"));
+    // The capture path gates frame release on removal AND completion, and failed captures move
+    // their frames into the same quarantine ledger instead of dropping raw ownership.
+    let capture = include_str!("../ipc/capture.rs");
+    let uspace = include_str!("uspace.rs");
+    assert!(capture.contains("outcome.releasable()"));
+    assert!(capture.contains("self.frames.quarantine()"));
+    assert!(capture.contains("owner.abandon()"));
+    assert!(table_retire.contains("quarantine_capture_frames"));
+    assert!(uspace.contains("impl Drop for UnmapDeferred"));
+    assert!(uspace.contains("PendingTableRetirement::abandon"));
+    // The helper remains a pure policy query; it does not construct or release an owner.
+    assert!(protect_complete.contains("pub fn unmap_disposition"));
+}
+
+#[test]
+fn activation_after_retirement_has_no_never_published_exemption() {
+    let root_lifecycle = include_str!("root_lifecycle.rs");
+    assert!(!root_lifecycle.contains("ever_published"));
+    assert!(!root_lifecycle.contains("mark_published"));
+    assert!(root_lifecycle.contains("state == ENTRY_STATE_RETIRING"));
 }
 
 #[test]

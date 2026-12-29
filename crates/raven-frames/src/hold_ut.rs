@@ -12,11 +12,13 @@ fn with_holds<R>(specs: &[(u64, u64)], test: impl FnOnce(&mut HoldTable<'static>
             let count = *frames as usize;
             let pins = Box::leak(vec![0u16; count].into_boxed_slice());
             let shares = Box::leak(vec![0u16; count].into_boxed_slice());
+            let tables = Box::leak(vec![0u8; count].into_boxed_slice());
             HoldSegment {
                 base_frame: *base,
                 frame_count: *frames,
                 pins,
                 shares,
+                tables,
             }
         })
         .collect();

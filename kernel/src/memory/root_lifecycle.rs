@@ -204,9 +204,6 @@ struct RootSlot {
     generation: AtomicU64,
     /// `phys | state`, or zero when the slot is free.
     entry: AtomicU64,
-    /// True once this incarnation has been admitted for a hardware activation or installed as a
-    /// CPU's current root; reset when a recycled root registers a fresh incarnation.
-    published: AtomicBool,
 }
 
 impl RootSlot {
@@ -214,7 +211,6 @@ impl RootSlot {
         Self {
             generation: AtomicU64::new(0),
             entry: AtomicU64::new(0),
-            published: AtomicBool::new(false),
         }
     }
 }
@@ -336,36 +332,10 @@ impl RootLifecycle {
             generation = 1;
         }
         slot.generation.store(generation, Ordering::SeqCst);
-        slot.published.store(false, Ordering::SeqCst);
         slot.entry
             .store(root | ENTRY_STATE_ACTIVE, Ordering::SeqCst);
         drop(guard);
         Ok(RootIncarnation::encode(index, generation))
-    }
-
-    fn mark_published_locked(&self, incarnation: RootIncarnation) {
-        let Some(index) = incarnation.slot() else {
-            return;
-        };
-        let Some(slot) = self.roots.get(index) else {
-            return;
-        };
-        if slot.generation.load(Ordering::SeqCst) == incarnation.generation() {
-            slot.published.store(true, Ordering::SeqCst);
-        }
-    }
-
-    /// True once this registered incarnation was admitted for a hardware activation or installed
-    /// as a CPU's current root. A never-published root has exclusive construction ownership only.
-    pub fn ever_published(&self, incarnation: RootIncarnation) -> bool {
-        let guard = self.lock_guard();
-        let published = self.slot_live_locked(incarnation).is_some()
-            && incarnation
-                .slot()
-                .and_then(|index| self.roots.get(index))
-                .is_some_and(|slot| slot.published.load(Ordering::SeqCst));
-        drop(guard);
-        published
     }
 
     /// Validate that `incarnation` is a live/registered incarnation for `root`.
@@ -405,7 +375,6 @@ impl RootLifecycle {
             drop(guard);
             return false;
         }
-        self.mark_published_locked(incarnation);
         let old_root = slot.current_root.load(Ordering::SeqCst);
         let old_incarnation = slot.current_incarnation.load(Ordering::SeqCst);
         if old_root == 0 {
@@ -482,7 +451,6 @@ impl RootLifecycle {
             drop(guard);
             return Err(ActivationError::Retiring);
         }
-        self.mark_published_locked(new_incarnation);
         let old_root = slot.current_root.load(Ordering::SeqCst);
         let old_incarnation =
             RootIncarnation::from_raw(slot.current_incarnation.load(Ordering::SeqCst));
@@ -1000,6 +968,16 @@ impl Retirement<'_> {
     /// Incarnation retained by this marker.
     pub fn incarnation(&self) -> RootIncarnation {
         self.incarnation
+    }
+
+    /// Wait for every in-progress switch away from this exclusively retired incarnation.
+    pub fn wait_for_departure(&self) {
+        self._lifecycle.wait_for_switch_departure(self.incarnation);
+    }
+
+    /// Inactive proof under this exclusive retirement marker (no CPU/switch/lease reference).
+    pub fn root_inactive(&self) -> bool {
+        self._lifecycle.root_inactive(self.incarnation)
     }
 }
 

@@ -208,13 +208,14 @@ fn unmap_completed<A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding>
     mapper: &mut Mapper<'_, A, M, T, E>,
     address: VirtAddr,
 ) -> Result<PhysAddr, MapError> {
-    let mut detached = DetachedTables::new();
+    let mut detached = DetachedTables::begin_removal(mapper.root(), 1, address.data(), FRAME)
+        .expect("bound removal");
     let result = mapper.unmap_retiring(address, &mut detached);
-    for index in 0..detached.len() {
-        if let Some(frame) = detached.get(index) {
-            mapper.allocator_mut().free(frame);
+    detached.consume(|frames| {
+        for frame in frames {
+            mapper.allocator_mut().free(*frame);
         }
-    }
+    });
     result
 }
 
@@ -604,13 +605,16 @@ fn tlb_flush_is_emitted_for_map_protect_unmap() {
         mapper
             .protect(address, PageFlags::kernel_ro())
             .expect("protected");
-        let mut detached = DetachedTables::new();
+        let mut detached = DetachedTables::begin_removal(mapper.root(), 1, address.data(), FRAME)
+            .expect("bound removal");
         mapper
             .unmap_retiring(address, &mut detached)
             .expect("unmapped");
-        for index in 0..detached.len() {
-            mapper.allocator_mut().free(detached.get(index).unwrap());
-        }
+        detached.consume(|frames| {
+            for frame in frames {
+                mapper.allocator_mut().free(*frame);
+            }
+        });
     });
     let flushed = &harness.tlb.flushed[before..];
     assert!(flushed.contains(&address.data()));

@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::prot;
-use raven_rmm::{DetachedTables, MapError, PageFlags, PageList, PhysAddr, VirtAddr};
+use raven_rmm::{MapError, PageFlags, PageList, PhysAddr, VirtAddr};
 
 use crate::memory::frame;
 use crate::memory::table_retire;
@@ -371,10 +371,12 @@ impl OwnedFrames {
         self.frames.as_slice()
     }
 
-    /// Keep the frames and their counter in place after a failed TLB shootdown. Freeing them
-    /// while a stale translation may still reach them is worse than leaking them.
-    fn leak(&mut self) {
-        self.frames.clear();
+    /// Move capture frames into the fail-stop quarantine ledger after a failed removal or
+    /// completion. The CAPTURE_FRAMES counter stays elevated as the leak diagnostic; the owned
+    /// frame addresses are retained by the ledger and can never return to the allocator.
+    fn quarantine(&mut self) {
+        let frames = core::mem::take(&mut self.frames);
+        table_retire::quarantine_capture_frames(frames);
     }
 }
 
@@ -765,102 +767,149 @@ fn remote_notifications() -> u64 {
     }
 }
 
+/// Outcome of the capture mapping's bound removal and architectural completion.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CaptureRemovalOutcome {
+    pub(crate) root: u64,
+    pub(crate) unmap: raven_rmm::UnmapRange,
+    pub(crate) removed: bool,
+    pub(crate) completed: bool,
+}
+
+impl CaptureRemovalOutcome {
+    /// Data frames may be recycled only when both the removal and its completion succeeded.
+    pub(crate) const fn releasable(self) -> bool {
+        self.removed && self.completed
+    }
+}
+
+/// Bound capture mapping removal held across the address-space lock boundary.
+///
+/// The owner is created before the first detach and carries the retained root lease. The mapper
+/// runs under the server address-space lock; completion runs after that lock is dropped. A
+/// partial range failure abandons the owner into quarantine and still forces a root-scoped range
+/// invalidation, but never releases the detached prefix.
+pub(crate) struct CaptureRemoval {
+    root: u64,
+    base: u64,
+    size: u64,
+    unmap: raven_rmm::UnmapRange,
+    owner: Option<table_retire::RemovalOwner>,
+    removed: bool,
+}
+
+impl CaptureRemoval {
+    pub(crate) fn begin(
+        space: Option<&mut crate::memory::aspace::AddressSpace>,
+        base: u64,
+        pages: u64,
+    ) -> Self {
+        let mut removal = Self {
+            root: 0,
+            base,
+            size: pages.saturating_mul(PAGE),
+            unmap: raven_rmm::UnmapRange::default(),
+            owner: None,
+            removed: false,
+        };
+        let Some(space) = space else {
+            return removal;
+        };
+        removal.root = space.root().0;
+        let incarnation = space.root_incarnation();
+        let Some(lease) =
+            crate::memory::root_lifecycle::ROOT_LIFECYCLE.lease_root(removal.root, incarnation)
+        else {
+            return removal;
+        };
+        let Some(mut owner) = table_retire::RemovalOwner::begin(lease, base, removal.size) else {
+            return removal;
+        };
+        let mut removed = false;
+        if let Some(virt) = VirtAddr::new(base)
+            && let Ok(mut mapper) = space.mapper()
+            && let Ok(result) = mapper.unmap_range_retiring(virt, removal.size, owner.tables_mut())
+        {
+            removal.unmap = result;
+            removed = true;
+        }
+        removal.owner = Some(owner);
+        removal.removed = removed;
+        removal
+    }
+
+    pub(crate) fn finish(mut self) -> CaptureRemovalOutcome {
+        let mut outcome = CaptureRemovalOutcome {
+            root: self.root,
+            unmap: self.unmap,
+            removed: self.removed,
+            completed: false,
+        };
+        let Some(owner) = self.owner.take() else {
+            return outcome;
+        };
+        if self.removed {
+            match owner.seal() {
+                Some(pending) => match pending.complete() {
+                    table_retire::TableCompletion::Released(confirmed) => {
+                        let _ = confirmed.release();
+                        outcome.completed = true;
+                    }
+                    table_retire::TableCompletion::Failed(quarantined) => {
+                        drop(quarantined);
+                    }
+                },
+                None => {
+                    outcome.removed = false;
+                }
+            }
+        } else {
+            // Partial removal failed: retain the detached prefix in quarantine, still
+            // perform the range invalidation for safety, and never release the tables.
+            let quarantined = owner.abandon();
+            let _ =
+                crate::sched::smp::shootdown::flush_range_for_root(self.root, self.base, self.size);
+            drop(quarantined);
+        }
+        outcome
+    }
+}
+
 impl Drop for Capture {
     fn drop(&mut self) {
         let trace = crate::ipc::trace_k147() && K147_DROP.fetch_add(1, Ordering::Relaxed) < 64;
         let trace_start = if trace { crate::time::now_ns() } else { 0 };
         let diagnose = trace_s907();
         let targets_before = if diagnose { remote_notifications() } else { 0 };
-        let mut server_root = 0u64;
-        let mut server_lease = None;
-        let mut released = true;
-        let mut unmap = raven_rmm::UnmapRange::default();
-        let mut detached_tables = DetachedTables::new();
-        if self.mapped && self.pages > 0 {
-            let size = self.pages.saturating_mul(PAGE);
+        let removal = if self.mapped && self.pages > 0 {
             let mut space = self.server.address_space.lock();
-            if let Some(space) = space.as_mut() {
-                server_root = space.root().0;
-                let server_incarnation = space.root_incarnation();
-                // Retain the server root incarnation until the detached tables are released or
-                // quarantined after the targeted shootdown.
-                server_lease = crate::memory::root_lifecycle::ROOT_LIFECYCLE
-                    .lease_root(server_root, server_incarnation);
-                if server_lease.is_some() {
-                    match space.mapper() {
-                        Ok(mut mapper) => match VirtAddr::new(self.base) {
-                            Some(virt) => {
-                                match mapper.unmap_range_retiring(virt, size, &mut detached_tables)
-                                {
-                                    Ok(result) => unmap = result,
-                                    Err(_) => released = false,
-                                }
-                            }
-                            None => released = false,
-                        },
-                        Err(_) => released = false,
-                    }
-                } else {
-                    released = false;
-                }
-            } else {
-                released = false;
-            }
-        }
+            CaptureRemoval::begin(
+                space
+                    .as_mut()
+                    .map(crate::memory::uspace::UserAddressSpace::aspace_mut),
+                self.base,
+                self.pages,
+            )
+        } else {
+            CaptureRemoval::begin(None, 0, 0)
+        };
         let trace_unmap = if trace { crate::time::now_ns() } else { 0 };
         if self.mapped && self.pages > 0 {
-            let size = self.pages.saturating_mul(PAGE);
-            let incarnation = server_lease
-                .as_ref()
-                .map(|lease| lease.incarnation())
-                .unwrap_or(crate::memory::root_lifecycle::RootIncarnation::NONE);
-            let mut pending = table_retire::PendingTableRetirement::new(
-                server_root,
-                incarnation,
-                crate::memory::protect_complete::RetirementScope::range(self.base, size),
-                detached_tables,
-            );
-            // The server root was read under the address-space lock above. Only CPUs that can
-            // still hold a translation of that root need the invalidation (FreeBSD
-            // `smp_targeted_tlb_shootdown_native`, DragonFly `pmap_inval_smp`); the unrelated
-            // online peers keep their TLB untouched.
-            let flushed = if server_lease.is_some() {
-                let completion =
-                    crate::sched::smp::shootdown::flush_range_for_root_request(pending.request());
-                let completed = completion.is_complete();
-                match pending.complete(completion) {
-                    Ok(table_retire::TableDisposition::Release(confirmed)) => {
-                        let _ = confirmed.release();
-                        completed
-                    }
-                    Ok(table_retire::TableDisposition::Quarantine(tables)) => {
-                        table_retire::quarantine_tables(tables);
-                        false
-                    }
-                    Err(_) => {
-                        let tables = pending.quarantine();
-                        table_retire::quarantine_tables(tables);
-                        false
-                    }
-                }
-            } else {
-                let tables = pending.quarantine();
-                table_retire::quarantine_tables(tables);
-                false
-            };
-            if !released || !flushed {
+            let outcome = removal.finish();
+            let server_root = outcome.root;
+            if !outcome.releasable() {
                 if trace_s40() {
                     crate::kprintln!(
                         "s40: capture drop leak slot={:?} base={:#x} pages={} released={}",
                         self.slot,
                         self.base,
                         self.pages,
-                        released
+                        outcome.removed
                     );
                 }
-                // A stale translation may still reach these frames; retain them and let the
-                // capture counter expose the leak instead of recycling them.
-                self.frames.leak();
+                // A stale translation may still reach these frames; quarantine them so neither
+                // the allocator nor a dropped result can recycle them.
+                self.frames.quarantine();
             }
             if diagnose {
                 let targets = remote_notifications().saturating_sub(targets_before);
@@ -870,9 +919,9 @@ impl Drop for Capture {
                     self.pages,
                     server_root,
                     targets,
-                    unmap.leaves,
-                    unmap.publications.pages,
-                    unmap.publications.ranges,
+                    outcome.unmap.leaves,
+                    outcome.unmap.publications.pages,
+                    outcome.unmap.publications.ranges,
                     self.pages
                 );
             }

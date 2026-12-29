@@ -175,3 +175,31 @@ fn direction_selects_the_transfer() {
     assert!(Direction::InOut.copies_in());
     assert!(Direction::InOut.copies_back());
 }
+
+#[test]
+fn capture_frames_are_releasable_only_after_removal_and_completion_succeed() {
+    let both = CaptureRemovalOutcome {
+        root: 0x1000,
+        unmap: raven_rmm::UnmapRange::default(),
+        removed: true,
+        completed: true,
+    };
+    assert!(both.releasable());
+    for outcome in [
+        CaptureRemovalOutcome {
+            removed: false,
+            ..both
+        },
+        CaptureRemovalOutcome {
+            completed: false,
+            ..both
+        },
+        CaptureRemovalOutcome {
+            removed: false,
+            completed: false,
+            ..both
+        },
+    ] {
+        assert!(!outcome.releasable());
+    }
+}

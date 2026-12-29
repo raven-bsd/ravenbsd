@@ -29,16 +29,27 @@ pub struct PinBatch {
     pub freed: u64,
 }
 
-/// Per-frame hold counters for one managed physical segment.
+/// Ordinary non-page-table frame.
+pub const TABLE_NORMAL: u8 = 0;
+/// Page-table frame allocated for construction but not yet linked/published.
+pub const TABLE_CONSTRUCTION: u8 = 1;
+/// Linked/live page-table frame owned by a page-table tree.
+pub const TABLE_LIVE: u8 = 2;
+/// Detached page-table frame awaiting validated architectural retirement.
+pub const TABLE_DETACHED: u8 = 3;
+
+/// Per-frame hold counters and table-ownership state for one managed physical segment.
 pub struct HoldSegment<'a> {
     /// First physical frame number in this segment.
     pub base_frame: u64,
-    /// Number of frames covered by both counter arrays.
+    /// Number of frames covered by all state arrays.
     pub frame_count: u64,
     /// Pin state indexed by `frame - base_frame`.
     pub pins: &'a mut [u16],
     /// Copy-on-write owner state indexed by `frame - base_frame`.
     pub shares: &'a mut [u16],
+    /// Page-table ownership state indexed by `frame - base_frame`.
+    pub tables: &'a mut [u8],
 }
 
 /// Why a hold table could not be constructed.
@@ -78,6 +89,7 @@ impl<'a> HoldTable<'a> {
             if segment.frame_count == 0
                 || usize::try_from(segment.frame_count).ok() != Some(segment.pins.len())
                 || usize::try_from(segment.frame_count).ok() != Some(segment.shares.len())
+                || usize::try_from(segment.frame_count).ok() != Some(segment.tables.len())
             {
                 return Err(HoldError::InvalidSegment);
             }
@@ -303,6 +315,40 @@ impl<'a> HoldTable<'a> {
                     .copied()
             })
             .unwrap_or(0)
+    }
+
+    /// Page-table ownership state for `physical`, if it lies in a managed segment.
+    pub fn table_state(&self, physical: u64) -> Option<u8> {
+        let (found, _) = self.locate(physical);
+        found.and_then(|(segment, offset)| {
+            self.segments
+                .get(segment)
+                .and_then(|segment| segment.tables.get(offset))
+                .copied()
+        })
+    }
+
+    /// Transition a managed frame's table state from `expected` to `next`.
+    ///
+    /// Returns false when the frame is outside the table or its current state differs from
+    /// `expected`; the stored state is unchanged on failure.
+    pub fn transition_table(&mut self, physical: u64, expected: u8, next: u8) -> bool {
+        let (found, _) = self.locate(physical);
+        let Some((segment, offset)) = found else {
+            return false;
+        };
+        let Some(slot) = self
+            .segments
+            .get_mut(segment)
+            .and_then(|segment| segment.tables.get_mut(offset))
+        else {
+            return false;
+        };
+        if *slot != expected {
+            return false;
+        }
+        *slot = next;
+        true
     }
 
     fn rollback<T>(&mut self, frames: &[T], address: &impl Fn(&T) -> u64, applied: usize) {
