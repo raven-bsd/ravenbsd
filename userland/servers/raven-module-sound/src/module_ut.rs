@@ -24,12 +24,20 @@ fn module_declares_system_sound_and_rejects_bad_values() {
 }
 
 struct Fake {
+    routes: (u64, u64),
     live: Rc<Cell<Record>>,
     original: Option<Record>,
     tones: Rc<Cell<u32>>,
 }
 
 impl Master for Fake {
+    fn routes(&self) -> Result<(u64, u64)> {
+        Ok(self.routes)
+    }
+    fn select(&mut self, id: u64) -> Result<()> {
+        self.routes.1 = id;
+        Ok(())
+    }
     fn output(&self) -> Result<&'static str> {
         Ok("Analogue")
     }
@@ -66,6 +74,40 @@ impl Master for Fake {
 }
 
 #[test]
+fn applying_usb_preserves_level_edits_and_compensation_restores_analogue() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = 0xfedcba9876543210;
+    let mut m = Sound {
+        path: dir.path().join("audio.master"),
+        preview: None,
+        master: Fake {
+            routes: (id, 0),
+            live: Rc::new(Cell::new([85, 0, 100, 100])),
+            original: None,
+            tones: Rc::new(Cell::new(0)),
+        },
+    };
+    let mut draft = m.probe().unwrap().running;
+    let view = m.view(&draft, "mixer").unwrap();
+    assert_eq!(
+        view.nodes[0].children[0].extensions[OPTIONS_EXTENSION],
+        json!([ANALOGUE, destination(id)])
+    );
+    m.invoke(&mut draft, SET, &json!({"destination":destination(id)}))
+        .unwrap();
+    m.invoke(&mut draft, SET, &json!({"volume":71})).unwrap();
+    assert_eq!(m.master.routes.1, 0);
+    let snapshot = m.prepare(&draft, &[]).unwrap();
+    m.apply(&draft, &[], &snapshot).unwrap();
+    assert_eq!(m.saved().unwrap(), Some(([71, 0, 100, 100], id)));
+    m.master.routes.0 = 0;
+    assert_eq!(m.probe().unwrap().persistent, draft);
+    m.compensate(&snapshot).unwrap();
+    assert_eq!(m.master.routes.1, 0);
+    assert_eq!(m.saved().unwrap(), None);
+}
+
+#[test]
 fn live_preview_discard_close_and_transactional_apply() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("audio.master");
@@ -82,6 +124,7 @@ fn live_preview_discard_close_and_transactional_apply() {
             Box::new(move |_: &ModuleManifest| -> Result<Box<dyn SetupModule>> {
                 Ok(Box::new(Sound {
                     master: Fake {
+                        routes: (0, 0),
                         live: a.clone(),
                         tones: b.clone(),
                         original: None,
@@ -125,9 +168,10 @@ fn live_preview_discard_close_and_transactional_apply() {
     plane
         .preview(&caller, id, SET, &json!({"right":81}))
         .unwrap();
-    for (field, caption) in fields[1..4]
-        .iter()
-        .zip(["Left Channel", "Right Channel", "Both Channels"])
+    for (field, caption) in
+        fields[1..4]
+            .iter()
+            .zip(["Left Channel", "Right Channel", "Both Channels"])
     {
         assert_eq!(field.children.len(), 1);
         let button = &field.children[0];

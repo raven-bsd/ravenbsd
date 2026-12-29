@@ -2,7 +2,7 @@
 //! Shared mixer memory is separate from controller DMA. Only the event
 //! loop consumes PCM; the scheme thread never locks the controller.
 use crate::streaming::Stream;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use raven_abi::{errno::Errno, types::Handle};
 use raven_proto_audio::{
     Format, SampleFormat, StreamState,
@@ -13,8 +13,19 @@ use raven_xhci::{Controller, Seam, XhciError};
 
 const SIZE: usize = 32768;
 static ONLINE: AtomicBool = AtomicBool::new(false);
+static ID: AtomicU64 = AtomicU64::new(0);
 struct Output(Handle);
 impl Handler for Output {
+    fn read(&mut self, file: u64, offset: u64, out: &mut [u8]) -> HandlerResult<usize> {
+        if file != 1 || !ONLINE.load(Ordering::Acquire) {
+            return Err(Errno::ENOENT.into());
+        }
+        let id = ID.load(Ordering::Acquire).to_le_bytes();
+        let data = &id[offset.min(8) as usize..];
+        let n = data.len().min(out.len());
+        out[..n].copy_from_slice(&data[..n]);
+        Ok(n)
+    }
     fn open(&mut self, path: &str, _: u32, _: u32, _: &Ctx) -> HandlerResult<Opened> {
         match path {
             "" => Ok(Opened::File(0)),
@@ -42,7 +53,7 @@ pub struct Playback {
     starved: bool,
 }
 impl Playback {
-    pub fn new(depth: usize) -> Result<Self, Errno> {
+    pub fn new(depth: usize, id: u64) -> Result<Self, Errno> {
         if !(2..=32).contains(&depth) {
             return Err(Errno::EINVAL);
         }
@@ -56,6 +67,7 @@ impl Playback {
         let bytes = raven_rt::sys::map_shared_ring(h, SIZE)?;
         layout.write_header(bytes, 0).map_err(|_| Errno::EINVAL)?;
         let ring = RingConsumer::new(bytes, layout).map_err(|_| Errno::EINVAL)?;
+        ID.store(id, Ordering::Release);
         ONLINE.store(true, Ordering::Release);
         raven_rt::thread::spawn(serve, h.0 as usize, 65536)?;
         Ok(Self {
@@ -80,7 +92,8 @@ impl Playback {
             .ring
             .complete_frames(self.ring.available_frames() as usize);
     }
-    pub fn online(&mut self) {
+    pub fn online(&mut self, id: u64) {
+        ID.store(id, Ordering::Release);
         let _ = self
             .ring
             .complete_frames(self.ring.available_frames() as usize);

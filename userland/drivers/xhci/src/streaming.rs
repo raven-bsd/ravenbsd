@@ -24,6 +24,29 @@ pub struct Stream {
 
 type Result<T> = core::result::Result<T, XhciError>;
 
+/// Location-based identity for devices without a usable serial string.
+/// Slot numbers and enumeration order are transient. Zero denotes default.
+pub fn identity<S: Seam>(
+    c: &Controller<S>,
+    device: &raven_usb_core::DeviceDescriptor,
+    interface: u8,
+) -> u64 {
+    let path = c.topology();
+    let mut id = 0xcbf29ce484222325u64;
+    for n in [
+        u32::from(device.vendor_id),
+        u32::from(device.product_id),
+        u32::from(path.root_port),
+        path.route,
+        u32::from(interface),
+    ] {
+        for b in n.to_le_bytes() {
+            id = (id ^ u64::from(b)).wrapping_mul(0x100000001b3);
+        }
+    }
+    id.max(1)
+}
+
 /// Read only the clock source referenced by this terminal. Request the
 /// count first so the transfer length stays within the EP0 allocation.
 pub fn read_rates<S: Seam>(c: &mut Controller<S>, alt: &mut Alternate) -> Result<()> {

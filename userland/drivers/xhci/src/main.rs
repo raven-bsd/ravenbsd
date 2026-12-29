@@ -250,8 +250,9 @@ mod program {
         let mut stream = xhci::streaming::open(c, &mut claims, slot, alt, 48000)
             .map_err(|e| format!("open: {e}"))?;
         if serve {
-            let mut pcm =
-                xhci::pcm::Playback::new(24).map_err(|e| format!("PCM: {}", e.description()))?;
+            let id = xhci::streaming::identity(c, dev.device().ok_or("device")?, alt.interface);
+            let mut pcm = xhci::pcm::Playback::new(24, id)
+                .map_err(|e| format!("PCM: {}", e.description()))?;
             loop {
                 pcm.refill(c, &mut stream).map_err(xhci_text)?;
                 c.service_periodic(2_000_000).map_err(xhci_text)?;

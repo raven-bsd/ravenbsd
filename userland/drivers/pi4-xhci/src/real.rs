@@ -270,11 +270,16 @@ impl Devices<'_> {
                     }
                     match xhci::streaming::open(c, &mut self.claims, d.slot, &alt, 48000) {
                         Ok(stream) => {
+                            let id = xhci::streaming::identity(
+                                c,
+                                d.device.device().ok_or("device")?,
+                                alt.interface,
+                            );
                             if let Some(pcm) = self.pcm.as_mut() {
-                                pcm.online();
+                                pcm.online(id);
                             } else {
                                 *self.pcm = Some(
-                                    xhci::pcm::Playback::new(24)
+                                    xhci::pcm::Playback::new(24, id)
                                         .map_err(|e| e.description().to_string())?,
                                 );
                             }

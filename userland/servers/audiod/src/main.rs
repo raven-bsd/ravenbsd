@@ -16,6 +16,7 @@ extern crate alloc;
 #[cfg(target_os = "none")]
 mod program {
     use audiod::mixer::{DeviceSink, Mixer, PERIOD_FRAMES};
+    use core::sync::atomic::{AtomicU64, Ordering};
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, map, prot};
     use raven_proto_audio::ring::{RingHeader, RingLayout, RingProducer};
@@ -38,8 +39,52 @@ mod program {
     static MIXER: Mutex<Option<Mixer>> = Mutex::new(None);
     static SINK: Mutex<Option<HdaSink>> = Mutex::new(None);
     static SINK_PATH: Mutex<Option<alloc::string::String>> = Mutex::new(None);
+    static PREFERRED: AtomicU64 = AtomicU64::new(0);
+    static AVAILABLE: AtomicU64 = AtomicU64::new(0);
+
+    fn usb_id() -> Option<u64> {
+        let client = Client::new();
+        let file = client.open("usbpcm:status", 1).ok()?;
+        let mut bytes = [0; 8];
+        let n = client.read(file, 0, &mut bytes);
+        let _ = client.close(file);
+        (n == Ok(8)).then(|| u64::from_le_bytes(bytes))
+    }
+
+    // Keep discovery IPC off the mixer pump. A missing preferred USB
+    // function falls back to the configured native sink.
+    fn watch_outputs(_: usize) {
+        let mut active = 0;
+        loop {
+            let id = usb_id().unwrap_or(0);
+            AVAILABLE.store(id, Ordering::Release);
+            let desired = if id == PREFERRED.load(Ordering::Acquire) {
+                id
+            } else {
+                0
+            };
+            if active != desired {
+                let path = if desired == 0 {
+                    "vcaudio:out0"
+                } else {
+                    "usbpcm:out0"
+                };
+                if let Ok(device) = HdaSink::open(path) {
+                    let mut guard = SINK.lock();
+                    *guard = Some(device);
+                    *SINK_PATH.lock() = Some(path.into());
+                    active = desired;
+                    raven_rt::console_println!("audiod: {path} selected");
+                }
+            }
+            if raven_rt::nanosleep(250_000_000).is_err() {
+                return;
+            }
+        }
+    }
 
     struct HdaSink {
+        address: usize,
         producer: RingProducer<'static>,
         block_device: bool,
     }
@@ -55,6 +100,7 @@ mod program {
             };
             let _ = raven_rt::handle_close(handle);
             let region = mapped?;
+            let address = region.as_ptr() as usize;
             let header = RingHeader::read_from(region).map_err(|_| Errno::EINVAL)?;
             let layout =
                 RingLayout::from_header(&header, region.len()).map_err(|_| Errno::EINVAL)?;
@@ -69,6 +115,7 @@ mod program {
             }
             let producer = RingProducer::new(region, layout).map_err(|_| Errno::EINVAL)?;
             Ok(Self {
+                address,
                 producer,
                 block_device: path == "vcaudio:out0" || path.starts_with("usbpcm:"),
             })
@@ -78,6 +125,7 @@ mod program {
     impl Drop for HdaSink {
         fn drop(&mut self) {
             self.producer.stop();
+            let _ = raven_rt::sys::unmap(Handle::SELF_PROC, self.address, DRIVER_RING_BYTES);
         }
     }
 
@@ -265,8 +313,11 @@ mod program {
                 Some(_) => 2,
                 None => 0,
             };
-            let record = [level, mute, left, right, output];
-            let data = &record[offset.min(5) as usize..];
+            let mut record = [0; 21];
+            record[..5].copy_from_slice(&[level, mute, left, right, output]);
+            record[5..13].copy_from_slice(&AVAILABLE.load(Ordering::Acquire).to_le_bytes());
+            record[13..].copy_from_slice(&PREFERRED.load(Ordering::Acquire).to_le_bytes());
+            let data = &record[offset.min(21) as usize..];
             let len = data.len().min(buffer.len());
             buffer[..len].copy_from_slice(&data[..len]);
             Ok(len)
@@ -274,6 +325,15 @@ mod program {
 
         fn write(&mut self, file: u64, _offset: u64, buffer: &[u8]) -> HandlerResult<usize> {
             if file >= MASTER {
+                if let [b'O', id @ ..] = buffer
+                    && id.len() == 8
+                {
+                    PREFERRED.store(
+                        u64::from_le_bytes(id.try_into().unwrap()),
+                        Ordering::Release,
+                    );
+                    return Ok(buffer.len());
+                }
                 with_mixer(|mixer| match buffer {
                     [b'P', data @ ..] if matches!(data.len(), 2 | 4) => {
                         mixer.preview_master(file, data)
@@ -400,9 +460,16 @@ mod program {
     fn main(args: raven_rt::Args) -> i32 {
         match raven_rt::fs::open("file:/etc/audio.master", 0) {
             Ok(mut file) => {
-                let mut record = [0; 5];
+                let mut record = [0; 13];
                 let valid = match file.read(&mut record) {
                     Ok(n @ (2 | 4)) => with_mixer(|m| m.set_master(&record[..n])).is_ok(),
+                    Ok(12) if with_mixer(|m| m.set_master(&record[..4])).is_ok() => {
+                        PREFERRED.store(
+                            u64::from_le_bytes(record[4..12].try_into().unwrap()),
+                            Ordering::Release,
+                        );
+                        true
+                    }
                     _ => false,
                 };
                 if !valid {
@@ -441,6 +508,9 @@ mod program {
                 "hda sink"
             };
             *SINK.lock() = device;
+            if path == "vcaudio:out0" && thread::spawn(watch_outputs, 0, 64 * 1024).is_err() {
+                raven_rt::console_eprintln!("audiod: USB discovery unavailable");
+            }
             if let Err(error) = thread::spawn(pump, 0, 64 * 1024) {
                 raven_rt::console_eprintln!("audiod: pump thread: {}", error.description());
                 let _ = SINK.lock().take();
