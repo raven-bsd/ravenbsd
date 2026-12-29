@@ -810,16 +810,44 @@ impl Drop for Capture {
         let trace_unmap = if trace { crate::time::now_ns() } else { 0 };
         if self.mapped && self.pages > 0 {
             let size = self.pages.saturating_mul(PAGE);
+            let incarnation = server_lease
+                .as_ref()
+                .map(|lease| lease.incarnation())
+                .unwrap_or(crate::memory::root_lifecycle::RootIncarnation::NONE);
+            let mut pending = table_retire::PendingTableRetirement::new(
+                server_root,
+                incarnation,
+                crate::memory::protect_complete::RetirementScope::range(self.base, size),
+                detached_tables,
+            );
             // The server root was read under the address-space lock above. Only CPUs that can
             // still hold a translation of that root need the invalidation (FreeBSD
             // `smp_targeted_tlb_shootdown_native`, DragonFly `pmap_inval_smp`); the unrelated
             // online peers keep their TLB untouched.
-            let flushed = server_lease.is_some()
-                && crate::sched::smp::shootdown::flush_range_for_root(server_root, self.base, size);
-            // Detached intermediate tables are no longer reachable from the server tree. Release
-            // them only after the same completed shootdown; a failed completion quarantines them
-            // instead of returning them to the allocator.
-            let _ = table_retire::complete_tables(flushed, detached_tables);
+            let flushed = if server_lease.is_some() {
+                let completion =
+                    crate::sched::smp::shootdown::flush_range_for_root_request(pending.request());
+                let completed = completion.is_complete();
+                match pending.complete(completion) {
+                    Ok(table_retire::TableDisposition::Release(confirmed)) => {
+                        let _ = confirmed.release();
+                        completed
+                    }
+                    Ok(table_retire::TableDisposition::Quarantine(tables)) => {
+                        table_retire::quarantine_tables(tables);
+                        false
+                    }
+                    Err(_) => {
+                        let tables = pending.quarantine();
+                        table_retire::quarantine_tables(tables);
+                        false
+                    }
+                }
+            } else {
+                let tables = pending.quarantine();
+                table_retire::quarantine_tables(tables);
+                false
+            };
             if !released || !flushed {
                 if trace_s40() {
                     crate::kprintln!(

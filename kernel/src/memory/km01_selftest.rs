@@ -108,8 +108,25 @@ fn translate(space: &mut AddressSpace, address: u64) -> Option<PhysAddr> {
     mapper.translate(virt).map(|(physical, _, _)| physical)
 }
 
-fn release_confirmed(detached: DetachedTables, expected: usize, step: u32) {
-    let released = table_retire::complete_tables(true, detached);
+fn release_confirmed(
+    space: &AddressSpace,
+    address: u64,
+    len: u64,
+    detached: DetachedTables,
+    expected: usize,
+    step: u32,
+) {
+    let mut pending = table_retire::PendingTableRetirement::new(
+        space.root().0,
+        space.root_incarnation(),
+        crate::memory::protect_complete::RetirementScope::range(address, len),
+        detached,
+    );
+    let completion = crate::sched::smp::shootdown::flush_range_for_root_request(pending.request());
+    let released = match pending.complete(completion) {
+        Ok(table_retire::TableDisposition::Release(confirmed)) => confirmed.release(),
+        Ok(table_retire::TableDisposition::Quarantine(_)) | Err(_) => fail(step),
+    };
     if released != expected {
         fail(step);
     }
@@ -175,7 +192,7 @@ fn test_pruning_and_completion_gate() {
         fail(23);
     }
     let tables = detached.len();
-    release_confirmed(detached, tables, 24);
+    release_confirmed(&space, LOCAL_BASE, PAGE, detached, tables, 24);
     let released_bytes = PAGE.saturating_mul(u64::try_from(tables).unwrap_or(u64::MAX));
     if frame::stats().free_bytes != mapped_free.saturating_add(released_bytes) {
         fail(25);
@@ -210,7 +227,7 @@ fn test_range_and_partial_failure() {
     if translate(&mut space, LOCAL_BASE).is_some() {
         fail(33);
     }
-    release_confirmed(detached, 3, 34);
+    release_confirmed(&space, LOCAL_BASE, 2 * PAGE, detached, 3, 34);
     free_frame(data);
     drop(space);
     if frame::stats().free_bytes != free_before {
@@ -259,7 +276,14 @@ fn test_range_and_partial_failure() {
     if range_detached.len() != 4 {
         fail(42);
     }
-    release_confirmed(range_detached, 4, 43);
+    release_confirmed(
+        &range_space,
+        LOCAL_BASE,
+        pages * PAGE,
+        range_detached,
+        4,
+        43,
+    );
     for physical in &frames {
         free_frame(frame::PhysAddr(physical.0));
     }
@@ -350,10 +374,13 @@ fn test_capacity_and_conservation() {
     if last_unmapped.0 != replacement.0 || last_detached.len() != 3 {
         fail(62);
     }
-    release_confirmed(last_detached, 3, 63);
+    release_confirmed(&space, last, PAGE, last_detached, 3, 63);
     free_frame(replacement);
     let capacity = detached.len();
-    release_confirmed(detached, capacity, 64);
+    let capacity_span = PageSize::Size2M
+        .bytes()
+        .saturating_mul(DETACHED_TABLES_CAPACITY as u64);
+    release_confirmed(&space, LOCAL_BASE, capacity_span, detached, capacity, 64);
     for physical in &unmapped_frames {
         free_frame(*physical);
     }
@@ -421,6 +448,36 @@ fn test_address_space_quarantine_capacity() {
         table_retire::overflow_records().saturating_sub(slots_before),
         leaked_tables
     );
+}
+
+fn test_abandoned_pending_quarantine() {
+    let mut space = new_root();
+    let data = alloc_frame();
+    map_page(&mut space, LOCAL_BASE, data);
+    let mut detached = DetachedTables::new();
+    let unmapped = unmap_retiring(&mut space, LOCAL_BASE, &mut detached);
+    if unmapped.0 != data.0 || detached.len() != 3 {
+        fail(80);
+    }
+    let tables_before = table_retire::quarantined_tables();
+    let abandoned_before = table_retire::abandoned_table_retirements();
+    {
+        let _pending = table_retire::PendingTableRetirement::new(
+            space.root().0,
+            space.root_incarnation(),
+            crate::memory::protect_complete::RetirementScope::range(LOCAL_BASE, PAGE),
+            detached,
+        );
+    }
+    let tables_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
+    let abandoned_delta =
+        table_retire::abandoned_table_retirements().saturating_sub(abandoned_before);
+    if tables_delta != 3 || abandoned_delta != 1 {
+        fail(81);
+    }
+    free_frame(data);
+    drop(space);
+    kprintln!("km01: abandon-quarantine ok tables={tables_delta}");
 }
 
 fn root_on_cpu(cpu: usize) -> u64 {
@@ -648,6 +705,7 @@ fn monitor() {
     test_capacity_and_conservation();
     test_remote_completion();
     test_address_space_quarantine_capacity();
+    test_abandoned_pending_quarantine();
     kprintln!("km01: ok");
     boot::exit_qemu(0x10);
 }

@@ -76,6 +76,35 @@ fn paused_before_hardware_installation_retains_both_roots() {
 }
 
 #[test]
+fn published_flag_distinguishes_never_published_and_resets_on_reuse() {
+    let lifecycle = RootLifecycle::new();
+    let first = register(&lifecycle, ROOT_A);
+    assert!(!lifecycle.ever_published(first));
+    let retirement = lifecycle
+        .begin_retirement(ROOT_A, first)
+        .expect("retirement marker");
+    assert!(!lifecycle.ever_published(first));
+    lifecycle.finish_retirement(retirement);
+    let reused = register(&lifecycle, ROOT_A);
+    assert!(!lifecycle.ever_published(reused));
+    assert!(lifecycle.initialize_current(0, ROOT_A, reused));
+    assert!(lifecycle.ever_published(reused));
+}
+
+#[test]
+fn activation_admission_marks_the_incoming_root_published() {
+    let (lifecycle, a, b) = setup_ab();
+    assert!(lifecycle.ever_published(a));
+    assert!(!lifecycle.ever_published(b));
+    let activation = lifecycle
+        .begin_activation(0, ROOT_B, b)
+        .expect("activation");
+    assert!(lifecycle.ever_published(b));
+    lifecycle.complete_activation(activation);
+    assert!(lifecycle.ever_published(b));
+}
+
+#[test]
 fn incoming_and_outgoing_roots_are_in_shootdown_snapshot_for_whole_switch() {
     let (lifecycle, _a, b) = setup_ab();
     assert_eq!(lifecycle.root_target_mask(ROOT_A), 1);

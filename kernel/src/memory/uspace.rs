@@ -487,17 +487,15 @@ pub struct UserAddressSpace {
 /// remote TLB acknowledgement there: a peer blocked on that mutex would never reach its SGI
 /// handler. The caller drops the mutex and then calls [`UnmapDeferred::finish`].
 pub struct UnmapDeferred {
-    start: u64,
-    len: u64,
-    root: u64,
     frames: Vec<u64>,
     // A foreign frame belongs to the object. Its grant must also exclude
     // conflicting opens until the last CPU has discarded the old translation.
     mappings: Vec<ObjectMapping>,
     writes: DeferredWrites,
-    /// Detached intermediate-table frames. They stay owned here until the architecture
-    /// completion succeeds or the failure ledger quarantines them.
-    tables: DetachedTables,
+    /// Detached intermediate-table frames bound to this removal's root identity, incarnation
+    /// and range. Dropping this operation unresolved quarantines the frames and records the
+    /// abandonment.
+    pending_tables: table_retire::PendingTableRetirement,
     /// Root lifetime lease retained through the deferred completion.
     _lease: RootLease<'static>,
 }
@@ -597,18 +595,17 @@ impl UnmapDeferred {
     /// has finished writing back dirty pages outside the address-space lock.
     pub(crate) fn finish_holding_mappings(self) -> (bool, Vec<ObjectMapping>) {
         let Self {
-            start,
-            len,
-            root,
             frames,
             mappings,
             writes,
-            tables,
+            mut pending_tables,
             _lease,
+            ..
         } = self;
-        let completed = crate::sched::smp::shootdown::flush_range_for_root(root, start, len);
-        match crate::memory::protect_complete::unmap_disposition(completed) {
-            crate::memory::protect_complete::FrameDisposition::Release => {
+        let completion =
+            crate::sched::smp::shootdown::flush_range_for_root_request(pending_tables.request());
+        match pending_tables.complete(completion) {
+            Ok(table_retire::TableDisposition::Release(confirmed)) => {
                 writes.confirm();
                 for physical in frames {
                     let physical = frame::PhysAddr(physical);
@@ -618,20 +615,19 @@ impl UnmapDeferred {
                         let _ = frame::free_frame(physical);
                     }
                 }
-                // The same completion policy gates the detached table frames; ConfirmedTables is
-                // constructible only on the release branch and returns them exactly once.
-                let table_disposition =
-                    crate::memory::protect_complete::table_retirement_disposition(completed);
-                let table_completed =
-                    table_disposition == crate::memory::protect_complete::FrameDisposition::Release;
-                let _ = table_retire::complete_tables(table_completed, tables);
+                let _ = confirmed.release();
+                (true, mappings)
             }
-            crate::memory::protect_complete::FrameDisposition::Quarantine => {
+            Ok(table_retire::TableDisposition::Quarantine(tables)) => {
                 table_retire::quarantine_unmap(frames, mappings, tables);
-                return (false, Vec::new());
+                (false, Vec::new())
+            }
+            Err(_) => {
+                let tables = pending_tables.quarantine();
+                table_retire::quarantine_unmap(frames, mappings, tables);
+                (false, Vec::new())
             }
         }
-        (completed, mappings)
     }
 
     /// Flush the replaced range without recycling the data frames.
@@ -643,16 +639,28 @@ impl UnmapDeferred {
     /// after confirmation, quarantine on failure.
     pub fn flush_without_release(self) -> bool {
         let Self {
-            start,
-            len,
-            root,
-            tables,
+            mut pending_tables,
             _lease,
             ..
         } = self;
-        let completed = crate::sched::smp::shootdown::flush_range_for_root(root, start, len);
-        let _ = table_retire::complete_tables(completed, tables);
-        completed
+        let completion =
+            crate::sched::smp::shootdown::flush_range_for_root_request(pending_tables.request());
+        let completed = completion.is_complete();
+        match pending_tables.complete(completion) {
+            Ok(table_retire::TableDisposition::Release(confirmed)) => {
+                let _ = confirmed.release();
+                completed
+            }
+            Ok(table_retire::TableDisposition::Quarantine(tables)) => {
+                table_retire::quarantine_tables(tables);
+                false
+            }
+            Err(_) => {
+                let tables = pending_tables.quarantine();
+                table_retire::quarantine_tables(tables);
+                false
+            }
+        }
     }
 }
 
@@ -2410,16 +2418,19 @@ impl UserAddressSpace {
             );
         }
         self.bump_generation();
+        let pending_tables = table_retire::PendingTableRetirement::new(
+            root,
+            lease.incarnation(),
+            crate::memory::protect_complete::RetirementScope::range(start, len),
+            tables,
+        );
         // The caller drops the address-space mutex before `finish`; waiting for a remote TLB
         // acknowledgement under that mutex can starve an aarch64 peer that is blocked on it.
         Ok(UnmapDeferred {
-            start,
-            len,
-            root,
             frames: to_free,
             mappings,
             writes,
-            tables,
+            pending_tables,
             _lease: lease,
         })
     }
@@ -3552,13 +3563,20 @@ impl UserAddressSpace {
                 );
             }
         }
-        Ok((range_start != u64::MAX).then(|| UnmapDeferred {
-            start: range_start,
-            len: range_end.saturating_sub(range_start),
+        if range_start == u64::MAX {
+            return Ok(None);
+        }
+        let range_len = range_end.saturating_sub(range_start);
+        let pending_tables = table_retire::PendingTableRetirement::new(
             root,
+            lease.incarnation(),
+            crate::memory::protect_complete::RetirementScope::range(range_start, range_len),
+            tables,
+        );
+        Ok(Some(UnmapDeferred {
             frames,
             mappings,
-            tables,
+            pending_tables,
             // These page records disappear with their frames after all
             // aliases are retired. They cannot be made writable again.
             writes: DeferredWrites::default(),

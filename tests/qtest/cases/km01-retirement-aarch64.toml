@@ -41,6 +41,9 @@ regex = 'km01 +root-quarantine ok roots=1 tables=[0-9]+$'
 regex = 'km01 +quarantine-capacity ok overflow=[1-9][0-9]* leaked-tables=50$'
 
 [[expect]]
+regex = 'km01 +abandon-quarantine ok tables=3$'
+
+[[expect]]
 regex = 'km01 +ok$'
 
 [[forbid]]

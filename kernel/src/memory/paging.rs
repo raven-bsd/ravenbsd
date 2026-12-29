@@ -196,9 +196,12 @@ pub fn table_release_failures() -> u64 {
 ///
 /// The live table counter is updated only for frames the allocator actually returned. A frame
 /// the allocator rejects stays owned/allocated and is counted as a failed release rather than
-/// being silently lost or double-freed. Address-space destruction and deferred completion both
-/// route table-frame release through this one entry point.
-pub(crate) fn release_page_table_frames(frames: &[PhysAddr]) -> usize {
+/// being silently lost or double-freed. Release requires an `AllocatorReleaseAuthority` minted
+/// only by a validated completed or whole-root retirement owner in `table_retire`.
+pub(crate) fn release_page_table_frames(
+    _authority: &crate::memory::table_retire::AllocatorReleaseAuthority,
+    frames: &[PhysAddr],
+) -> usize {
     if frames.is_empty() {
         return 0;
     }
@@ -904,13 +907,15 @@ fn entry_is_child<E: Encoding>(entry: Entry, level: u8) -> bool {
 
 /// Accumulates detached table frames for one bounded release batch during root destruction.
 struct RootReleaseBatch {
+    permit: crate::memory::table_retire::RootReleasePermit,
     frames: [PhysAddr; ROOT_FREE_BATCH],
     len: usize,
 }
 
 impl RootReleaseBatch {
-    const fn new() -> Self {
+    const fn new(permit: crate::memory::table_retire::RootReleasePermit) -> Self {
         Self {
+            permit,
             frames: [PhysAddr(0); ROOT_FREE_BATCH],
             len: 0,
         }
@@ -935,8 +940,16 @@ impl RootReleaseBatch {
             return;
         }
         let slice = self.frames.get(..self.len).unwrap_or(&[]);
-        let _ = release_page_table_frames(slice);
+        let _ = self.permit.release_frames(slice);
         self.len = 0;
+    }
+}
+
+impl Drop for RootReleaseBatch {
+    fn drop(&mut self) {
+        // Any early return that abandons a root-release batch still releases the frames it
+        // already detached under the validated whole-root permit.
+        self.flush();
     }
 }
 
@@ -1029,7 +1042,15 @@ fn free_user_tables_generic<E: Encoding>(
     // synchronizes with ASID assignment/rollover and completes the broadcast invalidation that
     // also covers cached intermediate descriptors and global TTBR0 entries.
     retire_root_translations(root);
-    let mut batch = RootReleaseBatch::new();
+    let Some(permit) =
+        crate::memory::table_retire::RootReleasePermit::after_quiet_retirement(root, incarnation)
+    else {
+        // The root stopped satisfying the inactive/incarnation proof; retain the tree.
+        let tables = count_user_table_tree::<E>(root, memory);
+        crate::memory::table_retire::quarantine_root(root, tables);
+        return;
+    };
+    let mut batch = RootReleaseBatch::new(permit);
     let complete = detach_user_subtree::<E>(
         root,
         E::PAGE_LEVELS.saturating_sub(1) as u8,

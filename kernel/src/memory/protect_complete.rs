@@ -12,6 +12,9 @@
 //! * [`FrameDisposition`] says what happens to the frames of a removed range. An unconfirmed
 //!   revocation never returns them to the allocator; they are quarantined and accounted instead.
 //! * [`targets_cpu`] selects the CPUs that can still hold a translation of the changed root.
+//! * [`RetirementState`] binds one table removal to its [`RetirementRequest`] and accepts only
+//!   a matching, fresh opaque [`TlbCompletion`] receipt; no Boolean value can directly authorize
+//!   table-frame release.
 //! * [`AsidTable`] gives each address-space root a generation-owned ASID, retains the ASIDs of
 //!   CPUs that are still running the root across a rollover, and reclaims the rest only after the
 //!   rollover invalidation (OpenBSD `sys/arch/arm64/arm64/pmap.c` `pmap_find_asid`,
@@ -25,10 +28,310 @@
 // unreferenced there; the aarch64 kernel and the host tests use it.
 #![cfg_attr(target_arch = "x86_64", allow(dead_code))]
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use raven_abi::errno::Errno;
 
 /// Number of architectural ASIDs in the 8-bit `TTBR0_EL1.ASID` field.
 pub const ASID_COUNT: usize = 256;
+
+/// Monotonic receipt sequence shared by all table-retirement completions.
+static NEXT_COMPLETION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Current completion-sequence watermark.
+///
+/// A retirement request captures this before its removal is completed; a receipt minted before
+/// that point is rejected as stale even if it names the same root and range.
+pub fn current_completion_sequence() -> u64 {
+    NEXT_COMPLETION_SEQUENCE.load(Ordering::Acquire)
+}
+
+fn allocate_completion_sequence() -> u64 {
+    NEXT_COMPLETION_SEQUENCE
+        .fetch_add(1, Ordering::AcqRel)
+        .saturating_add(1)
+}
+
+/// Identity of one root incarnation at the time its tables were removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootIdentity {
+    root: u64,
+    incarnation: u64,
+}
+
+impl RootIdentity {
+    /// Bind a physical root to its registered incarnation token.
+    pub const fn new(root: u64, incarnation: u64) -> Self {
+        Self { root, incarnation }
+    }
+
+    /// Physical root address.
+    #[allow(dead_code)] // accessor used by host authority tests and future diagnostics
+    pub const fn root(self) -> u64 {
+        self.root
+    }
+
+    /// Registered incarnation token.
+    #[allow(dead_code)] // accessor used by host authority tests and future diagnostics
+    pub const fn incarnation(self) -> u64 {
+        self.incarnation
+    }
+}
+
+/// Scope covered by a removal whose table frames are pending completion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetirementScope {
+    /// A removed virtual range. A zero-length range is never a valid completion.
+    Range {
+        /// First removed virtual address.
+        start: u64,
+        /// Removed length in bytes.
+        len: u64,
+    },
+    /// A whole address-space root retired after the root quiescence protocol.
+    WholeRoot,
+}
+
+impl RetirementScope {
+    /// A removed virtual range.
+    pub const fn range(start: u64, len: u64) -> Self {
+        Self::Range { start, len }
+    }
+
+    /// An explicit whole-root retirement.
+    #[allow(dead_code)] // accessor used by host authority tests and future diagnostics
+    pub const fn whole_root() -> Self {
+        Self::WholeRoot
+    }
+}
+
+/// Binding of a removal operation to the completion that may resolve it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetirementRequest {
+    identity: RootIdentity,
+    scope: RetirementScope,
+    operation: u64,
+    after_sequence: u64,
+}
+
+impl RetirementRequest {
+    /// Create the binding for one removal operation.
+    pub const fn new(
+        identity: RootIdentity,
+        scope: RetirementScope,
+        operation: u64,
+        after_sequence: u64,
+    ) -> Self {
+        Self {
+            identity,
+            scope,
+            operation,
+            after_sequence,
+        }
+    }
+
+    /// Root/incarnation identity.
+    #[allow(dead_code)] // accessor used by host authority tests and future diagnostics
+    pub const fn identity(self) -> RootIdentity {
+        self.identity
+    }
+
+    /// Physical root address.
+    pub const fn root(self) -> u64 {
+        self.identity.root
+    }
+
+    /// Registered incarnation token.
+    #[allow(dead_code)] // accessor used by host authority tests and future diagnostics
+    pub const fn incarnation(self) -> u64 {
+        self.identity.incarnation
+    }
+
+    /// Covered scope.
+    pub const fn scope(self) -> RetirementScope {
+        self.scope
+    }
+
+    /// Removing-operation identity.
+    #[allow(dead_code)] // accessor used by host authority tests and future diagnostics
+    pub const fn operation(self) -> u64 {
+        self.operation
+    }
+
+    /// Completion-sequence watermark at removal binding.
+    #[allow(dead_code)] // accessor used by host authority tests and future diagnostics
+    pub const fn after_sequence(self) -> u64 {
+        self.after_sequence
+    }
+
+    /// Removed virtual range when the scope is a range.
+    #[allow(dead_code)] // accessor used by host authority tests and future diagnostics
+    pub const fn range(self) -> Option<(u64, u64)> {
+        match self.scope {
+            RetirementScope::Range { start, len } => Some((start, len)),
+            RetirementScope::WholeRoot => None,
+        }
+    }
+}
+
+/// Opaque receipt for one architectural completion attempt.
+///
+/// Receipts are minted only by the architecture completion paths or the whole-root retirement
+/// protocol; constructing one requires carrying the exact `RetirementRequest` that was flushed.
+/// The contained Boolean is the low-level hardware result and is not sufficient by itself to
+/// release any frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TlbCompletion {
+    request: RetirementRequest,
+    sequence: u64,
+    completed: bool,
+}
+
+impl TlbCompletion {
+    /// Mint a receipt from an architectural range flush.
+    pub(crate) fn from_flush(request: RetirementRequest, completed: bool) -> Self {
+        Self {
+            request,
+            sequence: allocate_completion_sequence(),
+            completed,
+        }
+    }
+
+    /// Mint the receipt for a completed whole-root quiescence and retirement proof.
+    pub(crate) fn from_whole_root_retirement(request: RetirementRequest) -> Self {
+        Self {
+            request,
+            sequence: allocate_completion_sequence(),
+            completed: true,
+        }
+    }
+
+    /// The exact request this receipt covers.
+    #[allow(dead_code)] // accessor used by host authority tests and future diagnostics
+    pub const fn request(self) -> RetirementRequest {
+        self.request
+    }
+
+    /// Monotonic receipt sequence.
+    #[allow(dead_code)] // accessor used by host authority tests and future diagnostics
+    pub const fn sequence(self) -> u64 {
+        self.sequence
+    }
+
+    /// Low-level hardware completion result.
+    pub const fn is_complete(self) -> bool {
+        self.completed
+    }
+}
+
+/// Why a completion receipt cannot resolve a pending table retirement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionError {
+    /// The pending retirement was already resolved, released or abandoned.
+    AlreadyResolved,
+    /// The receipt names a different physical root.
+    WrongRoot,
+    /// The receipt belongs to a different root incarnation generation.
+    WrongGeneration,
+    /// The receipt was minted before this removal was bound.
+    StaleCompletion,
+    /// The receipt belongs to a different removal operation.
+    WrongOperation,
+    /// The receipt covers a different range or root scope.
+    WrongScope,
+    /// A range completion carried zero length.
+    EmptyRange,
+}
+
+/// Pure authorization state for one pending table retirement.
+///
+/// The state is resolved exactly once, only by a receipt that matches the bound root,
+/// incarnation, operation, scope and freshness. A matching failed hardware result resolves to
+/// quarantine; no Boolean shortcut can produce a release disposition.
+#[derive(Clone, Copy, Debug)]
+pub struct RetirementState {
+    request: RetirementRequest,
+    nonempty: bool,
+    resolved: bool,
+}
+
+impl RetirementState {
+    /// Bind a pending retirement to its request.
+    pub const fn new(request: RetirementRequest, nonempty: bool) -> Self {
+        Self {
+            request,
+            nonempty,
+            resolved: false,
+        }
+    }
+
+    /// The bound request.
+    pub const fn request(&self) -> RetirementRequest {
+        self.request
+    }
+
+    /// True once a valid receipt or abandonment resolved the state.
+    pub const fn is_resolved(&self) -> bool {
+        self.resolved
+    }
+
+    /// Resolve the pending retirement with an architectural receipt.
+    ///
+    /// A rejected receipt leaves the state pending. A matching receipt resolves once: success
+    /// yields release, failure yields quarantine.
+    pub fn complete(
+        &mut self,
+        completion: TlbCompletion,
+    ) -> Result<FrameDisposition, CompletionError> {
+        if self.resolved {
+            return Err(CompletionError::AlreadyResolved);
+        }
+        self.validate(completion)?;
+        self.resolved = true;
+        Ok(if completion.completed {
+            FrameDisposition::Release
+        } else {
+            FrameDisposition::Quarantine
+        })
+    }
+
+    fn validate(&self, completion: TlbCompletion) -> Result<(), CompletionError> {
+        let request = self.request;
+        let receipt = completion.request;
+        if receipt.identity.root != request.identity.root {
+            return Err(CompletionError::WrongRoot);
+        }
+        if receipt.identity.incarnation != request.identity.incarnation {
+            return Err(CompletionError::WrongGeneration);
+        }
+        if receipt.operation != request.operation {
+            return Err(CompletionError::WrongOperation);
+        }
+        if completion.sequence <= request.after_sequence {
+            return Err(CompletionError::StaleCompletion);
+        }
+        if let RetirementScope::Range { len: 0, .. } = receipt.scope {
+            return Err(CompletionError::EmptyRange);
+        }
+        if self.nonempty && matches!(request.scope, RetirementScope::Range { len: 0, .. }) {
+            return Err(CompletionError::EmptyRange);
+        }
+        if receipt.scope != request.scope {
+            return Err(CompletionError::WrongScope);
+        }
+        Ok(())
+    }
+
+    /// Resolve a pending retirement without completion, accounting it for quarantine.
+    pub fn abandon(&mut self) -> Option<FrameDisposition> {
+        if self.resolved {
+            None
+        } else {
+            self.resolved = true;
+            Some(FrameDisposition::Quarantine)
+        }
+    }
+}
 
 /// A bounded cross-CPU invalidation wait.
 ///
@@ -89,17 +392,13 @@ pub enum FrameDisposition {
 ///
 /// This is the disposition for both data frames and detached page-table frames collected by the
 /// same unmap transaction.
+#[allow(dead_code)] // retained public policy helper; table release uses RetirementState
 pub fn unmap_disposition(completed: bool) -> FrameDisposition {
     if completed {
         FrameDisposition::Release
     } else {
         FrameDisposition::Quarantine
     }
-}
-
-/// A detached page-table collection follows the same completion gate as payload frames.
-pub fn table_retirement_disposition(completed: bool) -> FrameDisposition {
-    unmap_disposition(completed)
 }
 
 /// An address-space root may be unwound only after the quiescence proof established that no
