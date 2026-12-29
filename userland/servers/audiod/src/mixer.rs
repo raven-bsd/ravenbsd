@@ -259,6 +259,7 @@ pub struct Mixer {
     master: [u8; 4],
     hardware_gain: Option<u8>,
     preview: Option<(u64, [u8; 4])>,
+    suspended_preview: Option<(u64, u64, [u8; 4])>,
     streams: BTreeMap<u64, Stream>,
     next_id: u64,
     auto_pump: bool,
@@ -279,6 +280,7 @@ impl Mixer {
             master: [100, 0, 100, 100],
             hardware_gain: None,
             preview: None,
+            suspended_preview: None,
             next_id: 1,
             auto_pump: true,
         }
@@ -297,6 +299,24 @@ impl Mixer {
     /// A temporary Setup preview must never overwrite a device's runtime profile.
     pub fn committed_levels(&self) -> [u8; 4] {
         self.preview.map_or(self.master, |(_, original)| original)
+    }
+
+    /// Keep a live preview with its device while using the fallback sink.
+    /// Closing its file cancels it even while the device is absent.
+    pub fn switch_output(&mut self, from: u64, to: u64, levels: [u8; 4]) -> Result<(), Errno> {
+        let pending = self
+            .preview
+            .map(|(owner, _)| (from, owner, self.master))
+            .or(self.suspended_preview);
+        self.set_master(&levels)?;
+        if let Some((id, owner, edits)) = pending {
+            if id == to {
+                self.preview_master(owner, &edits)?;
+            } else {
+                self.suspended_preview = pending;
+            }
+        }
+        Ok(())
     }
 
     /// Consumer Control buttons adjust runtime gain in five percentage
@@ -322,6 +342,7 @@ impl Mixer {
             _ => return Err(Errno::EINVAL),
         };
         self.preview = None;
+        self.suspended_preview = None;
         Ok(())
     }
 
@@ -338,6 +359,12 @@ impl Mixer {
 
     /// A disconnected controller cannot leave a preview active.
     pub fn release_preview(&mut self, owner: u64) {
+        if self
+            .suspended_preview
+            .is_some_and(|(_, file, _)| file == owner)
+        {
+            self.suspended_preview = None;
+        }
         if let Some((current, original)) = self.preview
             && current == owner
         {

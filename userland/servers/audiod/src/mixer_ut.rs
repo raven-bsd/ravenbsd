@@ -365,6 +365,26 @@ fn oss_negotiates_pcm_and_shares_master() {
 }
 
 #[test]
+fn unplug_and_replug_preserve_only_an_open_preview_on_the_same_output() {
+    let mut m = Mixer::new();
+    let usb = [70, 0, 100, 95];
+    let native = [85, 0, 100, 100];
+    let edits = [43, 1, 87, 68];
+    m.set_master(&usb).unwrap();
+    m.preview_master(11, &edits).unwrap();
+    m.switch_output(7, 0, native).unwrap();
+    assert_eq!(m.levels(), native);
+    m.release_preview(12);
+    m.switch_output(0, 7, usb).unwrap();
+    assert_eq!(m.levels(), edits);
+    assert_eq!(m.committed_levels(), usb);
+    m.switch_output(7, 0, native).unwrap();
+    m.release_preview(11);
+    m.switch_output(0, 7, usb).unwrap();
+    assert_eq!(m.levels(), usb);
+}
+
+#[test]
 fn consumer_buttons_preserve_channel_trims_and_preview_owner() {
     let mut m = Mixer::new();
     m.set_master(&[85, 0, 90, 75]).unwrap();

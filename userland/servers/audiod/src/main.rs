@@ -91,7 +91,7 @@ mod program {
                     with_mixer(|m| {
                         let mut profiles = PROFILES.lock();
                         let _ = profiles.set(active, m.committed_levels());
-                        let _ = m.set_master(&profiles.get(desired));
+                        let _ = m.switch_output(active, desired, profiles.get(desired));
                         ACTIVE.store(desired, Ordering::Release);
                     });
                     *guard = Some(device);
