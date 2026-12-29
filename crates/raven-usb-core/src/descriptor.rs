@@ -599,7 +599,7 @@ impl EndpointDescriptor {
             needed: ENDPOINT_LEN,
             got: bytes.len(),
         })?;
-        if descriptor[0] != ENDPOINT_LEN as u8 {
+        if descriptor[0] != ENDPOINT_LEN as u8 && !(descriptor[0] == 9 && bytes.len() >= 9) {
             return Err(DescriptorError::BadLength {
                 descriptor: "endpoint",
                 expected: ENDPOINT_LEN as u8,
@@ -766,6 +766,8 @@ impl Configuration {
                     interface.endpoints.push(endpoint);
                 }
                 TYPE_CONFIG => return Err(DescriptorError::NestedConfiguration),
+                // Interface association descriptors precede their interface group.
+                11 if length == 8 => {}
                 _ => {
                     let Some(interface) = current.as_mut() else {
                         return Err(DescriptorError::ClassDescriptorBeforeInterface);
