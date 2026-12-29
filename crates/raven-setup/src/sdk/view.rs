@@ -125,6 +125,8 @@ pub const CHOICE_LIST_FEATURE: &str = "view.choice.list";
 pub const DRAFT_ACTION_EXTENSION: &str = "x-setup-draft-action";
 /// A previewable control supplies a current numeric or boolean reading.
 pub const LIVE_READING_EXTENSION: &str = "x-setup-live-reading";
+/// Rebuild the form when this choice list's available options change.
+pub const LIVE_OPTIONS_EXTENSION: &str = "x-setup-live-options";
 /// Expand a table node to fill the remaining page height.
 pub const TABLE_FILL_EXTENSION: &str = "x-setup-table-fill";
 /// Mark a dialog action as the modal cancel action (discard edits without flushing).

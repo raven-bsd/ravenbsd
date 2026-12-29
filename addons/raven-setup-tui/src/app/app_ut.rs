@@ -3435,6 +3435,83 @@ fn modal_dialog_traps_focus_and_escape_cancels_without_flushing() {
 }
 
 #[test]
+fn live_options_update_the_selected_label_without_committing_local_edits() {
+    use raven_setup::sdk::view::{
+        CHOICE_LIST_EXTENSION, CHOICE_LIST_FEATURE, LIVE_OPTIONS_EXTENSION,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let online = Arc::new(AtomicBool::new(true));
+    let source = online.clone();
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities(
+            "fixture",
+            false,
+            json!({"type":"object","properties":{"preset":{"type":"string"}}}),
+        ),
+        json!({"preset":"A"}),
+        move |_, _| {
+            let label = if source.load(Ordering::Relaxed) {
+                "A"
+            } else {
+                "Offline"
+            };
+            let mut list = node("preset", ViewNodeKind::Choice, "Preset", json!(label));
+            list.required = Some(vec![CHOICE_LIST_FEATURE.into()]);
+            list.extensions
+                .insert(OPTIONS_EXTENSION.into(), json!(["Other", label]));
+            list.extensions
+                .insert(CHOICE_LIST_EXTENSION.into(), json!(true));
+            list.extensions
+                .insert(LIVE_OPTIONS_EXTENSION.into(), json!(true));
+            list.extensions.insert(
+                BINDING_EXTENSION.into(),
+                json!({"capability":"fixture.set","argument":"preset"}),
+            );
+            simple_view(
+                "Main",
+                vec![list, node("size", ViewNodeKind::Numeric, "Size", json!(10))],
+            )
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("live-options");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").unwrap();
+    online.store(false, Ordering::Relaxed);
+    assert!(app.tick());
+    assert_eq!(page(&app).fields["preset"].control.text(), "Offline");
+    assert!(!app.active_page_dirty());
+    page_mut(&mut app)
+        .fields
+        .get_mut("size")
+        .unwrap()
+        .control
+        .set_text("42");
+    online.store(true, Ordering::Relaxed);
+    page_mut(&mut app).last_caption_poll = None;
+    assert!(app.tick());
+    assert_eq!(page(&app).fields["preset"].control.text(), "A");
+    assert_eq!(page(&app).fields["size"].control.text(), "42");
+    assert!(app.active_page_dirty());
+    assert_eq!(fixture.call_count("invoke"), 0);
+    assert_eq!(fixture.call_count("apply"), 0);
+}
+
+#[test]
 fn live_list_refreshes_dependent_fields_without_applying() {
     use raven_setup::sdk::view::{
         CHOICE_LIST_EXTENSION, CHOICE_LIST_FEATURE, PREVIEW_EXTENSION, PREVIEW_FEATURE,

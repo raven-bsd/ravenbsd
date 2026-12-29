@@ -1151,7 +1151,8 @@ impl App {
     // Merge transient captions only: a full reload would overwrite local edits.
     fn refresh_action_captions(&mut self, force: bool) -> bool {
         use raven_setup::sdk::view::{
-            BUSY_CAPTION_EXTENSION as BUSY, LIVE_READING_EXTENSION as LIVE,
+            BUSY_CAPTION_EXTENSION as BUSY, LIVE_OPTIONS_EXTENSION as OPTIONS,
+            LIVE_READING_EXTENSION as LIVE,
         };
         let Screen::Page(page) = &mut self.screen else {
             return false;
@@ -1161,7 +1162,10 @@ impl App {
                 .last_caption_poll
                 .is_some_and(|t| t.elapsed().as_millis() < 250)
                 || !(page.fields.keys().any(|id| {
-                    find_node(&page.view, id).is_some_and(|n| n.extensions.contains_key(LIVE))
+                    find_node(&page.view, id).is_some_and(|n| {
+                        n.extensions.contains_key(LIVE)
+                            || n.extensions.get(OPTIONS) == Some(&Value::Bool(true))
+                    })
                 }) || page
                     .fields
                     .values()
@@ -1176,10 +1180,60 @@ impl App {
         let result = self.plane.view(&self.caller, &page.session, &page.page);
         let mut changed = false;
         if let Ok(result) = &result {
-            for (id, field) in &mut page.fields {
-                if !find_node(&page.view, id).is_some_and(|n| n.extensions.contains_key(LIVE)) {
-                    continue;
+            let lists: Vec<_> = page
+                .fields
+                .keys()
+                .filter(|id| {
+                    let Some(old) = find_node(&page.view, id) else {
+                        return false;
+                    };
+                    old.extensions.get(OPTIONS) == Some(&Value::Bool(true))
+                        && find_node(&result.view, id).is_some_and(|new| {
+                            old.extensions.get(OPTIONS_EXTENSION)
+                                != new.extensions.get(OPTIONS_EXTENSION)
+                                || old.value != new.value
+                        })
+                })
+                .cloned()
+                .collect();
+            if !lists.is_empty() {
+                // Rebuild bindings, actions and headings from the same observation.
+                // Preserve local edits which have not yet reached the draft.
+                let edits: Vec<_> = page
+                    .fields
+                    .iter()
+                    .filter_map(|(id, field)| {
+                        let value = field.control.text();
+                        (page.synced_fields.get(id) != Some(&value)).then(|| (id.clone(), value))
+                    })
+                    .collect();
+                let old_synced = page.synced_fields.clone();
+                if let Err(error) = install_view(
+                    &mut self.plane,
+                    &self.caller,
+                    &self.capabilities,
+                    page,
+                    true,
+                    result.clone(),
+                ) {
+                    self.show_error(&error);
+                    return true;
                 }
+                for id in lists {
+                    if page.baseline_fields.get(&id) == old_synced.get(&id)
+                        && let Some(value) = page.synced_fields.get(&id)
+                    {
+                        page.baseline_fields.insert(id, value.clone());
+                    }
+                }
+                for (id, value) in edits {
+                    if let Some(field) = page.fields.get_mut(&id) {
+                        field.control.set_text(&value);
+                    }
+                }
+                changed = true;
+            }
+            for (id, field) in &mut page.fields {
                 if let Some(value) =
                     find_node(&result.view, id).and_then(|n| n.extensions.get(LIVE))
                     && (value.is_boolean() || value.is_number())
@@ -3363,6 +3417,18 @@ fn refresh_page_state(
     page: &mut PageState,
     preserve_focus: bool,
 ) -> Result<(), ProtocolError> {
+    let result = plane.view(caller, &page.session, &page.page)?;
+    install_view(plane, caller, capabilities, page, preserve_focus, result)
+}
+
+fn install_view(
+    plane: &mut ControlPlane,
+    caller: &Caller,
+    capabilities: &ClientCapabilities,
+    page: &mut PageState,
+    preserve_focus: bool,
+    result: ViewResult,
+) -> Result<(), ProtocolError> {
     let old_focus = if preserve_focus {
         page.focusables.get(page.focus).cloned()
     } else {
@@ -3374,7 +3440,6 @@ fn refresh_page_state(
     let mut local_selection = BTreeMap::new();
     local_selection_overrides(&page.view.nodes, &mut local_selection);
     let mut schemas = page.schemas.clone();
-    let result = plane.view(caller, &page.session, &page.page)?;
     let mut view = capabilities.negotiate(&result.view)?;
     apply_local_selection_overrides(&mut view.nodes, &local_selection);
     let baseline_view = view.clone();
