@@ -34,8 +34,18 @@ mode = 0o644
 generated = true
 
 [[initfs.files]]
-src = "userland/servers/raven-module-sound/raven-soundcheck-verification.wav"
-path = "/usr/share/sounds/raven-soundcheck-verification.wav"
+src = "userland/servers/raven-module-sound/raven-left-channel.wav"
+path = "/usr/share/sounds/raven-left-channel.wav"
+mode = 0o644
+
+[[initfs.files]]
+src = "userland/servers/raven-module-sound/raven-right-channel.wav"
+path = "/usr/share/sounds/raven-right-channel.wav"
+mode = 0o644
+
+[[initfs.files]]
+src = "userland/servers/raven-module-sound/raven-both-channels.wav"
+path = "/usr/share/sounds/raven-both-channels.wav"
 mode = 0o644
 
 [[initfs.files]]

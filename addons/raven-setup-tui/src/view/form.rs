@@ -718,6 +718,8 @@ impl FieldControl {
 
 /// One interactive field from a declarative view.
 pub struct FormField {
+    /// Optional inline action rendered beside this slider.
+    pub slider_action: Option<(String, String)>,
     pub node_id: String,
     pub kind: ViewNodeKind,
     pub label: String,
@@ -733,12 +735,29 @@ impl FormField {
     /// Build an editable field from a view node.
     pub fn from_node(node: &ViewNode, options: &[String]) -> Option<Self> {
         let control = FieldControl::from_node(node, options)?;
+        let slider_action = match (&control, node.children.as_slice()) {
+            (FieldControl::Slider { .. }, [child])
+                if child.kind == ViewNodeKind::Action
+                    && child.extensions.contains_key(INLINE_ACTION_EXTENSION) =>
+            {
+                Some((
+                    child.id.clone(),
+                    child
+                        .label
+                        .clone()
+                        .or_else(|| child.title.clone())
+                        .unwrap_or_else(|| child.id.clone()),
+                ))
+            }
+            _ => None,
+        };
         let label = node
             .label
             .clone()
             .or_else(|| node.title.clone())
             .unwrap_or_else(|| node.id.clone());
         Some(Self {
+            slider_action,
             node_id: node.id.clone(),
             kind: node.kind,
             label,

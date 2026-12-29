@@ -17,8 +17,11 @@ use ratatui_glamour::{
     rule, surface,
     tree::{Tree as GlamourTree, TreeNode, rounded_enumerator},
     widgets::{
+        button::Model as Button,
         calendar::Focus as CalendarFocus,
         diff::Model as DiffModel,
+        dropdown::Model as Dropdown,
+        list::DefaultListItem,
         progress::{self, Model as ProgressModel},
         radiogroup::Orientation,
         textarea, textinput,
@@ -156,13 +159,19 @@ fn draw_too_small(buf: &mut Buffer, area: Rect, theme: DashboardTheme, ascii: bo
     }
 }
 
+// Reserve two cells inside the page for the focus marker and spacing.
+// The remaining gutter is outside the renderer on both sides.
+const PAGE_MARGIN: u16 = 3;
+const PAGE_INSET: u16 = 2;
+
 fn body_layout(body: Rect) -> (Rect, Rect) {
     let nav_width = (body.width / 4).clamp(26, 34);
     let nav = Rect::new(body.x, body.y, nav_width, body.height);
+    let gutter = PAGE_MARGIN - PAGE_INSET;
     let content = Rect::new(
-        body.x + nav_width + 2,
+        body.x + nav_width + gutter,
         body.y,
-        body.width.saturating_sub(nav_width + 2),
+        body.width.saturating_sub(nav_width + 2 * gutter),
         body.height,
     );
     (nav, content)
@@ -419,12 +428,18 @@ fn draw_browser_content(
     if area.width < 8 || area.height == 0 {
         return;
     }
+    let area = Rect::new(
+        area.x + PAGE_INSET,
+        area.y,
+        area.width - 2 * PAGE_INSET,
+        area.height,
+    );
     let rows = navigation.rows();
     let Some(row) = rows.get(cursor).cloned() else {
         put(
             buf,
             area.x,
-            area.y,
+            area.y + 1,
             area.width,
             "No modules discovered. Press r to refresh.",
             Style::new().fg(theme.muted),
@@ -437,7 +452,7 @@ fn draw_browser_content(
         title = row.label.clone();
     }
     rule::dashed_title(
-        Rect::new(area.x, area.y + 1, area.width, 1),
+        Rect::new(area.x - 1, area.y + 1, area.width + 2, 1),
         buf,
         &title,
         preview_color,
@@ -465,7 +480,7 @@ fn draw_browser_content(
     let mut y = body.y;
     let bottom = body.bottom();
     let list_block = |buf: &mut Buffer, items: &[String], y: &mut u16| {
-        let lines = list_lines(items, body.width.saturating_sub(2), theme);
+        let lines = list_lines(items, body.width, theme);
         if lines.is_empty() || *y >= bottom {
             return;
         }
@@ -474,7 +489,7 @@ fn draw_browser_content(
             if row >= bottom {
                 break;
             }
-            buf.set_line(body.x + 2, row, line, body.width.saturating_sub(2));
+            buf.set_line(body.x, row, line, body.width);
         }
         *y = y.saturating_add(lines.len() as u16).min(bottom);
     };
@@ -510,16 +525,13 @@ fn draw_browser_content(
             let Some(category_node) = navigation.categories.get(category) else {
                 return;
             };
-            let lines = super::markdown::render(
-                &category_node.description,
-                body.width.saturating_sub(2) as usize,
-                theme,
-            );
+            let lines =
+                super::markdown::render(&category_node.description, body.width as usize, theme);
             for line in &lines {
                 if y >= bottom {
                     break;
                 }
-                buf.set_line(body.x + 2, y, line, body.width.saturating_sub(2));
+                buf.set_line(body.x, y, line, body.width);
                 y += 1;
             }
             if y < bottom {
@@ -556,7 +568,10 @@ fn page_label_width(view: &View, width: u16) -> u16 {
                     | ViewNodeKind::Choice
                     | ViewNodeKind::Multiline
                     | ViewNodeKind::ReadOnly
-            ) {
+            ) && !node
+                .extensions
+                .contains_key(raven_setup::sdk::view::SLIDER_EXTENSION)
+            {
                 let label = node
                     .label
                     .as_deref()
@@ -620,6 +635,7 @@ struct PageRenderer<'a> {
     focus: Option<FocusItem>,
     width: u16,
     label_col: u16,
+    slider_button_width: u16,
     control_x: u16,
     page_title: String,
     y: u16,
@@ -643,6 +659,19 @@ impl<'a> PageRenderer<'a> {
         surface: Color,
     ) -> Self {
         let label_col = page_label_width(&page.view, width);
+        let slider_button_width = page
+            .fields
+            .values()
+            .filter(|f| matches!(f.control, FieldControl::Slider { .. }))
+            .map(|f| {
+                button_width(
+                    f.slider_action
+                        .as_ref()
+                        .map_or(&f.label, |(_, label)| label),
+                )
+            })
+            .max()
+            .unwrap_or(0);
         let control_x = 2 + label_col + 2;
         let page_title = page.title.clone();
         let focus = page.focusables.get(page.focus).cloned();
@@ -654,6 +683,7 @@ impl<'a> PageRenderer<'a> {
             focus,
             width,
             label_col,
+            slider_button_width,
             control_x,
             page_title,
             y: 0,
@@ -719,7 +749,8 @@ impl<'a> PageRenderer<'a> {
         self.current_had_feedback = false;
         let y = self.y;
         rule::dashed_title(
-            Rect::new(1, y, self.width.saturating_sub(1), 1),
+            // Glamour includes one space on either side of the rule.
+            Rect::new(1, y, self.width.saturating_sub(2), 1),
             self.buf,
             heading,
             self.theme.highlight,
@@ -775,7 +806,7 @@ impl<'a> PageRenderer<'a> {
         }
         draw_left_button_row(
             self.buf,
-            Rect::new(2, y, self.width.saturating_sub(2), 1),
+            Rect::new(2, y, self.width.saturating_sub(4), 1),
             &buttons,
             theme,
         );
@@ -796,7 +827,7 @@ impl<'a> PageRenderer<'a> {
         let ascii = self.ascii;
         let width = self.width;
         let control_x = self.control_x;
-        let control_w = width.saturating_sub(control_x);
+        let control_w = width.saturating_sub(control_x + PAGE_INSET);
         let heading = Self::node_heading(node);
         match node.kind {
             ViewNodeKind::Section => {
@@ -893,7 +924,7 @@ impl<'a> PageRenderer<'a> {
                         self.buf,
                         2,
                         y,
-                        width.saturating_sub(2),
+                        width.saturating_sub(4),
                         &format!("{label}: {}", value_text(&node.value)),
                         Style::new().fg(theme.fg),
                     );
@@ -983,8 +1014,10 @@ impl<'a> PageRenderer<'a> {
                 let focus_bg = focused.then(|| focused_field_surface_on(theme, self.surface));
                 let row_bg = changed_bg.or(focus_bg);
                 if let Some(bg) = row_bg {
-                    self.buf
-                        .set_style(Rect::new(0, y, width, height.max(1)), Style::new().bg(bg));
+                    self.buf.set_style(
+                        Rect::new(2, y, width.saturating_sub(4), height.max(1)),
+                        Style::new().bg(bg),
+                    );
                 }
                 if focused {
                     put(
@@ -1001,12 +1034,46 @@ impl<'a> PageRenderer<'a> {
                 } else {
                     Style::new().fg(theme.muted)
                 };
-                put(self.buf, 2, y, self.label_col, &label, label_style);
+                let slider_row = self
+                    .page
+                    .fields
+                    .get(&node.id)
+                    .is_some_and(|field| matches!(field.control, FieldControl::Slider { .. }));
+                if !slider_row {
+                    put(self.buf, 2, y, self.label_col, &label, label_style);
+                }
                 if let Some(field) = self.page.fields.get_mut(&node.id) {
                     let field_bg = row_bg.unwrap_or(self.surface);
                     style_control(&mut field.control, theme, focused, field_bg);
                     let area = Rect::new(control_x, y, control_w, height);
-                    if compact_selector && let FieldControl::Choice { radio } = &field.control {
+                    if let FieldControl::Slider { slider } = &mut field.control {
+                        let row = Rect::new(PAGE_INSET, y, width.saturating_sub(2 * PAGE_INSET), 1);
+                        let button = self.slider_button_width.min(row.width.saturating_sub(10));
+                        let track = row.width.saturating_sub(button + 2);
+                        slider.set_thumb(if ascii { '*' } else { '┃' });
+                        slider.render(Rect::new(row.x, y, track, 1), self.buf);
+                        let button_area = Rect::new(row.right() - button, y, button, 1);
+                        if let Some((id, caption)) = &field.slider_action {
+                            let selected = matches!(&self.focus, Some(FocusItem::Action(action)) if action == id);
+                            if selected {
+                                self.focus_row_y = Some(y);
+                            }
+                            let caption = node
+                                .children
+                                .first()
+                                .and_then(|n| {
+                                    n.extensions
+                                        .get(raven_setup::sdk::view::BUSY_CAPTION_EXTENSION)
+                                })
+                                .and_then(Value::as_str)
+                                .unwrap_or(caption);
+                            draw_button(self.buf, button_area, caption, selected, theme);
+                        } else {
+                            put(self.buf, button_area.x, y, button, &label, label_style);
+                        }
+                    } else if compact_selector
+                        && let FieldControl::Choice { radio } = &field.control
+                    {
                         draw_compact_choice(self.buf, area, radio, theme, ascii);
                     } else if let FieldControl::ChoiceList { options, selected } = &field.control {
                         draw_choice_list(
@@ -1619,7 +1686,6 @@ fn draw_dropdown(
         return;
     }
     let selected_text = options.get(selected).map(String::as_str).unwrap_or("");
-    let marker = glyph("▾", "v", ascii);
     let line_style = Style::new()
         .fg(if focused { theme.primary } else { theme.fg })
         .bg(field_bg)
@@ -1628,14 +1694,16 @@ fn draw_dropdown(
         } else {
             Modifier::empty()
         });
-    put(
-        buf,
-        area.x,
-        area.y,
-        area.width,
-        &format!("[ {selected_text} {marker} ]"),
-        line_style,
-    );
+    let mut dropdown = Dropdown::new("", vec![DefaultListItem::new(selected_text, "")]);
+    dropdown.width = Some(area.width);
+    dropdown.icon = glyph("▼", "v", ascii).into();
+    dropdown.styles.value = line_style.bg(if focused {
+        theme.selected
+    } else {
+        theme.divider
+    });
+    dropdown.styles.icon = line_style;
+    dropdown.render_field(Rect::new(area.x, area.y, area.width, 1), buf);
     if !open {
         return;
     }
@@ -1842,7 +1910,7 @@ fn draw_page(
     }
     let scroll_row = match page.focusables.get(page.focus) {
         Some(FocusItem::Selection(_)) => selection_row,
-        Some(FocusItem::Field(_)) => focus_row,
+        Some(FocusItem::Field(_) | FocusItem::Action(_)) => focus_row,
         _ => None,
     };
     if let Some(row_y) = scroll_row {
@@ -1922,7 +1990,12 @@ fn draw_page(
         buttons.push(("Discard", discard_focused));
         draw_left_button_row(
             buf,
-            Rect::new(area.x, area.bottom().saturating_sub(2), area.width, 1),
+            Rect::new(
+                area.x + PAGE_INSET,
+                area.bottom().saturating_sub(2),
+                area.width.saturating_sub(2 * PAGE_INSET),
+                1,
+            ),
             &buttons,
             theme,
         );
@@ -3316,10 +3389,15 @@ fn draw_left_button_row(
     if area.width == 0 || area.height == 0 || buttons.is_empty() {
         return;
     }
-    let widths: Vec<u16> = buttons
+    let mut widths: Vec<u16> = buttons
         .iter()
         .map(|(label, _)| button_width(label))
         .collect();
+    if let Some(&longest) = widths.iter().max()
+        && usize::from(longest + 1) * widths.len() <= usize::from(area.width) + 1
+    {
+        widths.fill(longest);
+    }
     let labels_width = widths.iter().sum::<u16>();
     let mut gap = 3u16;
     while gap > 0
@@ -3360,8 +3438,14 @@ fn draw_button(buf: &mut Buffer, area: Rect, label: &str, selected: bool, theme:
     } else {
         Style::new().fg(theme.fg).bg(theme.divider)
     };
-    let text = format!("{:^width$}", label, width = area.width as usize);
-    put(buf, area.x, area.y, area.width, &text, style);
+    let mut button = Button::new(label);
+    button.focused = selected;
+    if selected {
+        button.focused_style = style;
+    } else {
+        button.style = style;
+    }
+    button.render(area, buf);
 }
 
 fn clear_rect(buf: &mut Buffer, area: Rect, style: Style) {

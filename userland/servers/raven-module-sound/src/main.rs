@@ -11,15 +11,28 @@ use raven_setup::session::{
 use raven_setup::transaction::TransactionSemantics::Compensating;
 use raven_setup::wire::{ErrorCode, ProtocolError};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 
 type Result<T> = std::result::Result<T, ProtocolError>;
-type Record = [u8; 2];
+type Record = [u8; 4];
 const SET: &str = "sound.configure";
 const TEST: &str = "sound.test";
+
+fn test_recording(args: &Value) -> Result<&'static str> {
+    match args.get("channel").map(Value::as_str) {
+        Some(Some("left")) => Ok("/usr/share/sounds/raven-left-channel.wav"),
+        Some(Some("right")) => Ok("/usr/share/sounds/raven-right-channel.wav"),
+        None | Some(Some("both")) => Ok("/usr/share/sounds/raven-both-channels.wav"),
+        _ => Err(ProtocolError::new(
+            ErrorCode::Validation,
+            "Unknown test channel",
+        )),
+    }
+}
 
 fn manifest() -> Result<ModuleManifest> {
     ModuleManifest::parse_toml(include_str!("../module.toml"))
@@ -28,29 +41,38 @@ fn manifest() -> Result<ModuleManifest> {
 fn invalid() -> ProtocolError {
     ProtocolError::new(
         ErrorCode::Validation,
-        "Expected a volume from 0 to 100 and a Boolean mute setting",
+        "Expected master and channel volumes from 0 to 100 and a Boolean mute setting",
     )
 }
 
 fn record(value: &Value) -> Result<Record> {
-    let level = value["volume"]
-        .as_u64()
-        .filter(|v| *v <= 100)
-        .ok_or_else(invalid)?;
-    let mute = value["mute"].as_bool().ok_or_else(invalid)?;
-    Ok([level as u8, u8::from(mute)])
+    if ["volume", "mute", "left", "right"]
+        .iter()
+        .any(|k| value.get(*k).is_none())
+    {
+        return Err(invalid());
+    }
+    changed([100, 0, 100, 100], value)
 }
 
 fn state(bytes: &[u8]) -> Result<Value> {
     match bytes {
-        [level @ 0..=100, mute @ 0..=1] => Ok(json!({"volume":level,"mute":*mute==1})),
+        [level, mute] => state(&[*level, *mute, 100, 100]),
+        [
+            level @ 0..=100,
+            mute @ 0..=1,
+            left @ 0..=100,
+            right @ 0..=100,
+        ] => Ok(json!({"volume":level,"mute":*mute==1,"left":left,"right":right})),
         _ => Err(invalid()),
     }
 }
 
 fn changed(mut base: Record, args: &Value) -> Result<Record> {
-    if let Some(level) = args.get("volume") {
-        base[0] = level.as_u64().filter(|v| *v <= 100).ok_or_else(invalid)? as u8;
+    for (name, i) in [("volume", 0), ("left", 2), ("right", 3)] {
+        if let Some(level) = args.get(name) {
+            base[i] = level.as_u64().filter(|v| *v <= 100).ok_or_else(invalid)? as u8;
+        }
     }
     if let Some(mute) = args.get("mute") {
         base[1] = u8::from(mute.as_bool().ok_or_else(invalid)?);
@@ -74,41 +96,76 @@ fn device(error: io::Error) -> ProtocolError {
 
 trait Master {
     fn read(&self) -> Result<Record>;
+    fn output(&self) -> Result<&'static str>;
     fn preview(&mut self, value: Record) -> Result<()>;
     fn release(&mut self);
     fn commit(&mut self, value: Record) -> Result<()>;
-    fn tone(&self) -> Result<()>;
+    fn tone(&self, path: &'static str) -> Result<()>;
+    fn playing(&self) -> Result<Option<&'static str>> {
+        Ok(None)
+    }
+    fn stop(&self) {}
 }
 
-struct Live(Option<File>);
+#[derive(Default)]
+struct Live {
+    mixer: Option<File>,
+    player: RefCell<Option<(&'static str, Child)>>,
+}
 
-impl Master for Live {
-    fn read(&self) -> Result<Record> {
-        let mut bytes = [0; 2];
+fn playback_error(e: io::Error) -> ProtocolError {
+    ProtocolError::new(ErrorCode::Operation, format!("play: {e}"))
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Live {
+    fn status(&self) -> Result<(Record, u8)> {
+        let mut bytes = [0; 5];
         File::open("/dev/mixer")
             .and_then(|mut f| f.read_exact(&mut bytes))
             .map_err(device)?;
-        state(&bytes)?;
-        Ok(bytes)
+        let [level, mute, left, right, output] = bytes;
+        let levels = [level, mute, left, right];
+        state(&levels)?;
+        Ok((levels, output))
     }
-    fn preview(&mut self, [level, mute]: Record) -> Result<()> {
+}
+
+impl Master for Live {
+    fn read(&self) -> Result<Record> {
+        Ok(self.status()?.0)
+    }
+    fn output(&self) -> Result<&'static str> {
+        Ok(match self.status()?.1 {
+            0 => "Null output",
+            1 => "Raspberry Pi 4 analogue (3.5 mm)",
+            2 => "HD Audio",
+            _ => return Err(invalid()),
+        })
+    }
+    fn preview(&mut self, [level, mute, left, right]: Record) -> Result<()> {
         // audiod holds the original gain for the lifetime of this file.
-        if self.0.is_none() {
-            self.0 = Some(
+        if self.mixer.is_none() {
+            self.mixer = Some(
                 OpenOptions::new()
                     .write(true)
                     .open("/dev/mixer")
                     .map_err(device)?,
             );
         }
-        self.0
+        self.mixer
             .as_mut()
             .unwrap()
-            .write_all(&[b'P', level, mute])
+            .write_all(&[b'P', level, mute, left, right])
             .map_err(device)
     }
     fn release(&mut self) {
-        self.0 = None;
+        self.mixer = None;
     }
     fn commit(&mut self, value: Record) -> Result<()> {
         OpenOptions::new()
@@ -125,22 +182,44 @@ impl Master for Live {
         }
         Ok(())
     }
-    fn tone(&self) -> Result<()> {
-        let output = Command::new("/usr/bin/play")
-            .arg("/usr/share/sounds/raven-soundcheck-verification.wav")
-            .output()
-            .map_err(|e| ProtocolError::new(ErrorCode::Operation, format!("play: {e}")))?;
-        if !output.status.success() {
+    fn tone(&self, path: &'static str) -> Result<()> {
+        if self.playing()? == Some(path) {
+            return Ok(());
+        }
+        self.stop();
+        // The module's stdin/stdout carry the Setup protocol.
+        let child = Command::new("/usr/bin/play")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(playback_error)?;
+        *self.player.borrow_mut() = Some((path, child));
+        Ok(())
+    }
+    fn playing(&self) -> Result<Option<&'static str>> {
+        let mut slot = self.player.borrow_mut();
+        let Some((path, child)) = slot.as_mut() else {
+            return Ok(None);
+        };
+        let Some(status) = child.try_wait().map_err(playback_error)? else {
+            return Ok(Some(*path));
+        };
+        *slot = None;
+        if !status.success() {
             return Err(ProtocolError::new(
                 ErrorCode::Operation,
-                format!(
-                    "play: {} {}",
-                    output.status,
-                    String::from_utf8_lossy(&output.stderr)
-                ),
+                format!("play: {status}"),
             ));
         }
-        Ok(())
+        Ok(None)
+    }
+    fn stop(&self) {
+        if let Some((_, mut child)) = self.player.borrow_mut().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -195,15 +274,17 @@ impl<M: Master> SetupModule for Sound<M> {
         for (id, summary, schema) in [
             (
                 SET,
-                "Set master volume and mute",
+                "Set channel volumes, master volume and mute",
                 json!({"type":"object","properties":{
-                "volume":{"type":"integer","minimum":0,"maximum":100},"mute":{"type":"boolean"}
+                "volume":{"type":"integer","minimum":0,"maximum":100},"mute":{"type":"boolean"},
+                "left":{"type":"integer","minimum":0,"maximum":100},
+                "right":{"type":"integer","minimum":0,"maximum":100}
             },"minProperties":1,"additionalProperties":false}),
             ),
             (
                 TEST,
-                "Play the stereo verification recording",
-                json!({"type":"object","properties":{},"additionalProperties":false}),
+                "Test left, right or both output channels",
+                json!({"type":"object","properties":{"channel":{"type":"string","enum":["left","right","both"]}},"additionalProperties":false}),
             ),
         ] {
             builder = builder.capability(CapabilityDescriptor {
@@ -251,9 +332,26 @@ impl<M: Master> SetupModule for Sound<M> {
             ));
         }
         record(draft)?;
-        let mut controls = Vec::new();
+        let output = self.master.output()?;
+        let playing = self.master.playing()?;
+        let mut selector = view_node("destination", ViewNodeKind::Choice)?;
+        selector.label = Some("Output:".into());
+        selector.value = Some(json!(output));
+        selector.required = Some(vec![DROPDOWN_FEATURE.into()]);
+        selector
+            .extensions
+            .insert(OPTIONS_EXTENSION.into(), json!([output]));
+        selector
+            .extensions
+            .insert(DROPDOWN_EXTENSION.into(), json!(true));
+        selector
+            .extensions
+            .insert(EPHEMERAL_EXTENSION.into(), json!(true));
+        let mut controls = vec![selector];
         for (id, label, kind) in [
-            ("volume", "Master volume", ViewNodeKind::Numeric),
+            ("left", "Left Channel", ViewNodeKind::Numeric),
+            ("right", "Right Channel", ViewNodeKind::Numeric),
+            ("volume", "Master", ViewNodeKind::Numeric),
             ("mute", "Mute", ViewNodeKind::Boolean),
         ] {
             let mut node = view_node(id, kind)?;
@@ -270,19 +368,33 @@ impl<M: Master> SetupModule for Sound<M> {
                 features.push(SLIDER_FEATURE.into());
                 node.extensions.insert(
                     SLIDER_EXTENSION.into(),
-                    json!({"min":0,"max":100,"step":5,"suffix":"%"}),
+                    json!({"min":0,"max":100,"step":1,"suffix":"%"}),
                 );
+                let (channel, caption) = match id {
+                    "left" => ("left", "Left Channel"),
+                    "right" => ("right", "Right Channel"),
+                    _ => ("both", "Both Channels"),
+                };
+                let mut test = action_node(
+                    format!("test_{channel}"),
+                    caption,
+                    TEST,
+                    Some(json!({"channel":channel})),
+                )?;
+                test.required = Some(vec![PREVIEW_FEATURE.into()]);
+                test.extensions
+                    .insert(PREVIEW_EXTENSION.into(), json!(true));
+                test.extensions
+                    .insert(INLINE_ACTION_EXTENSION.into(), json!(true));
+                if playing == Some(test_recording(&json!({"channel":channel}))?) {
+                    test.extensions
+                        .insert(BUSY_CAPTION_EXTENSION.into(), json!("Playing..."));
+                }
+                node.children.push(test);
             }
             node.required = Some(features);
             controls.push(node);
         }
-        let mut test = action_node("test", "Test both channels (10 s)", TEST, Some(json!({})))?;
-        test.required = Some(vec![PREVIEW_FEATURE.into()]);
-        test.extensions
-            .insert(PREVIEW_EXTENSION.into(), json!(true));
-        test.extensions
-            .insert(INLINE_ACTION_EXTENSION.into(), json!(true));
-        controls.push(test);
         controls.push(apply_node("save", "Apply")?);
         let view = View {
             title: Some("Sound".into()),
@@ -308,10 +420,11 @@ impl<M: Master> SetupModule for Sound<M> {
         }
         match change {
             None => {
+                self.master.stop();
                 self.master.release();
                 self.preview = None;
             }
-            Some((TEST, _)) => return self.master.tone(),
+            Some((TEST, args)) => return self.master.tone(test_recording(args)?),
             Some((SET, args)) => {
                 let (start, current) = match &self.preview {
                     Some((_, start, current)) => (*start, *current),
@@ -441,7 +554,7 @@ impl<M: Master> SetupModule for Sound<M> {
 
 fn main() -> std::io::Result<()> {
     let mut module = Sound {
-        master: Live(None),
+        master: Live::default(),
         path: "/etc/audio.master".into(),
         preview: None,
     };

@@ -27,6 +27,15 @@ int main(void) {
     CHECK(close(fd) == 0);
     fd = open("/dev/mixer", O_RDWR);
     CHECK(fd >= 0);
+    const unsigned char preview[] = {'P', 57, 0, 80, 81};
+    CHECK(write(fd, preview, sizeof(preview)) == sizeof(preview));
+    int probe = open("/dev/mixer", O_RDONLY);
+    unsigned char status[5];
+    CHECK(probe >= 0 && read(probe, status, sizeof(status)) == sizeof(status));
+    CHECK(status[0] == 57 && status[1] == 0 && status[2] == 80 && status[3] == 81);
+    CHECK(close(probe) == 0);
+    int pair = 0x2850;
+    CHECK(ioctl(fd, SOUND_MIXER_WRITE_VOLUME, &pair) == 0 && pair == 0x2850);
     int level = 0x2828;
     CHECK(ioctl(fd, SOUND_MIXER_WRITE_VOLUME, &level) == 0);
     level = 0;

@@ -68,6 +68,7 @@ pub(crate) struct PendingToggle {
 
 /// Declarative page with its session, negotiated view and form state.
 pub struct PageState {
+    last_caption_poll: Option<std::time::Instant>,
     pub(crate) class: String,
     pub(crate) class_title: String,
     pub(crate) page: String,
@@ -947,6 +948,7 @@ impl App {
         let synced_fields = baseline_fields.clone();
         let baseline_view = view.clone();
         let state = PageState {
+            last_caption_poll: None,
             class: class.to_owned(),
             class_title: class_title.clone(),
             page: page.to_owned(),
@@ -1146,11 +1148,63 @@ impl App {
         }
     }
 
+    // Merge transient captions only: a full reload would overwrite local edits.
+    fn refresh_action_captions(&mut self, force: bool) -> bool {
+        use raven_setup::sdk::view::BUSY_CAPTION_EXTENSION as BUSY;
+        let Screen::Page(page) = &mut self.screen else {
+            return false;
+        };
+        if !force
+            && (page
+                .last_caption_poll
+                .is_some_and(|t| t.elapsed().as_millis() < 250)
+                || !page
+                    .fields
+                    .values()
+                    .filter_map(|f| f.slider_action.as_ref())
+                    .any(|(id, _)| {
+                        find_node(&page.view, id).is_some_and(|n| n.extensions.contains_key(BUSY))
+                    }))
+        {
+            return false;
+        }
+        page.last_caption_poll = Some(std::time::Instant::now());
+        let result = self.plane.view(&self.caller, &page.session, &page.page);
+        let mut changed = false;
+        for (id, _) in page
+            .fields
+            .values()
+            .filter_map(|f| f.slider_action.as_ref())
+        {
+            let Some(node) = find_node_mut(&mut page.view.nodes, id) else {
+                continue;
+            };
+            let caption = result
+                .as_ref()
+                .ok()
+                .and_then(|r| find_node(&r.view, id))
+                .and_then(|n| n.extensions.get(BUSY))
+                .filter(|v| v.is_string());
+            if node.extensions.get(BUSY) != caption {
+                changed = true;
+                node.extensions.remove(BUSY);
+                if let Some(value) = caption {
+                    node.extensions.insert(BUSY.into(), value.clone());
+                }
+            }
+        }
+        if let Err(error) = result {
+            self.show_error(&error);
+            return true;
+        }
+        changed
+    }
+
     /// Periodic housekeeping (confirmed-commit deadlines, progress refresh).
     /// Returns whether a redraw is needed.
     pub fn tick(&mut self) -> bool {
         let caller = self.caller.clone();
-        let mut changed = false;
+        let mut changed = self.refresh_action_captions(false);
         let expired = match self.plane.tick() {
             Ok(expired) => expired,
             Err(error) => {
@@ -1208,6 +1262,20 @@ impl App {
     }
 
     fn handle_page_key(&mut self, key: KeyEvent) -> bool {
+        let key = if key.code == KeyCode::Char(' ')
+            && match self.current_focus() {
+                Some(FocusItem::Action(_) | FocusItem::Discard) => true,
+                Some(FocusItem::Field(id)) => matches!(&self.screen, Screen::Page(p)
+                if p.fields.get(&id).is_some_and(|f| f.slider_action.is_some())),
+                _ => false,
+            } {
+            KeyEvent {
+                code: KeyCode::Enter,
+                ..key
+            }
+        } else {
+            key
+        };
         if self.handle_focused_dropdown_key(&key) {
             return true;
         }
@@ -1530,7 +1598,7 @@ impl App {
                 KeyCode::Esc => {
                     keep = false;
                 }
-                KeyCode::Enter | KeyCode::Char('a') => {
+                KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('a') => {
                     let plan = plan_overlay.plan.clone();
                     keep = false;
                     self.apply_plan(plan);
@@ -1717,7 +1785,9 @@ impl App {
                 }
                 KeyCode::Up => move_schema_focus(state, -1),
                 KeyCode::Down => move_schema_focus(state, 1),
-                KeyCode::Enter => {
+                KeyCode::Enter | KeyCode::Char(' ')
+                    if key.code == KeyCode::Enter || state.focus >= state.form.fields.len() =>
+                {
                     if state.focus >= state.form.fields.len() {
                         let (valid, arguments) = match state.form.validate() {
                             Ok(arguments) => (true, Some(arguments)),
@@ -2408,6 +2478,12 @@ impl App {
     }
 
     fn commit_field(&mut self, id: &str) {
+        if let Screen::Page(page) = &self.screen
+            && let Some((action, _)) = page.fields.get(id).and_then(|f| f.slider_action.clone())
+        {
+            self.invoke_action(&action);
+            return;
+        }
         if self.open_choice_for_field(id) {
             return;
         }
@@ -2775,6 +2851,12 @@ impl App {
                     .preview(&self.caller, &page.session, &capability, &arguments)
             {
                 self.show_error(&error);
+            } else if page
+                .fields
+                .values()
+                .any(|f| f.slider_action.as_ref().is_some_and(|(key, _)| key == id))
+            {
+                self.refresh_action_captions(true);
             }
             return;
         }

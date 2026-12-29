@@ -247,8 +247,16 @@ mod program {
             if file < MASTER {
                 return Err(Errno::EBADF.into());
             }
-            let record = with_mixer(|mixer| mixer.master());
-            let data = &record[offset.min(2) as usize..];
+            let [level, mute, left, right] = with_mixer(|mixer| mixer.levels());
+            // The first two bytes remain the legacy master control. Output
+            // identity is observed from the active sink, never persisted.
+            let output = match SINK_PATH.lock().as_deref() {
+                Some("vcaudio:out0") => 1,
+                Some(_) => 2,
+                None => 0,
+            };
+            let record = [level, mute, left, right, output];
+            let data = &record[offset.min(5) as usize..];
             let len = data.len().min(buffer.len());
             buffer[..len].copy_from_slice(&data[..len]);
             Ok(len)
@@ -257,7 +265,9 @@ mod program {
         fn write(&mut self, file: u64, _offset: u64, buffer: &[u8]) -> HandlerResult<usize> {
             if file >= MASTER {
                 with_mixer(|mixer| match buffer {
-                    [b'P', level, mute] => mixer.preview_master(file, &[*level, *mute]),
+                    [b'P', data @ ..] if matches!(data.len(), 2 | 4) => {
+                        mixer.preview_master(file, data)
+                    }
                     _ => mixer.set_master(buffer),
                 })?;
                 return Ok(buffer.len());
@@ -380,15 +390,19 @@ mod program {
     fn main(args: raven_rt::Args) -> i32 {
         match raven_rt::fs::open("file:/etc/audio.master", 0) {
             Ok(mut file) => {
-                let mut record = [0; 3];
-                if !matches!(file.read(&mut record), Ok(2))
-                    || with_mixer(|m| m.set_master(&record[..2])).is_err()
-                {
+                let mut record = [0; 5];
+                let valid = match file.read(&mut record) {
+                    Ok(n @ (2 | 4)) => with_mixer(|m| m.set_master(&record[..n])).is_ok(),
+                    _ => false,
+                };
+                if !valid {
                     raven_rt::console_eprintln!("audiod: invalid master settings, muted");
                     let _ = with_mixer(|m| m.set_master(&[0, 1]));
                 }
             }
-            Err(Errno::ENOENT) => {}
+            Err(Errno::ENOENT) => {
+                let _ = with_mixer(|m| m.set_master(&[85, 0, 100, 100]));
+            }
             Err(_) => {
                 raven_rt::console_eprintln!("audiod: cannot read master settings, muted");
                 let _ = with_mixer(|m| m.set_master(&[0, 1]));

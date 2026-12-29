@@ -281,7 +281,7 @@ fn changed_fields_get_tinted_background_and_restore_clears_it() {
         .position(|row| row.contains("Preset"))
         .expect("preset row") as u16;
     let preset_x = char_col(&rows[preset_y as usize], "Preset") as u16;
-    for x in [preset_x, content_x, width - 1] {
+    for x in [preset_x, content_x + 1, width - 4] {
         assert_eq!(
             buf.cell((x, preset_y)).expect("tinted cell").bg,
             tint,
@@ -362,7 +362,7 @@ fn changed_text_and_checkbox_fields_highlight_and_revert_cleanly() {
         .position(|row| row.contains("Hostname"))
         .expect("hostname row") as u16;
     let host_x = char_col(&rows[host_y as usize], "Hostname") as u16;
-    for x in [host_x, content_x, width - 1] {
+    for x in [host_x, content_x + 1, width - 4] {
         assert_eq!(
             buf.cell((x, host_y)).expect("changed text cell").bg,
             tint,
@@ -398,7 +398,7 @@ fn changed_text_and_checkbox_fields_highlight_and_revert_cleanly() {
     let ssh_x = char_col(&rows[ssh_y as usize], "Enable SSH") as u16;
     assert_eq!(buf.cell((ssh_x, ssh_y)).expect("changed checkbox").bg, tint);
     assert_eq!(
-        buf.cell((width - 1, ssh_y))
+        buf.cell((width - 4, ssh_y))
             .expect("checkbox trailing cell")
             .bg,
         tint
@@ -809,7 +809,7 @@ fn panel_actions_and_discard_are_bottom_left_aligned_with_title() {
         "one empty line below the button row"
     );
     assert_eq!(
-        buf.cell((content_x, action_row))
+        buf.cell((content_x + 1, action_row))
             .expect("action left edge")
             .bg,
         theme.divider,
@@ -822,7 +822,7 @@ fn panel_actions_and_discard_are_bottom_left_aligned_with_title() {
     let title: String = rows[title_y].chars().skip(content_x as usize).collect();
     assert_eq!(
         title.find("Themes"),
-        Some(2),
+        Some(1),
         "title text starts at the same column as content and button labels: {title:?}"
     );
 }
@@ -918,7 +918,7 @@ fn page_actions_are_pinned_bottom_left_while_body_scrolls() {
     );
     let theme = *app.theme();
     assert_eq!(
-        buf.cell((content_x, action_y))
+        buf.cell((content_x + 1, action_y))
             .expect("pinned button left edge")
             .bg,
         theme.primary,
@@ -1380,7 +1380,7 @@ fn network_page_is_spaced_aligned_and_has_unique_headings() {
     let buf = render_buffer(&mut app, width, height);
     let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
     let nav_width = (width / 4).clamp(26, 34);
-    let content_x = (nav_width + 2) as usize;
+    let content_x = (nav_width + 3) as usize;
     let content_rows: Vec<String> = rows
         .iter()
         .skip(1)
@@ -2330,6 +2330,43 @@ fn error_dialog_uses_crush_frame_and_shows_code_and_message() {
     assert!(rows.last().expect("footer").contains("Enter/Esc close"));
     app.handle_key(key(KeyCode::Esc));
     assert!(app.overlay().is_none(), "Esc closes error dialog");
+}
+
+#[test]
+fn shared_page_margins_cover_browser_forms_and_tables() {
+    let (mut app, _root, _theme) = demo_app();
+    for page in [
+        None,
+        Some(("system", "general")),
+        Some(("system", "advanced")),
+        Some(("storage", "filesystems")),
+    ] {
+        if let Some((class, id)) = page {
+            app.open_page(class, id).unwrap();
+        }
+        for width in [80, 102, 132] {
+            let buf = render_buffer(&mut app, width, 36);
+            let left = (width / 4).clamp(26, 34) + 3;
+            let right = width - 4;
+            assert!(
+                (left..=right).all(|x| buf[(x, 1)].symbol() == " "),
+                "{page:?}"
+            );
+            assert_ne!(buf[(left, 2)].symbol(), " ", "{page:?}");
+            assert_eq!(buf[(right, 2)].symbol(), "/", "{page:?}");
+            for y in 1..35 {
+                for x in [left - 1, left - 2, right + 1, right + 2, right + 3] {
+                    if x == left - 2 && matches!(buf[(x, y)].symbol(), "▸" | ">") {
+                        continue;
+                    }
+                    if x == right + 2 && matches!(buf[(x, y)].symbol(), "┃" | "│" | "#" | "|") {
+                        continue;
+                    }
+                    assert_eq!(buf[(x, y)].symbol(), " ", "{page:?} {width} {x},{y}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

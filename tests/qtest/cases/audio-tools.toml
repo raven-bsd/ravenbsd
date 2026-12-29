@@ -38,6 +38,18 @@ wait = '^raven# $'
 timeout_secs = 300
 
 [[step]]
+send = "mixer master\n"
+delay_ms = 100
+
+[[step]]
+wait = '^85 0$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 30
+
+[[step]]
 send = "play /etc/tone440.wav\n"
 delay_ms = 100
 
@@ -138,7 +150,7 @@ send = "/usr/libexec/raven/modules/sound/sound-module < /etc/preview.jsonl\n"
 delay_ms = 100
 
 [[step]]
-wait = '"running":\{"mute":false,"volume":35\}'
+wait = '"running":\{"left":80,"mute":false,"right":81,"volume":57\}'
 timeout_secs = 30
 
 [[step]]

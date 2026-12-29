@@ -66,6 +66,8 @@ pub const SLIDER_EXTENSION: &str = "x-setup-slider";
 pub const SLIDER_FEATURE: &str = "view.numeric.slider";
 /// Request a temporary preview for this bound field or action, never a draft mutation.
 pub const PREVIEW_EXTENSION: &str = "x-setup-preview";
+/// Temporary inline action caption. Refresh while present, without replacing draft fields.
+pub const BUSY_CAPTION_EXTENSION: &str = "x-setup-busy-caption";
 /// Frontend supports reversible live previews on bound controls.
 pub const PREVIEW_FEATURE: &str = "view.preview";
 

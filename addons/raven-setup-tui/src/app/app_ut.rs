@@ -1187,6 +1187,140 @@ fn optional_fallback_view_uses_declared_fallback() {
 }
 
 #[test]
+fn slider_rows_align_readouts_and_equal_width_buttons_on_console() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let active = Arc::new(AtomicBool::new(false));
+    let busy = active.clone();
+    use raven_setup::sdk::view::{SLIDER_EXTENSION, SLIDER_FEATURE};
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities("fixture", false, json!({"type":"object","properties":{}})),
+        json!({}),
+        move |_, _| {
+            let mut choice = node(
+                "destination",
+                ViewNodeKind::Choice,
+                "Destination:",
+                json!("Local"),
+            );
+            choice.required = Some(vec!["view.choice.dropdown".into()]);
+            choice
+                .extensions
+                .insert(OPTIONS_EXTENSION.into(), json!(["Local"]));
+            choice
+                .extensions
+                .insert(DROPDOWN_EXTENSION.into(), json!(true));
+            let mut fields = vec![choice];
+            for (id, label, n) in [
+                ("a", "First control", 80),
+                ("b", "Second", 81),
+                ("c", "Total", 100),
+            ] {
+                let mut field = node(id, ViewNodeKind::Numeric, "Hidden label", json!(n));
+                let mut button = raven_setup::sdk::view::action_node(
+                    format!("check_{id}"),
+                    label,
+                    "fixture.set",
+                    Some(json!({})),
+                )
+                .unwrap();
+                button
+                    .extensions
+                    .insert(INLINE_ACTION_EXTENSION.into(), json!(true));
+                button.extensions.insert(
+                    raven_setup::sdk::view::PREVIEW_EXTENSION.into(),
+                    json!(true),
+                );
+                button.required = Some(vec![raven_setup::sdk::view::PREVIEW_FEATURE.into()]);
+                if id == "a" && busy.load(Ordering::Relaxed) {
+                    button.extensions.insert(
+                        raven_setup::sdk::view::BUSY_CAPTION_EXTENSION.into(),
+                        json!("Working..."),
+                    );
+                }
+                field.children.push(button);
+                field.required = Some(vec![SLIDER_FEATURE.into()]);
+                field.extensions.insert(
+                    SLIDER_EXTENSION.into(),
+                    json!({"min":0,"max":100,"step":1,"suffix":"%"}),
+                );
+                fields.push(field);
+            }
+            simple_view("Main", fields)
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("slider-layout");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").unwrap();
+    for width in [80, 102, 132] {
+        let buf = crate::render::render_buffer(&mut app, width, 30);
+        let rows = buffer_rows(&buf, buf.area);
+        assert!(rows.iter().any(|r| r.contains("Local") && r.contains('▼')));
+        assert!(!rows.iter().any(|r| r.contains("Hidden label")));
+        for (label, percent) in [
+            ("First control", "80%"),
+            ("Second", "81%"),
+            ("Total", "100%"),
+        ] {
+            let y = rows.iter().position(|r| r.contains(label)).unwrap();
+            let row = &rows[y];
+            let x = width - 3 - 17;
+            let left = (width / 4).clamp(26, 34) + 3;
+            assert_eq!(char_col(row, "━"), usize::from(left));
+            assert_eq!(buf[(width - 4, 2)].symbol(), "/");
+            assert_eq!(buf[(width - 3, 2)].symbol(), " ");
+            assert_eq!(buf[(left, 2)].symbol(), "M");
+            assert_eq!(char_col(row, "%"), usize::from(x - 3), "{row}");
+            assert!(
+                row.contains(percent) && row.contains('┃') && !row.contains('⚪'),
+                "{row}"
+            );
+            let bg = buf[(x, y as u16)].bg;
+            assert_ne!(bg, buf[(x - 1, y as u16)].bg);
+            assert!((x..x + 17).all(|c| buf[(c, y as u16)].bg == bg));
+            assert_ne!(bg, buf[(x + 17, y as u16)].bg);
+        }
+    }
+    active.store(true, Ordering::Relaxed);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(fixture.call_count("preview"), 1);
+    let buf = crate::render::render_buffer(&mut app, 102, 30);
+    assert!(buffer_text(&buf, buf.area).contains("Working..."));
+    assert_eq!(page(&app).fields["a"].control.text(), "81");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        app.current_focus(),
+        Some(FocusItem::Action("check_a".into()))
+    );
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(fixture.call_count("preview"), 2);
+    active.store(false, Ordering::Relaxed);
+    if let Screen::Page(p) = &mut app.screen {
+        p.last_caption_poll = None;
+    }
+    assert!(app.tick());
+    let buf = crate::render::render_buffer(&mut app, 102, 30);
+    assert!(buffer_text(&buf, buf.area).contains("First control"));
+    assert_eq!(page(&app).fields["a"].control.text(), "81");
+}
+
+#[test]
 fn opt_in_slider_previews_without_applying_and_releases_on_discard() {
     use raven_setup::sdk::view::{
         PREVIEW_EXTENSION, PREVIEW_FEATURE, SLIDER_EXTENSION, SLIDER_FEATURE,
@@ -1239,7 +1373,7 @@ fn opt_in_slider_previews_without_applying_and_releases_on_discard() {
     assert_eq!(fixture.call_count("preview"), 1);
     assert_eq!(fixture.call_count("apply"), 0);
     press(&mut app, KeyCode::Tab);
-    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char(' '));
     assert_eq!(fixture.call_count("release"), 1);
     assert_eq!(page(&app).fields["level"].control.text(), "20");
 }
@@ -2074,7 +2208,8 @@ fn capability_schema_form_validates_and_invokes() {
             overlay_name(other.as_ref())
         ),
     }
-    press_event(&mut app, ctrl('s'));
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char(' '));
     assert!(
         fixture
             .log_entries()

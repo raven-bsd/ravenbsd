@@ -354,9 +354,9 @@ fn oss_negotiates_pcm_and_shares_master() {
     assert_eq!(m.oss(id, 0xc0045003, 0), Ok(0));
     assert_eq!(m.oss(id, 0xc0045002, 44100), Ok(44100));
     assert_eq!(m.view(id).unwrap().format, mono(44100));
-    assert_eq!(m.oss(id, 0xc0044d00, 0x283c), Ok(0x3232));
-    assert_eq!(m.master(), [50, 0]);
-    assert_eq!(m.oss(id, 0x40044d00, 0), Ok(0x3232));
+    assert_eq!(m.oss(id, 0xc0044d00, 0x283c), Ok(0x283c));
+    assert_eq!(m.levels(), [100, 0, 60, 40]);
+    assert_eq!(m.oss(id, 0x40044d00, 0), Ok(0x283c));
     assert_eq!(m.oss(id, 0xdeadbeef, 0), Err(Errno::ENOTTY));
     m.write(id, &pcm(&[400; 10])).unwrap();
     assert_eq!(m.view(id).unwrap().state, StreamState::Running);
@@ -379,6 +379,26 @@ fn temporary_master_restores_on_owner_close_only() {
     m.set_master(&[25, 0]).unwrap();
     m.release_preview(1);
     assert_eq!(m.master(), [25, 0]);
+}
+
+#[test]
+fn channel_levels_combine_with_master_and_restore_after_preview() {
+    let mut m = Mixer::new();
+    m.set_master(&[57, 0, 80, 81]).unwrap();
+    let mut samples = [10000, 10000, -10000, -10000];
+    let id = started(&mut m, cd());
+    m.write(id, &pcm(&samples)).unwrap();
+    m.mix_period(&mut samples).unwrap();
+    assert_eq!(samples, [4560, 4617, -4560, -4617]);
+    m.set_master(&[100, 0]).unwrap();
+    assert_eq!(m.levels(), [100, 0, 80, 81]);
+    m.preview_master(1, &[100, 0, 0, 100]).unwrap();
+    m.write(id, &pcm(&samples)).unwrap();
+    m.mix_period(&mut samples).unwrap();
+    assert_eq!(samples, [0, 4617, 0, -4617]);
+    assert!(m.set_master(&[100, 0, 101, 100]).is_err());
+    m.release_preview(1);
+    assert_eq!(m.levels(), [100, 0, 80, 81]);
 }
 
 #[test]

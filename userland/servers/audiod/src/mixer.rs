@@ -256,8 +256,8 @@ pub trait DeviceSink {
 
 /// The `audio:out0` device state.
 pub struct Mixer {
-    master: [u8; 2],
-    preview: Option<(u64, [u8; 2])>,
+    master: [u8; 4],
+    preview: Option<(u64, [u8; 4])>,
     streams: BTreeMap<u64, Stream>,
     next_id: u64,
     auto_pump: bool,
@@ -275,7 +275,7 @@ impl Mixer {
     pub fn new() -> Self {
         Self {
             streams: BTreeMap::new(),
-            master: [100, 0],
+            master: [100, 0, 100, 100],
             preview: None,
             next_id: 1,
             auto_pump: true,
@@ -284,15 +284,29 @@ impl Mixer {
 
     /// `audio:master` contains a percentage and an independent mute flag.
     pub fn master(&self) -> [u8; 2] {
+        [self.master[0], self.master[1]]
+    }
+
+    /// Master percentage, mute flag, left and right channel percentages.
+    pub fn levels(&self) -> [u8; 4] {
         self.master
     }
 
     /// Reject malformed records without changing the last valid settings.
     pub fn set_master(&mut self, data: &[u8]) -> Result<(), Errno> {
-        let &[level @ 0..=100, muted @ 0..=1] = data else {
-            return Err(Errno::EINVAL);
+        self.master = match *data {
+            [level @ 0..=100, muted @ 0..=1] => {
+                let [_, _, left, right] = self.master;
+                [level, muted, left, right]
+            }
+            [
+                level @ 0..=100,
+                muted @ 0..=1,
+                left @ 0..=100,
+                right @ 0..=100,
+            ] => [level, muted, left, right],
+            _ => return Err(Errno::EINVAL),
         };
-        self.master = [level, muted];
         self.preview = None;
         Ok(())
     }
@@ -319,14 +333,18 @@ impl Mixer {
     }
 
     fn apply_master(&self, out: &mut [i16]) {
-        match self.master {
-            [_, 1] | [0, _] => out.fill(0),
-            [100, _] => {}
-            [level, _] => {
-                for sample in out {
-                    *sample = clamp_i16(i64::from(*sample) * i64::from(level) / 100);
-                }
-            }
+        let [level, mute, left, right] = self.master;
+        if mute != 0 || level == 0 {
+            out.fill(0);
+            return;
+        }
+        let gain = [left, right].map(|v| i32::from(v) * i32::from(level));
+        if gain == [10000, 10000] {
+            return;
+        }
+        for (i, sample) in out.iter_mut().enumerate() {
+            // S16 times 100² fits i32. Round only once, towards zero.
+            *sample = (i32::from(*sample) * gain[i % 2] / 10000) as i16;
         }
     }
 
@@ -371,11 +389,20 @@ impl Mixer {
             0xc004_4d00 | 0x4004_4d00 => {
                 if request == 0xc004_4d00 {
                     let [l, r, _, _] = arg.to_le_bytes();
-                    // The analogue output has one master slider.
-                    self.set_master(&[(l.min(100) + r.min(100)) / 2, 0])?;
+                    let (l, r) = (l.min(100), r.min(100));
+                    if l == r {
+                        self.set_master(&[l, 0, 100, 100])?;
+                    } else {
+                        self.set_master(&[100, 0, l, r])?;
+                    }
                 }
-                let [level, mute] = self.master();
-                return Ok(if mute == 0 { i32::from(level) * 257 } else { 0 });
+                let [level, mute, l, r] = self.levels();
+                let effective = |v| i32::from(level) * i32::from(v) / 100;
+                return Ok(if mute == 0 {
+                    effective(l) | (effective(r) << 8)
+                } else {
+                    0
+                });
             }
             _ if id == u64::MAX => return Err(Errno::ENOTTY),
             _ => {}

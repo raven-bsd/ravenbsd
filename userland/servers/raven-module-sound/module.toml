@@ -25,9 +25,9 @@ order = 10
 [[capability_meta]]
 id = "sound.configure"
 kind = "mutation"
-summary = "Set master volume and mute"
+summary = "Set channel volumes, master volume and mute"
 
 [[capability_meta]]
 id = "sound.test"
 kind = "mutation"
-summary = "Play the stereo verification recording"
+summary = "Test left, right or both output channels"

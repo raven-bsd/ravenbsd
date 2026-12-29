@@ -5,8 +5,10 @@
 .Os
 .Sh NAME
 .Nm mixer
-.Nd set the volume, mute or query the status of an audio: stream
+.Nd control output volume and mute or query an audio stream
 .Sh SYNOPSIS
+.Nm
+.Cm master Op Ar percent Ar muted
 .Nm
 .Cm volume Ar percent
 .Nm
@@ -15,17 +17,23 @@
 .Cm status
 .Sh DESCRIPTION
 .Nm
-opens a control stream on
-.Dv audio:out0
-and applies the B40 protocol operations to it.
+controls the shared output through
+.Dv audio:master .
+.Cm master
+reads the master percentage and mute flag, or writes both when given
+a percentage from 0 to 100 and a flag of 0 or 1.
 .Cm volume
-maps 0 to 100 percent onto the Q15 left/right gain (100 percent is 32768);
+sets the master percentage and clears mute.
 .Cm mute
-sets both channels to zero;
+silences both channels while retaining their levels.
 .Cm status
-prints the stream position, underrun count and state.
+opens a stream on
+.Dv audio:out0
+and prints its position, underrun count and state.
 .Pp
-The operation applies to the control stream; a device-wide mixer is the HDA path (B44).
+System \(-> Sound in Raven Setup provides separate left and right channel
+percentages. Each channel is scaled by its percentage times the master
+percentage. Master changes preserve the channel settings.
 .Sh EXIT STATUS
 .Bl -tag -width Ds -compact
 .It 0
