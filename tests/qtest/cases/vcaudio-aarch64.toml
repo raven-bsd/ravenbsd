@@ -13,6 +13,8 @@ regex = 'vcaudio: donor device_private passed'
 [[expect]]
 regex = 'vchiq: NetBSD core and slot layout passed'
 [[expect]]
+regex = 'vchiq: delayed master and timeout passed'
+[[expect]]
 regex = 'vchiq: 512 event round trips, mean [1-9][0-9]* ns'
 [[expect]]
 regex = 'vcaudio: worker, events and PCM passed'

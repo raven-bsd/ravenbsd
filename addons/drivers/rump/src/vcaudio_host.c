@@ -19,6 +19,14 @@ extern int vchiq_events_init(void);
 extern int vchiq_publish_slots(void);
 extern void vchiq_wait_event(void);
 static uint32_t slot_address;
+static void *slot_base;
+extern int raven_vchiq_wait_master(void *, unsigned, void (*)(void));
+
+static void
+wait_one_ms(void)
+{
+	delay(1000);
+}
 
 /* OPEN transfers its attachment. Keep the original for audiod restarts. */
 int
@@ -112,6 +120,9 @@ bcmmbox_write(uint8_t channel, uint32_t address)
 {
 	if (channel != 3 || address != slot_address || vchiq_publish_slots() != 0)
 		panic("vchiq mailbox rejected");
+	if (raven_vchiq_wait_master(slot_base, 2000, wait_one_ms))
+		panic("vchiq: VideoCore master not ready after 2000 waits");
+	rump_host_printf("vchiq: VideoCore master ready\n");
 }
 
 void *audio_private(device_t dev) __asm__("device_private");
@@ -205,6 +216,7 @@ main(int argc, char **argv)
 		if (raven_vchiq_slots_test())
 			panic("vchiq: NetBSD slot layout failed");
 		rump_host_printf("vchiq: NetBSD core and slot layout passed\n");
+		rump_host_printf("vchiq: delayed master and timeout passed\n");
 		if (vchiq_event_test() || raven_audio_pcm_test())
 			panic("vcaudio: selftest failed");
 		rump_host_printf("vcaudio: worker, events and PCM passed\n");
@@ -223,6 +235,7 @@ main(int argc, char **argv)
 	if (!slots || !pcm || raven_audio_prepare(pcm))
 		panic("vchiq: failed to prepare PCM or platform connection");
 	rump_host_dma_configure(SLOTS, slots, SLOT_BYTES, info.bus);
+	slot_base = slots;
 	bus_dma_tag_t tag = NULL;
 	if (bus_dma_tag_create(NULL, 4096, 0, 0, BUS_SPACE_MAXADDR,
 	    NULL, NULL, SLOT_BYTES, 1, SLOT_BYTES, 0, NULL, NULL, &tag))

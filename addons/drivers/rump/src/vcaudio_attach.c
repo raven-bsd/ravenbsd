@@ -26,6 +26,34 @@ raven_device_private_test(void *dev, void *expected)
 	return device_private(dev) == expected ? 0 : EIO;
 }
 
+/* INIT only wakes platd. Do not return to the donor's connected callbacks
+ * until the remote master has actually initialised its half of slot zero. */
+int
+raven_vchiq_wait_master(void *slots, unsigned retries, void (*pause_ms)(void))
+{
+	VCHIQ_SLOT_ZERO_T *z = slots;
+	for (unsigned n = 0; ; ++n) {
+		if (le32toh(__atomic_load_n(&z->master.initialised,
+		    __ATOMIC_ACQUIRE)) == 1) {
+			__asm__ volatile("dmb sy" ::: "memory");
+			return 0;
+		}
+		if (n == retries)
+			return ETIMEDOUT;
+		pause_ms();
+	}
+}
+
+static VCHIQ_SLOT_ZERO_T *test_slots;
+static unsigned test_waits;
+
+static void
+fake_wait(void)
+{
+	if (++test_waits == 25)
+		test_slots->master.initialised = htole32(1);
+}
+
 /* Exercise donor code without publishing a bus address or accessing MMIO. */
 int
 raven_vchiq_slots_test(void)
@@ -42,6 +70,17 @@ raven_vchiq_slots_test(void)
 	    le32toh(z->slot_zero_size) == sizeof(*z) &&
 	    le32toh(z->master.slot_last) + 1 == le32toh(z->slave.slot_sync) &&
 	    le32toh(z->slave.slot_last) + 1 == VCHIQ_SLOT_ZERO_SLOTS + 64;
+	if (valid) {
+		test_slots = z;
+		test_waits = 0;
+		z->slave.initialised = htole32(1);
+		valid = raven_vchiq_wait_master(z, 10, fake_wait) == ETIMEDOUT &&
+		    test_waits == 10 &&
+		    raven_vchiq_wait_master(z, 15, fake_wait) == 0 &&
+		    raven_vchiq_wait_master(z, 0, fake_wait) == 0 &&
+		    test_waits == 25;
+		test_slots = NULL;
+	}
 	kmem_free(area, size + VCHIQ_SLOT_SIZE);
 	return valid ? 0 : EIO;
 }

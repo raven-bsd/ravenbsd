@@ -261,6 +261,8 @@ impl Vchiq {
                             Ok(_worker) => {
                                 if let Err(err) = handler.backend.publish_vchiq(word) {
                                     console_println!("platd: VCHIQ mailbox: {}", err.description());
+                                } else {
+                                    console_println!("platd: VCHIQ slots published");
                                 }
                                 server.run(&mut handler)
                             }

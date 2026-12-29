@@ -136,3 +136,20 @@ This tests whether CPU contention explains the HDMI-dependent gaps. DTrace
 syscall probes cannot distinguish CPU contention from firmware delays.
 Retest on the board with HDMI attached and after a hot-plug cycle; check
 the displayed mode, worker signal intervals and headphone output together.
+
+## Remote readiness at boot
+
+On 6da5994de, local VCHIQ initialisation at 0.447 s was followed by AUDS
+attachment at 0.458 s and `videocore not initialized` at 0.468 s. This
+precedes the first periodic EDID check. The donor tests remote readiness
+ten times with 500 µs delays. Raven's INIT signal merely wakes platd;
+the platform worker still has to publish the slot address asynchronously.
+The failed boot did not record whether publication occurred in time.
+
+After signaling INIT once, wait in the host mailbox adapter for the
+coherent slot-zero master.initialised flag before connected callbacks.
+Check immediately and after at most 2000 one-millisecond sleeps. Keep the
+donor check, never republish, and fail closed on timeout. Log the platform
+write and the host observation separately. The self-test simulates a late
+master and timeout with the slave already ready. Real readiness requires
+booting with the hardware grants and receiving a subsequent AUDS completion.
