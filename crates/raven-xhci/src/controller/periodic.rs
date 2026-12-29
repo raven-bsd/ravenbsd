@@ -50,6 +50,49 @@ pub struct Completion {
 }
 
 impl<S: Seam> Controller<S> {
+    /// Cancel one pipe without resetting other interfaces. Any failed stop/drop
+    /// leaves the DMA reservation quarantined until Disable Slot or HC reset.
+    pub fn close_iso(&mut self, h: Handle) -> Result<(), XhciError> {
+        let pipe = self
+            .periodic
+            .iter_mut()
+            .find(|p| p.id == h.0)
+            .ok_or(XhciError::Access)?;
+        pipe.stopped = true;
+        let (slot, dci) = (pipe.slot, pipe.dci);
+        self.select_device(slot)?;
+        self.command(Trb {
+            parameter: 0,
+            status: 0,
+            control: (15 << 10) | (u32::from(dci) << 16) | (u32::from(slot) << 24),
+        })?;
+        let last = self
+            .periodic
+            .iter()
+            .filter(|p| p.slot == slot && p.id != h.0)
+            .map(|p| p.dci)
+            .max()
+            .unwrap_or(1)
+            .max(if self.interrupt_slot == slot {
+                self.interrupt_dci
+            } else {
+                1
+            });
+        let mut ctx = [0; MAX_INPUT_CONTEXT];
+        let stride = self.context_size;
+        ctx[..4].copy_from_slice(&(1u32 << dci).to_le_bytes());
+        ctx[4] = 1;
+        ctx[stride..stride + 4].copy_from_slice(&(u32::from(last) << 27).to_le_bytes());
+        encode_topology(stride, self.topology, &mut ctx)?;
+        self.seam
+            .dma_write_bytes(INPUT_CONTEXT_OFFSET, &ctx[..input_context_size(stride)])?;
+        self.command(
+            Trb::configure_endpoint(slot, self.dma(INPUT_CONTEXT_OFFSET))
+                .ok_or(XhciError::Slot(slot))?,
+        )?;
+        self.periodic.retain(|p| p.id != h.0);
+        Ok(())
+    }
     pub(super) fn periodic_floor(&self) -> usize {
         self.periodic
             .iter()

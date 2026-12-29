@@ -51,6 +51,16 @@ fn periodic_duplex_uses_disjoint_banks_and_short_input_lengths() {
     assert_eq!(c.reap_iso(&a, &mut []).unwrap().unwrap().actual, 192);
     c.submit_iso(&a, Some(&[6; 192])).unwrap();
     assert!(!crate::read_trb(&c.seam, out).unwrap().cycle());
+    // Completion queued immediately before cancellation must not migrate
+    // into the new generation when the DMA bank is reused.
+    c.submit_iso(&b, None).unwrap();
+    c.seam
+        .complete(Trb::transfer_event(slot, 5, 1, c.dma(input + 16)).unwrap());
+    c.close_iso(b).unwrap();
+    assert_eq!(c.periodic_floor(), out);
+    let b = c.open_iso(&claims, &mic, 1, 0x82).unwrap();
+    c.submit_iso(&b, None).unwrap();
+    assert_eq!(c.reap_iso(&b, &mut bytes).unwrap(), None);
     c.disable_slot(slot).unwrap();
     assert_eq!(c.periodic_floor(), c.seam.dma_len());
     assert!(c.submit_iso(&a, Some(&[6; 192])).is_err());

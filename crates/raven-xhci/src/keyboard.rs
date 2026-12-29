@@ -267,7 +267,8 @@ impl<S: Seam> ControlTransport for Adapter<'_, S> {
     }
 }
 
-fn enumerate<S: Seam>(
+/// Enumerate the addressed device before selecting any class driver.
+pub fn enumerate<S: Seam>(
     controller: &mut Controller<S>,
     pool: &mut AddressPool,
     trace: bool,
