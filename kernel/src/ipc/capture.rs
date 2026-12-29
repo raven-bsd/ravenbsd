@@ -772,6 +772,7 @@ impl Drop for Capture {
         let diagnose = trace_s907();
         let targets_before = if diagnose { remote_notifications() } else { 0 };
         let mut server_root = 0u64;
+        let mut server_lease = None;
         let mut released = true;
         let mut unmap = raven_rmm::UnmapRange::default();
         let mut detached_tables = DetachedTables::new();
@@ -780,17 +781,26 @@ impl Drop for Capture {
             let mut space = self.server.address_space.lock();
             if let Some(space) = space.as_mut() {
                 server_root = space.root().0;
-                match space.mapper() {
-                    Ok(mut mapper) => match VirtAddr::new(self.base) {
-                        Some(virt) => {
-                            match mapper.unmap_range_retiring(virt, size, &mut detached_tables) {
-                                Ok(result) => unmap = result,
-                                Err(_) => released = false,
+                // Retain the server root incarnation until the detached tables are released or
+                // quarantined after the targeted shootdown.
+                server_lease =
+                    crate::memory::root_lifecycle::ROOT_LIFECYCLE.lease_root(server_root);
+                if server_lease.is_some() {
+                    match space.mapper() {
+                        Ok(mut mapper) => match VirtAddr::new(self.base) {
+                            Some(virt) => {
+                                match mapper.unmap_range_retiring(virt, size, &mut detached_tables)
+                                {
+                                    Ok(result) => unmap = result,
+                                    Err(_) => released = false,
+                                }
                             }
-                        }
-                        None => released = false,
-                    },
-                    Err(_) => released = false,
+                            None => released = false,
+                        },
+                        Err(_) => released = false,
+                    }
+                } else {
+                    released = false;
                 }
             } else {
                 released = false;
@@ -803,8 +813,8 @@ impl Drop for Capture {
             // still hold a translation of that root need the invalidation (FreeBSD
             // `smp_targeted_tlb_shootdown_native`, DragonFly `pmap_inval_smp`); the unrelated
             // online peers keep their TLB untouched.
-            let flushed =
-                crate::sched::smp::shootdown::flush_range_for_root(server_root, self.base, size);
+            let flushed = server_lease.is_some()
+                && crate::sched::smp::shootdown::flush_range_for_root(server_root, self.base, size);
             // Detached intermediate tables are no longer reachable from the server tree. Release
             // them only after the same completed shootdown; a failed completion quarantines them
             // instead of returning them to the allocator.

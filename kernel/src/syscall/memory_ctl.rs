@@ -584,7 +584,7 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     let len = frame.rdx;
     validate_range(addr, len)?;
     let lifecycle = crate::memory::uspace::backing_lifecycle();
-    let (dirty, flush, covered, shared_range, deferred, root, end) = {
+    let (dirty, flush, covered, shared_range, deferred, root, end, _root_lease) = {
         let mut guard = target.address_space.lock();
         let _probe = AddressSpaceLockProbe::held();
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
@@ -592,13 +592,27 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
         target.authorize_image_write(addr, end, 0, !Arc::ptr_eq(&caller, &target))?;
         let shared_range = address_space.shared_futex_range(addr, len);
         let root = address_space.root().0;
+        // Retain this root incarnation through the alias flushes below, including after the
+        // deferred unmap drops its own completion lease.
+        let root_lease = crate::memory::root_lifecycle::ROOT_LIFECYCLE
+            .lease_root(root)
+            .ok_or(Errno::ENOMEM)?;
         // Collect before the mapping disappears; the object Arcs keep the pages alive for the
         // PageOut requests below. Collection also revokes write access on every alias.
         let (dirty, flush, covered) = address_space.collect_pager_writeback(addr, len);
         let deferred = address_space.unmap(addr, len)?;
         // A later map can reuse this address as soon as the guard is released.
         crate::memory::uspace::remove_mem_alias_range(target.id, addr, end);
-        (dirty, flush, covered, shared_range, deferred, root, end)
+        (
+            dirty,
+            flush,
+            covered,
+            shared_range,
+            deferred,
+            root,
+            end,
+            root_lease,
+        )
     };
     if addr.checked_add(PAGE_SIZE) == Some(VF16_FAIL_VA) && vf16_fail_armed() {
         crate::memory::uspace::check_file_unmap_aliases(target.id, addr, end);
@@ -689,12 +703,15 @@ pub fn msync(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     validate_range(addr, len)?;
     let lifecycle = crate::memory::uspace::backing_lifecycle();
-    let (dirty, flush, covered, root) = {
+    let (dirty, flush, covered, root, _root_lease) = {
         let mut guard = target.address_space.lock();
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
         let root = address_space.root().0;
+        let root_lease = crate::memory::root_lifecycle::ROOT_LIFECYCLE
+            .lease_root(root)
+            .ok_or(Errno::ENOMEM)?;
         let (dirty, flush, covered) = address_space.collect_pager_writeback(addr, len);
-        (dirty, flush, covered, root)
+        (dirty, flush, covered, root, root_lease)
     };
     // C18: the address-space lock is released before the pager IPC wait. The write-protect is
     // published to every CPU that can hold the root before the pager reads the frame. An

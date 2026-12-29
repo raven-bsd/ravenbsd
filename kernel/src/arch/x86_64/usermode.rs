@@ -88,14 +88,14 @@ pub fn set_current_thread(value: u64) {
 pub fn enter(entry: u64, stack: u64, kernel_stack_top: u64, root: PhysAddr) -> ! {
     crate::arch::x86_64::gdt::set_rsp0(0, kernel_stack_top);
     set_kernel_rsp(kernel_stack_top);
-    // SAFETY: all kernel mappings are present in the user root's upper half, the TSS rsp0 and
-    // per-CPU kernel stack are installed, and the iret frame is built in registers/stack below.
+    // SAFETY: all kernel mappings are present in the user root's upper half; this legacy
+    // trampoline still participates in the root-lifetime protocol instead of bypassing it.
+    if !unsafe { crate::memory::uspace::activate_user_root(root.0, 0) } {
+        crate::arch::halt();
+    }
+    // SAFETY: the TSS rsp0 and per-CPU kernel stack are installed, the root is active, and the
+    // iret frame is built in registers/stack below.
     unsafe {
-        core::arch::asm!(
-            "mov cr3, {}",
-            in(reg) root.0,
-            options(nostack),
-        );
         core::arch::asm!(
             "push {ss}",
             "push {sp}",

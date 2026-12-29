@@ -493,6 +493,7 @@ pub fn init() -> Result<(), Errno> {
     }
     let kernel_process = crate::process::new_kernel_process()?;
     let kernel_cr3 = context::read_cr3();
+    crate::memory::root_lifecycle::ROOT_LIFECYCLE.initialize_current(0, kernel_cr3);
     let idle = Thread::new_idle(Arc::clone(&kernel_process), context::read_rsp(), kernel_cr3);
     #[cfg(feature = "boot-modules")]
     idle.module_runtime.start(crate::time::now_ns());
@@ -1104,6 +1105,9 @@ fn schedule_locked(reason: SwitchReason) {
         }
         state.switches = state.switches.saturating_add(1);
         let to = Arc::as_ptr(&next);
+        // Represent the handoff before the terminal handoff counter can reach zero: the
+        // outgoing hardware root remains current until context::switch completes it.
+        crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_handoff(cpu, next.cr3);
         state.current = Some(next);
         state.publish_runnable(cpu);
         terminal_switch_out(&current, cpu);
@@ -2045,7 +2049,6 @@ pub fn exit_thread(code: i32) -> ! {
             crate::arch::halt();
         };
         dead.set_state(ThreadState::Dead);
-        terminal_switch_out(dead, cpu);
         let next = match state.runqueue.pop_front() {
             Some(next) => next,
             None => Arc::clone(&state.idle),
@@ -2059,8 +2062,10 @@ pub fn exit_thread(code: i32) -> ! {
             .store(u32::try_from(cpu).unwrap_or(u32::MAX), Ordering::Release);
         state.switches = state.switches.saturating_add(1);
         let to = Arc::as_ptr(&next);
+        crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_handoff(cpu, next.cr3);
         state.current = Some(next);
         state.publish_runnable(cpu);
+        terminal_switch_out(dead, cpu);
         // A thread that ran on this CPU after the previous handoff has already switched away,
         // so a still-pending handoff is safe to publish. Then park this dying thread's reference
         // for the incoming context.

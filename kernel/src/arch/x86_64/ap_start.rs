@@ -719,6 +719,7 @@ pub extern "C" fn ap_entry(cpu: u64) -> ! {
         .min(MAX_CPUS.saturating_sub(1));
     if let Some(root) = paging::kernel_root() {
         write_cr3(root.0);
+        crate::memory::root_lifecycle::ROOT_LIFECYCLE.initialize_current(cpu, root.0);
     }
     install_gs(cpu);
     // Load the boot processor's IDT base. The table content is shared and the BSP has already

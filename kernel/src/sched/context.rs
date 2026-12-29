@@ -39,32 +39,14 @@ const IA32_GS_BASE: u32 = 0xC000_0101;
 #[cfg(target_arch = "x86_64")]
 const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
 
-/// Page-table root currently installed in CR3 on each CPU.
-///
-/// FreeBSD keeps the equivalent set in `pmap_invalidate_cpu_mask(pmap)` (`pm_active`): only the
-/// CPUs whose CR3 names the changed root can hold a translation of it. The TLB shootdown copies
-/// this set before sending, and a CPU that switches CR3 later drops its old non-global entries in
-/// the `mov cr3` itself, so it cannot resurrect a stale translation.
-#[cfg(target_arch = "x86_64")]
-static PUBLISHED_ROOT: [core::sync::atomic::AtomicU64; crate::sched::smp::MAX_CPUS] =
-    [const { core::sync::atomic::AtomicU64::new(0) }; crate::sched::smp::MAX_CPUS];
-
-/// Publish the page-table root this CPU is about to run.
-#[cfg(target_arch = "x86_64")]
-pub(crate) fn publish_user_root(root: u64) {
-    let cpu = crate::sched::smp::percpu::this_cpu();
-    if let Some(slot) = PUBLISHED_ROOT.get(cpu) {
-        slot.store(root & !0xfff, Ordering::Release);
-    }
-}
-
 /// The page-table root published by `cpu`, or 0 when none is known.
+///
+/// The root lifetime table also records in-progress switches, so a CPU switching away from or
+/// into a root remains visible to retirement and shootdown targeting until the hardware switch
+/// and its publication boundary complete.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn published_user_root(cpu: usize) -> u64 {
-    PUBLISHED_ROOT
-        .get(cpu)
-        .map(|slot| slot.load(Ordering::Acquire))
-        .unwrap_or(0)
+    crate::memory::root_lifecycle::ROOT_LIFECYCLE.current_root(cpu)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -271,12 +253,36 @@ pub unsafe fn switch(from: &Thread, to: &Thread) {
     gdt::set_rsp0(crate::sched::smp::percpu::this_cpu(), to.kernel_stack_top);
 
     let current = read_cr3();
-    if current != to.cr3 {
-        write_cr3(to.cr3);
+    let cpu = crate::sched::smp::percpu::this_cpu();
+    match crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(cpu, to.cr3) {
+        Ok(activation) => {
+            // Publish the transition before the CR3 write; the incoming root becomes the
+            // published current root only after the hardware installation completed.
+            if current != to.cr3 {
+                write_cr3(to.cr3);
+            }
+            crate::memory::root_lifecycle::ROOT_LIFECYCLE.complete_activation(activation);
+        }
+        Err(_) => {
+            // A retiring root must never become current. Fail closed onto the shared kernel
+            // root (which never retires); the rejected thread cannot safely resume on its old
+            // address space and will fault or unwind through the kernel half.
+            let fallback = crate::sched::kernel_cr3().unwrap_or(current);
+            if fallback != current
+                && let Ok(activation) =
+                    crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(cpu, fallback)
+            {
+                write_cr3(fallback);
+                crate::memory::root_lifecycle::ROOT_LIFECYCLE.complete_activation(activation);
+            }
+            // SAFETY: the scheduler critical section owns `to` and no other CPU reads its
+            // cached root until it is switched in again.
+            unsafe {
+                (*(to as *const Thread as *mut Thread)).cr3 = fallback;
+            }
+        }
     }
-    // The published root follows the installed CR3 even when it did not change: the TLB
-    // shootdown targets only CPUs whose root matches the changed address space.
-    publish_user_root(to.cr3);
+    crate::memory::root_lifecycle::ROOT_LIFECYCLE.end_handoff(cpu);
 
     // Install the incoming user thread's TLS base. Kernel threads always get
     // zero, so a stale user FS base never leaks into kernel execution.
@@ -336,12 +342,28 @@ pub unsafe fn switch(from: &Thread, to: &Thread) {
         sync::set_preempt_count(to.preempt_count.load(Ordering::SeqCst));
     }
     let current = read_cr3();
+    let cpu = crate::sched::smp::percpu::this_cpu();
     if current != to.cr3 {
         // User pages carry `nG`; the ASID is generation-owned by the address-space root, so the
         // switch resolves it instead of deriving it from the process id. Kernel threads use
         // ASID 0 with the empty TTBR0 root.
-        crate::arch::mmu::switch_ttbr0(to.cr3, 0);
+        if !crate::arch::mmu::switch_ttbr0(to.cr3, 0) {
+            // A retiring root must never become current. Fail closed onto the empty user root,
+            // which is owned by the kernel and never retired.
+            let fallback = crate::memory::paging::empty_user_root()
+                .map(|root| root.0)
+                .unwrap_or(current);
+            if fallback != current && !crate::arch::mmu::switch_ttbr0(fallback, 0) {
+                crate::arch::halt();
+            }
+            // SAFETY: the scheduler critical section owns `to` and no other CPU reads its cached
+            // root until it is switched in again.
+            unsafe {
+                (*(to as *const Thread as *mut Thread)).cr3 = fallback;
+            }
+        }
     }
+    crate::memory::root_lifecycle::ROOT_LIFECYCLE.end_handoff(cpu);
     crate::arch::percpu::set_current_thread(to as *const Thread as u64);
 
     // TPIDR_EL1 remains the kernel thread pointer; TPIDR_EL0 is the user TLS

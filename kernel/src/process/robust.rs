@@ -167,12 +167,17 @@ fn with_address_space<R>(root: u64, function: impl FnOnce() -> R) -> R {
     // half, the current kernel stack is mapped there, and the target is not running user code.
     unsafe {
         core::arch::asm!("mov {}, cr3", out(reg) saved, options(nomem, nostack, preserves_flags));
-        core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags));
+    }
+    // Temporary activations participate in the same root-lifetime protocol as scheduler
+    // switches and fail closed if the target root is already retiring.
+    // SAFETY: the target root is a live user root with the shared kernel half mapped.
+    if !unsafe { crate::memory::uspace::activate_user_root(root, 0) } {
+        crate::arch::halt();
     }
     let result = function();
-    // SAFETY: restoring the saved root returns to the caller's address space.
-    unsafe {
-        core::arch::asm!("mov cr3, {}", in(reg) saved, options(nostack, preserves_flags));
+    // SAFETY: `saved` is the caller's existing root captured after disabling interrupts.
+    if !unsafe { crate::memory::uspace::activate_user_root(saved, 0) } {
+        crate::arch::halt();
     }
     result
 }
@@ -186,9 +191,13 @@ fn with_address_space<R>(root: u64, function: impl FnOnce() -> R) -> R {
     unsafe {
         core::arch::asm!("mrs {}, ttbr0_el1", out(reg) saved, options(nomem, nostack, preserves_flags));
     }
-    crate::arch::mmu::switch_ttbr0(root, 0);
+    if !crate::arch::mmu::switch_ttbr0(root, 0) {
+        crate::arch::halt();
+    }
     let result = function();
-    crate::arch::mmu::switch_ttbr0(saved, ((saved >> 48) & 0xff) as u16);
+    if !crate::arch::mmu::switch_ttbr0(saved, ((saved >> 48) & 0xff) as u16) {
+        crate::arch::halt();
+    }
     result
 }
 

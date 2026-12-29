@@ -33,6 +33,7 @@ use crate::memory::aspace::AddressSpace;
 use crate::memory::frame;
 use crate::memory::paging;
 use crate::memory::program_break::{BreakAction, BreakChange};
+use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootLease};
 use crate::memory::table_retire;
 use crate::process::handle::MemObject;
 use spin::Mutex;
@@ -497,6 +498,8 @@ pub struct UnmapDeferred {
     /// Detached intermediate-table frames. They stay owned here until the architecture
     /// completion succeeds or the failure ledger quarantines them.
     tables: DetachedTables,
+    /// Root lifetime lease retained through the deferred completion.
+    _lease: RootLease<'static>,
 }
 
 /// Group consecutive writable leaves so that revoking a dense shared mapping
@@ -601,6 +604,7 @@ impl UnmapDeferred {
             mappings,
             writes,
             tables,
+            _lease,
         } = self;
         let completed = crate::sched::smp::shootdown::flush_range_for_root(root, start, len);
         match crate::memory::protect_complete::unmap_disposition(completed) {
@@ -643,6 +647,7 @@ impl UnmapDeferred {
             len,
             root,
             tables,
+            _lease,
             ..
         } = self;
         let completed = crate::sched::smp::shootdown::flush_range_for_root(root, start, len);
@@ -657,6 +662,8 @@ pub struct ProtectDeferred {
     len: u64,
     root: u64,
     covered: Vec<(u64, u64)>,
+    /// Root lifetime lease retained through the deferred completion.
+    _lease: RootLease<'static>,
 }
 
 impl ProtectDeferred {
@@ -1437,6 +1444,10 @@ impl UserAddressSpace {
             return Err(Errno::EINVAL);
         }
         let pages = pages_in(len)?;
+        let root = self.root().0;
+        let Some(lease) = ROOT_LIFECYCLE.lease_root(root) else {
+            return Err(Errno::ENOMEM);
+        };
         let flags = leaf_flags(prot, false);
         {
             let mut mapper = self.aspace.mapper().map_err(map_errno)?;
@@ -1478,8 +1489,9 @@ impl UserAddressSpace {
         Ok(ProtectDeferred {
             start,
             len,
-            root: self.root().0,
+            root,
             covered: Vec::new(),
+            _lease: lease,
         })
     }
 
@@ -2284,6 +2296,10 @@ impl UserAddressSpace {
             return Err(Errno::EINVAL);
         }
         let pages = pages_in(len)?;
+        let root = self.root().0;
+        let Some(lease) = ROOT_LIFECYCLE.lease_root(root) else {
+            return Err(Errno::ENOMEM);
+        };
         // Defer owned frames, writable runs and overlapping object references
         // until remote TLB acknowledgement. Never reserve for absent pages.
         let mut to_free: Vec<u64> = Vec::new();
@@ -2394,11 +2410,12 @@ impl UserAddressSpace {
         Ok(UnmapDeferred {
             start,
             len,
-            root: self.root().0,
+            root,
             frames: to_free,
             mappings,
             writes,
             tables,
+            _lease: lease,
         })
     }
 
@@ -2438,6 +2455,9 @@ impl UserAddressSpace {
         let trace = trace_s931();
         let mut find_probes = 0usize;
         let root = self.root().0;
+        let Some(lease) = ROOT_LIFECYCLE.lease_root(root) else {
+            return Err(Errno::ENOMEM);
+        };
         let end = start.checked_add(len).ok_or(Errno::EINVAL)?;
         let mut covered = PAGER_REVOCATIONS
             .lock()
@@ -2552,6 +2572,7 @@ impl UserAddressSpace {
             len,
             root,
             covered,
+            _lease: lease,
         })
     }
 
@@ -3444,6 +3465,9 @@ impl UserAddressSpace {
         let mut range_end = 0u64;
         let mut private_tails: Vec<(u64, usize)> = Vec::new();
         let root = self.root().0;
+        let Some(lease) = ROOT_LIFECYCLE.lease_root(root) else {
+            return Err(Errno::ENOMEM);
+        };
         let mut frames = Vec::new();
         let mut mappings = Vec::new();
         let mut tables = DetachedTables::new();
@@ -3533,6 +3557,7 @@ impl UserAddressSpace {
             // These page records disappear with their frames after all
             // aliases are retired. They cannot be made writable again.
             writes: DeferredWrites::default(),
+            _lease: lease,
         }))
     }
 
@@ -4198,10 +4223,14 @@ fn map_errno(error: MapError) -> Errno {
 /// `root` must be the live root of an `AddressSpace` owned by the caller, and this code and its
 /// kernel stack must be mapped in the shared kernel half of both the old and the new root. The
 /// caller must not touch the old user mappings after the switch.
-pub unsafe fn activate_user_root(root: u64, asid: u16) {
+pub unsafe fn activate_user_root(root: u64, asid: u16) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         let _ = asid;
+        let cpu = crate::sched::smp::percpu::this_cpu();
+        let Ok(activation) = ROOT_LIFECYCLE.begin_activation(cpu, root) else {
+            return false;
+        };
         // SAFETY: the caller guarantees `root` is a live page-table root; reloading CR3 also
         // flushes non-global TLB entries for the old user mappings.
         unsafe {
@@ -4211,13 +4240,13 @@ pub unsafe fn activate_user_root(root: u64, asid: u16) {
                 options(nostack, preserves_flags),
             );
         }
-        // A shootdown for this root must target this CPU from now on; the CR3 reload has
-        // already dropped the old root's non-global entries.
-        crate::sched::context::publish_user_root(root);
+        // Publish the incoming root only after the CR3 write installed it.
+        ROOT_LIFECYCLE.complete_activation(activation);
+        true
     }
     #[cfg(target_arch = "aarch64")]
     {
-        crate::arch::mmu::switch_ttbr0(root, asid);
+        crate::arch::mmu::switch_ttbr0(root, asid)
     }
 }
 
@@ -4229,8 +4258,8 @@ fn activate_kernel_space() {
     };
     // SAFETY: `root` is the kernel page-table root; the current kernel stack and code are mapped
     // in the kernel half of every address space.
-    unsafe {
-        activate_root(root.0);
+    if !unsafe { activate_root(root.0) } {
+        crate::arch::halt();
     }
 }
 
@@ -4240,11 +4269,17 @@ fn activate_kernel_space() {
     let Some(root) = paging::empty_user_root() else {
         crate::arch::halt();
     };
-    crate::arch::mmu::switch_ttbr0(root.0, 0);
+    if !crate::arch::mmu::switch_ttbr0(root.0, 0) {
+        crate::arch::halt();
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
-unsafe fn activate_root(root: u64) {
+unsafe fn activate_root(root: u64) -> bool {
+    let cpu = crate::sched::smp::percpu::this_cpu();
+    let Ok(activation) = ROOT_LIFECYCLE.begin_activation(cpu, root) else {
+        return false;
+    };
     // SAFETY: `root` is the kernel page-table root; the current kernel stack and code are mapped
     // in the kernel half of every address space.
     unsafe {
@@ -4254,5 +4289,6 @@ unsafe fn activate_root(root: u64) {
             options(nostack, preserves_flags),
         );
     }
-    crate::sched::context::publish_user_root(root);
+    ROOT_LIFECYCLE.complete_activation(activation);
+    true
 }

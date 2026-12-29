@@ -21,6 +21,7 @@ pub mod program_break;
 #[cfg(target_arch = "x86_64")]
 pub mod program_break_selftest;
 pub mod protect_complete;
+pub mod root_lifecycle;
 pub mod table_reader;
 pub mod table_retire;
 pub mod uspace;

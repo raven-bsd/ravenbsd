@@ -756,13 +756,12 @@ const USER_ROOT_ENTRIES: usize = 256;
 /// Frames accumulated by recursive root destruction before one batched release.
 const ROOT_FREE_BATCH: usize = 32;
 
-/// True when no online CPU currently runs or publishes `root`.
+/// True when the root lifetime protocol has an explicit inactive state for `root`.
 ///
-/// Address-space destruction reaches this check only after the scheduler has quiesced every
-/// thread of the process and, for an own-context exit, after switching the current CPU away.
-/// The x86-64 `mov cr3` and aarch64 TTBR0 write plus `isb` order the switch before the published
-/// root is observed here, so no CPU can still be walking the old root's tables. A root that
-/// remains installed is not released: its whole tree is moved to the fail-stop quarantine ledger.
+/// The caller must have published the retirement marker and waited for any in-progress switch
+/// away first. The query then proves that no CPU publishes or is switching to/from the root and
+/// no deferred-operation lease retains the incarnation. A never-published root has no current,
+/// transition or lease entry and therefore satisfies the same inactive proof.
 fn root_unreferenced(root: PhysAddr) -> bool {
     let aligned = root.0 & !(frame::PAGE_SIZE - 1);
     if aligned == 0 {
@@ -771,19 +770,7 @@ fn root_unreferenced(root: PhysAddr) -> bool {
     if kernel_root().is_some_and(|kernel| (kernel.0 & !(frame::PAGE_SIZE - 1)) == aligned) {
         return false;
     }
-    let online = crate::sched::smp::online_cpus();
-    let mut cpu = 0usize;
-    while cpu < online {
-        #[cfg(target_arch = "x86_64")]
-        let running = crate::sched::context::published_user_root(cpu);
-        #[cfg(target_arch = "aarch64")]
-        let running = crate::arch::mmu::current_user_root(cpu);
-        if (running & !(frame::PAGE_SIZE - 1)) == aligned {
-            return false;
-        }
-        cpu = cpu.saturating_add(1);
-    }
-    true
+    crate::memory::root_lifecycle::ROOT_LIFECYCLE.root_inactive(aligned)
 }
 
 /// Count the attached user-half table frames rooted at `root`, including the root.
@@ -927,11 +914,33 @@ fn detach_user_subtree<E: Encoding>(
 }
 
 fn free_user_tables_generic<E: Encoding>(root: PhysAddr, memory: &KernelPhysMemory) {
+    let aligned = root.0 & !(frame::PAGE_SIZE - 1);
+    let can_retire = aligned != 0
+        && !kernel_root().is_some_and(|kernel| (kernel.0 & !(frame::PAGE_SIZE - 1)) == aligned);
+    if !can_retire {
+        let tables = count_user_table_tree::<E>(root, memory);
+        crate::memory::table_retire::quarantine_root(root, tables);
+        return;
+    }
+    let Ok(retirement) = crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_retirement(aligned)
+    else {
+        // Without a retirement marker no activation exclusion can be established; retain the
+        // whole tree in the fail-stop quarantine instead of risking reuse.
+        let tables = count_user_table_tree::<E>(root, memory);
+        crate::memory::table_retire::quarantine_root(root, tables);
+        return;
+    };
+    // A switch already in progress remains represented until its hardware write, final
+    // synchronization and publication complete. Destruction waits for that architectural
+    // departure before deciding whether the root is inactive.
+    crate::memory::root_lifecycle::ROOT_LIFECYCLE.wait_for_switch_departure(aligned);
     let disposition =
         crate::memory::protect_complete::root_retirement_disposition(!root_unreferenced(root));
     if disposition == crate::memory::protect_complete::FrameDisposition::Quarantine {
         let tables = count_user_table_tree::<E>(root, memory);
         crate::memory::table_retire::quarantine_root(root, tables);
+        // Keeping `retirement` without finish leaves the marker occupied so the quarantined
+        // root can never be activated later.
         return;
     }
     let mut batch = RootReleaseBatch::new();
@@ -944,11 +953,13 @@ fn free_user_tables_generic<E: Encoding>(root: PhysAddr, memory: &KernelPhysMemo
     );
     if complete {
         batch.push(root);
+        batch.flush();
+        crate::memory::root_lifecycle::ROOT_LIFECYCLE.finish_retirement(retirement);
     } else {
         let tables = count_user_table_tree::<E>(root, memory);
         crate::memory::table_retire::quarantine_root(root, tables);
+        batch.flush();
     }
-    batch.flush();
 }
 
 /// Free the user half of an address-space root, including the root frame.
@@ -1183,6 +1194,10 @@ fn map_segment<T: TlbFlusher, E: raven_rmm::Encoding>(
 
 #[cfg(target_arch = "x86_64")]
 fn activate(root: frame::PhysAddr) {
+    let Ok(activation) = crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(0, root.0)
+    else {
+        crate::arch::halt();
+    };
     // SAFETY: `wrmsr`/`rdmsr`/CR manipulation are ring-0 operations; the root was built by the
     // mapper, EFER.NXE is already set by the loader and is set idempotently here, and CR0.WP only
     // enables write protection for supervisor writes to read-only pages.
@@ -1216,6 +1231,7 @@ fn activate(root: frame::PhysAddr) {
             options(nostack, preserves_flags),
         );
     }
+    crate::memory::root_lifecycle::ROOT_LIFECYCLE.complete_activation(activation);
 }
 
 /// aarch64: install the new roots through the break-before-make sequence.

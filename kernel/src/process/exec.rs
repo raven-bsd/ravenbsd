@@ -976,8 +976,8 @@ fn commit_prepared_image(
     let asid = u16::try_from(caller.id & 0xff).unwrap_or(0);
     // SAFETY: `new_root` is the live root just installed in `caller.address_space`; the caller is
     // running on the shared kernel half, so switching CR3/TTBR0 cannot fault this code path.
-    unsafe {
-        crate::memory::uspace::activate_user_root(new_root.0, asid);
+    if !unsafe { crate::memory::uspace::activate_user_root(new_root.0, asid) } {
+        crate::arch::halt();
     }
     // SAFETY: this is the current thread and there is no scheduling point between the root
     // switch and updating its cached root. The store keeps the cached root in

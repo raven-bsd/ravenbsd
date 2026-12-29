@@ -24,16 +24,7 @@ use crate::memory::protect_complete::AsidTable;
 /// Maximum CPUs whose current user root is tracked.
 const MAX_CPUS: usize = 64;
 
-/// Per-CPU published TTBR0 root, updated on every switch.
-///
-/// A remote TLB shootdown only has to wait for the CPUs that can hold a translation of the
-/// address space being changed, i.e. the CPUs whose TTBR0 currently names that root. FreeBSD
-/// tracks the same set as `pm_active` and NetBSD as `pm_cpus`; the mailboxes are our own. A
-/// translation cached while a CPU was inactive keeps the root's generation ASID, so it can only
-/// be used by that same root; a rollover flushes all ASIDs before it reclaims one.
-static CURRENT_ROOT: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
-
-/// Per-CPU published ASID, updated with [`CURRENT_ROOT`] on every switch.
+/// Per-CPU published ASID, updated with the root switch.
 static CURRENT_ASID: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 /// Generation-owned ASID ownership: one interrupt-safe lock around allocation and the rollover
@@ -85,11 +76,11 @@ pub fn tlb_cost_counters() -> TlbCostCounters {
 const MAX_INVAL_PAGES: u64 = 128;
 
 /// The TTBR0 root currently installed on `cpu`, or 0 when unknown.
+///
+/// The root lifetime table retains a transition until the hardware TTBR0 write and its final
+/// `isb` have completed, so retirement cannot mistake the outgoing root for unreferenced.
 pub fn current_user_root(cpu: usize) -> u64 {
-    CURRENT_ROOT
-        .get(cpu)
-        .map(|slot| slot.load(Ordering::Acquire))
-        .unwrap_or(0)
+    crate::memory::root_lifecycle::ROOT_LIFECYCLE.current_root(cpu)
 }
 
 /// The TTBR0 root currently installed on this CPU, or 0 when unknown.
@@ -108,13 +99,6 @@ pub fn current_asid(cpu: usize) -> u8 {
 /// Number of ASID generations started, including the initial generation.
 pub fn asid_rollovers() -> u64 {
     ASID_ROLLOVERS.load(Ordering::Relaxed)
-}
-
-fn publish_user_root(root: u64) {
-    let cpu = crate::arch::percpu::this_cpu();
-    if let Some(slot) = CURRENT_ROOT.get(cpu) {
-        slot.store(root & 0x0000_FFFF_FFFF_F000, Ordering::Release);
-    }
 }
 
 fn publish_user_asid(asid: u8) {
@@ -156,7 +140,9 @@ fn active_asids() -> [u8; MAX_CPUS] {
 fn assign_and_publish(root: u64) -> u8 {
     let empty = crate::memory::paging::empty_user_root().map(|phys| phys.0 & 0x0000_FFFF_FFFF_F000);
     if root == 0 || Some(root) == empty {
-        publish_user_root(root);
+        // The fixed ASID 0 still participates in the ASID publication interlock so a rollover
+        // on another CPU observes the previous installed ASID or the new zero assignment.
+        let _table = ASIDS.lock();
         publish_user_asid(0);
         return 0;
     }
@@ -181,7 +167,6 @@ fn assign_and_publish(root: u64) -> u8 {
             );
         }
     }
-    publish_user_root(root);
     publish_user_asid(assignment.lease.asid);
     assignment.lease.asid
 }
@@ -250,7 +235,11 @@ pub fn init_mair_tcr() {
 /// `ttbr0` must be a zeroed table (the kernel has no user half yet). After this call the loader's
 /// table frames may be reclaimed.
 pub unsafe fn switch_tables(ttbr0: u64, ttbr1: u64) {
-    publish_user_root(ttbr0);
+    let cpu = crate::arch::percpu::this_cpu();
+    let Ok(activation) = crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(cpu, ttbr0)
+    else {
+        crate::arch::halt();
+    };
     // SAFETY: the caller guarantees the roots; the barrier sequence is the ARMv8-A
     // break-before-make order also used by the S12 loader on this hardware: make the new tables
     // and register writes visible, switch, then invalidate every cached translation before any
@@ -269,6 +258,7 @@ pub unsafe fn switch_tables(ttbr0: u64, ttbr1: u64) {
             options(nostack, preserves_flags),
         );
     }
+    crate::memory::root_lifecycle::ROOT_LIFECYCLE.complete_activation(activation);
 }
 
 /// Switch the TTBR0 root and its generation-owned ASID.
@@ -286,15 +276,21 @@ pub unsafe fn switch_tables(ttbr0: u64, ttbr1: u64) {
 ///
 /// `_requested_asid` is retained for the existing callers that still carry a saved ASID; it is
 /// ignored because ownership belongs to the root's generation.
-pub fn switch_ttbr0(root: u64, _requested_asid: u16) {
+pub fn switch_ttbr0(root: u64, _requested_asid: u16) -> bool {
     let root = root & 0x0000_FFFF_FFFF_F000;
+    let cpu = crate::arch::percpu::this_cpu();
+    let Ok(activation) = crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(cpu, root)
+    else {
+        return false;
+    };
     // The assignment and its publication are one critical section; the hardware install follows
-    // with the ASID already visible to any rollover on another CPU.
+    // with the ASID already visible to any rollover on another CPU. Root publication is deferred
+    // until after the TTBR0 write and final isb below.
     let asid = assign_and_publish(root);
     let ttbr0 = (u64::from(asid) << 48) | root;
     SWITCHES.fetch_add(1, Ordering::Relaxed);
     // SAFETY: TTBR0_EL1 is an EL1 register and the caller passes a root built by the kernel's
-    // mapper. The barriers order the published lease before the next translation.
+    // mapper. The barriers order the switch before publishing the incoming root.
     unsafe {
         asm!(
             "dsb ish",
@@ -304,6 +300,8 @@ pub fn switch_ttbr0(root: u64, _requested_asid: u16) {
             options(nostack, preserves_flags),
         );
     }
+    crate::memory::root_lifecycle::ROOT_LIFECYCLE.complete_activation(activation);
+    true
 }
 
 /// Invalidate one virtual page (`tlbi vaae1is`).
