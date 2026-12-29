@@ -1150,7 +1150,9 @@ impl App {
 
     // Merge transient captions only: a full reload would overwrite local edits.
     fn refresh_action_captions(&mut self, force: bool) -> bool {
-        use raven_setup::sdk::view::BUSY_CAPTION_EXTENSION as BUSY;
+        use raven_setup::sdk::view::{
+            BUSY_CAPTION_EXTENSION as BUSY, LIVE_READING_EXTENSION as LIVE,
+        };
         let Screen::Page(page) = &mut self.screen else {
             return false;
         };
@@ -1158,19 +1160,36 @@ impl App {
             && (page
                 .last_caption_poll
                 .is_some_and(|t| t.elapsed().as_millis() < 250)
-                || !page
+                || !(page.fields.keys().any(|id| {
+                    find_node(&page.view, id).is_some_and(|n| n.extensions.contains_key(LIVE))
+                }) || page
                     .fields
                     .values()
                     .filter_map(|f| f.slider_action.as_ref())
                     .any(|(id, _)| {
                         find_node(&page.view, id).is_some_and(|n| n.extensions.contains_key(BUSY))
-                    }))
+                    })))
         {
             return false;
         }
         page.last_caption_poll = Some(std::time::Instant::now());
         let result = self.plane.view(&self.caller, &page.session, &page.page);
         let mut changed = false;
+        if let Ok(result) = &result {
+            for (id, field) in &mut page.fields {
+                if !find_node(&page.view, id).is_some_and(|n| n.extensions.contains_key(LIVE)) {
+                    continue;
+                }
+                if let Some(value) =
+                    find_node(&result.view, id).and_then(|n| n.extensions.get(LIVE))
+                    && (value.is_boolean() || value.is_number())
+                    && field.control.text() != value.to_string()
+                {
+                    field.control.set_text(&value.to_string());
+                    changed = true;
+                }
+            }
+        }
         for (id, _) in page
             .fields
             .values()
@@ -2108,6 +2127,35 @@ impl App {
             _ => None,
         };
         if let Some(delta) = delta {
+            if find_node(&page.view, &id).is_some_and(|node| {
+                node.extensions
+                    .get(raven_setup::sdk::view::PREVIEW_EXTENSION)
+                    == Some(&Value::Bool(true))
+            }) {
+                let next = (*selected as isize + delta).rem_euclid(options.len() as isize) as usize;
+                if next == *selected {
+                    return true;
+                }
+                let Some(binding) = field.binding.clone() else {
+                    return true;
+                };
+                let args = binding.arguments(Value::String(options[next].clone()));
+                let session = page.session.clone();
+                // Flush the old selection's dependent fields before changing
+                // the list. Reload them from the new draft after preview.
+                let update = (|| {
+                    self.flush_active_page_edits(false)?;
+                    self.plane
+                        .preview(&self.caller, &session, &binding.capability, &args)?;
+                    self.plane
+                        .invoke(&self.caller, &session, &binding.capability, &args)?;
+                    self.reload_page(true)
+                })();
+                if let Err(error) = update {
+                    self.show_error(&error);
+                }
+                return true;
+            }
             if let Screen::Page(page) = &mut self.screen
                 && let Some(field) = page.fields.get_mut(&id)
                 && let FieldControl::ChoiceList { options, selected } = &mut field.control
@@ -2929,7 +2977,9 @@ impl App {
             return;
         }
         if !immediate {
-            self.handle_mutation_reload(true);
+            let draft_action = matches!(&self.screen,Screen::Page(page) if find_node(&page.view,id)
+                .is_some_and(|n|n.extensions.get(raven_setup::sdk::view::DRAFT_ACTION_EXTENSION)==Some(&Value::Bool(true))));
+            self.handle_mutation_reload(!draft_action);
             return;
         }
         self.apply_immediate_action(&caller, &session);

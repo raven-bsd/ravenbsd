@@ -121,6 +121,10 @@ impl Slider {
 pub const CHOICE_LIST_EXTENSION: &str = "x-setup-choice-list";
 /// Presentation feature required by list Choice nodes.
 pub const CHOICE_LIST_FEATURE: &str = "view.choice.list";
+/// A mutation button edits the current draft and preserves its Discard baseline.
+pub const DRAFT_ACTION_EXTENSION: &str = "x-setup-draft-action";
+/// A previewable control supplies a current numeric or boolean reading.
+pub const LIVE_READING_EXTENSION: &str = "x-setup-live-reading";
 /// Expand a table node to fill the remaining page height.
 pub const TABLE_FILL_EXTENSION: &str = "x-setup-table-fill";
 /// Mark a dialog action as the modal cancel action (discard edits without flushing).

@@ -3435,6 +3435,71 @@ fn modal_dialog_traps_focus_and_escape_cancels_without_flushing() {
 }
 
 #[test]
+fn live_list_refreshes_dependent_fields_without_applying() {
+    use raven_setup::sdk::view::{
+        CHOICE_LIST_EXTENSION, CHOICE_LIST_FEATURE, PREVIEW_EXTENSION, PREVIEW_FEATURE,
+    };
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities(
+            "fixture",
+            false,
+            json!({"type":"object","properties":{"preset":{"type":"string"}}}),
+        ),
+        json!({"preset":"Small"}),
+        |draft, _| {
+            let mut list = node(
+                "preset",
+                ViewNodeKind::Choice,
+                "Preset",
+                draft["preset"].clone(),
+            );
+            list.required = Some(vec![CHOICE_LIST_FEATURE.into(), PREVIEW_FEATURE.into()]);
+            list.extensions
+                .insert(OPTIONS_EXTENSION.into(), json!(["Small", "Large"]));
+            list.extensions
+                .insert(CHOICE_LIST_EXTENSION.into(), json!(true));
+            list.extensions
+                .insert(PREVIEW_EXTENSION.into(), json!(true));
+            list.extensions.insert(
+                BINDING_EXTENSION.into(),
+                json!({"capability":"fixture.set","argument":"preset"}),
+            );
+            let size = if draft["preset"] == "Small" { 10 } else { 20 };
+            simple_view(
+                "Main",
+                vec![
+                    list,
+                    node("size", ViewNodeKind::Numeric, "Size", json!(size)),
+                ],
+            )
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("preview-list");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").unwrap();
+    press(&mut app, KeyCode::Down);
+    assert_eq!(fixture.call_count("preview"), 1);
+    assert_eq!(fixture.call_count("apply"), 0);
+    assert_eq!(page(&app).fields["size"].control.text(), "20");
+    assert!(app.active_page_dirty());
+    app.discard_active_page();
+    assert_eq!(page(&app).fields["size"].control.text(), "10");
+    assert_eq!(fixture.call_count("release"), 1);
+}
+
+#[test]
 fn dropdown_previews_only_confirmed_changes_until_discard() {
     use raven_setup::sdk::view::{PREVIEW_EXTENSION, PREVIEW_FEATURE};
     let fixture = FixtureModule::new(
