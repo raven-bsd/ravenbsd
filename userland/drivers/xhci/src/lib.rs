@@ -3,6 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
+pub mod capture;
 #[cfg(target_os = "none")]
 pub mod pcm;
 pub mod streaming;

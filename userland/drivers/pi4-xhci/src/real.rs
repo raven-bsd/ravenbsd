@@ -19,6 +19,7 @@ use raven_xhci::{ControlDirection, Controller, MIN_DMA_LEN, Seam, TrbType, XhciE
 use usb_hid::{Error as HidError, KeyboardService, SetupPacket as HidSetup, TransferRing};
 
 use crate::keyboard::{hid_text, serve_console};
+use xhci::capture::device as mic;
 
 const BAR_HANDLE: Handle = Handle::new(3, 0);
 const CONFIG_HANDLE: Handle = Handle::new(4, 0);
@@ -100,6 +101,7 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
         ));
     }
     let mut pcm = None;
+    raven_rt::thread::spawn(mic::serve, 0, 65536).map_err(|e| e.description().to_string())?;
     loop {
         xlog!("pi4-xhci: controller initializing");
         controller
@@ -115,6 +117,7 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
         }
         let port = wait_for_port(&mut controller)?;
         let session = run_keyboard_session(&mut controller, port, &mut pcm);
+        mic::detach();
         if let Some(pcm) = pcm.as_mut() {
             pcm.offline();
         }
@@ -187,6 +190,8 @@ fn run_keyboard_session(
         pcm,
         claims: Default::default(),
         play: None,
+        input: None,
+        recording: None,
         next_scan: 0,
     };
     let binding = loop {
@@ -194,7 +199,7 @@ fn run_keyboard_session(
         if let Some(key) = devices.bus.devices().find_map(|d| d.keyboard) {
             break key;
         }
-        if devices.play.is_some() {
+        if devices.play.is_some() || devices.recording.is_some() {
             controller.service_periodic(2_000_000).map_err(xhci_text)?;
         } else {
             let _ = raven_rt::nanosleep(50_000_000);
@@ -221,6 +226,8 @@ struct Devices<'a> {
     pcm: &'a mut Option<xhci::pcm::Playback>,
     claims: raven_usb_core::claims::Claims,
     play: Option<(u8, xhci::streaming::Stream)>,
+    input: Option<(u8, raven_usb_audio::function::Alternate, u32)>,
+    recording: Option<(u64, xhci::streaming::Stream)>,
     next_scan: u64,
 }
 impl Devices<'_> {
@@ -241,6 +248,11 @@ impl Devices<'_> {
                 },
                 |slot| {
                     self.claims.detach(slot);
+                    if self.input.as_ref().is_some_and(|p| p.0 == slot) {
+                        self.input = None;
+                        self.recording = None;
+                        mic::detach();
+                    }
                     if self.play.as_ref().is_some_and(|p| p.0 == slot) {
                         self.play = None;
                         if let Some(pcm) = self.pcm.as_mut() {
@@ -251,7 +263,7 @@ impl Devices<'_> {
                 },
             )?;
             for d in self.bus.devices() {
-                if self.play.is_some() {
+                if self.play.is_some() && self.input.is_some() {
                     break;
                 }
                 let Some(cfg) = d.device.configuration() else {
@@ -262,10 +274,37 @@ impl Devices<'_> {
                 }
                 c.select_device(d.slot).map_err(xhci_text)?;
                 for mut alt in raven_usb_audio::function::discover(cfg) {
-                    if alt.capture() || alt.channels != 2 || alt.bytes != 2 {
+                    if alt.bytes != 2
+                        || (alt.capture() && self.input.is_some())
+                        || (!alt.capture() && (self.play.is_some() || alt.channels != 2))
+                    {
                         continue;
                     }
                     if xhci::streaming::read_rates(c, &mut alt).is_err() {
+                        continue;
+                    }
+                    if alt.capture() {
+                        let Ok(period) = raven_xhci::controller::periodic::interval(
+                            c.speed(),
+                            alt.endpoint.interval,
+                        ) else {
+                            continue;
+                        };
+                        let Some(rate) = alt
+                            .rates
+                            .iter()
+                            .map(|r| r.min)
+                            .find(|&hz| alt.negotiate(hz, period).is_some())
+                        else {
+                            continue;
+                        };
+                        let id = xhci::streaming::identity(
+                            c,
+                            d.device.device().ok_or("device")?,
+                            alt.interface,
+                        );
+                        mic::attach(id, rate, alt.channels);
+                        self.input = Some((d.slot, alt, rate));
                         continue;
                     }
                     match xhci::streaming::open(c, &mut self.claims, d.slot, &alt, 48000) {
@@ -292,7 +331,6 @@ impl Devices<'_> {
                                 alt.endpoint.address.to_byte()
                             ));
                             self.play = Some((d.slot, stream));
-                            break;
                         }
                         Err(e) => log_line(format_args!("usbpcm: open failed: {e}")),
                     }
@@ -307,6 +345,42 @@ impl Devices<'_> {
                     let _ = stream.close(c, &mut self.claims);
                 }
             }
+        }
+        if let Err(e) = self.capture(c) {
+            log_line(format_args!("usbmic: stopped: {e}"));
+            if let Some((_, stream)) = self.recording.take() {
+                let _ = stream.close(c, &mut self.claims);
+            }
+            self.input = None;
+            mic::detach();
+        }
+        Ok(())
+    }
+
+    fn capture(&mut self, c: &mut Controller<RealSeam>) -> Result<(), XhciError> {
+        let token = mic::request();
+        if self.recording.as_ref().is_some_and(|r| r.0 != token) {
+            let (_, stream) = self.recording.take().unwrap();
+            stream.close(c, &mut self.claims)?;
+        }
+        if token == 0 {
+            return Ok(());
+        }
+        if self.recording.is_none() {
+            let Some((slot, alt, hz)) = &self.input else {
+                return Ok(());
+            };
+            let stream = xhci::streaming::open(c, &mut self.claims, *slot, alt, *hz)?;
+            self.recording = Some((token, stream));
+            for _ in 0..24 {
+                self.recording.as_ref().unwrap().1.queue_input(c)?;
+            }
+        }
+        let (_, stream) = self.recording.as_mut().unwrap();
+        let mut bytes = [0; 1024];
+        while let Some(n) = stream.reap(c, &mut bytes)? {
+            mic::push(token, &bytes[..n], n / stream.format.frame_bytes() as usize);
+            stream.queue_input(c)?;
         }
         Ok(())
     }

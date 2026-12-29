@@ -269,7 +269,12 @@ mod program {
         Err(Errno::EIO)
     }
 
+    const INPUT: u64 = MASTER - 1;
+    const MIC: u64 = MASTER - 2;
     struct AudioHandler {
+        input: Option<Handle>,
+        gain: u8,
+        muted: bool,
         next_control: u64,
     }
 
@@ -290,6 +295,16 @@ mod program {
                 self.next_control = id.checked_add(1).ok_or(Errno::EBUSY)?;
                 return Ok(Opened::File(id));
             }
+            if path == "mic" {
+                return Ok(Opened::File(MIC));
+            }
+            if path == "in0" {
+                if self.input.is_some() {
+                    return Err(Errno::EBUSY.into());
+                }
+                self.input = Some(Client::new().open("usbmic:in0", 1)?);
+                return Ok(Opened::File(INPUT));
+            }
             if path == "dsp" {
                 return Ok(Opened::File(with_mixer(Mixer::open_dsp)));
             }
@@ -301,6 +316,37 @@ mod program {
         }
 
         fn read(&mut self, file: u64, offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
+            if file == MIC {
+                let mut status = [0; 23];
+                status[0] = self.gain;
+                status[1] = u8::from(self.muted);
+                let client = Client::new();
+                let handle = client.open("usbmic:status", 1)?;
+                let n = client.read(handle, 0, &mut status[2..]);
+                let _ = client.close(handle);
+                if n? != 21 {
+                    return Err(Errno::EIO.into());
+                }
+                let bytes = &status[offset.min(23) as usize..];
+                let len = buffer.len().min(bytes.len());
+                buffer[..len].copy_from_slice(&bytes[..len]);
+                return Ok(len);
+            }
+            if file == INPUT {
+                let n = Client::new().read(self.input.ok_or(Errno::EBADF)?, 0, buffer)?;
+                if self.muted {
+                    buffer[..n].fill(0)
+                } else if self.gain != 100 {
+                    for pair in buffer[..n].chunks_exact_mut(2) {
+                        let sample = i16::from_le_bytes([pair[0], pair[1]]);
+                        pair.copy_from_slice(
+                            &((i32::from(sample) * i32::from(self.gain) / 100) as i16)
+                                .to_le_bytes(),
+                        );
+                    }
+                }
+                return Ok(n);
+            }
             if file < MASTER {
                 return Err(Errno::EBADF.into());
             }
@@ -324,6 +370,17 @@ mod program {
         }
 
         fn write(&mut self, file: u64, _offset: u64, buffer: &[u8]) -> HandlerResult<usize> {
+            if file == MIC {
+                let [gain @ 0..=100, mute @ 0..=1] = buffer else {
+                    return Err(Errno::EINVAL.into());
+                };
+                self.gain = *gain;
+                self.muted = *mute != 0;
+                return Ok(2);
+            }
+            if file == INPUT {
+                return Err(Errno::EBADF.into());
+            }
             if file >= MASTER {
                 if let [b'O', id @ ..] = buffer
                     && id.len() == 8
@@ -424,6 +481,13 @@ mod program {
         }
 
         fn close(&mut self, file: u64) -> HandlerResult<()> {
+            if file == MIC {
+                return Ok(());
+            }
+            if file == INPUT {
+                Client::new().close(self.input.take().ok_or(Errno::EBADF)?)?;
+                return Ok(());
+            }
             if file >= MASTER {
                 with_mixer(|m| m.release_preview(file));
                 return Ok(());
@@ -526,6 +590,9 @@ mod program {
         };
         raven_rt::console_println!("audiod: ready ({sink_name}, {PERIOD_FRAMES} frames/period)");
         let mut handler = AudioHandler {
+            input: None,
+            gain: 100,
+            muted: false,
             next_control: MASTER,
         };
         server.run(&mut handler);
