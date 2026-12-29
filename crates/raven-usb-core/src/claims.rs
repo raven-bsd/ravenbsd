@@ -10,6 +10,14 @@ pub struct Claim {
     number: u8,
     generation: u64,
 }
+impl Claim {
+    pub fn slot(&self) -> u8 {
+        self.slot
+    }
+    pub fn number(&self) -> u8 {
+        self.number
+    }
+}
 
 #[derive(Default)]
 pub struct Claims {
