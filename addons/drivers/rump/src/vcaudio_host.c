@@ -181,6 +181,7 @@ void uvm_vsunlock(void *vm, void *buf, size_t len)
 
 extern int vchiq_event_test(void);
 extern int raven_audio_pcm_test(void);
+extern int raven_vchiq_slots_test(void);
 
 int
 main(int argc, char **argv)
@@ -193,6 +194,9 @@ main(int argc, char **argv)
 		return 1;
 	rumpuser_curlwpop(RUMPUSER_LWP_SET, main_lwp);
 	if (argc == 2 && !strcmp(argv[1], "--selftest")) {
+		if (raven_vchiq_slots_test())
+			panic("vchiq: NetBSD slot layout failed");
+		rump_host_printf("vchiq: NetBSD core and slot layout passed\n");
 		if (vchiq_event_test() || raven_audio_pcm_test())
 			panic("vcaudio: selftest failed");
 		rump_host_printf("vcaudio: worker, events and PCM passed\n");

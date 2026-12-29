@@ -83,7 +83,7 @@ mod program {
             for sample in period {
                 bytes.extend_from_slice(&sample.to_le_bytes());
             }
-            if self.producer.state() == StreamState::Stopped {
+            if self.producer.state() == StreamState::Stopped && !self.block_device {
                 self.producer.start();
             }
             match self.producer.write(&bytes) {
@@ -139,7 +139,15 @@ mod program {
             let result = with_mixer(|mixer| {
                 if device.block_device {
                     let queued = device.producer.available_frames();
-                    mixer.pump_block_device(device, queued)
+                    let count = mixer.pump_block_device(device, queued)?;
+                    if !mixer.has_live_source() {
+                        if device.producer.state() == StreamState::Running || count > 0 {
+                            device.producer.drain();
+                        }
+                    } else if count > 0 && device.producer.state() != StreamState::Running {
+                        device.producer.start();
+                    }
+                    Ok(count)
                 } else {
                     mixer.pump_device(device)
                 }

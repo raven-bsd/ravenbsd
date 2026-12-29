@@ -52,6 +52,11 @@ impl<'a> Playback<'a> {
             .ring
             .peek_frames(self.pending[1], block)
             .expect("PCM geometry");
+        if self.ring.state() == raven_proto_audio::StreamState::Running {
+            for _ in staged / 480..block.len() / 1920 {
+                self.ring.note_underrun();
+            }
+        }
         self.pending = [self.pending[1], staged];
     }
 }

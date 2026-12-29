@@ -835,7 +835,12 @@ fn select_packages(
                     .collect());
             }
             for name in selected {
-                if !available.iter().any(|package| package.name == *name) {
+                // Explicit image selections may link test clients with the
+                // normal user ABI. Keep them out of the default world build.
+                let fixture = workspace.packages.iter().any(|package| {
+                    package.name == *name && package.rel_dir.starts_with("tests/fixtures/")
+                });
+                if !fixture && !available.iter().any(|package| package.name == *name) {
                     bail!("user package '{name}' does not exist");
                 }
             }

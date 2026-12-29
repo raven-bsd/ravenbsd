@@ -470,6 +470,13 @@ impl Mixer {
         Ok(())
     }
 
+    /// An ending block may intentionally contain fewer than four periods.
+    pub fn has_live_source(&self) -> bool {
+        self.streams
+            .values()
+            .any(|s| matches!(s.state, StreamState::Running | StreamState::Underrun))
+    }
+
     /// Pace block devices from completed frames. Leave space for eight
     /// in-flight periods plus a block of new input, and never pull ahead of
     /// a live source that has not supplied its next period.
@@ -527,7 +534,16 @@ impl Mixer {
             if let Some(ring) = stream.ring.as_mut() {
                 let frame_bytes = usize::from(ring.frame_bytes());
                 let mut bytes = vec![0u8; period * frame_bytes];
-                match ring.read_period(&mut bytes) {
+                let result = if stream.state == StreamState::Draining {
+                    let result = ring.read(&mut bytes);
+                    if ring.available_frames() == 0 {
+                        stream.state = StreamState::Stopped;
+                    }
+                    result
+                } else {
+                    ring.read_period(&mut bytes)
+                };
+                match result {
                     Ok(_) => {
                         for (index, pair) in bytes.chunks_exact(2).enumerate() {
                             if let Some(slot) = buffer.get_mut(index) {

@@ -12,11 +12,32 @@
 #include <sys/proc.h>
 #include <sys/audioio.h>
 #include <dev/audio/audio_if.h>
+#include <interface/vchiq_arm/vchiq_core.h>
 #include <interface/vchiq_arm/vchiq_netbsd.h>
 
 extern struct cfattach vcaudio_ca;
 extern int vchiq_init(void);
 extern void vchiq_core_initialize(void);
+
+/* Exercise donor code without publishing a bus address or accessing MMIO. */
+int
+raven_vchiq_slots_test(void)
+{
+	const size_t size = (VCHIQ_SLOT_ZERO_SLOTS + 64) * VCHIQ_SLOT_SIZE;
+	void *area = kmem_zalloc(size + VCHIQ_SLOT_SIZE, KM_SLEEP);
+	if (!area)
+		return ENOMEM;
+	vchiq_core_initialize();
+	VCHIQ_SLOT_ZERO_T *z = vchiq_init_slots(area, size + VCHIQ_SLOT_SIZE - 1);
+	int valid = z && !((uintptr_t)z & (VCHIQ_SLOT_SIZE - 1)) &&
+	    le32toh(z->magic) == VCHIQ_MAGIC &&
+	    le32toh(z->slot_size) == VCHIQ_SLOT_SIZE &&
+	    le32toh(z->slot_zero_size) == sizeof(*z) &&
+	    le32toh(z->master.slot_last) + 1 == le32toh(z->slave.slot_sync) &&
+	    le32toh(z->slave.slot_last) + 1 == VCHIQ_SLOT_ZERO_SLOTS + 64;
+	kmem_free(area, size + VCHIQ_SLOT_SIZE);
+	return valid ? 0 : EIO;
+}
 extern void raven_audio_fill(void *, size_t);
 extern int raven_audio_irq_start(int (*)(void *), void *);
 static struct proc process = { .p_pid = 1 };

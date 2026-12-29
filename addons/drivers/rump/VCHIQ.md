@@ -76,10 +76,15 @@
   cumulative sleep drift. Drain waits for a snapshot of the producer index.
   The host keeps the original PCM grant and attaches a reduced duplicate
   on open. The non-DMA audio tools are also staged on QEMU UFS.
+  Count each missing 10 ms period while running. Intentional silence
+  during idle and short draining tails do not increment the counter.
+  Drain client rings through their last frame, padding only the output.
 * Build the null and restart probes as normal dynamic user programs.
   Supply QEMU entropy and explicit console routing as in `audio-tools`.
   The hardware test retains its existing independent WAV oracle.
-* `vcaudio-aarch64` runs the host in QEMU without hardware grants. Its
+* `vcaudio-aarch64` runs the host in QEMU without hardware grants. It
+  invokes NetBSD core and slot initialization, checking alignment, magic,
+  structure size, slot size and master/slave partition boundaries. Its
   timing is a same-process round trip across two threads and two kernel
   events. The QEMU HDA test uses a different codec. Neither exercises the
   Broadcom firmware. Physical acceptance requires the supplied stereo WAV,

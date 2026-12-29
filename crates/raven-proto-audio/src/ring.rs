@@ -770,7 +770,7 @@ impl<'a> RingConsumer<'a> {
     }
 
     /// Journal one underrun. The driver owns the counter; `audiod` observes it.
-    fn note_underrun(&mut self) {
+    pub fn note_underrun(&mut self) {
         let count = load_u32(self.region, OFF_UNDERRUNS);
         fence(Ordering::Release);
         store_u32(self.region, OFF_UNDERRUNS, count.wrapping_add(1));

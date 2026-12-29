@@ -473,6 +473,32 @@ fn a_set_buffer_ring_stream_reaches_the_device_sink() {
 }
 
 #[test]
+fn ring_drain_preserves_the_last_frame_and_stops() {
+    let mut mixer = Mixer::new();
+    mixer.set_auto_pump(false);
+    let id = started(&mut mixer, cd());
+    let region = ring_region(PERIOD_FRAMES, 2);
+    let layout = RingLayout::new(region.len(), cd(), PERIOD_FRAMES, 2).unwrap();
+    layout.write_header(region, 0).unwrap();
+    RingProducer::new(region, layout)
+        .unwrap()
+        .write(&pcm(&[555, 555]))
+        .unwrap();
+    mixer.set_buffer(id, region, PERIOD_FRAMES, 2).unwrap();
+    mixer.call(id, Call::Start).unwrap();
+    assert!(mixer.has_live_source());
+    mixer.call(id, Call::Drain).unwrap();
+    assert!(!mixer.has_live_source());
+    let mut sink = FakeSink::new();
+    assert_eq!(mixer.pump_block_device(&mut sink, 0), Ok(1));
+    assert_eq!(sink.first, 555);
+    let view = mixer.view(id).unwrap();
+    assert_eq!(view.state, StreamState::Stopped);
+    assert_eq!(view.position_frames, 1);
+    assert_eq!(view.underruns, 0);
+}
+
+#[test]
 fn a_ring_underrun_is_counted_and_plays_silence() {
     let mut mixer = Mixer::new();
     let id = started(&mut mixer, cd());
