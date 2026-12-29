@@ -139,8 +139,8 @@ mod program {
             )
             .map_err(xhci_text)?;
         console_println!("xhci: slot={slot} addressed");
-        if args.iter().any(|a| a == "probe-pcm") {
-            return probe_pcm(&mut controller);
+        if args.iter().any(|a| matches!(a, "probe-pcm" | "serve-pcm")) {
+            return probe_pcm(&mut controller, args.iter().any(|a| a == "serve-pcm"));
         }
 
         let binding = keyboard::discover(&mut controller, true, |message| {
@@ -215,7 +215,7 @@ mod program {
     /// producer. A missing `usb-hid` service is retried for a bounded time and then the bytes are
     /// dropped locally, exactly like the Pi 4 bridge: the UART console must never depend on a
     /// keyboard.
-    fn probe_pcm(c: &mut Controller<RealSeam>) -> Result<(), String> {
+    fn probe_pcm(c: &mut Controller<RealSeam>, serve: bool) -> Result<(), String> {
         let slot = c.slot();
         let dev =
             raven_xhci::enumerate(c, &mut raven_usb_core::AddressPool::new(), true, &mut |s| {
@@ -227,7 +227,15 @@ mod program {
         let alts = raven_usb_audio::function::discover(cfg);
         let alt = alts
             .iter()
-            .find(|a| !a.capture() && a.channels == 2 && a.bytes == 2)
+            .find(|a| {
+                !a.capture()
+                    && a.channels == 2
+                    && a.bytes == 2
+                    && raven_xhci::controller::periodic::interval(c.speed(), a.endpoint.interval)
+                        .ok()
+                        .and_then(|i| a.negotiate(48000, i))
+                        .is_some()
+            })
             .ok_or("no stereo PCM16")?;
         console_println!(
             "usb-pcm: interface={} alt={} endpoint={} speed={}",
@@ -238,6 +246,14 @@ mod program {
         );
         let mut stream = xhci::streaming::open(c, &mut claims, slot, alt, 48000)
             .map_err(|e| format!("open: {e}"))?;
+        if serve {
+            let mut pcm =
+                xhci::pcm::Playback::new(24).map_err(|e| format!("PCM: {}", e.description()))?;
+            loop {
+                pcm.refill(c, &mut stream).map_err(xhci_text)?;
+                c.service_periodic(2_000_000).map_err(xhci_text)?;
+            }
+        }
         let mut phase = 0;
         let mut tone = |bytes: &mut [u8]| {
             for frame in bytes.chunks_exact_mut(4) {

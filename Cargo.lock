@@ -5776,6 +5776,7 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-driver",
+ "raven-proto-audio",
  "raven-rt",
  "raven-scheme",
  "raven-usb-audio",

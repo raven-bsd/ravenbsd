@@ -48,7 +48,11 @@ mod program {
         fn open(path: &str) -> Result<Self, Errno> {
             let client = Client::new();
             let handle = client.open_flags(path, raven_proto_fs::OpenFlags::READ_WRITE)?;
-            let mapped = map_mmio_mut(handle, DRIVER_RING_BYTES);
+            let mapped = if path.starts_with("usbpcm:") {
+                raven_rt::sys::map_shared_ring(handle, DRIVER_RING_BYTES)
+            } else {
+                map_mmio_mut(handle, DRIVER_RING_BYTES)
+            };
             let _ = raven_rt::handle_close(handle);
             let region = mapped?;
             let header = RingHeader::read_from(region).map_err(|_| Errno::EINVAL)?;
@@ -66,7 +70,7 @@ mod program {
             let producer = RingProducer::new(region, layout).map_err(|_| Errno::EINVAL)?;
             Ok(Self {
                 producer,
-                block_device: path == "vcaudio:out0",
+                block_device: path == "vcaudio:out0" || path.starts_with("usbpcm:"),
             })
         }
     }
@@ -107,7 +111,12 @@ mod program {
                 if self.block_device {
                     // Report once per idle transition, outside the refill path.
                     raven_rt::console_println!(
-                        "audiod: vcaudio completed={} frames, cumulative underruns={}",
+                        "audiod: {} completed={} frames, cumulative underruns={}",
+                        if SINK_PATH.lock().as_deref() == Some("vcaudio:out0") {
+                            "vcaudio"
+                        } else {
+                            "usbpcm"
+                        },
                         self.producer.read_index(),
                         self.producer.underruns()
                     );
@@ -252,6 +261,7 @@ mod program {
             // identity is observed from the active sink, never persisted.
             let output = match SINK_PATH.lock().as_deref() {
                 Some("vcaudio:out0") => 1,
+                Some(path) if path.starts_with("usbpcm:") => 3,
                 Some(_) => 2,
                 None => 0,
             };
@@ -425,6 +435,8 @@ mod program {
             with_mixer(|mixer| mixer.set_auto_pump(false));
             sink_name = if path == "vcaudio:out0" {
                 "vcaudio sink"
+            } else if path.starts_with("usbpcm:") {
+                "USB sink"
             } else {
                 "hda sink"
             };
