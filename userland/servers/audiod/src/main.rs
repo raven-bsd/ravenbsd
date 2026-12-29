@@ -44,17 +44,21 @@ mod program {
     static PREFERRED: AtomicU64 = AtomicU64::new(0);
     static PREVIEW: Mutex<Option<(u64, u64)>> = Mutex::new(None);
     static AVAILABLE: AtomicU64 = AtomicU64::new(0);
+    static NAME: Mutex<[u8; 96]> = Mutex::new([0; 96]);
 
     fn usb_id() -> Option<u64> {
         let client = Client::new();
         let file = client.open("usbpcm:status", 1).ok()?;
         // A microphone status record starts with an identity too. Reject
         // longer records, including on hosts with the older split dispatch.
-        let mut bytes = [0; 21];
+        let mut bytes = [0; 104];
         let reply = client.read(file, 0, &mut bytes);
         let _ = client.close(file);
         match reply {
-            Ok(8) => Some(u64::from_le_bytes(bytes[..8].try_into().unwrap())),
+            Ok(8 | 104) => {
+                NAME.lock().copy_from_slice(&bytes[8..]);
+                Some(u64::from_le_bytes(bytes[..8].try_into().unwrap()))
+            }
             // A foreign record gives no evidence of removal. Keep the last
             // observation until the next poll; a failed open/read clears it.
             Ok(21) => Some(AVAILABLE.load(Ordering::Acquire)),
@@ -436,11 +440,14 @@ mod program {
                 Some(_) => 2,
                 None => 0,
             };
-            let mut record = [0; 21];
+            let mut record = [0; 117];
             record[..5].copy_from_slice(&[level, mute, left, right, output]);
             record[5..13].copy_from_slice(&AVAILABLE.load(Ordering::Acquire).to_le_bytes());
-            record[13..].copy_from_slice(&PREFERRED.load(Ordering::Acquire).to_le_bytes());
-            let data = &record[offset.min(21) as usize..];
+            record[13..21].copy_from_slice(&PREFERRED.load(Ordering::Acquire).to_le_bytes());
+            if buffer.len() > 21 {
+                record[21..].copy_from_slice(&*NAME.lock());
+            }
+            let data = &record[offset.min(117) as usize..];
             let len = data.len().min(buffer.len());
             buffer[..len].copy_from_slice(&data[..len]);
             Ok(len)

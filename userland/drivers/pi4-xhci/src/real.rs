@@ -415,6 +415,11 @@ impl Devices<'_> {
                                 d.device.device().ok_or("device")?,
                                 alt.interface,
                             );
+                            let name = xhci::streaming::product_name(
+                                c,
+                                d.device.device().ok_or("device")?,
+                            );
+                            xhci::pcm::set_name(name.as_deref());
                             if let Some(pcm) = self.pcm.as_mut() {
                                 pcm.online(id);
                             } else {

@@ -14,6 +14,16 @@ use raven_xhci::{Controller, Seam, XhciError};
 const SIZE: usize = 32768;
 static ONLINE: AtomicBool = AtomicBool::new(false);
 static ID: AtomicU64 = AtomicU64::new(0);
+static NAME: raven_rt::sync::Mutex<[u8; 96]> = raven_rt::sync::Mutex::new([0; 96]);
+
+/// Publish descriptor text separately from the opaque output identity.
+pub fn set_name(name: Option<&str>) {
+    let mut bytes = NAME.lock();
+    bytes.fill(0);
+    if let Some(name) = name.filter(|s| s.len() <= bytes.len()) {
+        bytes[..name.len()].copy_from_slice(name.as_bytes());
+    }
+}
 use crate::capture::device::Mic;
 static RING: raven_rt::sync::Mutex<Option<Handle>> = raven_rt::sync::Mutex::new(None);
 struct Output;
@@ -28,8 +38,10 @@ impl Handler for Output {
         if file != 1 || !ONLINE.load(Ordering::Acquire) {
             return Err(Errno::ENOENT.into());
         }
-        let id = ID.load(Ordering::Acquire).to_le_bytes();
-        let data = &id[offset.min(8) as usize..];
+        let mut record = [0; 104];
+        record[..8].copy_from_slice(&ID.load(Ordering::Acquire).to_le_bytes());
+        record[8..].copy_from_slice(&*NAME.lock());
+        let data = &record[offset.min(104) as usize..];
         let n = data.len().min(out.len());
         out[..n].copy_from_slice(&data[..n]);
         Ok(n)

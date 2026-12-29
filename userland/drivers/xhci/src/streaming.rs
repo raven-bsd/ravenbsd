@@ -10,6 +10,82 @@ use raven_xhci::{
     controller::periodic::{Handle, interval},
 };
 
+fn string_payload(bytes: &[u8]) -> Option<&[u8]> {
+    let &[length, 3, ..] = bytes else { return None };
+    if length < 4 || length % 2 != 0 {
+        return None;
+    }
+    bytes.get(2..usize::from(length))
+}
+
+fn decode_name(bytes: &[u8]) -> Option<alloc::string::String> {
+    let units = string_payload(bytes)?
+        .chunks_exact(2)
+        .map(|p| u16::from_le_bytes([p[0], p[1]]));
+    let mut name = alloc::string::String::new();
+    for ch in char::decode_utf16(units) {
+        let ch = ch.ok()?;
+        if ch.is_control() || matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {
+            continue;
+        }
+        if name.len() + ch.len_utf8() > 96 {
+            break;
+        }
+        name.push(ch);
+    }
+    (!name.trim().is_empty()).then(|| name.trim().into())
+}
+
+/// Read product and manufacturer in an advertised language at attachment.
+pub fn product_name<S: Seam>(
+    c: &mut Controller<S>,
+    device: &raven_usb_core::DeviceDescriptor,
+) -> Option<alloc::string::String> {
+    let mut fetch = |index: u8, lang: u16| {
+        let mut bytes = [0; 255];
+        let [lo, hi] = lang.to_le_bytes();
+        let n = c
+            .control(
+                [0x80, 6, index, 3, lo, hi, 255, 0],
+                &mut bytes,
+                ControlDirection::In,
+            )
+            .ok()?;
+        bytes.get_mut(n..)?.fill(0);
+        (usize::from(bytes[0]) <= n).then_some(bytes)
+    };
+    let langs = fetch(0, 0)?;
+    let bytes = string_payload(&langs)?;
+    let lang = u16::from_le_bytes([bytes[0], bytes[1]]);
+    let mut text = |i| {
+        if i == 0 {
+            None
+        } else {
+            decode_name(&fetch(i, lang)?)
+        }
+    };
+    let product = text(device.product);
+    let maker = text(device.manufacturer);
+    match (maker, product) {
+        (Some(m), Some(p)) if !p.to_ascii_lowercase().starts_with(&m.to_ascii_lowercase()) => {
+            let full = alloc::format!("{m} {p}");
+            Some(if full.len() <= 96 { full } else { p })
+        }
+        (_, Some(p)) => Some(p),
+        (m, None) => m,
+    }
+}
+
+#[test]
+fn product_text_is_bounded_and_terminal_safe() {
+    assert_eq!(
+        decode_name(&[10, 3, 27, 0, 65, 0, 13, 0, 0xa9, 3]).as_deref(),
+        Some("AΩ")
+    );
+    assert_eq!(decode_name(&[4, 3, 0, 0xd8]), None);
+    assert_eq!(decode_name(&[8, 3, 65, 0]), None);
+}
+
 pub struct Stream {
     implicit: Option<Implicit>,
     domain: Option<(u8, u8)>,
