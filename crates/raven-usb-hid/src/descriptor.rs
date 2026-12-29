@@ -154,6 +154,56 @@ pub fn parse_hid_descriptor(data: &[u8]) -> Result<HidDescriptor, Error> {
 /// [`Error::TooShort`] for a truncated item, [`Error::BadItem`] for an unsupported item size or a
 /// global-item stack overflow.
 pub fn parse_report_descriptor(data: &[u8]) -> Result<ReportLayout, Error> {
+    parse(data, None)
+}
+
+/// Standard Consumer Control volume buttons, indexed by descriptor usage.
+/// Only explicit, one-bit variable inputs are handled. Arrays, vendor and
+/// telephony controls never acquire speaker semantics.
+#[derive(Default)]
+pub struct VolumeButtons {
+    bits: [Option<(u8, u16)>; 3],
+    down: u8,
+}
+
+impl VolumeButtons {
+    /// Discover increment, decrement and mute independently of report order.
+    pub fn discover(data: &[u8]) -> Option<Self> {
+        let mut buttons = Self::default();
+        parse(data, Some(&mut buttons)).ok()?;
+        buttons.bits.iter().any(Option::is_some).then_some(buttons)
+    }
+
+    /// Return rising edges as (volume steps, mute toggle). Ignore unrelated
+    /// reports and reject truncated reports without releasing held buttons.
+    pub fn update(&mut self, report: &[u8]) -> Option<(i8, bool)> {
+        let mut next = self.down;
+        for (index, field) in self.bits.iter().enumerate() {
+            let Some((id, bit)) = *field else { continue };
+            let payload = if id == 0 {
+                report
+            } else if report.first() == Some(&id) {
+                &report[1..]
+            } else {
+                continue;
+            };
+            let set = payload.get(usize::from(bit / 8))? & (1 << (bit % 8)) != 0;
+            next = (next & !(1 << index)) | (u8::from(set) << index);
+        }
+        let pressed = next & !self.down;
+        self.down = next;
+        (pressed != 0).then_some((
+            (pressed & 1) as i8 - ((pressed >> 1) & 1) as i8,
+            pressed & 4 != 0,
+        ))
+    }
+}
+
+fn parse(data: &[u8], mut buttons: Option<&mut VolumeButtons>) -> Result<ReportLayout, Error> {
+    let mut offsets = [0u16; 256];
+    let mut local = [None; 3];
+    let mut usages = 0u16;
+    let mut range = false;
     let mut layout = ReportLayout::default();
     let mut usage_page = 0u16;
     let mut usage = 0u16;
@@ -192,6 +242,48 @@ pub fn parse_report_descriptor(data: &[u8]) -> Result<ReportLayout, Error> {
         let tag = prefix >> 4;
         let value = read_bits(data, index, size)?;
         index = index.checked_add(size).ok_or(Error::TooShort)?;
+
+        if buttons.is_some() && item_type == 2 {
+            if tag == 0 {
+                let page = if size == 4 {
+                    (value >> 16) as u16
+                } else {
+                    usage_page
+                };
+                if page == 0x0c
+                    && let Some(i) = [0xe9, 0xea, 0xe2].iter().position(|&v| v == value as u16)
+                {
+                    local[i] = Some(usages);
+                }
+                usages = usages.checked_add(1).ok_or(Error::BadItem)?;
+            } else if matches!(tag, 1 | 2 | 10) {
+                range = true;
+            }
+        }
+        if item_type == 0
+            && let Some(b) = buttons.as_deref_mut()
+        {
+            if tag == 8 {
+                let pos = &mut offsets[usize::from(report_id)];
+                if !range && report_size == 1 && value & 7 == 2 {
+                    for (dst, index) in b.bits.iter_mut().zip(local) {
+                        if let Some(i) = index.filter(|&i| i < report_count) {
+                            *dst = Some((report_id, pos.checked_add(i).ok_or(Error::BadItem)?));
+                        }
+                    }
+                }
+                *pos = pos
+                    .checked_add(
+                        report_size
+                            .checked_mul(report_count)
+                            .ok_or(Error::BadItem)?,
+                    )
+                    .ok_or(Error::BadItem)?;
+            }
+            local = [None; 3];
+            usages = 0;
+            range = false;
+        }
 
         match item_type {
             // Global items.
