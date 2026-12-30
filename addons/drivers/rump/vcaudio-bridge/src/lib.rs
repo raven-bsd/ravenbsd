@@ -33,6 +33,7 @@ fn layout() -> RingLayout {
 struct Playback<'a> {
     ring: RingConsumer<'a>,
     pending: [usize; 2],
+    quiet_blocks: u8,
 }
 
 impl<'a> Playback<'a> {
@@ -40,10 +41,17 @@ impl<'a> Playback<'a> {
         Self {
             ring,
             pending: [0; 2],
+            quiet_blocks: 0,
         }
     }
 
-    fn refill(&mut self, block: &mut [u8]) {
+    fn idle(&self) -> bool {
+        self.pending == [0; 2]
+            && self.ring.state() == raven_proto_audio::StreamState::Stopped
+            && self.ring.available_frames() == 0
+    }
+
+    fn refill(&mut self, block: &mut [u8]) -> bool {
         block.fill(0);
         self.ring
             .complete_frames(self.pending[0])
@@ -58,6 +66,14 @@ impl<'a> Playback<'a> {
             }
         }
         self.pending = [self.pending[1], staged];
+        // Allow five 40 ms callbacks for closely spaced clips. Never halt
+        // on a running underrun, or while either block holds real samples.
+        self.quiet_blocks = if self.idle() {
+            self.quiet_blocks.saturating_add(1)
+        } else {
+            0
+        };
+        self.quiet_blocks >= 5
     }
 }
 
@@ -83,15 +99,23 @@ pub unsafe extern "C" fn raven_audio_prepare(pcm: *mut u8) -> i32 {
 /// NetBSD serialises callbacks under sc_intr_lock and passes an exclusive
 /// 40 ms block which is no longer being read by its worker.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn raven_audio_fill(dst: *mut u8, size: usize) {
+pub unsafe extern "C" fn raven_audio_fill(dst: *mut u8, size: usize) -> i32 {
     assert_eq!(size, 7680);
     // SAFETY: the two blocks are owned by vcaudio_attach.c.
     let block = unsafe { core::slice::from_raw_parts_mut(dst, size) };
-    CONSUMER
-        .lock()
-        .as_mut()
-        .expect("PCM initialised")
-        .refill(block);
+    i32::from(
+        CONSUMER
+            .lock()
+            .as_mut()
+            .expect("PCM initialised")
+            .refill(block),
+    )
+}
+
+/// Recheck after the stop worker acquires the driver's locks.
+#[unsafe(no_mangle)]
+pub extern "C" fn raven_audio_idle() -> i32 {
+    i32::from(CONSUMER.lock().as_ref().is_some_and(Playback::idle))
 }
 
 #[unsafe(no_mangle)]
@@ -123,16 +147,20 @@ pub extern "C" fn raven_audio_pcm_test() -> i32 {
 }
 
 struct Output;
+const RESUME: u64 = 1;
 impl Handler for Output {
     fn open(&mut self, path: &str, _: u32, _: u32, ctx: &Ctx) -> HandlerResult<Opened> {
         if path.is_empty() {
-            return Ok(Opened::File(0));
+            return Ok(Opened::File(2));
         }
-        if path != "out0" {
+        if !matches!(path, "out0" | "resume") {
             return Err(Errno::ENOENT.into());
         }
         if ctx.credentials.euid != 0 {
             return Err(Errno::EPERM.into());
+        }
+        if path == "resume" {
+            return Ok(Opened::File(RESUME));
         }
         unsafe extern "C" {
             fn raven_pcm_duplicate() -> i32;
@@ -146,6 +174,24 @@ impl Handler for Output {
             Handle(handle as u32),
             Rights::READ.union(Rights::WRITE).union(Rights::MAP),
         )?)
+    }
+
+    fn write(&mut self, file: u64, _: u64, data: &[u8]) -> HandlerResult<usize> {
+        if file != RESUME || data != [1] {
+            return Err(Errno::EINVAL.into());
+        }
+        unsafe extern "C" {
+            fn raven_audio_resume() -> i32;
+        }
+        // SAFETY: the attachment is permanent and serializes with halt.
+        if unsafe { raven_audio_resume() } != 0 {
+            return Err(Errno::EIO.into());
+        }
+        Ok(1)
+    }
+
+    fn close(&mut self, _: u64) -> HandlerResult<()> {
+        Ok(())
     }
 }
 
