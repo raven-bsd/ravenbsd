@@ -9,7 +9,88 @@ const LIMIT: usize = 16;
 /// Fixed wire size of a checked equaliser profile.
 pub const EQ_BYTES: usize = 13;
 /// Magic, boot identity and up to sixteen output profiles.
-pub const MAX_SETTINGS: usize = 12 + (12 + EQ_BYTES) * LIMIT;
+pub const MAX_SETTINGS: usize = 12 + (12 + EQ_BYTES + COMP_BYTES) * LIMIT;
+/// Fixed size for flags, preset and remembered custom parameters.
+pub const COMP_BYTES: usize = 9;
+/// Stable compressor preset order.
+pub const COMP_PRESETS: [&str; 5] = ["Gentle", "Music", "Voice", "Night Mode", "Custom"];
+/// Custom preset index.
+pub const COMP_CUSTOM: u8 = 4;
+/// Threshold dBFS, ratio, attack ms, release ms, make-up dB, knee width dB.
+pub const COMP_RANGES: [(i16, i16); 6] =
+    [(-60, 0), (1, 20), (1, 200), (10, 2000), (0, 24), (0, 24)];
+/// Stereo peak compressor with independent bypass and custom memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Compressor {
+    /// False bypasses compression and make-up gain.
+    pub enabled: bool,
+    /// Index in COMP_PRESETS.
+    pub preset: u8,
+    /// Parameters in COMP_RANGES order.
+    pub custom: [i16; 6],
+}
+impl Compressor {
+    /// Default to a transparent bypass.
+    pub const OFF: Self = Self {
+        enabled: false,
+        preset: 0,
+        custom: [-12, 2, 30, 300, 0, 6],
+    };
+    /// Resolve a preset without replacing the custom controls.
+    pub fn parameters(self) -> [i16; 6] {
+        match self.preset {
+            1 => [-18, 3, 20, 180, 3, 8],
+            2 => [-20, 4, 5, 120, 5, 6],
+            3 => [-30, 8, 2, 500, 8, 12],
+            COMP_CUSTOM => self.custom,
+            _ => Self::OFF.custom,
+        }
+    }
+    /// Reject out-of-range values before narrowing for the wire.
+    pub fn valid(self) -> bool {
+        self.preset <= COMP_CUSTOM
+            && self
+                .custom
+                .into_iter()
+                .zip(COMP_RANGES)
+                .all(|(v, (lo, hi))| (lo..=hi).contains(&v))
+    }
+    /// Encode a validated profile.
+    pub fn encode(self) -> [u8; COMP_BYTES] {
+        let [t, r, a, d, m, k] = self.custom;
+        let [lo, hi] = d.to_le_bytes();
+        [
+            self.enabled as u8,
+            self.preset,
+            t as u8,
+            r as u8,
+            a as u8,
+            lo,
+            hi,
+            m as u8,
+            k as u8,
+        ]
+    }
+    /// Validate even inactive settings.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let &[enabled @ 0..=1, preset, t, r, a, lo, hi, m, k] = bytes else {
+            return None;
+        };
+        let c = Self {
+            enabled: enabled == 1,
+            preset,
+            custom: [
+                t as i8 as i16,
+                r.into(),
+                a.into(),
+                i16::from_le_bytes([lo, hi]),
+                m.into(),
+                k.into(),
+            ],
+        };
+        c.valid().then_some(c)
+    }
+}
 
 /// Band centres in Hz, low to high.
 pub const CENTRES: [u32; 10] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
@@ -90,6 +171,7 @@ pub struct Settings {
     pub default_id: u64,
     entries: [(u64, Levels); LIMIT],
     eq: [Equaliser; LIMIT],
+    comp: [Compressor; LIMIT],
     count: usize,
 }
 
@@ -99,6 +181,7 @@ impl Settings {
         default_id: 0,
         entries: [(0, INITIAL); LIMIT],
         eq: [Equaliser::FLAT; LIMIT],
+        comp: [Compressor::OFF; LIMIT],
         count: 1,
     };
     /// Saved output records, including the platform device.
@@ -139,21 +222,52 @@ impl Settings {
         self.eq[index] = Equaliser::decode(&eq.encode())?;
         Some(())
     }
-    /// Preserve legacy formats when no equaliser data is needed.
+    /// New devices start with compression off.
+    pub fn compressor(&self, id: u64) -> Compressor {
+        self.entries()
+            .iter()
+            .position(|p| p.0 == id)
+            .map_or(Compressor::OFF, |i| self.comp[i])
+    }
+    /// Set compression on an existing output.
+    pub fn set_compressor(&mut self, id: u64, c: Compressor) -> Option<()> {
+        let index = self.entries().iter().position(|p| p.0 == id)?;
+        self.comp[index] = c.valid().then_some(c)?;
+        Some(())
+    }
+    /// Preserve legacy formats when no additional data is needed.
     pub fn encode(&self, out: &mut [u8; MAX_SETTINGS]) -> usize {
-        let extended = self.eq[..self.count].iter().any(|e| *e != Equaliser::FLAT);
-        let stride = if extended { 12 + EQ_BYTES } else { 12 };
+        let comp = self.comp[..self.count]
+            .iter()
+            .any(|c| *c != Compressor::OFF);
+        let extended = comp || self.eq[..self.count].iter().any(|e| *e != Equaliser::FLAT);
+        let stride = if comp {
+            12 + EQ_BYTES + COMP_BYTES
+        } else if extended {
+            12 + EQ_BYTES
+        } else {
+            12
+        };
         if !extended && self.count == 1 && self.default_id == 0 {
             out[..4].copy_from_slice(&self.get(0));
             return 4;
         }
-        out[..4].copy_from_slice(if extended { b"RAV2" } else { b"RAV1" });
+        out[..4].copy_from_slice(if comp {
+            b"RAV3"
+        } else if extended {
+            b"RAV2"
+        } else {
+            b"RAV1"
+        });
         out[4..12].copy_from_slice(&self.default_id.to_le_bytes());
         for (pair, (id, levels)) in out[12..].chunks_exact_mut(stride).zip(self.entries()) {
             pair[..8].copy_from_slice(&id.to_le_bytes());
             pair[8..12].copy_from_slice(levels);
             if extended {
-                pair[12..].copy_from_slice(&self.equaliser(*id).encode());
+                pair[12..12 + EQ_BYTES].copy_from_slice(&self.equaliser(*id).encode());
+            }
+            if comp {
+                pair[12 + EQ_BYTES..].copy_from_slice(&self.compressor(*id).encode());
             }
         }
         12 + self.count * stride
@@ -168,8 +282,13 @@ impl Settings {
                 s.default_id = u64::from_le_bytes(bytes[4..].try_into().ok()?);
                 s.set(s.default_id, bytes[..4].try_into().ok()?)?;
             }
-            24..=MAX_SETTINGS if bytes.starts_with(b"RAV1") || bytes.starts_with(b"RAV2") => {
-                let stride = if bytes[3] == b'2' { 12 + EQ_BYTES } else { 12 };
+            24..=MAX_SETTINGS if bytes.starts_with(b"RAV") => {
+                let stride = match bytes[3] {
+                    b'1' => 12,
+                    b'2' => 12 + EQ_BYTES,
+                    b'3' => 12 + EQ_BYTES + COMP_BYTES,
+                    _ => return None,
+                };
                 if !(bytes.len() - 12).is_multiple_of(stride) {
                     return None;
                 }
@@ -182,7 +301,10 @@ impl Settings {
                     }
                     s.set(id, pair[8..12].try_into().ok()?)?;
                     if stride > 12 {
-                        s.set_equaliser(id, Equaliser::decode(&pair[12..])?)?;
+                        s.set_equaliser(id, Equaliser::decode(&pair[12..12 + EQ_BYTES])?)?;
+                    }
+                    if stride > 12 + EQ_BYTES {
+                        s.set_compressor(id, Compressor::decode(&pair[12 + EQ_BYTES..])?)?;
                     }
                 }
                 for id in [0, s.default_id] {
@@ -195,6 +317,32 @@ impl Settings {
         }
         Some(s)
     }
+}
+
+#[test]
+fn compressor_profiles_round_trip_and_reject_invalid_controls() {
+    let mut s = Settings::INITIAL;
+    let mut buf = [0; MAX_SETTINGS];
+    for id in 1..16 {
+        s.set(id, INITIAL).unwrap();
+        s.set_compressor(
+            id,
+            Compressor {
+                enabled: true,
+                preset: COMP_CUSTOM,
+                custom: [-60, 20, 200, 2000, 24, id as i16],
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(s.encode(&mut buf), MAX_SETTINGS);
+    assert_eq!(Settings::decode(&buf), Some(s));
+    buf[MAX_SETTINGS - 1] = 25;
+    assert!(Settings::decode(&buf).is_none());
+    assert_eq!(
+        Settings::decode(&INITIAL).unwrap().compressor(0),
+        Compressor::OFF
+    );
 }
 
 #[test]
