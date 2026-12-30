@@ -12,7 +12,7 @@ extern crate std;
 
 use super::*;
 use crate::{FrameAllocator, MapError, PhysAddr, PhysMemory, TlbFlusher, VirtAddr};
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
@@ -24,7 +24,7 @@ const BASE: u64 = 0x0000_0000_5000_0000;
 struct FakePhys {
     memory: RefCell<Box<[u8]>>,
     lookups: RefCell<BTreeMap<u64, usize>>,
-    fail_once: Cell<Option<(u64, usize)>>,
+    fail_plan: RefCell<Vec<(u64, usize)>>,
 }
 
 impl FakePhys {
@@ -32,12 +32,12 @@ impl FakePhys {
         Self {
             memory: RefCell::new(std::vec![0u8; (frames * FRAME) as usize].into_boxed_slice()),
             lookups: RefCell::new(BTreeMap::new()),
-            fail_once: Cell::new(None),
+            fail_plan: RefCell::new(Vec::new()),
         }
     }
 
     fn fail_once_at(&self, physical: u64, occurrence: usize) {
-        self.fail_once.set(Some((physical, occurrence)));
+        self.fail_plan.borrow_mut().push((physical, occurrence));
     }
 
     fn lookup_count(&self, physical: u64) -> usize {
@@ -55,8 +55,13 @@ impl PhysMemory for FakePhys {
             *count = count.saturating_add(1);
             *count
         };
-        if self.fail_once.get() == Some((physical, count)) {
-            self.fail_once.set(None);
+        let planned = {
+            let mut plan = self.fail_plan.borrow_mut();
+            plan.iter()
+                .position(|&(target, occurrence)| target == physical && occurrence == count)
+                .map(|index| plan.remove(index))
+        };
+        if planned.is_some() {
             return core::ptr::null_mut();
         }
         let index = usize::try_from(physical).expect("physical address fits host usize");
@@ -74,6 +79,7 @@ enum Phase {
     Admitted,
     Published,
     Detached,
+    Quarantined,
 }
 
 #[derive(Debug)]
@@ -295,6 +301,7 @@ impl FrameAllocator for FakeAlloc {
             self.quarantined.insert(number),
             "frame {number} quarantined twice"
         );
+        self.phases.insert(number, Phase::Quarantined);
     }
 }
 
@@ -436,6 +443,163 @@ fn failed_parent_link_after_partial_publication_quarantines_every_new_frame() {
         "failed mapping must not remain reachable"
     );
     harness.alloc.assert_partition();
+}
+
+#[test]
+fn failed_link_rollback_clear_keeps_the_reachable_prefix_attached() {
+    let mut harness = Harness::new(64);
+    // Fail the second parent link (parent = first new table, fourth lookup) and then fail
+    // the rollback clear of the root link (root fourth lookup). The first new table is still
+    // reachable from the root and must remain attached, not independently quarantined.
+    harness.phys.fail_once_at((ROOT + 1) * FRAME, 4);
+    harness.phys.fail_once_at(ROOT * FRAME, 4);
+    let result = harness.map(BASE, 40);
+    assert_eq!(result, Err(MapError::OutOfFrames));
+    assert_eq!(harness.alloc.created.len(), 3);
+    let attached = harness.alloc.created[0];
+    let unlinked: BTreeSet<u64> = harness.alloc.created[1..].iter().copied().collect();
+    assert_eq!(
+        harness.alloc.quarantined, unlinked,
+        "only frames proven unlinked from the root may enter independent quarantine"
+    );
+    assert!(
+        !harness.alloc.quarantined.contains(&attached),
+        "the still-linked prefix must not be quarantined simultaneously"
+    );
+    assert!(harness.alloc.allocated.contains(&attached));
+    let root = PageTable::new(PhysAddr(ROOT * FRAME), 3);
+    let index = root.index_of(VirtAddr::new(BASE).expect("canonical"));
+    let entry = root
+        .entry_acquire(&harness.phys, index)
+        .expect("root still readable");
+    assert!(
+        crate::X86_64Encoding::is_table(entry.raw(), 3)
+            && entry.address() == PhysAddr(attached * FRAME),
+        "the attached prefix must remain reachable from the live root"
+    );
+    // Subsequent root destruction must detach the still-reachable prefix exactly once and must
+    // refuse to detach any of the independently quarantined frames.
+    let detached = harness
+        .alloc
+        .table_detached(PhysAddr(attached * FRAME))
+        .expect("reachable prefix remains owned by the root");
+    assert_eq!(detached.phase, Phase::Detached);
+    assert_eq!(harness.alloc.phases.get(&attached), Some(&Phase::Detached));
+    for frame in &unlinked {
+        assert!(
+            harness
+                .alloc
+                .table_detached(PhysAddr(*frame * FRAME))
+                .is_none(),
+            "quarantined frame {frame} cannot later transition to detached"
+        );
+        assert_eq!(harness.alloc.phases.get(frame), Some(&Phase::Quarantined));
+    }
+    harness.alloc.assert_partition();
+}
+
+#[test]
+fn fresh_rollback_clear_failure_reports_incomplete_and_keeps_the_leaf() {
+    let mut harness = Harness::new(64);
+    // Pre-map the second page so the fresh transaction installs page 0 and then fails page 1
+    // with AlreadyMapped. The fresh rollback must detect the failed clear of page 0, return
+    // RollbackIncomplete and leave the still-valid leaf mapped for caller containment.
+    harness.map(BASE + FRAME, 41).expect("pre-map page 1");
+    let leaf_table = *harness.alloc.created.last().expect("leaf table");
+    assert_eq!(harness.alloc.created.len(), 3);
+    // Page 0 install: locate path + leaf set; page 1 conflict: locate path + read leaf; rollback
+    // locate path + clear leaf. The clear is the seventh lookup of the leaf table after map.
+    let clear_occurrence = harness.phys.lookup_count(leaf_table * FRAME) + 5;
+    harness
+        .phys
+        .fail_once_at(leaf_table * FRAME, clear_occurrence);
+    let result = {
+        let mut mapper = Mapper::new(
+            PhysAddr(ROOT * FRAME),
+            &mut harness.alloc,
+            &harness.phys,
+            &mut harness.tlb,
+        )
+        .expect("root");
+        mapper.map_fresh_pages(
+            VirtAddr::new(BASE).expect("canonical"),
+            &[PhysAddr(40 * FRAME), PhysAddr(41 * FRAME)],
+            PageFlags::kernel_rw(),
+        )
+    };
+    assert_eq!(result, Err(MapError::RollbackIncomplete));
+    let mut mapper = Mapper::new(
+        PhysAddr(ROOT * FRAME),
+        &mut harness.alloc,
+        &harness.phys,
+        &mut harness.tlb,
+    )
+    .expect("root");
+    assert_eq!(
+        mapper.translate(VirtAddr::new(BASE).expect("canonical")),
+        Some((
+            PhysAddr(40 * FRAME),
+            PageFlags::kernel_rw(),
+            PageSize::Size4K
+        )),
+        "the unreverted leaf must remain represented for caller containment"
+    );
+    assert_eq!(
+        mapper.translate(VirtAddr::new(BASE + FRAME).expect("canonical")),
+        Some((
+            PhysAddr(41 * FRAME),
+            PageFlags::kernel_rw(),
+            PageSize::Size4K
+        ))
+    );
+}
+
+#[test]
+fn translate_checked_distinguishes_unreadable_absent_and_present() {
+    let mut harness = Harness::new(64);
+    harness.map(BASE, 40).expect("map");
+    let leaf_table = *harness.alloc.created.last().expect("leaf table");
+    let absent = BASE + FRAME;
+    let present = {
+        let mut mapper = Mapper::new(
+            PhysAddr(ROOT * FRAME),
+            &mut harness.alloc,
+            &harness.phys,
+            &mut harness.tlb,
+        )
+        .expect("root");
+        assert_eq!(
+            mapper.translate_checked(VirtAddr::new(absent).expect("canonical")),
+            Ok(None)
+        );
+        mapper
+            .translate_checked(VirtAddr::new(BASE).expect("canonical"))
+            .expect("readable present")
+            .expect("present leaf")
+    };
+    assert_eq!(present.0, PhysAddr(40 * FRAME));
+    let unreadable_occurrence = harness.phys.lookup_count(leaf_table * FRAME) + 1;
+    harness
+        .phys
+        .fail_once_at(leaf_table * FRAME, unreadable_occurrence);
+    let mut mapper = Mapper::new(
+        PhysAddr(ROOT * FRAME),
+        &mut harness.alloc,
+        &harness.phys,
+        &mut harness.tlb,
+    )
+    .expect("root");
+    assert_eq!(
+        mapper.translate_checked(VirtAddr::new(BASE).expect("canonical")),
+        Err(MapError::UnreadableTable)
+    );
+    assert_eq!(
+        mapper
+            .translate_checked(VirtAddr::new(BASE).expect("canonical"))
+            .expect("readable again")
+            .map(|entry| entry.0),
+        Some(PhysAddr(40 * FRAME))
+    );
 }
 
 #[test]

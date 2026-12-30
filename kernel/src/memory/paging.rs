@@ -660,6 +660,11 @@ fn heap_frames(length: u64, base: u64) -> Result<(), MapError> {
         })
         .and_then(|leaves| leaves);
         if let Err(error) = result {
+            if error == MapError::RollbackIncomplete {
+                // Keep the still-mapped frames and prior heap pages allocated and mapped;
+                // freeing them here would permit reuse under surviving translations.
+                return Err(error);
+            }
             for frame in frames.iter().take(count) {
                 let _ = frame::free_frame(*frame);
             }
@@ -1213,6 +1218,10 @@ fn test_detach_unlink_failed(physical: PhysAddr) -> bool {
         && TEST_DETACH_UNLINK_FAILURE
             .compare_exchange(target, 0, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+}
+
+pub(crate) fn test_arm_table_read_failure_at(physical: PhysAddr, occurrence: u64) {
+    backend::test_arm_table_read_failure_at(physical.0, occurrence);
 }
 
 pub(crate) fn test_arm_table_read_failure(physical: PhysAddr) {

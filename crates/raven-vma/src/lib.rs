@@ -273,10 +273,40 @@ impl Vmas {
                 backing: shift_backing(last_vma.backing, end - last_vma.start),
                 ..last_vma
             });
-            self.entries
-                .splice(first..last, [left, right].into_iter().flatten());
+            self.replace_range(first, last, left, right);
         }
         Ok(last - first)
+    }
+
+    /// Replace `first..last` with up to two fragments without allocating.
+    ///
+    /// Capacity for any net growth must be reserved by the caller (`prepare_remove` or the
+    /// protection path). Draining and inserting within the reserved capacity moves the tail
+    /// directly and avoids `Vec::splice`'s temporary allocation for a non-exact-length iterator.
+    fn replace_range(&mut self, first: usize, last: usize, left: Option<Vma>, right: Option<Vma>) {
+        if first >= last {
+            return;
+        }
+        let replaced = last.saturating_sub(first);
+        let replacement = usize::from(left.is_some()).saturating_add(usize::from(right.is_some()));
+        let new_len = self
+            .entries
+            .len()
+            .saturating_sub(replaced)
+            .saturating_add(replacement);
+        debug_assert!(
+            new_len <= self.entries.capacity(),
+            "replacement capacity must be reserved before mutation"
+        );
+        self.entries.drain(first..last);
+        let mut index = first;
+        if let Some(left) = left {
+            self.entries.insert(index, left);
+            index = index.saturating_add(1);
+        }
+        if let Some(right) = right {
+            self.entries.insert(index, right);
+        }
     }
 
     /// Check that `start..start + len` can be changed to `prot` without exceeding any
@@ -358,7 +388,16 @@ impl Vmas {
         }
         let planned = next.len();
         let reserved = next.capacity();
-        self.entries.splice(first..last, next);
+        let removed = last.saturating_sub(first);
+        if planned > removed {
+            self.entries.reserve(planned - removed);
+        }
+        self.entries.drain(first..last);
+        let mut index = first;
+        for vma in next {
+            self.entries.insert(index, vma);
+            index = index.saturating_add(1);
+        }
         Ok(ProtectStats {
             examined: last - first,
             planned,

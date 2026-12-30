@@ -225,6 +225,23 @@ impl DmaBuffer {
         let within = offset.checked_rem(frame::PAGE_SIZE)?;
         self.frame_at(page)?.checked_add(within)
     }
+
+    /// Empty zero-length buffer used only to seed a DMA side-table mapping in selftests.
+    #[allow(dead_code)]
+    pub(crate) fn test_empty() -> Arc<Self> {
+        Arc::new(Self {
+            frames: Vec::new(),
+            len: 0,
+            flags: 0,
+            domain: DMA_DOMAIN_IDENTITY,
+            bus: 0,
+            quota: Arc::new(AtomicU64::new(0)),
+            #[cfg(target_arch = "x86_64")]
+            iova: None,
+            #[cfg(target_arch = "x86_64")]
+            iommu: None,
+        })
+    }
 }
 
 impl Drop for DmaBuffer {

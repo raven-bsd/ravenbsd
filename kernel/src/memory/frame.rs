@@ -309,6 +309,10 @@ pub enum FreeError {
     DoubleFree,
     /// The frame is owned by a page-table tree or detached retirement collection.
     TableOwned,
+    /// Deterministic selftest refusal of a known-allocated frame before allocator commit.
+    FaultInjection,
+    /// The allocator committed the free but the frame hold state could not be normalized.
+    ReleasedUnnormalized,
 }
 
 /// Maximum frames processed by one bounded table-release batch.
@@ -323,14 +327,27 @@ pub const FREE_BATCH_CAPACITY: usize = 64;
 /// class as quarantined physical ownership and record the other dispositions explicitly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameRejectionKind {
-    /// The frame remains allocated and must stay quarantined.
+    /// A known allocated exceptional table frame remains exclusively retained.
     Retained,
+    /// A known allocated frame was refused by deterministic synthetic fault injection.
+    RetainedInjected,
     /// The release authority did not observe a detached table frame for this identity.
     NotDetached,
-    /// The allocator refused the frame as invalid, out of range or already free.
+    /// The allocator refused the frame as invalid, out of range, already free or table-owned.
     NotAllocated(FreeError),
     /// The allocator committed the free but the table state could not be normalized.
     ReleasedUnnormalized,
+    /// An ordinary free batch refused a frame still owned by a table.
+    TableOwned,
+    /// A repeated identity in one input batch was not reconsidered.
+    Duplicate,
+}
+
+impl FrameRejectionKind {
+    /// True only when this disposition proves retained exclusive ownership.
+    pub const fn is_retained(self) -> bool {
+        matches!(self, Self::Retained | Self::RetainedInjected)
+    }
 }
 
 /// Bounded inline rejection storage for one table-release batch.
@@ -395,7 +412,7 @@ impl RejectedTableBatch {
         self.kinds
             .iter()
             .take(self.len)
-            .filter(|kind| **kind == FrameRejectionKind::Retained)
+            .filter(|kind| kind.is_retained())
             .count()
     }
 
@@ -470,7 +487,7 @@ impl RejectedFrameBatch {
         self.kinds
             .iter()
             .take(self.len)
-            .filter(|kind| **kind == FrameRejectionKind::Retained)
+            .filter(|kind| kind.is_retained())
             .count()
     }
 
@@ -592,6 +609,29 @@ pub(crate) fn test_observe_release_contention() -> bool {
 static TEST_REJECT_RELEASES: AtomicU64 = AtomicU64::new(0);
 /// Selftest-only deterministic construction-unwind rejection count.
 static TEST_REJECT_UNLINKED_RELEASES: AtomicU64 = AtomicU64::new(0);
+static TEST_RELEASE_ALLOCATOR_ERROR: AtomicU64 = AtomicU64::new(0);
+static TEST_UNLINKED_ALLOCATOR_ERROR: AtomicU64 = AtomicU64::new(0);
+
+const fn encode_free_error(error: FreeError) -> u64 {
+    match error {
+        FreeError::OutOfRange => 1,
+        FreeError::DoubleFree => 2,
+        FreeError::TableOwned => 3,
+        FreeError::FaultInjection => 4,
+        FreeError::ReleasedUnnormalized => 5,
+    }
+}
+
+const fn decode_free_error(code: u64) -> Option<FreeError> {
+    match code {
+        1 => Some(FreeError::OutOfRange),
+        2 => Some(FreeError::DoubleFree),
+        3 => Some(FreeError::TableOwned),
+        4 => Some(FreeError::FaultInjection),
+        5 => Some(FreeError::ReleasedUnnormalized),
+        _ => None,
+    }
+}
 
 pub(crate) fn test_arm_release_rejection(count: u64) {
     TEST_REJECT_RELEASES.store(count, Ordering::Release);
@@ -607,6 +647,27 @@ pub(crate) fn test_arm_unlinked_release_rejection(count: u64) {
 
 pub(crate) fn test_disarm_unlinked_release_rejection() {
     TEST_REJECT_UNLINKED_RELEASES.store(0, Ordering::Release);
+}
+
+pub(crate) fn test_arm_release_allocator_rejection(error: FreeError) {
+    TEST_RELEASE_ALLOCATOR_ERROR.store(encode_free_error(error), Ordering::Release);
+}
+
+pub(crate) fn test_disarm_release_allocator_rejection() {
+    TEST_RELEASE_ALLOCATOR_ERROR.store(0, Ordering::Release);
+}
+
+pub(crate) fn test_arm_unlinked_allocator_rejection(error: FreeError) {
+    TEST_UNLINKED_ALLOCATOR_ERROR.store(encode_free_error(error), Ordering::Release);
+}
+
+pub(crate) fn test_disarm_unlinked_allocator_rejection() {
+    TEST_UNLINKED_ALLOCATOR_ERROR.store(0, Ordering::Release);
+}
+
+fn take_allocator_rejection(counter: &AtomicU64) -> Option<FreeError> {
+    let code = counter.swap(0, Ordering::AcqRel);
+    decode_free_error(code)
 }
 
 fn take_rejection(counter: &AtomicU64) -> bool {
@@ -1284,7 +1345,17 @@ pub(crate) fn free_unlinked_table_frame(
     if test_unlinked_release_rejected() {
         let _ = table.transition_table(frame.0, TABLE_RELEASING, TABLE_CONSTRUCTION);
         return Err((
-            FreeError::OutOfRange,
+            FreeError::FaultInjection,
+            TableToken {
+                frame,
+                phase: TableTokenPhase::Construction,
+            },
+        ));
+    }
+    if let Some(error) = take_allocator_rejection(&TEST_UNLINKED_ALLOCATOR_ERROR) {
+        let _ = table.transition_table(frame.0, TABLE_RELEASING, TABLE_CONSTRUCTION);
+        return Err((
+            error,
             TableToken {
                 frame,
                 phase: TableTokenPhase::Construction,
@@ -1297,8 +1368,11 @@ pub(crate) fn free_unlinked_table_frame(
     };
     match result {
         Ok(()) => {
-            let _ = table.transition_table(frame.0, TABLE_RELEASING, TABLE_NORMAL);
-            Ok(())
+            if table.transition_table(frame.0, TABLE_RELEASING, TABLE_NORMAL) {
+                Ok(())
+            } else {
+                Err((FreeError::ReleasedUnnormalized, TableToken::default()))
+            }
         }
         Err(error) => {
             if table.transition_table(frame.0, TABLE_RELEASING, TABLE_CONSTRUCTION) {
@@ -1310,7 +1384,8 @@ pub(crate) fn free_unlinked_table_frame(
                     },
                 ))
             } else {
-                Err((FreeError::TableOwned, TableToken::default()))
+                let _ = table.transition_table(frame.0, TABLE_RELEASING, TABLE_QUARANTINED);
+                Err((error, TableToken::default()))
             }
         }
     }
@@ -1360,23 +1435,48 @@ pub(crate) fn release_table_frames(
     let mut allocator = ALLOCATOR.lock();
     let count = frames.len().min(TABLE_RELEASE_BATCH);
     let batch = frames.get(..count).unwrap_or(&[]);
-    for frame in batch {
-        if test_release_rejected() {
-            let _ = rejected.push(*frame, FrameRejectionKind::Retained);
+    for (index, frame) in batch.iter().enumerate() {
+        if batch
+            .get(..index)
+            .unwrap_or(&[])
+            .iter()
+            .any(|prior| prior == frame)
+        {
+            let _ = rejected.push(*frame, FrameRejectionKind::Duplicate);
             continue;
         }
-        let accepted = frame.0.is_multiple_of(PAGE_SIZE)
-            && holds.as_mut().is_some_and(|table| {
-                table.transition_table(frame.0, TABLE_DETACHED, TABLE_RELEASING)
+        let detached_state = frame.0.is_multiple_of(PAGE_SIZE)
+            && holds.as_ref().and_then(|table| table.table_state(frame.0)) == Some(TABLE_DETACHED);
+        if !detached_state {
+            let _ = rejected.push(*frame, FrameRejectionKind::NotDetached);
+            continue;
+        }
+        if test_release_rejected() {
+            let quarantined = holds.as_mut().is_some_and(|table| {
+                table.transition_table(frame.0, TABLE_DETACHED, TABLE_QUARANTINED)
             });
+            let kind = if quarantined {
+                FrameRejectionKind::RetainedInjected
+            } else {
+                FrameRejectionKind::NotDetached
+            };
+            let _ = rejected.push(*frame, kind);
+            continue;
+        }
+        let accepted = holds
+            .as_mut()
+            .is_some_and(|table| table.transition_table(frame.0, TABLE_DETACHED, TABLE_RELEASING));
         if !accepted {
             let _ = rejected.push(*frame, FrameRejectionKind::NotDetached);
             continue;
         }
         test_release_pause_point(frame.0);
-        let result = match allocator.as_mut() {
-            Some(state) => free_in_allocator(state, *frame),
-            None => Err(FreeError::OutOfRange),
+        let result = match take_allocator_rejection(&TEST_RELEASE_ALLOCATOR_ERROR) {
+            Some(error) => Err(error),
+            None => match allocator.as_mut() {
+                Some(state) => free_in_allocator(state, *frame),
+                None => Err(FreeError::OutOfRange),
+            },
         };
         match result {
             Ok(()) => {
@@ -1393,24 +1493,18 @@ pub(crate) fn release_table_frames(
                 let reverted = holds.as_mut().is_some_and(|table| {
                     table.transition_table(frame.0, TABLE_RELEASING, TABLE_DETACHED)
                 });
-                let kind = match error {
-                    FreeError::OutOfRange | FreeError::DoubleFree => {
-                        // The allocator reported the frame is not an allocated frame. Keep the
-                        // table state fail-closed but do not claim retained physical ownership.
-                        let _ = if reverted {
-                            holds.as_mut().is_some_and(|table| {
-                                table.transition_table(frame.0, TABLE_DETACHED, TABLE_QUARANTINED)
-                            })
-                        } else {
-                            holds.as_mut().is_some_and(|table| {
-                                table.transition_table(frame.0, TABLE_RELEASING, TABLE_QUARANTINED)
-                            })
-                        };
-                        FrameRejectionKind::NotAllocated(error)
-                    }
-                    FreeError::TableOwned => FrameRejectionKind::Retained,
+                // A rejected identity is terminal: transition to quarantined state so a duplicate
+                // or later release attempt cannot release the same frame after reporting it.
+                let _ = if reverted {
+                    holds.as_mut().is_some_and(|table| {
+                        table.transition_table(frame.0, TABLE_DETACHED, TABLE_QUARANTINED)
+                    })
+                } else {
+                    holds.as_mut().is_some_and(|table| {
+                        table.transition_table(frame.0, TABLE_RELEASING, TABLE_QUARANTINED)
+                    })
                 };
-                let _ = rejected.push(*frame, kind);
+                let _ = rejected.push(*frame, FrameRejectionKind::NotAllocated(error));
             }
         }
     }
@@ -1633,10 +1727,10 @@ pub fn free_frame(phys: PhysAddr) -> Result<(), FreeError> {
 
 /// Free a bounded batch of ordinary frames under one global allocator lock.
 ///
-/// Callers pass at most [`FREE_BATCH_CAPACITY`] frames per batch. Table-owned frames are rejected
-/// and retained; invalid or already-free frames are reported as not allocated. Every rejected
-/// identity is returned in fixed inline storage with its per-frame disposition so the caller can
-/// quarantine retained frames after releasing the allocator locks.
+/// Callers pass at most [`FREE_BATCH_CAPACITY`] frames per batch. Table-owned frames are refused
+/// without claiming ordinary ownership; invalid or already-free frames are reported as not
+/// allocated. Every rejected identity is returned in fixed inline storage with its per-frame
+/// disposition so only proven retained frames are quarantined by the caller.
 pub fn free_batch(frames: &[PhysAddr]) -> FreeBatchResult {
     let mut result = FreeBatchResult::default();
     if frames.is_empty() {
@@ -1656,7 +1750,18 @@ pub fn free_batch(frames: &[PhysAddr]) -> FreeBatchResult {
         }
         return result;
     };
-    for physical in frames {
+    for (index, physical) in frames.iter().enumerate() {
+        if frames
+            .get(..index)
+            .unwrap_or(&[])
+            .iter()
+            .any(|prior| prior == physical)
+        {
+            let _ = result
+                .rejected
+                .push(*physical, FrameRejectionKind::Duplicate);
+            continue;
+        }
         if !physical.0.is_multiple_of(PAGE_SIZE) {
             let _ = result.rejected.push(
                 *physical,
@@ -1671,7 +1776,7 @@ pub fn free_batch(frames: &[PhysAddr]) -> FreeBatchResult {
         {
             let _ = result
                 .rejected
-                .push(*physical, FrameRejectionKind::Retained);
+                .push(*physical, FrameRejectionKind::TableOwned);
             continue;
         }
         match free_in_allocator(state, *physical) {

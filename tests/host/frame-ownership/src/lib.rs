@@ -393,6 +393,22 @@ pub mod facade {
         frame::test_disarm_unlinked_release_rejection();
     }
 
+    pub fn test_arm_release_allocator_rejection(error: FreeError) {
+        frame::test_arm_release_allocator_rejection(error);
+    }
+
+    pub fn test_disarm_release_allocator_rejection() {
+        frame::test_disarm_release_allocator_rejection();
+    }
+
+    pub fn test_arm_unlinked_allocator_rejection(error: FreeError) {
+        frame::test_arm_unlinked_allocator_rejection(error);
+    }
+
+    pub fn test_disarm_unlinked_allocator_rejection() {
+        frame::test_disarm_unlinked_allocator_rejection();
+    }
+
     pub fn free_range(base: u64, len: u64) -> u64 {
         frame::free_range(base, len)
     }

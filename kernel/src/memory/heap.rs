@@ -12,7 +12,7 @@
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use spin::Mutex;
 
@@ -145,6 +145,21 @@ static FREE_FAILS: AtomicUsize = AtomicUsize::new(0);
 static FREE_FAIL_SIZE: AtomicUsize = AtomicUsize::new(0);
 static FREE_FAIL_ALIGN: AtomicUsize = AtomicUsize::new(0);
 static FREE_FAIL_PTR: AtomicUsize = AtomicUsize::new(0);
+/// Selftest-only allocation counting window for post-mutation ownership assertions.
+static TEST_ALLOC_COUNTING: AtomicBool = AtomicBool::new(false);
+static TEST_ALLOC_TARGET_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
+static TEST_ALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn test_arm_allocation_count() {
+    TEST_ALLOC_COUNT.store(0, Ordering::Release);
+    TEST_ALLOC_TARGET_CPU.store(crate::sched::smp::percpu::this_cpu(), Ordering::Release);
+    TEST_ALLOC_COUNTING.store(true, Ordering::Release);
+}
+
+pub(crate) fn test_disarm_allocation_count() -> u64 {
+    TEST_ALLOC_COUNTING.store(false, Ordering::Release);
+    TEST_ALLOC_COUNT.load(Ordering::Acquire)
+}
 /// The MMIO bump window starts here inside the heap region.
 pub const MMIO_WINDOW_OFFSET: u64 = 0x1000_0000_0000;
 /// Heap growth stops before the MMIO window.
@@ -1130,6 +1145,13 @@ unsafe fn central_dealloc(pointer: *mut u8, layout: Layout) {
 // re-enters this lock.
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if TEST_ALLOC_COUNTING.load(Ordering::Acquire)
+            && layout.size() != 0
+            && TEST_ALLOC_TARGET_CPU.load(Ordering::Acquire)
+                == crate::sched::smp::percpu::this_cpu()
+        {
+            TEST_ALLOC_COUNT.fetch_add(1, Ordering::AcqRel);
+        }
         if crate::process::exec::refuse_allocation() {
             return core::ptr::null_mut();
         }

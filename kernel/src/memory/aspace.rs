@@ -59,6 +59,14 @@ impl<'a> AddressSpaceMapper<'a> {
         self.inner.unmap(virt)
     }
 
+    /// Translate a virtual address, distinguishing unreadable from absent mappings.
+    pub fn translate_checked(
+        &mut self,
+        virt: VirtAddr,
+    ) -> Result<Option<(PhysAddr, PageFlags, PageSize)>, MapError> {
+        self.inner.translate_checked(virt)
+    }
+
     /// Translate a virtual address.
     pub fn translate(&mut self, virt: VirtAddr) -> Option<(PhysAddr, PageFlags, PageSize)> {
         self.inner.translate(virt)
@@ -142,13 +150,11 @@ impl AddressSpace {
         let incarnation = match ROOT_LIFECYCLE.register_root(root.0) {
             Ok(incarnation) => incarnation,
             Err(_) => {
-                if crate::memory::frame::free_unlinked_table_frame(
+                if let Err((error, _token)) = crate::memory::frame::free_unlinked_table_frame(
                     crate::memory::frame::PhysAddr(root.0),
                     token,
-                )
-                .is_err()
-                {
-                    let _ = table_retire::quarantine_exceptional_table(root);
+                ) {
+                    let _ = table_retire::quarantine_failed_unlinked(root, error);
                 }
                 return Err(MapError::OutOfFrames);
             }
@@ -175,8 +181,10 @@ impl AddressSpace {
         let incarnation = match ROOT_LIFECYCLE.register_root(root.0) {
             Ok(incarnation) => incarnation,
             Err(_) => {
-                if crate::memory::frame::free_unlinked_table_frame(root, token).is_err() {
-                    let _ = table_retire::quarantine_exceptional_table(PhysAddr(root.0));
+                if let Err((error, _token)) =
+                    crate::memory::frame::free_unlinked_table_frame(root, token)
+                {
+                    let _ = table_retire::quarantine_failed_unlinked(PhysAddr(root.0), error);
                 }
                 return Err(MapError::OutOfFrames);
             }

@@ -14,15 +14,21 @@ fn frame_allocator_reports_rejected_identities_and_dispositions() {
     assert!(hold.contains("TABLE_QUARANTINED"));
     assert!(frame.contains("FrameRejectionKind"));
     assert!(frame.contains("Retained"));
+    assert!(frame.contains("RetainedInjected"));
     assert!(frame.contains("NotDetached"));
     assert!(frame.contains("NotAllocated"));
     assert!(frame.contains("ReleasedUnnormalized"));
+    assert!(frame.contains("TableOwned"));
+    assert!(frame.contains("Duplicate"));
+    assert!(frame.contains("FaultInjection"));
     assert!(frame.contains("pub struct RejectedFrameBatch"));
     assert!(frame.contains("pub struct FreeBatchResult"));
     assert!(frame.contains("pub fn free_batch(frames: &[PhysAddr]) -> FreeBatchResult"));
     assert!(!frame.contains("pub fn free_batch(frames: &[PhysAddr]) -> usize"));
     assert!(frame.contains("pub(crate) fn quarantine_table_frame"));
     assert!(frame.contains("pub(crate) fn test_arm_unlinked_release_rejection"));
+    assert!(frame.contains("pub(crate) fn test_arm_unlinked_allocator_rejection"));
+    assert!(frame.contains("pub(crate) fn test_arm_release_allocator_rejection"));
     assert!(frame.contains("release_table_frames"));
 }
 
@@ -32,6 +38,7 @@ fn kernel_allocator_retains_failed_unlinked_and_exceptional_frames() {
     assert!(backend.contains("TEST_TABLE_READ_FAILURE"));
     assert!(backend.contains("test_arm_table_read_failure"));
     assert!(backend.contains("quarantine_exceptional_table"));
+    assert!(backend.contains("quarantine_failed_unlinked"));
     assert!(backend.contains("fn quarantine_table"));
     assert!(backend.contains("free_unlinked_table_frame"));
 
@@ -41,9 +48,15 @@ fn kernel_allocator_retains_failed_unlinked_and_exceptional_frames() {
 
     let table_retire = include_str!("table_retire.rs");
     assert!(table_retire.contains("pub(crate) fn quarantine_exceptional_table"));
+    assert!(table_retire.contains("pub(crate) fn quarantine_failed_unlinked"));
     assert!(table_retire.contains("pub(crate) fn quarantine_rejected_tables"));
     assert!(table_retire.contains("pub(crate) fn quarantine_rejected_frames"));
     assert!(table_retire.contains("rejected_table_identities"));
+    assert!(table_retire.contains("rejected_frame_identities"));
+    assert!(table_retire.contains("rejected_table_disposition"));
+    assert!(table_retire.contains("rejected_frame_disposition"));
+    assert!(table_retire.contains("REJECTION_FALLBACK_SLOTS"));
+    assert!(table_retire.contains("retain_rejection_fallback"));
     assert!(table_retire.contains("batch.retained_len()"));
     assert!(table_retire.contains("count.complete"));
 }
@@ -119,7 +132,8 @@ fn unmap_and_revocation_reserve_storage_before_any_page_table_mutation() {
     let helper = &uspace[helper_start..helper_end];
     assert!(helper.contains("try_reserve_exact(slots)"));
     assert!(helper.contains("prepare_remove"));
-    assert!(helper.contains("test_retirement_reservation_failed"));
+    assert!(helper.contains("test_retirement_reservation_failure"));
+    assert!(uspace.contains("test_arm_retirement_reservation_failure_at"));
 
     let revoke_start = uspace
         .find("fn revoke_object_beyond(")
@@ -145,6 +159,90 @@ fn unmap_and_revocation_reserve_storage_before_any_page_table_mutation() {
     assert!(mappings_reserve < revoke_mutation);
     assert!(tails_reserve < revoke_mutation);
     assert!(uspace.contains("test_arm_retirement_reservation_failure"));
+    assert!(uspace.contains("test_arm_post_mutation_allocation_guard"));
+    assert!(uspace.contains("test_last_post_mutation_allocations"));
+    assert!(uspace.contains("replace_side_table_range"));
+    assert!(!uspace.contains(".splice("));
+}
+
+#[test]
+fn unreadable_mapping_uncertainty_prevents_truncation_and_tree_loss() {
+    let mapper = include_str!("../../../crates/raven-rmm/src/page/mapper.rs");
+    let lib = include_str!("../../../crates/raven-rmm/src/lib.rs");
+    assert!(lib.contains("RollbackIncomplete"));
+    assert!(lib.contains("UnreadableTable"));
+    assert!(mapper.contains("pub fn translate_checked"));
+    assert!(mapper.contains("fn locate_checked"));
+    assert!(mapper.contains("RollbackIncomplete"));
+    let rollback_start = mapper
+        .find("fn rollback_fresh(")
+        .expect("fresh rollback helper");
+    let rollback_end = mapper[rollback_start..]
+        .find("pub fn new_address_space(")
+        .map(|offset| rollback_start + offset)
+        .expect("fresh rollback boundary");
+    let rollback = &mapper[rollback_start..rollback_end];
+    assert!(rollback.contains("Result<(), MapError>"));
+    assert!(rollback.contains("unmap_unflushed"));
+    assert!(rollback.contains("RollbackIncomplete"));
+    assert!(mapper.contains("quarantine_table"));
+    let link_start = mapper
+        .find("for (linked, entry) in new_tables.iter().flatten().enumerate()")
+        .expect("parent link loop");
+    let link_end = mapper[link_start..]
+        .find("fn unmap_unflushed")
+        .map(|offset| link_start + offset)
+        .expect("link loop boundary");
+    let link = &mapper[link_start..link_end];
+    assert!(link.contains("if cleared"));
+    assert!(link.contains("cleared_prefix"));
+    assert!(link.contains("let unlinked = index >= linked || cleared_prefix[index]"));
+
+    let uspace = include_str!("uspace.rs");
+    let unmap_start = uspace
+        .find("pub fn unmap(&mut self, start: u64, len: u64)")
+        .expect("unmap");
+    let unmap_end = uspace[unmap_start..]
+        .find("pub fn protect(")
+        .map(|offset| unmap_start + offset)
+        .expect("unmap boundary");
+    let unmap = &uspace[unmap_start..unmap_end];
+    assert!(unmap.contains("translate_checked"));
+    assert!(uspace.contains("incomplete_rollback"));
+    assert!(uspace.contains("RollbackIncomplete"));
+    assert!(uspace.contains("fn free_user_frames(&mut self) -> bool"));
+    assert!(uspace.contains("if !self.free_user_frames()"));
+    assert!(uspace.contains("translate_checked"));
+    let revoke_start = uspace.find("fn revoke_object_beyond(").expect("revoke");
+    let revoke = &uspace[revoke_start..];
+    assert!(revoke.contains("translate_checked"));
+    let backing_start = uspace
+        .find("pub fn revoke_backing_pages(")
+        .expect("revoke backing");
+    let backing = &uspace[backing_start..];
+    assert!(backing.contains("old_size"));
+    assert!(backing.contains("set_content_size(old_size)"));
+    assert!(backing.contains("if result.is_err()"));
+}
+
+#[test]
+fn post_mutation_edits_are_allocation_free_and_rejection_fallback_is_durable() {
+    let vma = include_str!("../../../crates/raven-vma/src/lib.rs");
+    assert!(!vma.contains(".splice("));
+    assert!(vma.contains("fn replace_range"));
+    assert!(vma.contains("capacity()"));
+    let heap = include_str!("heap.rs");
+    assert!(heap.contains("test_arm_allocation_count"));
+    assert!(heap.contains("test_disarm_allocation_count"));
+    let uspace = include_str!("uspace.rs");
+    assert!(uspace.contains("heap::test_arm_allocation_count"));
+    assert!(uspace.contains("heap::test_disarm_allocation_count"));
+    assert!(uspace.contains("replace_side_table_range"));
+    let table_retire = include_str!("table_retire.rs");
+    assert!(table_retire.contains("struct RejectionFallback"));
+    assert!(table_retire.contains("fn retain_rejection_fallback"));
+    assert!(table_retire.contains("rejected_table_disposition"));
+    assert!(table_retire.contains("rejected_frame_disposition"));
 }
 
 #[test]
@@ -160,8 +258,11 @@ fn vma_remove_and_root_construction_use_fallible_ownership_dispositions() {
     let remove = &vma[remove_start..remove_end];
     assert!(remove.contains("self.prepare_remove(start, len)?"));
     let prepare = remove.find("prepare_remove").expect("preparation call");
-    let splice = remove.find(".splice(").expect("vma splice");
-    assert!(prepare < splice);
+    let replace = remove
+        .find("replace_range")
+        .expect("allocation-free replacement");
+    assert!(prepare < replace);
+    assert!(!remove.contains(".splice("));
 
     let aspace = include_str!("aspace.rs");
     assert!(aspace.contains("quarantine_exceptional_table"));

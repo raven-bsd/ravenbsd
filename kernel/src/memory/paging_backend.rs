@@ -45,6 +45,8 @@ pub(crate) fn note_table_release_failures(failed: u64) {
 static TABLE_RELEASE_FAILURES: AtomicU64 = AtomicU64::new(0);
 /// Selftest-only physical frame whose table read is made unreadable.
 static TEST_TABLE_READ_FAILURE: AtomicU64 = AtomicU64::new(0);
+static TEST_TABLE_READ_OCCURRENCE: AtomicU64 = AtomicU64::new(0);
+static TEST_TABLE_READ_CALLS: AtomicU64 = AtomicU64::new(0);
 
 /// Number of page-table frames the frame allocator refused to release (diagnostic).
 #[allow(dead_code)]
@@ -52,17 +54,40 @@ pub fn table_release_failures() -> u64 {
     TABLE_RELEASE_FAILURES.load(Ordering::Acquire)
 }
 
-pub(crate) fn test_arm_table_read_failure(physical: u64) {
+pub(crate) fn test_arm_table_read_failure_at(physical: u64, occurrence: u64) {
+    TEST_TABLE_READ_CALLS.store(0, Ordering::Release);
+    TEST_TABLE_READ_OCCURRENCE.store(occurrence, Ordering::Release);
     TEST_TABLE_READ_FAILURE.store(physical, Ordering::Release);
+}
+
+pub(crate) fn test_arm_table_read_failure(physical: u64) {
+    test_arm_table_read_failure_at(physical, 0);
 }
 
 pub(crate) fn test_disarm_table_read_failure() {
     TEST_TABLE_READ_FAILURE.store(0, Ordering::Release);
+    TEST_TABLE_READ_OCCURRENCE.store(0, Ordering::Release);
+    TEST_TABLE_READ_CALLS.store(0, Ordering::Release);
 }
 
 fn test_table_read_failed(physical: u64) -> bool {
     let target = TEST_TABLE_READ_FAILURE.load(Ordering::Acquire);
-    target != 0 && target == physical
+    if target == 0 || target != physical {
+        return false;
+    }
+    let occurrence = TEST_TABLE_READ_OCCURRENCE.load(Ordering::Acquire);
+    if occurrence == 0 {
+        return true;
+    }
+    let call = TEST_TABLE_READ_CALLS
+        .fetch_add(1, Ordering::AcqRel)
+        .saturating_add(1);
+    if call == occurrence {
+        TEST_TABLE_READ_FAILURE.store(0, Ordering::Release);
+        true
+    } else {
+        false
+    }
 }
 
 /// A non-retiring frame allocator backed by the kernel's own frame allocator.
@@ -103,17 +128,21 @@ macro_rules! impl_kernel_frame_allocator {
             }
 
             fn free_unlinked(&mut self, frame: PhysAddr, token: Self::Token) {
-                if frame::free_unlinked_table_frame(frame_phys(frame), token).is_ok() {
-                    let _ = PAGE_TABLE_FRAMES.fetch_update(
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                        |count| count.checked_sub(1),
-                    );
-                } else {
-                    // Construction unwind was refused after the frame left/preserved table
-                    // ownership. Preserve the exact identity in the fail-stop quarantine ledger
-                    // instead of dropping the only ownership record.
-                    let _ = crate::memory::table_retire::quarantine_exceptional_table(frame);
+                match frame::free_unlinked_table_frame(frame_phys(frame), token) {
+                    Ok(()) => {
+                        let _ = PAGE_TABLE_FRAMES.fetch_update(
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                            |count| count.checked_sub(1),
+                        );
+                    }
+                    Err((error, _token)) => {
+                        // Construction unwind was refused after the frame left/preserved table
+                        // ownership. Preserve the exact identity and actual failure reason; only
+                        // a known-allocated synthetic refusal is counted as retained ownership.
+                        let _ =
+                            crate::memory::table_retire::quarantine_failed_unlinked(frame, error);
+                    }
                 }
             }
 

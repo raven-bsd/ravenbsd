@@ -266,6 +266,10 @@ pub enum MapError {
     UserKernelSplit,
     /// A retiring removal was bound to a different root, a different range, or was sealed.
     RemovalBinding,
+    /// An intermediate page-table entry could not be read; mapping state is uncertain.
+    UnreadableTable,
+    /// A fresh-map rollback could not prove every installed leaf was removed.
+    RollbackIncomplete,
 }
 
 impl fmt::Display for MapError {
@@ -281,6 +285,10 @@ impl fmt::Display for MapError {
             MapError::NotDeviceMemory => f.write_str("refusing to map RAM as device memory"),
             MapError::UserKernelSplit => f.write_str("user mapping outside the user half"),
             MapError::RemovalBinding => f.write_str("table removal does not match its bound owner"),
+            MapError::UnreadableTable => f.write_str("page-table entry could not be read"),
+            MapError::RollbackIncomplete => {
+                f.write_str("fresh-map rollback could not prove the leaf was removed")
+            }
         }
     }
 }
