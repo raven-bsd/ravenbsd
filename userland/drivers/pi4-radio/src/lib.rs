@@ -4,6 +4,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+pub mod discovery;
+pub mod hci;
+
 #[cfg(feature = "protected-bonds")]
 pub mod bonds;
 #[cfg(feature = "firmware")]
