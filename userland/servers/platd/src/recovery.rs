@@ -35,12 +35,38 @@ pub fn gpio_level(mailbox: &mut impl Mailbox, offset: u32) -> Result<bool, Errno
 fn set_power(mailbox: &mut impl Mailbox, gpio: ShutdownGpio, enabled: bool) -> Result<(), Errno> {
     let level = gpio.level(enabled);
     let mut reply = [0; 2];
-    if mailbox.query(
+    let result = mailbox.query(
         SET_GPIO_STATE,
         &[FIRMWARE_GPIO_BASE + gpio.offset(), u32::from(level)],
         &mut reply,
-    )? != 2
-        || reply[0] != 0
+    );
+    match result {
+        Ok(2) if reply[0] == 0 => return Ok(()),
+        Err(Errno::EIO) => {}
+        Err(e) => return Err(e),
+        _ => return Err(Errno::EPROTO),
+    }
+    // A SET without a tag response can still have changed the line. Never
+    // repeat it blindly. If necessary use the Pi expander direction-output
+    // operation, retaining the existing polarity and termination settings.
+    if gpio_level(mailbox, gpio.offset())? == level {
+        return Ok(());
+    }
+    let pin = FIRMWARE_GPIO_BASE + gpio.offset();
+    let mut config = [0; 5];
+    if mailbox.query(0x0003_0043, &[pin, 0, 0, 0, 0], &mut config)? != 5
+        || config[0] != 0
+        || config[1..].iter().any(|&v| v > 1)
+    {
+        return Err(Errno::EPROTO);
+    }
+    let mut response = [0; 6];
+    if mailbox.query(
+        0x0003_8043,
+        &[pin, 1, config[2], config[3], config[4], u32::from(level)],
+        &mut response,
+    )? != 6
+        || response[0] != 0
     {
         return Err(Errno::EPROTO);
     }
@@ -71,7 +97,9 @@ pub fn recover_bluetooth<F>(
 where
     F: FnMut(usize, Option<u32>) -> Result<u32, Error>,
 {
-    use RecoveryError::{Controller, Mailbox};
+    use RecoveryError::Controller;
+    aux.quiesce().map_err(Controller)?;
+    cycle_power(gpio, mailbox, deadline_ms, &mut now_ms, &mut delay_ms)?;
     let mut clock = || {
         let now = now_ms()?;
         if now >= deadline_ms {
@@ -79,26 +107,6 @@ where
         }
         Ok(now)
     };
-    aux.quiesce().map_err(Controller)?;
-    for powered in [false, true] {
-        if deadline_ms - clock().map_err(Controller)? <= POWER_SETTLE_MS {
-            return Err(Controller(Error::Timeout));
-        }
-        set_power(mailbox, gpio, powered).map_err(Mailbox)?;
-        let start = clock().map_err(Controller)?;
-        if deadline_ms - start <= POWER_SETTLE_MS {
-            return Err(Controller(Error::Timeout));
-        }
-        delay_ms(POWER_SETTLE_MS).map_err(Controller)?;
-        if clock().map_err(Controller)?.saturating_sub(start) < POWER_SETTLE_MS {
-            return Err(Controller(Error::Timeout));
-        }
-        // The firmware expander may still report the old value when SET
-        // returns. Sample after settling, before the next transition.
-        if gpio_level(mailbox, gpio.offset()).map_err(Mailbox)? != gpio.level(powered) {
-            return Err(Mailbox(Errno::EIO));
-        }
-    }
     let result = (|| {
         aux.configure(core_hz, 115_200)?;
         let identity = probe_identity(&mut |command, event, timeout| {
@@ -118,4 +126,33 @@ where
         return Err(Controller(error));
     }
     Ok(aux)
+}
+
+pub(crate) fn cycle_power(
+    gpio: ShutdownGpio,
+    mailbox: &mut impl Mailbox,
+    deadline_ms: u64,
+    mut now: impl FnMut() -> Result<u64, Error>,
+    mut delay: impl FnMut(u64) -> Result<(), Error>,
+) -> Result<(), RecoveryError> {
+    use RecoveryError::{Controller, Mailbox};
+    for powered in [false, true] {
+        if deadline_ms.saturating_sub(now().map_err(Controller)?) <= POWER_SETTLE_MS {
+            return Err(Controller(Error::Timeout));
+        }
+        set_power(mailbox, gpio, powered).map_err(Mailbox)?;
+        let start = now().map_err(Controller)?;
+        if deadline_ms.saturating_sub(start) <= POWER_SETTLE_MS {
+            return Err(Controller(Error::Timeout));
+        }
+        delay(POWER_SETTLE_MS).map_err(Controller)?;
+        let end = now().map_err(Controller)?;
+        if end >= deadline_ms || end.saturating_sub(start) < POWER_SETTLE_MS {
+            return Err(Controller(Error::Timeout));
+        }
+        if gpio_level(mailbox, gpio.offset()).map_err(Mailbox)? != gpio.level(powered) {
+            return Err(Mailbox(Errno::EIO));
+        }
+    }
+    Ok(())
 }

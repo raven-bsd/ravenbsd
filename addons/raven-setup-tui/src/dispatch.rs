@@ -39,7 +39,7 @@ raven — RavenBSD administration utility
 
 usage:
   raven bluetooth status|stats|devices|scan [--classic|--ble [--active]]|cancel
-  raven bluetooth reset|bench [--both]|baud <115200|230400|460800|921600|1500000>
+  raven bluetooth reset|bench [--both|--tx]|baud <115200|230400|460800|921600|1500000>
   raven setup [OPTIONS]
   raven service <command> [ARGS] [--json] [--dry-run] [--yes]
 

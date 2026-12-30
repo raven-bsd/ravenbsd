@@ -15,7 +15,7 @@ use raven_plat::Mailbox;
 pub mod service;
 
 use crate::{
-    recovery::{RecoveryError, recover_bluetooth},
+    recovery::{RecoveryError, cycle_power},
     resources::AuxResources,
 };
 
@@ -99,15 +99,19 @@ impl OwnedAux {
         let deadline = now()
             .map_err(RecoveryError::Controller)?
             .saturating_add(u64::from(budget_ms));
-        recover_bluetooth(
-            shutdown,
-            mailbox,
-            uart(&mut self.registers),
-            core_hz,
-            deadline,
-            now,
-            |ms| raven_rt::nanosleep(ms * 1_000_000).map_err(|_| Error::Transport),
-        )?;
+        uart(&mut self.registers)
+            .quiesce()
+            .map_err(RecoveryError::Controller)?;
+        cycle_power(shutdown, mailbox, deadline, now, |ms| {
+            raven_rt::nanosleep(ms * 1_000_000).map_err(|_| Error::Transport)
+        })?;
+        let left = deadline.saturating_sub(now().map_err(RecoveryError::Controller)?);
+        let identity = self
+            .identify(core_hz, left as u32)
+            .map_err(RecoveryError::Controller)?;
+        identity
+            .patch
+            .ok_or(RecoveryError::Controller(Error::Identity))?;
         Ok(())
     }
 

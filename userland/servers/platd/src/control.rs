@@ -11,7 +11,7 @@ pub(super) static JOB: AtomicU32 = AtomicU32::new(OFFLINE);
 pub(super) fn request(data: &[u8]) -> Result<(), Errno> {
     let op = u32::from_le_bytes(data.try_into().map_err(|_| Errno::EINVAL)?);
     match op {
-        1..=5 | 9 | 10 | 115200 | 230400 | 460800 | 921600 | 1500000 => JOB
+        1..=5 | 9..=11 | 115200 | 230400 | 460800 | 921600 | 1500000 => JOB
             .compare_exchange(IDLE, op, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|s| {
                 if s == OFFLINE {
@@ -22,7 +22,7 @@ pub(super) fn request(data: &[u8]) -> Result<(), Errno> {
             })?,
         CANCEL => JOB
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| {
-                matches!(v, 1..=5 | 10).then_some(CANCEL)
+                matches!(v, 1..=5 | 10 | 11).then_some(CANCEL)
             })
             .map_err(|_| Errno::EINVAL)?,
         _ => return Err(Errno::EINVAL),

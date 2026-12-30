@@ -464,10 +464,10 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>, I: AuxInterrupt> Pipe<'
             if job >= 115200 || job == 9 {
                 return Ok(job);
             }
-            if job == 5 || job == 10 {
+            if matches!(job, 5 | 10 | 11) {
                 let mut write = [0; 252];
                 write[..4].copy_from_slice(&[1, 19, 12, 248]);
-                if job == 10 {
+                if job != 5 {
                     write[4..].copy_from_slice(&self.cmd::<248>(&[1, 20, 12, 0])?);
                 }
                 let start = now()?;
@@ -477,8 +477,11 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>, I: AuxInterrupt> Pipe<'
                     if JOB.load(Ordering::Acquire) == CANCEL {
                         break;
                     }
-                    if job == 10 {
+                    if job != 5 {
                         self.send(&write)?;
+                    }
+                    if job == 11 {
+                        continue;
                     }
                     let name = self.cmd::<248>(&[1, 20, 12, 0])?;
                     if job == 10 && name != write[4..] {
@@ -487,12 +490,16 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>, I: AuxInterrupt> Pipe<'
                 }
                 let elapsed = (now()? - start).max(1);
                 let s = self.link.stats;
+                let delivered = self.irqs - irq;
+                if job == 11 && self.cmd::<248>(&[1, 20, 12, 0])? != write[4..] {
+                    return Err(Error::Completion);
+                }
                 measurement = format!(
                     "Local Name commands={} elapsed_ms={elapsed} tx_Bps={} rx_Bps={} IRQ={} (not ACL)\n",
                     s.sent - before.sent,
                     (s.tx - before.tx) * 1000 / elapsed,
                     (s.rx - before.rx) * 1000 / elapsed,
-                    self.irqs - irq
+                    delivered
                 );
             } else if job != CANCEL {
                 self.devices.entries.clear();

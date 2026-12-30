@@ -8,6 +8,59 @@ use raven_pi4::bluetooth::{Aux, Error, ShutdownGpio};
 use raven_plat::Mailbox;
 use std::collections::VecDeque;
 
+#[test]
+fn missing_set_reply_checks_state_before_configuring_only_bt_on() {
+    struct Board {
+        raw: bool,
+        applied: bool,
+        configs: usize,
+    }
+    impl Mailbox for Board {
+        fn query(&mut self, tag: u32, req: &[u32], reply: &mut [u32]) -> Result<usize, Errno> {
+            assert_eq!(req[0], 130);
+            match tag {
+                0x38041 => {
+                    if self.applied {
+                        self.raw = req[1] != 0;
+                    }
+                    return Err(Errno::EIO);
+                }
+                0x30041 => reply.copy_from_slice(&[0, self.raw as u32]),
+                0x30043 => reply.copy_from_slice(&[0, 1, 1, 0, 0]),
+                0x38043 => {
+                    assert_eq!(&req[..5], &[130, 1, 1, 0, 0]);
+                    self.raw = req[5] != 0;
+                    self.configs += 1;
+                    reply[0] = 0;
+                }
+                _ => panic!(),
+            }
+            Ok(reply.len())
+        }
+    }
+    for applied in [false, true] {
+        let mut board = Board {
+            raw: true,
+            applied,
+            configs: 0,
+        };
+        let time = Cell::new(0);
+        crate::recovery::cycle_power(
+            ShutdownGpio::from_cells(2, 0).unwrap(),
+            &mut board,
+            1000,
+            || Ok(time.get()),
+            |ms| {
+                time.set(time.get() + ms);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(board.raw);
+        assert_eq!(board.configs, if applied { 0 } else { 2 });
+    }
+}
+
 struct Expander<'a> {
     events: &'a RefCell<Vec<&'static str>>,
     raw: bool,
