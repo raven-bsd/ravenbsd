@@ -255,15 +255,22 @@ pub trait DeviceSink {
 }
 
 use crate::equaliser::Processor;
-use raven_proto_audio::settings::{Equaliser, Settings};
+use raven_proto_audio::settings::{Compressor, Equaliser, Settings};
+
+#[derive(Clone, Copy)]
+struct Controls {
+    levels: [u8; 4],
+    eq: Equaliser,
+    compressor: Compressor,
+}
 
 /// The `audio:out0` device state.
 pub struct Mixer {
     master: [u8; 4],
     hardware_gain: Option<u8>,
     eq: Processor,
-    preview: Option<(u64, [u8; 4], Equaliser)>,
-    suspended_preview: Option<(u64, u64, [u8; 4], Equaliser)>,
+    preview: Option<(u64, Controls)>,
+    suspended_preview: Option<(u64, u64, Controls)>,
     streams: BTreeMap<u64, Stream>,
     next_id: u64,
     auto_pump: bool,
@@ -304,13 +311,35 @@ impl Mixer {
     /// A temporary Setup preview must never overwrite a device's runtime profile.
     pub fn committed_levels(&self) -> [u8; 4] {
         self.preview
-            .map_or(self.master, |(_, original, _)| original)
+            .map_or(self.master, |(_, original)| original.levels)
+    }
+
+    fn controls(&self) -> Controls {
+        Controls {
+            levels: self.master,
+            eq: self.eq.profile,
+            compressor: self.eq.compressor,
+        }
+    }
+
+    /// Current stereo gain reduction in dB, excluding the peak limiter.
+    pub fn reduction_db(&self) -> u8 {
+        if self
+            .streams
+            .values()
+            .any(|s| matches!(s.state, StreamState::Running | StreamState::Draining))
+        {
+            self.eq.reduction_db()
+        } else {
+            0
+        }
     }
 
     /// Activate a committed profile for the current sink.
     pub fn install(&mut self, settings: &Settings, id: u64) -> Result<(), Errno> {
         self.set_master(&settings.get(id))?;
         self.eq.set(settings.equaliser(id));
+        self.eq.set_compressor(settings.compressor(id));
         Ok(())
     }
 
@@ -319,12 +348,13 @@ impl Mixer {
     pub fn switch_output(&mut self, from: u64, to: u64, settings: &Settings) -> Result<(), Errno> {
         let pending = self
             .preview
-            .map(|(owner, _, _)| (from, owner, self.master, self.eq.profile))
+            .map(|(owner, _)| (from, owner, self.controls()))
             .or(self.suspended_preview);
         self.install(settings, to)?;
-        if let Some((id, owner, edits, eq)) = pending {
+        self.eq.reset_history();
+        if let Some((id, owner, edits)) = pending {
             if id == to {
-                self.preview_profile(owner, &edits, eq)?;
+                self.preview_effects(owner, &edits.levels, edits.eq, edits.compressor)?;
             } else {
                 self.suspended_preview = pending;
             }
@@ -366,16 +396,29 @@ impl Mixer {
 
     /// Preview both stages under the same mixer-file lease.
     pub fn preview_profile(&mut self, owner: u64, data: &[u8], eq: Equaliser) -> Result<(), Errno> {
-        let (current, original, old_eq) =
-            self.preview
-                .unwrap_or((owner, self.master, self.eq.profile));
+        self.preview_effects(owner, data, eq, self.eq.compressor)
+    }
+
+    /// Validate the complete preview before changing any mixer control.
+    pub fn preview_effects(
+        &mut self,
+        owner: u64,
+        data: &[u8],
+        eq: Equaliser,
+        c: Compressor,
+    ) -> Result<(), Errno> {
+        let (current, original) = self.preview.unwrap_or((owner, self.controls()));
         if current != owner {
             return Err(Errno::EBUSY);
         }
         let eq = Equaliser::decode(&eq.encode()).ok_or(Errno::EINVAL)?;
+        if !c.valid() {
+            return Err(Errno::EINVAL);
+        }
         self.set_master(data)?;
         self.eq.set(eq);
-        self.preview = Some((owner, original, old_eq));
+        self.eq.set_compressor(c);
+        self.preview = Some((owner, original));
         Ok(())
     }
 
@@ -383,15 +426,16 @@ impl Mixer {
     pub fn release_preview(&mut self, owner: u64) {
         if self
             .suspended_preview
-            .is_some_and(|(_, file, _, _)| file == owner)
+            .is_some_and(|(_, file, _)| file == owner)
         {
             self.suspended_preview = None;
         }
-        if let Some((current, original, eq)) = self.preview
+        if let Some((current, original)) = self.preview
             && current == owner
         {
-            self.master = original;
-            self.eq.set(eq);
+            self.master = original.levels;
+            self.eq.set(original.eq);
+            self.eq.set_compressor(original.compressor);
             self.preview = None;
         }
     }
@@ -515,6 +559,9 @@ impl Mixer {
     /// Close a stream.
     pub fn close(&mut self, id: u64) -> Result<(), Errno> {
         if self.streams.remove(&id).is_some() {
+            if self.streams.is_empty() {
+                self.eq.reset_history();
+            }
             Ok(())
         } else {
             Err(Errno::EBADF)

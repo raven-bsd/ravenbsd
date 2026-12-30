@@ -57,6 +57,33 @@ fn a_new_stream_is_stopped_and_silent() {
 }
 
 #[test]
+fn compressor_preview_is_scoped_to_the_sink_and_meter_returns_to_zero() {
+    use raven_proto_audio::settings::{Compressor, Equaliser, Settings};
+    let mut m = Mixer::new();
+    let mut s = Settings::INITIAL;
+    s.set(9, [100, 0, 100, 100]).unwrap();
+    m.install(&s, 9).unwrap();
+    let stream = started(&mut m, cd());
+    let comp = Compressor {
+        enabled: true,
+        preset: 3,
+        ..Compressor::OFF
+    };
+    m.preview_effects(4, &s.get(9), Equaliser::FLAT, comp)
+        .unwrap();
+    for (from, to, compressed) in [(9, 0, false), (0, 9, true)] {
+        m.switch_output(from, to, &s).unwrap();
+        m.write(stream, &pcm(&[16000; 1920])).unwrap();
+        let mut out = [0; 960];
+        m.mix_period(&mut out).unwrap();
+        assert_eq!(m.reduction_db() > 10, compressed);
+    }
+    m.release_preview(4);
+    assert_eq!(m.reduction_db(), 0);
+    m.close(stream).unwrap();
+}
+
+#[test]
 fn shared_equaliser_precedes_master_and_preview_is_reversible() {
     use raven_proto_audio::settings::{Equaliser, Settings};
     let mut m = Mixer::new();

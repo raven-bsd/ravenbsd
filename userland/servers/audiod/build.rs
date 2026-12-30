@@ -25,9 +25,21 @@ fn main() {
             .map(|v| q28(v / norm))
         })
     });
+    // dB in Q8, linear gains in Q24. Split integer and fractional dB
+    // to cover -108..+24 dB without a large table on the audio thread.
+    let mantissa: [i32; 256] =
+        std::array::from_fn(|i| (256. * 20. * (1. + i as f64 / 256.).log10()).round() as i32);
+    let gain = |db: f64| (16777216. * 10f64.powf(db / 20.)).round() as i32;
+    let whole: [i32; 133] = std::array::from_fn(|i| gain(i as f64 - 108.));
+    let fraction: [i32; 256] = std::array::from_fn(|i| gain(i as f64 / 256.));
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("eq.rs"),
-        format!("const GAINS:[i32;25]={gains:?};\nstatic SECTIONS:[[[i32;5];25];10]={sections:?};"),
+        format!(
+            "const GAINS:[i32;25]={gains:?};\nstatic SECTIONS:[[[i32;5];25];10]={sections:?};
+        static DB:[i32;256]={mantissa:?};
+        static WHOLE:[i32;133]={whole:?};
+        static FRACTION:[i32;256]={fraction:?};"
+        ),
     )
     .unwrap();
 }

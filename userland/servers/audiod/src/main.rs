@@ -20,7 +20,9 @@ mod program {
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, map, prot};
     use raven_proto_audio::ring::{RingHeader, RingLayout, RingProducer};
-    use raven_proto_audio::settings::{MAX_SETTINGS, Settings};
+    use raven_proto_audio::settings::{
+        COMP_BYTES, Compressor, EQ_BYTES, Equaliser, MAX_SETTINGS, Settings,
+    };
     use raven_proto_audio::{Call, StreamRequest, StreamResponse, StreamState};
     use raven_proto_fs::{S_IFCHR, Stat};
     use raven_rt::spawn::{RtSys, Sys};
@@ -483,14 +485,17 @@ mod program {
                 Some(_) => 2,
                 None => 0,
             };
-            let mut record = [0; 117];
+            let mut record = [0; 118];
             record[..5].copy_from_slice(&[level, mute, left, right, output]);
             record[5..13].copy_from_slice(&AVAILABLE.load(Ordering::Acquire).to_le_bytes());
             record[13..21].copy_from_slice(&PREFERRED.load(Ordering::Acquire).to_le_bytes());
             if buffer.len() > 21 {
-                record[21..].copy_from_slice(&*NAME.lock());
+                record[21..117].copy_from_slice(&*NAME.lock());
             }
-            let data = &record[offset.min(117) as usize..];
+            if buffer.len() > 117 {
+                record[117] = with_mixer(|m| m.reduction_db());
+            }
+            let data = &record[offset.min(118) as usize..];
             let len = data.len().min(buffer.len());
             buffer[..len].copy_from_slice(&data[..len]);
             Ok(len)
@@ -548,6 +553,11 @@ mod program {
                     return Ok(buffer.len());
                 }
                 with_mixer(|mixer| match buffer {
+                    [b'P', data @ ..] if data.len() == 4 + EQ_BYTES + COMP_BYTES => {
+                        let eq = Equaliser::decode(&data[4..4 + EQ_BYTES]).ok_or(Errno::EINVAL)?;
+                        let c = Compressor::decode(&data[4 + EQ_BYTES..]).ok_or(Errno::EINVAL)?;
+                        mixer.preview_effects(file, &data[..4], eq, c)
+                    }
                     [b'P', levels @ ..]
                         if levels.len() == 4 + raven_proto_audio::settings::EQ_BYTES =>
                     {
