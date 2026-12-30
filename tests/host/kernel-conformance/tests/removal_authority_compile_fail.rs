@@ -343,7 +343,8 @@ mod memory {{
         pub fn admit_table_frame(_frame: PhysAddr, token: TableToken) -> Result<TableToken, (PhysAddr, TableToken)> {{ Ok(token) }}
         pub fn rollback_admitted_frame(_frame: PhysAddr, token: TableToken) -> Result<TableToken, (PhysAddr, TableToken)> {{ Ok(token) }}
         pub fn publish_admitted_frame(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
-        pub fn mark_table_detached(_frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
+        pub fn mark_table_detached<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
+        pub fn mark_table_detached_for_removal<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
         pub fn mark_table_reattached(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
         pub fn free_frame(_frame: PhysAddr) -> Result<(), ()> {{ Ok(()) }}
         pub fn phys_to_virt(_frame: PhysAddr) -> *mut u8 {{ core::ptr::null_mut() }}
@@ -493,7 +494,8 @@ mod memory {{
         pub fn admit_table_frame(_frame: PhysAddr, token: TableToken) -> Result<TableToken, (PhysAddr, TableToken)> {{ Ok(token) }}
         pub fn rollback_admitted_frame(_frame: PhysAddr, token: TableToken) -> Result<TableToken, (PhysAddr, TableToken)> {{ Ok(token) }}
         pub fn publish_admitted_frame(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
-        pub fn mark_table_detached(_frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
+        pub fn mark_table_detached<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
+        pub fn mark_table_detached_for_removal<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
         pub fn mark_table_reattached(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
         pub fn free_frame(_frame: PhysAddr) -> Result<(), ()> {{ Ok(()) }}
         pub fn phys_to_virt(_frame: PhysAddr) -> *mut u8 {{ core::ptr::null_mut() }}
@@ -559,12 +561,511 @@ fn kernel_backend_module_is_private_to_paging() {
             "cannot find",
         ),
         (
+            "new_owner_components_not_reexported",
+            "pub fn bad() { let _ = paging::new_owner_components(); }",
+            "cannot find",
+        ),
+        (
             "backend_allocator_not_reexported",
             "pub fn bad() { let _ = paging::KernelFrameAllocator; }",
             "cannot find",
         ),
     ] {
         let output = compile_kernel_backend_wrapped(&root, &rlib, name, body);
+        assert!(
+            !output.status.success(),
+            "{name} unexpectedly compiled:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(expected),
+            "{name} failed without expected {expected:?}:\n{stderr}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn compile_kernel_paging(root: &Path, rlib: &Path, name: &str, body: &str) -> std::process::Output {
+    let source_path = root.join(format!("{name}.rs"));
+    let output_path = root.join(format!("{name}.rmeta"));
+    let paging = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../kernel/src/memory/paging.rs")
+        .canonicalize()
+        .expect("production paging.rs");
+    let snippet = format!(
+        r#"#![allow(dead_code, unused_imports, unused_variables, clippy::all)]
+extern crate alloc;
+extern crate raven_rmm;
+extern crate self as raven_abi;
+extern crate self as raven_bootinfo;
+
+#[macro_export]
+macro_rules! kprintln {{
+    ($($arg:tt)*) => {{ let _ = format_args!($($arg)*); }};
+}}
+
+pub mod layout {{
+    pub mod x86_64 {{
+        pub const HHDM_BASE: u64 = 0xffff_8000_0000_0000;
+        pub const KERNEL_HEAP_BASE: u64 = 0xffff_c000_0000_0000;
+    }}
+    pub mod aarch64 {{
+        pub const HHDM_BASE: u64 = 0xffff_0000_0000_0000;
+        pub const KERNEL_HEAP_BASE: u64 = 0xffff_c000_0000_0000;
+    }}
+}}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MemoryKind {{
+    Usable,
+    LoaderReclaimable,
+    AcpiReclaimable,
+    KernelAndModules,
+    AcpiNvs,
+    Reserved,
+    Mmio,
+    BadMemory,
+}}
+
+#[derive(Clone, Copy)]
+pub struct MemoryRegion {{
+    pub base: u64,
+    pub len: u64,
+    pub kind: u32,
+    pub reserved: u32,
+}}
+
+impl MemoryRegion {{
+    pub const fn end(&self) -> Option<u64> {{ self.base.checked_add(self.len) }}
+    pub fn kind(&self) -> Option<MemoryKind> {{
+        Some(match self.kind {{
+            0 => MemoryKind::Usable,
+            1 => MemoryKind::LoaderReclaimable,
+            2 => MemoryKind::KernelAndModules,
+            3 => MemoryKind::AcpiReclaimable,
+            4 => MemoryKind::AcpiNvs,
+            5 => MemoryKind::Reserved,
+            6 => MemoryKind::Mmio,
+            7 => MemoryKind::BadMemory,
+            _ => return None,
+        }})
+    }}
+}}
+
+#[derive(Clone, Copy)]
+pub struct PhysRange {{
+    pub base: u64,
+    pub len: u64,
+}}
+
+impl PhysRange {{
+    pub const fn end(&self) -> Option<u64> {{ self.base.checked_add(self.len) }}
+}}
+
+#[derive(Clone, Copy)]
+pub struct BootInfo {{
+    pub hhdm_offset: u64,
+    pub kernel_virt_base: u64,
+    pub kernel_phys_base: u64,
+    pub cmdline: PhysRange,
+    pub memory_map_base: u64,
+    pub memory_map_len: u64,
+    pub acpi_rsdp: u64,
+}}
+
+impl BootInfo {{
+    pub const fn zeroed() -> Self {{
+        Self {{
+            hhdm_offset: 0,
+            kernel_virt_base: 0,
+            kernel_phys_base: 0,
+            cmdline: PhysRange {{ base: 0, len: 0 }},
+            memory_map_base: 0,
+            memory_map_len: 0,
+            acpi_rsdp: 0,
+        }}
+    }}
+}}
+
+pub mod boot {{
+    use super::{{BootInfo, MemoryRegion}};
+    pub struct BootData {{
+        pub info: BootInfo,
+        pub cmdline: &'static [u8],
+        pub memory_map: &'static [MemoryRegion],
+    }}
+    pub fn exit_qemu(_code: u64) -> ! {{ loop {{}} }}
+}}
+
+pub mod cmdline {{
+    pub struct CmdLine;
+    impl CmdLine {{
+        pub fn parse(_cmdline: &[u8]) -> Self {{ Self }}
+        pub fn get(&self, _key: &str) -> Option<&str> {{ None }}
+    }}
+}}
+
+pub mod module {{
+    use raven_bootinfo::PhysRange;
+    pub fn reserve_mapping_fixture(
+        _cmdline: &[u8],
+    ) -> Result<Option<PhysRange>, crate::memory::paging::PagingError> {{
+        Ok(None)
+    }}
+    pub fn mapping_selftest(
+        _reserved: PhysRange,
+    ) -> Result<(), crate::memory::paging::PagingError> {{
+        Ok(())
+    }}
+}}
+
+pub mod arch {{
+    pub fn halt() -> ! {{ loop {{}} }}
+    pub mod acpi {{
+        pub fn capture_early(_rsdp: u64) {{}}
+    }}
+}}
+
+pub mod memory {{
+    pub mod aspace {{
+        pub struct OwnerMapperCapability {{ _private: () }}
+    }}
+    pub mod root_lifecycle {{
+        #[derive(Clone, Copy)]
+        pub struct RootIncarnation(u64);
+        impl RootIncarnation {{
+            pub const fn raw(self) -> u64 {{ self.0 }}
+            pub const fn from_raw(raw: u64) -> Self {{ Self(raw) }}
+        }}
+        pub struct Activation;
+        pub struct RootLifecycle;
+        impl RootLifecycle {{
+            pub fn register_root(&'static self, root: u64) -> Result<RootIncarnation, ()> {{
+                Ok(RootIncarnation(root))
+            }}
+            pub fn begin_activation(
+                &'static self,
+                _cpu: usize,
+                _root: u64,
+                _incarnation: RootIncarnation,
+            ) -> Result<Activation, ()> {{
+                Ok(Activation)
+            }}
+            pub fn complete_activation(&self, _activation: Activation) {{}}
+        }}
+        pub static ROOT_LIFECYCLE: RootLifecycle = RootLifecycle;
+    }}
+    pub mod table_reader {{
+        use raven_rmm::PhysAddr;
+        pub fn before_table_read(_phys: PhysAddr) {{}}
+    }}
+    pub mod table_retire {{
+        use core::marker::PhantomData;
+        pub struct RootRetirementContext<'a> {{
+            _private: PhantomData<&'a ()>,
+        }}
+        impl<'a> RootRetirementContext<'a> {{
+            pub fn root(&self) -> raven_rmm::PhysAddr {{ raven_rmm::PhysAddr(0) }}
+            pub fn root_entries(&self) -> usize {{ 256 }}
+            pub fn accept_detached(
+                &mut self,
+                _child: raven_rmm::PhysAddr,
+            ) -> crate::memory::paging::DetachStep {{
+                crate::memory::paging::DetachStep::Continue
+            }}
+        }}
+    }}
+    pub mod frame {{
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub struct PhysAddr(pub u64);
+        #[derive(Default)]
+        pub struct TableToken;
+        pub const PAGE_SIZE: u64 = 4096;
+        pub fn alloc_zeroed_table_frame() -> Option<(PhysAddr, TableToken)> {{ None }}
+        pub fn free_unlinked_table_frame(
+            _frame: PhysAddr,
+            _token: TableToken,
+        ) -> Result<(), ((), TableToken)> {{
+            Ok(())
+        }}
+        pub fn mark_table_live(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
+        pub fn admit_table_frame(
+            _frame: PhysAddr,
+            token: TableToken,
+        ) -> Result<TableToken, (PhysAddr, TableToken)> {{
+            Ok(token)
+        }}
+        pub fn rollback_admitted_frame(
+            _frame: PhysAddr,
+            token: TableToken,
+        ) -> Result<TableToken, (PhysAddr, TableToken)> {{
+            Ok(token)
+        }}
+        pub fn publish_admitted_frame(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
+        pub fn mark_table_detached<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
+        pub fn mark_table_detached_for_removal<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
+        pub fn mark_table_reattached(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
+        pub fn alloc_zeroed_frame() -> Option<PhysAddr> {{ None }}
+        pub fn free_frame(_frame: PhysAddr) -> Result<(), ()> {{ Ok(()) }}
+        pub fn free_range(_base: u64, _len: u64) -> u64 {{ 0 }}
+        pub fn reclaim_reserved_range(_base: u64, _len: u64) -> u64 {{ 0 }}
+        pub fn alloc_zeroed_batch(_frames: &mut [PhysAddr]) -> usize {{ 0 }}
+        pub fn phys_to_virt(_frame: PhysAddr) -> *mut u8 {{ core::ptr::null_mut() }}
+        pub fn set_percpu_enabled(_enabled: bool) {{}}
+        pub fn selftest() -> bool {{ true }}
+    }}
+    #[path = {:?}]
+    pub mod paging;
+}}
+{body}
+"#,
+        paging.display().to_string()
+    );
+    fs::write(&source_path, snippet).expect("write paging compile snippet");
+    let deps = rlib.parent().expect("rlib deps directory");
+    Command::new("rustc")
+        .arg("--edition=2024")
+        .arg("--crate-type=lib")
+        .arg("--emit=metadata")
+        .arg("-o")
+        .arg(&output_path)
+        .arg("-L")
+        .arg(format!("dependency={}", deps.display()))
+        .arg("--extern")
+        .arg(format!("raven_rmm={}", rlib.display()))
+        .arg(&source_path)
+        .output()
+        .expect("invoke rustc")
+}
+
+#[test]
+fn paging_exports_require_validated_retirement_owners() {
+    let root = std::env::temp_dir().join(format!("raven-kernel-paging-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create paging compile directory");
+    let exe = std::env::current_exe().expect("current test executable");
+    let deps = exe.parent().expect("test binary directory");
+    let rlib = find_rlib(deps, "libraven_rmm-");
+
+    let positive = compile_kernel_paging(
+        &root,
+        &rlib,
+        "valid_paging_metrics",
+        "pub fn ok() { let _ = memory::paging::kernel_root(); }",
+    );
+    assert!(
+        positive.status.success(),
+        "production paging.rs control failed to compile:\n{}",
+        String::from_utf8_lossy(&positive.stderr)
+    );
+
+    for (name, body, expected) in [
+        (
+            "bare_pa_tree_count",
+            "pub fn bad(root: raven_rmm::PhysAddr) { let _ = memory::paging::count_user_table_tree::<raven_rmm::X86_64Encoding>(root); }",
+            "arguments",
+        ),
+        (
+            "callback_subtree_detachment",
+            "pub fn bad(root: raven_rmm::PhysAddr) { let mut detached = Vec::new(); let _ = memory::paging::detach_user_subtree::<raven_rmm::X86_64Encoding>(root, 3, 256, &mut detached, &mut |_, _| memory::paging::DetachStep::Continue); }",
+            "arguments",
+        ),
+    ] {
+        let output = compile_kernel_paging(&root, &rlib, name, body);
+        assert!(
+            !output.status.success(),
+            "{name} unexpectedly compiled:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(expected),
+            "{name} failed without expected {expected:?}:\n{stderr}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn compile_kernel_frame(root: &Path, rlib: &Path, name: &str, body: &str) -> std::process::Output {
+    let source_path = root.join(format!("{name}.rs"));
+    let output_path = root.join(format!("{name}.rmeta"));
+    let frame = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../kernel/src/memory/frame.rs")
+        .canonicalize()
+        .expect("production frame.rs");
+    let snippet = format!(
+        r#"#![allow(dead_code, unused_imports, unused_variables, clippy::all)]
+extern crate alloc;
+extern crate raven_rmm;
+extern crate self as raven_bootinfo;
+extern crate self as raven_pager;
+
+#[macro_export]
+macro_rules! kprintln {{
+    ($($arg:tt)*) => {{ let _ = format_args!($($arg)*); }};
+}}
+
+pub mod sync {{
+    use core::cell::UnsafeCell;
+    use core::ops::{{Deref, DerefMut}};
+    pub struct IrqSpinLock<T> {{ data: UnsafeCell<T> }}
+    unsafe impl<T: Send> Sync for IrqSpinLock<T> {{}}
+    impl<T> IrqSpinLock<T> {{
+        pub const fn new(value: T) -> Self {{ Self {{ data: UnsafeCell::new(value) }} }}
+        pub fn lock(&self) -> IrqGuard<'_, T> {{ IrqGuard {{ lock: self }} }}
+        pub fn try_lock(&self) -> Option<IrqGuard<'_, T>> {{ Some(IrqGuard {{ lock: self }}) }}
+    }}
+    pub struct IrqGuard<'a, T> {{ lock: &'a IrqSpinLock<T> }}
+    impl<T> Deref for IrqGuard<'_, T> {{
+        type Target = T;
+        fn deref(&self) -> &T {{ unsafe {{ &*self.lock.data.get() }} }}
+    }}
+    impl<T> DerefMut for IrqGuard<'_, T> {{
+        fn deref_mut(&mut self) -> &mut T {{ unsafe {{ &mut *self.lock.data.get() }} }}
+    }}
+}}
+
+pub mod sched {{
+    pub mod smp {{
+        pub const MAX_CPUS: usize = 64;
+        pub fn online_cpus() -> usize {{ 1 }}
+        pub mod percpu {{
+            pub fn this_cpu() -> usize {{ 0 }}
+        }}
+    }}
+}}
+
+pub mod time {{
+    pub fn now_ns() -> u64 {{ 0 }}
+}}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MemoryKind {{
+    Usable,
+    LoaderReclaimable,
+    KernelAndModules,
+    AcpiReclaimable,
+    AcpiNvs,
+    Reserved,
+    Mmio,
+    BadMemory,
+}}
+
+#[derive(Clone, Copy)]
+pub struct MemoryRegion {{
+    pub base: u64,
+    pub len: u64,
+    pub kind: u32,
+    pub reserved: u32,
+}}
+
+impl MemoryRegion {{
+    pub const fn end(&self) -> Option<u64> {{ self.base.checked_add(self.len) }}
+    pub fn kind(&self) -> Option<MemoryKind> {{
+        Some(match self.kind {{
+            0 => MemoryKind::Usable,
+            1 => MemoryKind::LoaderReclaimable,
+            2 => MemoryKind::KernelAndModules,
+            3 => MemoryKind::AcpiReclaimable,
+            4 => MemoryKind::AcpiNvs,
+            5 => MemoryKind::Reserved,
+            6 => MemoryKind::Mmio,
+            7 => MemoryKind::BadMemory,
+            _ => return None,
+        }})
+    }}
+}}
+
+pub mod residency {{
+    pub fn watermarks(_usable: u64, _cpus: usize) -> (u64, u64) {{ (0, 0) }}
+}}
+
+pub mod managed {{
+    pub const MAX_FILL_PAGES: u8 = 8;
+}}
+
+pub mod memory {{
+    pub mod table_retire {{
+        use core::marker::PhantomData;
+        pub struct TableReleaseAuthority;
+        pub struct RetirementDetachAuthority<'a> {{
+            _private: PhantomData<&'a ()>,
+        }}
+    }}
+    pub mod paging {{
+        pub struct RemovalDetachAuthority {{
+            _private: (),
+        }}
+    }}
+    #[path = {:?}]
+    pub mod frame;
+}}
+{body}
+"#,
+        frame.display().to_string()
+    );
+    fs::write(&source_path, snippet).expect("write frame compile snippet");
+    let deps = rlib.parent().expect("rlib deps directory");
+    Command::new("rustc")
+        .arg("--edition=2024")
+        .arg("--crate-type=lib")
+        .arg("--emit=metadata")
+        .arg("-o")
+        .arg(&output_path)
+        .arg("-L")
+        .arg(format!("dependency={}", deps.display()))
+        .arg("--extern")
+        .arg(format!("raven_rmm={}", rlib.display()))
+        .arg(&source_path)
+        .output()
+        .expect("invoke rustc")
+}
+
+#[test]
+fn frame_exports_require_detachment_authority() {
+    let root = std::env::temp_dir().join(format!("raven-kernel-frame-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create frame compile directory");
+    let exe = std::env::current_exe().expect("current test executable");
+    let deps = exe.parent().expect("test binary directory");
+    let rlib = find_rlib(deps, "libraven_rmm-");
+
+    let positive = compile_kernel_frame(
+        &root,
+        &rlib,
+        "valid_frame_metrics",
+        "pub fn ok() { let _ = memory::frame::is_table_frame(memory::frame::PhysAddr(4096)); }",
+    );
+    assert!(
+        positive.status.success(),
+        "production frame.rs control failed to compile:\n{}",
+        String::from_utf8_lossy(&positive.stderr)
+    );
+
+    for (name, body, expected) in [
+        (
+            "bare_pa_detach_issuance",
+            "pub fn bad(p: memory::frame::PhysAddr) { let _ = memory::frame::mark_table_detached(p); }",
+            "arguments",
+        ),
+        (
+            "bare_pa_removal_detach_issuance",
+            "pub fn bad(p: memory::frame::PhysAddr) { let _ = memory::frame::mark_table_detached_for_removal(p); }",
+            "arguments",
+        ),
+        (
+            "retirement_authority_private",
+            "pub fn bad() { let _ = memory::table_retire::RetirementDetachAuthority { _private: core::marker::PhantomData }; }",
+            "private",
+        ),
+        (
+            "removal_authority_private",
+            "pub fn bad() { let _ = memory::paging::RemovalDetachAuthority { _private: () }; }",
+            "private",
+        ),
+    ] {
+        let output = compile_kernel_frame(&root, &rlib, name, body);
         assert!(
             !output.status.success(),
             "{name} unexpectedly compiled:\n{}",

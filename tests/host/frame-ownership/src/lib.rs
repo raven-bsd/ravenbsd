@@ -228,9 +228,11 @@ pub mod time {
     }
 }
 
-/// Minimal retirement-authority seam for the production frame module.
+/// Minimal retirement-authority seams for the production frame module.
 pub mod memory {
     pub mod table_retire {
+        use core::marker::PhantomData;
+
         /// Test-constructible stand-in for the production private release authority.
         pub struct TableReleaseAuthority {
             _private: (),
@@ -238,6 +240,32 @@ pub mod memory {
 
         impl TableReleaseAuthority {
             pub const fn test_authority() -> Self {
+                Self { _private: () }
+            }
+        }
+
+        /// Stand-in for the production retirement teardown authority.
+        pub struct RetirementDetachAuthority<'a> {
+            _private: PhantomData<&'a ()>,
+        }
+
+        impl<'a> RetirementDetachAuthority<'a> {
+            pub(crate) const fn test_new() -> Self {
+                Self {
+                    _private: PhantomData,
+                }
+            }
+        }
+    }
+
+    pub mod paging {
+        /// Stand-in for the production removal detach authority.
+        pub struct RemovalDetachAuthority {
+            _private: (),
+        }
+
+        impl RemovalDetachAuthority {
+            pub(crate) const fn test_new() -> Self {
                 Self { _private: () }
             }
         }
@@ -302,7 +330,8 @@ pub mod frame;
 /// Public facade over the production frame allocator's crate-visible test surface.
 pub mod facade {
     use super::frame;
-    use super::memory::table_retire::TableReleaseAuthority;
+    pub use super::memory::paging::RemovalDetachAuthority;
+    pub use super::memory::table_retire::{RetirementDetachAuthority, TableReleaseAuthority};
 
     pub type KernelPhysAddr = frame::PhysAddr;
     pub use frame::{FreeError, RejectedTableBatch, TableToken};
@@ -343,6 +372,14 @@ pub mod facade {
 
     pub fn free_range(base: u64, len: u64) -> u64 {
         frame::free_range(base, len)
+    }
+    pub fn alloc_contiguous_range(
+        pages: u64,
+        align_pages: u64,
+        min_frame: u64,
+        max_frame: u64,
+    ) -> Option<KernelPhysAddr> {
+        frame::alloc_contiguous_range(pages, align_pages, min_frame, max_frame)
     }
 
     pub fn reclaim_reserved_range(base: u64, len: u64) -> u64 {
@@ -394,8 +431,27 @@ pub mod facade {
         frame::publish_admitted_frame(phys, token)
     }
 
-    pub fn mark_table_detached(phys: KernelPhysAddr) -> Option<TableToken> {
-        frame::mark_table_detached(phys)
+    pub fn mark_table_detached(
+        authority: &RetirementDetachAuthority<'_>,
+        phys: KernelPhysAddr,
+    ) -> Option<TableToken> {
+        frame::mark_table_detached(authority, phys)
+    }
+
+    pub fn mark_table_detached_for_removal(
+        authority: &RemovalDetachAuthority,
+        phys: KernelPhysAddr,
+    ) -> Option<TableToken> {
+        frame::mark_table_detached_for_removal(authority, phys)
+    }
+
+    pub fn test_detach_table(phys: KernelPhysAddr) -> Option<TableToken> {
+        let authority = RetirementDetachAuthority::test_new();
+        frame::mark_table_detached(&authority, phys)
+    }
+
+    pub fn test_removal_detach_authority() -> RemovalDetachAuthority {
+        RemovalDetachAuthority::test_new()
     }
 
     pub fn mark_table_reattached(phys: KernelPhysAddr, token: TableToken) -> bool {

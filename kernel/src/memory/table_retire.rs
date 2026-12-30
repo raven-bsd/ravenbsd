@@ -761,6 +761,71 @@ fn record_refused_root(root: PhysAddr, incarnation: RootIncarnation) {
 /// Whole-root destruction, exclusive retirement proof and private tree walk.
 const USER_ROOT_ENTRIES: usize = 256;
 
+/// Authority proving a live-to-detached transition belongs to an exclusive retirement marker.
+///
+/// The field is private to this module; only the validated root-retirement context constructs
+/// one, and `frame` requires it for teardown detachment.
+pub(crate) struct RetirementDetachAuthority<'a> {
+    _retirement: &'a Retirement<'a>,
+}
+
+/// Private validated context for counting and detaching the tree owned by one exclusive root
+/// retirement marker.
+///
+/// The root and bounds are derived here from the retirement marker, acceptance and accounting
+/// stay inside this module, and paging's walker receives only a borrow of this context.
+pub(crate) struct RootRetirementContext<'a> {
+    root: PhysAddr,
+    authority: RetirementDetachAuthority<'a>,
+    detached: Vec<PhysAddr>,
+}
+
+impl<'a> RootRetirementContext<'a> {
+    fn new(retirement: &'a Retirement<'a>) -> Self {
+        let root = PhysAddr(retirement.root());
+        Self {
+            root,
+            authority: RetirementDetachAuthority {
+                _retirement: retirement,
+            },
+            detached: Vec::new(),
+        }
+    }
+
+    pub(crate) fn root(&self) -> PhysAddr {
+        self.root
+    }
+
+    pub(crate) fn root_entries(&self) -> usize {
+        USER_ROOT_ENTRIES
+    }
+
+    /// Accept one child frame detached by the walker: mark it detached and account for it.
+    pub(crate) fn accept_detached(&mut self, child: PhysAddr) -> paging::DetachStep {
+        if frame::mark_table_detached(&self.authority, frame::PhysAddr(child.0)).is_none() {
+            return paging::DetachStep::Rollback;
+        }
+        self.detached.push(child);
+        if test_partial_detach_failure(self.detached.len()) {
+            paging::DetachStep::Halt
+        } else {
+            paging::DetachStep::Continue
+        }
+    }
+
+    fn reserve_detached(&mut self, capacity: usize) -> bool {
+        self.detached.try_reserve_exact(capacity).is_ok()
+    }
+
+    fn mark_root_detached(&self) -> bool {
+        frame::mark_table_detached(&self.authority, frame::PhysAddr(self.root.0)).is_some()
+    }
+
+    fn into_detached(self) -> Vec<PhysAddr> {
+        self.detached
+    }
+}
+
 fn root_unreferenced(retirement: &Retirement<'_>) -> bool {
     let aligned = retirement.root() & !(frame::PAGE_SIZE - 1);
     if aligned == 0 || aligned != retirement.root() {
@@ -801,52 +866,39 @@ fn free_user_tables_generic<E: Encoding>(root: PhysAddr, incarnation: RootIncarn
         record_refused_root(root, incarnation);
         return;
     }
-    let validated = PhysAddr(retirement.root());
+    let mut context = RootRetirementContext::new(&retirement);
+    let validated = context.root();
     retirement.wait_for_departure();
     if !root_unreferenced(&retirement) {
-        let tables = paging::count_user_table_tree::<E>(validated);
+        let tables = paging::count_user_table_tree::<E>(&context);
         quarantine_root(validated, tables);
         return;
     }
     // Completed architectural root retirement before any detach or release.
     retire_root_translations(validated);
-    let table_count = paging::count_user_table_tree::<E>(validated);
+    let table_count = paging::count_user_table_tree::<E>(&context);
     let Ok(capacity) = usize::try_from(table_count) else {
         quarantine_root(validated, table_count);
         return;
     };
-    let mut frames: Vec<PhysAddr> = Vec::new();
-    if frames.try_reserve_exact(capacity).is_err() {
+    if !context.reserve_detached(capacity) {
         quarantine_root(validated, table_count);
         return;
     }
-    let complete = paging::detach_user_subtree::<E>(
-        validated,
-        E::PAGE_LEVELS.saturating_sub(1) as u8,
-        USER_ROOT_ENTRIES,
-        &mut frames,
-        &mut |child, detached| {
-            if frame::mark_table_detached(crate::memory::frame::PhysAddr(child.0)).is_none() {
-                return paging::DetachStep::Rollback;
-            }
-            detached.push(child);
-            if test_partial_detach_failure(detached.len()) {
-                paging::DetachStep::Halt
-            } else {
-                paging::DetachStep::Continue
-            }
-        },
-    );
+    let complete = paging::detach_user_subtree::<E>(&mut context);
     if !complete {
-        let remaining = paging::count_user_table_tree::<E>(validated);
+        let remaining = paging::count_user_table_tree::<E>(&context);
+        let frames = context.into_detached();
         quarantine_root_with_frames(validated, remaining, frames);
         return;
     }
-    if frame::mark_table_detached(crate::memory::frame::PhysAddr(validated.0)).is_none() {
-        let remaining = paging::count_user_table_tree::<E>(validated);
+    if !context.mark_root_detached() {
+        let remaining = paging::count_user_table_tree::<E>(&context);
+        let frames = context.into_detached();
         quarantine_root_with_frames(validated, remaining, frames);
         return;
     }
+    let mut frames = context.into_detached();
     frames.push(validated);
     // Retire the old incarnation before the root frame can enter the allocator.
     ROOT_LIFECYCLE.finish_retirement(retirement);

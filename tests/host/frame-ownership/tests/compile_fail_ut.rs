@@ -116,6 +116,26 @@ fn construction_tokens_and_existing_callbacks_cannot_be_forged_or_miscalled() {
             "extern crate raven_frame_ownership; use raven_frame_ownership::facade; pub fn bad(p: facade::KernelPhysAddr) { let _ = facade::mark_table_reattached(p); }",
             "arguments",
         ),
+        (
+            "bare_pa_detach_token",
+            "extern crate raven_frame_ownership; use raven_frame_ownership::facade; pub fn bad(p: facade::KernelPhysAddr) { let _ = facade::mark_table_detached(p); }",
+            "arguments",
+        ),
+        (
+            "bare_pa_removal_detach_token",
+            "extern crate raven_frame_ownership; use raven_frame_ownership::facade; pub fn bad(p: facade::KernelPhysAddr) { let _ = facade::mark_table_detached_for_removal(p); }",
+            "arguments",
+        ),
+        (
+            "retirement_detach_authority_private",
+            "extern crate raven_frame_ownership; use raven_frame_ownership::facade; pub fn bad() { let _ = facade::RetirementDetachAuthority { _private: core::marker::PhantomData }; }",
+            "private",
+        ),
+        (
+            "removal_detach_authority_private",
+            "extern crate raven_frame_ownership; use raven_frame_ownership::facade; pub fn bad() { let _ = facade::RemovalDetachAuthority { _private: () }; }",
+            "private",
+        ),
     ] {
         let output = compile(&root, name, source);
         assert!(

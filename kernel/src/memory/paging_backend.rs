@@ -55,9 +55,17 @@ pub struct KernelFrameAllocator {
     _private: (),
 }
 
+/// Authority proving that a live-table detachment originates from a bound removal owner.
+///
+/// Fields are private to this module; only `new_owner_components`, reached through the
+/// aspace-private owner capability, constructs a value.
+pub struct RemovalDetachAuthority {
+    _private: (),
+}
+
 /// Address-space owner frame allocator; only created through the owner capability path.
 pub struct OwnerFrameAllocator {
-    _private: (),
+    authority: RemovalDetachAuthority,
 }
 
 macro_rules! impl_kernel_frame_allocator {
@@ -112,8 +120,8 @@ macro_rules! impl_kernel_frame_allocator {
             }
 
             fn table_detached(&mut self, frame: PhysAddr) -> Option<Self::Token> {
-                let detach: fn(frame::PhysAddr) -> Option<frame::TableToken> = $detach;
-                detach(frame_phys(frame))
+                let detach: fn(&Self, frame::PhysAddr) -> Option<frame::TableToken> = $detach;
+                detach(self, frame_phys(frame))
             }
 
             fn table_reattached(&mut self, frame: PhysAddr, token: Self::Token) -> bool {
@@ -123,8 +131,22 @@ macro_rules! impl_kernel_frame_allocator {
     };
 }
 
-impl_kernel_frame_allocator!(KernelFrameAllocator, |_frame| None);
-impl_kernel_frame_allocator!(OwnerFrameAllocator, frame::mark_table_detached);
+fn detach_none(
+    _allocator: &KernelFrameAllocator,
+    _frame: frame::PhysAddr,
+) -> Option<frame::TableToken> {
+    None
+}
+
+fn detach_owner(
+    allocator: &OwnerFrameAllocator,
+    frame: frame::PhysAddr,
+) -> Option<frame::TableToken> {
+    frame::mark_table_detached_for_removal(&allocator.authority, frame)
+}
+
+impl_kernel_frame_allocator!(KernelFrameAllocator, detach_none);
+impl_kernel_frame_allocator!(OwnerFrameAllocator, detach_owner);
 
 /// Direct-map access used by the mapper.
 pub struct KernelPhysMemory {
@@ -198,10 +220,12 @@ pub(super) fn new_components() -> (KernelFrameAllocator, KernelPhysMemory, Kerne
 /// Construct owner-authorized backend components for the address-space retirement path.
 ///
 /// Only `KernelMapperBackend::new`, which requires the aspace-private owner capability, calls
-/// this constructor; ordinary mappers and sibling modules get `allow_retiring = false`.
+/// this constructor; ordinary mappers and sibling modules use the non-retiring backend.
 pub(super) fn new_owner_components() -> (OwnerFrameAllocator, KernelPhysMemory, KernelTlb) {
     (
-        OwnerFrameAllocator { _private: () },
+        OwnerFrameAllocator {
+            authority: RemovalDetachAuthority { _private: () },
+        },
         KernelPhysMemory { _private: () },
         KernelTlb { _private: () },
     )

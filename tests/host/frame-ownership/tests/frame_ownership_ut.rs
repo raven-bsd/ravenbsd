@@ -79,7 +79,7 @@ fn published_tables_cannot_regain_construction_ownership() {
     // Detached table.
     let (detached, detached_token) = facade::alloc_zeroed_table_frame().expect("detached table");
     assert!(facade::mark_table_live(detached, detached_token));
-    let detach_token = facade::mark_table_detached(detached).expect("detach token");
+    let detach_token = facade::test_detach_table(detached).expect("detach token");
     assert!(facade::is_table_frame(detached));
 
     // Foreign construction tokens cannot roll back, admit, or unwind any published/detached

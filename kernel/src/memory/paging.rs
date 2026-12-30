@@ -179,7 +179,9 @@ pub use backend::page_table_frames;
 #[allow(unused_imports)]
 pub use backend::table_release_failures;
 use backend::{KernelFrameAllocator, KernelPhysMemory};
-pub(crate) use backend::{note_page_table_frames_released, note_table_release_failures};
+pub(crate) use backend::{
+    RemovalDetachAuthority, note_page_table_frames_released, note_table_release_failures,
+};
 
 /// Storage and raw-mapper construction for an address-space owner.
 ///
@@ -1116,13 +1118,17 @@ fn count_table_tree<E: Encoding>(
     count
 }
 
-/// Count the root and all attached child tables in the user half of `root`.
-pub(crate) fn count_user_table_tree<E: Encoding>(root: PhysAddr) -> u64 {
+/// Count the root and all attached child tables for a validated retirement context.
+pub(crate) fn count_user_table_tree<E: Encoding>(
+    context: &crate::memory::table_retire::RootRetirementContext<'_>,
+) -> u64 {
+    let root = context.root();
+    let root_entries = context.root_entries();
     let (_, memory, _) = backend::new_components();
     let root_table = PageTable::new(root, E::PAGE_LEVELS.saturating_sub(1) as u8);
     let mut count = 1u64;
     let mut index = 0usize;
-    while index < 256 {
+    while index < root_entries {
         let Some(entry) = root_table.entry_acquire(&memory, index) else {
             index = index.saturating_add(1);
             continue;
@@ -1139,14 +1145,14 @@ pub(crate) fn count_user_table_tree<E: Encoding>(root: PhysAddr) -> u64 {
     count
 }
 
-/// Decision returned by the detachment callback for one child table.
+/// Decision returned by the validated retirement context for one child table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DetachStep {
-    /// Child retained in the detached list; continue the walk.
+    /// Child retained and accounted in the retirement context; continue the walk.
     Continue,
     /// Detachment failed; restore the parent link and mark the walk incomplete.
     Rollback,
-    /// Stop the walk immediately after retaining this child (selftest fault injection).
+    /// Stop the walk immediately after accounting for this child (selftest fault injection).
     Halt,
 }
 
@@ -1155,8 +1161,7 @@ fn detach_user_subtree_inner<E: Encoding>(
     level: u8,
     root_entries: usize,
     memory: &KernelPhysMemory,
-    detached: &mut alloc::vec::Vec<PhysAddr>,
-    accept: &mut impl FnMut(PhysAddr, &mut alloc::vec::Vec<PhysAddr>) -> DetachStep,
+    context: &mut crate::memory::table_retire::RootRetirementContext<'_>,
 ) -> bool {
     let table = PageTable::new(table_phys, level);
     if level == 0 {
@@ -1179,10 +1184,9 @@ fn detach_user_subtree_inner<E: Encoding>(
                     child_level,
                     raven_rmm::PAGE_ENTRIES,
                     memory,
-                    detached,
-                    accept,
+                    context,
                 ) {
-                    match accept(child, detached) {
+                    match context.accept_detached(child) {
                         DetachStep::Continue => {}
                         DetachStep::Rollback => {
                             let _ = table.set_entry_release(memory, index, entry);
@@ -1203,16 +1207,19 @@ fn detach_user_subtree_inner<E: Encoding>(
     complete
 }
 
-/// Detach every child table below `table_phys`, delegating acceptance/marking to `accept`.
+/// Detach every child table owned by a validated root-retirement context.
+///
+/// Root, architecture level and user-half bounds are derived from the context and encoding; the
+/// walker only invokes the context's accounting/acceptance method and never accepts caller
+/// storage or callbacks.
 pub(crate) fn detach_user_subtree<E: Encoding>(
-    table_phys: PhysAddr,
-    level: u8,
-    root_entries: usize,
-    detached: &mut alloc::vec::Vec<PhysAddr>,
-    accept: &mut impl FnMut(PhysAddr, &mut alloc::vec::Vec<PhysAddr>) -> DetachStep,
+    context: &mut crate::memory::table_retire::RootRetirementContext<'_>,
 ) -> bool {
+    let root = context.root();
+    let root_entries = context.root_entries();
+    let level = E::PAGE_LEVELS.saturating_sub(1) as u8;
     let (_, memory, _) = backend::new_components();
-    detach_user_subtree_inner::<E>(table_phys, level, root_entries, &memory, detached, accept)
+    detach_user_subtree_inner::<E>(root, level, root_entries, &memory, context)
 }
 
 #[cfg(target_arch = "x86_64")]

@@ -122,7 +122,8 @@ fn completion_receipt_constructors_and_boolean_table_release_are_removed() {
     assert!(!table_retire.contains("pub fn free_user_tables"));
     assert!(table_retire.contains("pub(crate) fn retire_address_space(teardown: RootTeardown)"));
     assert!(table_retire.contains("record_refused_root"));
-    assert!(table_retire.contains("let validated = PhysAddr(retirement.root());"));
+    assert!(table_retire.contains("RootRetirementContext::new(&retirement)"));
+    assert!(table_retire.contains("let validated = context.root();"));
     assert!(table_retire.contains("quarantine_rejected_tables"));
     assert!(table_retire.contains("rejected_tables"));
     assert!(table_retire.contains("quarantine_root_with_frames"));
@@ -346,12 +347,17 @@ fn ownership_closure_invariants_are_enforced_in_production_sources() {
     assert!(backend.contains("pub(super) fn new_components"));
     assert!(backend.contains("pub(super) fn new_owner_components"));
     assert!(!backend.contains("pub struct KernelFrameAllocator;"));
-    assert!(backend.contains("impl_kernel_frame_allocator!(KernelFrameAllocator, |_frame| None)"));
-    assert!(
-        backend.contains(
-            "impl_kernel_frame_allocator!(OwnerFrameAllocator, frame::mark_table_detached)"
-        )
-    );
+    assert!(backend.contains("impl_kernel_frame_allocator!(KernelFrameAllocator, detach_none)"));
+    assert!(backend.contains("impl_kernel_frame_allocator!(OwnerFrameAllocator, detach_owner)"));
+    assert!(backend.contains("mark_table_detached_for_removal(&allocator.authority, frame)"));
+    assert!(frame.contains("RetirementDetachAuthority"));
+    assert!(frame.contains("RemovalDetachAuthority"));
+    assert!(!frame.contains("pub(crate) fn mark_table_detached(frame: PhysAddr)"));
+    assert!(paging.contains("context: &crate::memory::table_retire::RootRetirementContext"));
+    assert!(paging.contains("context: &mut crate::memory::table_retire::RootRetirementContext"));
+    assert!(!paging.contains("accept: &mut impl FnMut"));
+    assert!(table_retire.contains("struct RootRetirementContext"));
+    assert!(table_retire.contains("pub(crate) fn accept_detached"));
 
     // Construction authority: opaque tokens and strict phases replace PA-only reverse
     // transitions; published frames cannot return to construction.

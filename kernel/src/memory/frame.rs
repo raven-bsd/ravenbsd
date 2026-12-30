@@ -1069,10 +1069,27 @@ pub(crate) fn publish_admitted_frame(frame: PhysAddr, token: TableToken) -> bool
     transition_table_state(frame.0, TABLE_ADMITTED, TABLE_LIVE)
 }
 
-/// Mark a live table frame as detached into a bound removal owner.
+/// Mark a live table frame detached under a validated root-retirement teardown authority.
 ///
 /// The returned token is the exclusive rollback capability for this detachment.
-pub(crate) fn mark_table_detached(frame: PhysAddr) -> Option<TableToken> {
+pub(crate) fn mark_table_detached(
+    _authority: &crate::memory::table_retire::RetirementDetachAuthority<'_>,
+    frame: PhysAddr,
+) -> Option<TableToken> {
+    detach_live_table(frame)
+}
+
+/// Mark a live table frame detached under a bound removal owner's mapper authority.
+///
+/// The returned token is the exclusive rollback capability for this detachment.
+pub(crate) fn mark_table_detached_for_removal(
+    _authority: &crate::memory::paging::RemovalDetachAuthority,
+    frame: PhysAddr,
+) -> Option<TableToken> {
+    detach_live_table(frame)
+}
+
+fn detach_live_table(frame: PhysAddr) -> Option<TableToken> {
     if !transition_table_state(frame.0, TABLE_LIVE, TABLE_DETACHED) {
         return None;
     }
@@ -1456,6 +1473,14 @@ impl State {
     }
 
     fn free(&mut self, frame: u64) -> Result<(), FreeError> {
+        self.free_with_policy(frame, true)
+    }
+
+    fn free_direct(&mut self, frame: u64) -> Result<(), FreeError> {
+        self.free_with_policy(frame, false)
+    }
+
+    fn free_with_policy(&mut self, frame: u64, cache_eligible: bool) -> Result<(), FreeError> {
         let state = match self.pool.state(frame) {
             None => return Err(FreeError::OutOfRange),
             Some(FrameState::Free) => return Err(FreeError::DoubleFree),
@@ -1473,7 +1498,7 @@ impl State {
                 .release_frame(frame)
                 .map_err(|_| FreeError::OutOfRange);
         }
-        if self.percpu {
+        if cache_eligible && self.percpu {
             let cpu = crate::sched::smp::percpu::this_cpu();
             self.cache.free(&mut self.pool, cpu, frame);
         } else {
@@ -1610,7 +1635,7 @@ pub fn free_range(base: u64, len: u64) -> u64 {
             .as_ref()
             .and_then(|table| table.table_state(frame.saturating_mul(PAGE_SIZE)))
             .is_some_and(|state| state != TABLE_NORMAL);
-        if !table_owned && state.free(frame).is_ok() {
+        if !table_owned && state.free_direct(frame).is_ok() {
             freed = freed.saturating_add(1);
         }
         offset = offset.saturating_add(1);
