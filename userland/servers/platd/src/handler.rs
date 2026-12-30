@@ -16,9 +16,9 @@ use raven_rt::console_println;
 use raven_scheme::{Ctx, Handler, HandlerResult, Opened};
 
 // RECV dequeues from the whole process. Keep a single dispatcher, including
-// during PCI startup. Regular platform cookies start at one.
+// during PCI startup.
 #[cfg(feature = "bluetooth-service")]
-const BT_CONTROL: u64 = 0;
+use raven_platd::BT_CONTROL;
 
 struct OpenFile {
     resource: Resource,
@@ -41,7 +41,7 @@ impl<P: Platform> PlatHandler<P> {
             board: None,
             arbiter: GpioArbiter::new(),
             files: BTreeMap::new(),
-            next_file: 1,
+            next_file: raven_platd::FIRST_RESOURCE,
         }
     }
 

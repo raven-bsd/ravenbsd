@@ -11,6 +11,19 @@
 
 extern crate alloc;
 
+/// Cookie zero makes SchemeFile::server_id fall back to a kernel-assigned
+/// number. Reserve one for the stateless Bluetooth control endpoint.
+pub const BT_CONTROL: u64 = 1;
+
+/// First dynamically allocated platform resource cookie.
+pub const FIRST_RESOURCE: u64 = BT_CONTROL + 1;
+
+#[test]
+fn control_cookie_survives_kernel_fallback_and_cannot_alias_gpio() {
+    assert_ne!(BT_CONTROL, 0);
+    assert!(BT_CONTROL < FIRST_RESOURCE);
+}
+
 #[cfg(target_os = "none")]
 pub mod aux;
 #[cfg(all(feature = "bluetooth-service", any(test, target_os = "none")))]
