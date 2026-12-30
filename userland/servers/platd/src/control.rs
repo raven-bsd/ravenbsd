@@ -7,6 +7,7 @@ pub(super) const CANCEL: u32 = 6;
 pub(super) const STARTING: u32 = 7;
 pub(super) const OFFLINE: u32 = 8;
 pub(super) const RECOVERY_TEST: u32 = 12;
+pub(super) const HOST: u32 = 13;
 // Fastest tested rate without new playback underruns during Ethernet load.
 pub(super) const OPERATING_RATE: u32 = 921_600;
 
@@ -23,6 +24,9 @@ pub(super) static JOB: AtomicU32 = AtomicU32::new(OFFLINE);
 
 pub(super) fn request(data: &[u8]) -> Result<(), Errno> {
     let op = u32::from_le_bytes(data.try_into().map_err(|_| Errno::EINVAL)?);
+    if JOB.load(Ordering::Acquire) == HOST {
+        return Err(Errno::EBUSY);
+    }
     match op {
         1..=5 | 9..=11 | RECOVERY_TEST | 115200 | 230400 | 460800 | 921600 | 1500000 => JOB
             .compare_exchange(IDLE, op, Ordering::AcqRel, Ordering::Acquire)
@@ -65,4 +69,9 @@ fn cancel_requires_worker_ack_before_restart() {
         assert_eq!(JOB.swap(IDLE, Ordering::AcqRel), CANCEL);
     }
     assert_eq!(submit(3000000), Err(Errno::EINVAL));
+    JOB.store(HOST, Ordering::Release);
+    for op in [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 921600] {
+        assert_eq!(submit(op), Err(Errno::EBUSY));
+    }
+    JOB.store(OFFLINE, Ordering::Release);
 }

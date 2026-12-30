@@ -28,6 +28,8 @@ fn control_cookie_survives_kernel_fallback_and_cannot_alias_gpio() {
 pub mod aux;
 #[cfg(all(feature = "bluetooth-service", any(test, target_os = "none")))]
 mod control;
+#[cfg(all(feature = "bluetooth-service", any(test, target_os = "none")))]
+mod host;
 pub mod pins;
 pub mod recovery;
 pub mod resources;

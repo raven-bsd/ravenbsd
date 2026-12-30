@@ -30,9 +30,23 @@ fn declares_platform_root(manifest: &Manifest) -> bool {
 
 #[test]
 fn radio_consumer_grants_are_reserved_for_exact_service_names() {
-    for (name, consumer) in [("wlan", "netd"), ("btkbd", "consd"), ("air", "wlan")] {
+    for (name, consumer) in [
+        ("wlan", "netd"),
+        ("btkbd", "consd"),
+        ("air", "wlan"),
+        ("plat", "bthost"),
+    ] {
         let grant = names(&[name]);
-        for other in ["netd", "consd", "wlan", "netd-copy", "consd-test", "other"] {
+        for other in [
+            "netd",
+            "consd",
+            "wlan",
+            "netd-copy",
+            "consd-test",
+            "other",
+            "bthost",
+            "bthost-copy",
+        ] {
             assert_eq!(
                 super::validate_consumers(other, &grant).is_ok(),
                 other == consumer

@@ -12,6 +12,8 @@ use raven_pi4::bluetooth::{Aux, AuxInterrupt, Error, Identity, ShutdownGpio, pro
 use raven_plat::Mailbox;
 
 #[cfg(feature = "bluetooth-service")]
+pub mod endpoint;
+#[cfg(feature = "bluetooth-service")]
 pub mod service;
 
 use crate::{

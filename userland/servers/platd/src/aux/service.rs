@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Private AUX worker. `plat:bluetooth` exposes only bounded diagnostics;
 //! the single scheme dispatcher never waits for a controller or firmware.
-use super::{AuxInterrupt, Errno, Error, Mailbox, OwnedAux, ShutdownGpio, now, uart};
+use super::{AuxInterrupt, Errno, Error, Mailbox, OwnedAux, ShutdownGpio, endpoint, now, uart};
+use crate::control::HOST;
 use crate::control::{
     CANCEL, IDLE, JOB, OFFLINE, OPERATING_RATE, RECOVERY_TEST, STARTING, fallback,
 };
@@ -30,6 +31,7 @@ pub fn read(out: &mut [u8]) -> usize {
         IDLE => b"ready\n",
         OFFLINE => b"offline\n",
         STARTING => b"starting\n",
+        HOST => b"external host (last standalone snapshot)\n",
         _ => b"busy\n",
     };
     let text = SNAPSHOT.lock();
@@ -139,6 +141,7 @@ impl OwnedAux {
                 &health,
                 short_install,
             );
+            endpoint::retire();
             match result {
                 Ok(next) => {
                     test_recovery = next == RECOVERY_TEST;
@@ -165,7 +168,6 @@ impl OwnedAux {
                     }
                 }
             }
-            JOB.store(STARTING, Ordering::Release);
         }
     }
 
@@ -218,6 +220,7 @@ impl OwnedAux {
             let end = now()? + u64::from(limit);
             aux.exchange_irq(c, e, || Ok(end.saturating_sub(now()?) as u32), irq)
         })?;
+        endpoint::MTU.store(mtu, Ordering::Release);
         let mut pipe = Pipe {
             uart: aux.receive_irq()?,
             irq,
@@ -235,6 +238,14 @@ impl OwnedAux {
         };
         let result = (|| loop {
             let next = pipe.run(mailbox, hz, timing, mtu, count, install, health)?;
+            if next == HOST {
+                pipe.link.cancel();
+                console_println!("platd: BT external HCI owner acquired");
+                let result = endpoint::serve(&mut pipe.uart, pipe.irq, &mut pipe.h4);
+                console_println!("platd: BT external HCI owner retired: {result:?}");
+                result?;
+                return Ok(HOST);
+            }
             if matches!(next, 9 | RECOVERY_TEST) {
                 return Ok(next);
             }
@@ -486,7 +497,7 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>, I: AuxInterrupt> Pipe<'
                 self.pump(100)?;
             }
             let job = JOB.load(Ordering::Acquire);
-            if job >= 115200 || matches!(job, 9 | RECOVERY_TEST) {
+            if job >= 115200 || matches!(job, 9 | RECOVERY_TEST | HOST) {
                 return Ok(job);
             }
             if matches!(job, 5 | 10 | 11) {
