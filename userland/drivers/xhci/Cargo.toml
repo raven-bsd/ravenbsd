@@ -15,6 +15,8 @@ name = "xhci"
 path = "src/main.rs"
 
 [dependencies]
+raven-proto-audio = { path = "../../../crates/raven-proto-audio" }
+raven-usb-audio = { path = "../../../crates/raven-usb-audio" }
 raven-usb-core = { path = "../../../crates/raven-usb-core" }
 raven-usb-hid = { path = "../../../crates/raven-usb-hid" }
 raven-xhci = { path = "../../../crates/raven-xhci" }

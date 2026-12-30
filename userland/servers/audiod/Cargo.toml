@@ -10,6 +10,9 @@ license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
+[build-dependencies]
+raven-proto-audio = { path = "../../../crates/raven-proto-audio" }
+
 [dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-audio-core = { path = "../../../crates/raven-audio-core" }

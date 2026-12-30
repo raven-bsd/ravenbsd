@@ -22,6 +22,7 @@ pub mod controller;
 pub mod error;
 pub mod keyboard;
 pub mod ring;
+pub use keyboard::enumerate;
 
 pub use context::{
     MAX_INPUT_CONTEXT, context_size, encode_address_input, encode_configure_input,

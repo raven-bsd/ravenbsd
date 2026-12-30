@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: BSD-3-Clause
+[[driver]]
+name = "xhci"
+vendor = 0x1b36
+device = 0x000d
+exec = "/usr/libexec/xhci"
+args = ["bar=0", "resources=dma+irq", "probe-pcm"]
+cycles = 1

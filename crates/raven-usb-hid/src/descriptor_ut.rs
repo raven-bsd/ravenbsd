@@ -153,3 +153,21 @@ fn a_global_stack_overflow_is_rejected() {
     let descriptor = [0x05, 0x01, 0xa4, 0xa4, 0xa4, 0xa4, 0xa4];
     assert_eq!(parse_report_descriptor(&descriptor), Err(Error::BadItem));
 }
+#[test]
+fn consumer_volume_edges_follow_usages_and_report_ids() {
+    use super::VolumeButtons;
+    let mut buttons =
+        VolumeButtons::discover(include_bytes!("../../raven-usb-audio/tests/data/m0.hid")).unwrap();
+    assert_eq!(buttons.update(&[1, 1]), Some((1, false)));
+    assert_eq!(buttons.update(&[2, 2]), None);
+    assert_eq!(buttons.update(&[1]), None);
+    assert_eq!(buttons.update(&[1, 1]), None);
+    assert_eq!(buttons.update(&[1, 2]), Some((-1, false)));
+    assert_eq!(buttons.update(&[1, 4]), Some((0, true)));
+    let mut other = VolumeButtons::discover(&[
+        5, 12, 0x85, 9, 0x75, 1, 0x95, 3, 0x81, 1, 9, 0xe2, 9, 0xea, 9, 0xe9, 0x81, 2,
+    ])
+    .unwrap();
+    assert_eq!(other.update(&[9, 32]), Some((1, false)));
+    assert_eq!(other.update(&[9, 8]), Some((0, true)));
+}

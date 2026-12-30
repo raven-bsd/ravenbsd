@@ -26,6 +26,7 @@
 pub mod format;
 pub mod path;
 pub mod ring;
+pub mod settings;
 pub mod stream;
 pub mod wire;
 

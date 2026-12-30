@@ -166,11 +166,16 @@ fn keyboard_case() -> Result<(), &'static str> {
     service.ring_mut().present = true;
     service.ring_mut().index = 1;
     service.init(&BOOT_KEYBOARD_DESCRIPTOR).map_err(hid_error)?;
-    if service.ring().controls != 7 || service.ring().submits != 4 {
+    // Initial arm, rearm after A, and the reconnect arm. The failed
+    // SET_PROTOCOL while absent must not submit an interrupt request.
+    if service.ring().controls != 7 || service.ring().submits != 3 {
         return Err("keyboard re-enumeration");
     }
     if !service.is_attached() || service.poll_at(10) != Ok(1) {
         return Err("keyboard reconnect press");
+    }
+    if service.ring().submits != 4 {
+        return Err("keyboard reconnect rearm");
     }
     if service.read_console(&mut console) != 1 || console[0] != b'b' {
         return Err("keyboard reconnect bytes");

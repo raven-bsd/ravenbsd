@@ -18,6 +18,8 @@ path = "src/main.rs"
 usb-debug = []
 
 [dependencies]
+xhci = { path = "../xhci" }
+raven-usb-audio = { path = "../../../crates/raven-usb-audio" }
 raven-pi4-xhci = { path = "../../../crates/raven-pi4-xhci" }
 raven-usb-core = { path = "../../../crates/raven-usb-core" }
 raven-usb-hid = { path = "../../../crates/raven-usb-hid" }

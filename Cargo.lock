@@ -1131,10 +1131,12 @@ dependencies = [
  "raven-pi4-xhci",
  "raven-rt",
  "raven-scheme",
+ "raven-usb-audio",
  "raven-usb-core",
  "raven-usb-hid",
  "raven-xhci",
  "usb-hid",
+ "xhci",
 ]
 
 [[package]]
@@ -3188,6 +3190,7 @@ dependencies = [
 name = "raven-module-sound"
 version = "0.1.0"
 dependencies = [
+ "raven-proto-audio",
  "raven-setup",
  "serde_json",
  "tempfile",
@@ -4901,6 +4904,7 @@ dependencies = [
  "raven-fdt-lite",
  "raven-proto-audio",
  "raven-rp1-xhci",
+ "raven-usb-core",
 ]
 
 [[package]]
@@ -5775,8 +5779,10 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-driver",
+ "raven-proto-audio",
  "raven-rt",
  "raven-scheme",
+ "raven-usb-audio",
  "raven-usb-core",
  "raven-usb-hid",
  "raven-xhci",

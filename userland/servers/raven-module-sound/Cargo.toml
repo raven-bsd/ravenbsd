@@ -9,6 +9,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+raven-proto-audio = { path = "../../../crates/raven-proto-audio" }
 raven-setup = { path = "../../../crates/raven-setup" }
 serde_json = "1.0"
 

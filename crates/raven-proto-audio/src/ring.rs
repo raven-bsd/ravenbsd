@@ -830,6 +830,43 @@ impl<'a> RingConsumer<'a> {
     }
 }
 
+// Optional hardware gain exchange in the alignment padding. Only used
+// when both endpoints opt in. Zero means no request or no acknowledgement.
+impl RingProducer<'_> {
+    /// Snapshot cumulative signed steps and mute parity. A new sink takes
+    /// a baseline on attach, so buttons pressed while inactive are ignored.
+    pub fn volume_events(&self) -> [u8; 2] {
+        [self.region[HEADER_LEN + 3], self.region[HEADER_LEN + 4]]
+    }
+    /// Publish desired gain and read back the last confirmed percentage.
+    pub fn hardware_gain(&mut self, level: u8, mute: bool) -> Option<u8> {
+        self.region[HEADER_LEN] = 1 + level.min(100);
+        self.region[HEADER_LEN + 1] = u8::from(mute);
+        fence(Ordering::Release);
+        let ack = self.region[HEADER_LEN + 2];
+        fence(Ordering::Acquire);
+        ack.checked_sub(1).filter(|v| *v <= 100)
+    }
+}
+impl RingConsumer<'_> {
+    /// Single-writer button counters in the optional gain extension.
+    pub fn volume_event(&mut self, delta: i8, mute: bool) {
+        self.region[HEADER_LEN + 3] = self.region[HEADER_LEN + 3].wrapping_add_signed(delta);
+        self.region[HEADER_LEN + 4] ^= u8::from(mute);
+    }
+    /// Read optional hardware settings, independent of PCM position.
+    pub fn requested_gain(&self) -> Option<(u8, bool)> {
+        let level = self.region[HEADER_LEN].checked_sub(1)?;
+        fence(Ordering::Acquire);
+        (level <= 100).then_some((level, self.region[HEADER_LEN + 1] != 0))
+    }
+    /// Only acknowledge hardware volume after successful readback.
+    pub fn confirm_gain(&mut self, level: Option<u8>) {
+        fence(Ordering::Release);
+        self.region[HEADER_LEN + 2] = level.map_or(0, |v| 1 + v.min(100));
+    }
+}
+
 fn align_up(value: usize, alignment: usize) -> usize {
     value.div_ceil(alignment) * alignment
 }

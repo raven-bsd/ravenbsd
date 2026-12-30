@@ -139,6 +139,9 @@ mod program {
             )
             .map_err(xhci_text)?;
         console_println!("xhci: slot={slot} addressed");
+        if args.iter().any(|a| matches!(a, "probe-pcm" | "serve-pcm")) {
+            return probe_pcm(&mut controller, args.iter().any(|a| a == "serve-pcm"));
+        }
 
         let binding = keyboard::discover(&mut controller, true, |message| {
             console_println!("xhci: {message}")
@@ -206,12 +209,149 @@ mod program {
         Ok(())
     }
 
-    /// Keep the keyboard service alive and feed decoded bytes to the `kbd:` console queue.
-    ///
-    /// `consd` owns the console multiplexer and reads `kbd:console`; the driver is only the
-    /// producer. A missing `usb-hid` service is retried for a bounded time and then the bytes are
-    /// dropped locally, exactly like the Pi 4 bridge: the UART console must never depend on a
-    /// keyboard.
+    /// Exercise a USB playback function with the mixer or the QEMU test signal.
+    fn probe_pcm(c: &mut Controller<RealSeam>, serve: bool) -> Result<(), String> {
+        let mut bus = keyboard::Bus::new(c, true, &mut |s| console_println!("usb-pcm: {s}"))?;
+        bus.scan(
+            c,
+            true,
+            |s| console_println!("usb-pcm: {s}"),
+            |_, _| true,
+            |_| {},
+        )?;
+        let key = bus.devices().find_map(|d| d.keyboard).filter(|_| !serve);
+        let audio = bus
+            .devices()
+            .find(|d| {
+                d.device.configuration().is_some_and(|cfg| {
+                    raven_usb_audio::function::discover(cfg)
+                        .iter()
+                        .any(|a| !a.capture())
+                })
+            })
+            .ok_or("no playback function")?;
+        let slot = audio.slot;
+        let dev = &audio.device;
+        c.select_device(slot).map_err(xhci_text)?;
+        let cfg = dev.configuration().ok_or("no config")?;
+        let mut claims = raven_usb_core::claims::Claims::default();
+        claims.attach(slot, cfg.clone());
+        let mut alts = raven_usb_audio::function::discover(cfg);
+        for alt in alts.iter_mut().filter(|a| !a.capture()) {
+            if let Err(e) = xhci::streaming::read_rates(c, alt) {
+                console_println!(
+                    "usb-pcm: interface={} clock request failed: {e}",
+                    alt.interface
+                );
+            }
+        }
+        let alt = alts
+            .iter()
+            .find(|a| {
+                !a.capture()
+                    && a.channels == 2
+                    && a.bytes == 2
+                    && raven_xhci::controller::periodic::interval(c.speed(), a.endpoint.interval)
+                        .ok()
+                        .and_then(|i| a.negotiate(48000, i))
+                        .is_some()
+            })
+            .ok_or("no stereo PCM16")?;
+        console_println!(
+            "usb-pcm: interface={} alt={} endpoint={} speed={}",
+            alt.interface,
+            alt.alternate,
+            alt.endpoint.address.to_byte(),
+            c.speed()
+        );
+        let mut stream = xhci::streaming::open(c, &mut claims, slot, alt, 48000)
+            .map_err(|e| format!("open: {e}"))?;
+        let mut controls = xhci::feature::Controls::probe(c, alt);
+        if serve {
+            let id = xhci::streaming::identity(c, dev.device().ok_or("device")?, alt.interface);
+            let mut pcm = xhci::pcm::Playback::new(24, id)
+                .map_err(|e| format!("PCM: {}", e.description()))?;
+            raven_rt::thread::spawn(xhci::pcm::serve, 0, 65536)
+                .map_err(|e| e.description().to_string())?;
+            loop {
+                if let Some(ctrl) = controls.as_mut() {
+                    pcm.controls(c, ctrl);
+                }
+                pcm.refill(c, &mut stream).map_err(xhci_text)?;
+                c.service_periodic(2_000_000).map_err(xhci_text)?;
+            }
+        }
+        let mut keys = 0;
+        if let Some(k) = key {
+            c.select_device(k.slot).map_err(xhci_text)?;
+            c.configure_interrupt_endpoint(k.endpoint, k.max_packet, k.interval)
+                .map_err(xhci_text)?;
+            c.control_no_data([0x21, 11, 0, 0, k.interface, 0, 0, 0])
+                .map_err(xhci_text)?;
+            c.interrupt_in(8).map_err(xhci_text)?;
+        }
+        let mut phase = 0;
+        let mut tone = |bytes: &mut [u8]| {
+            for frame in bytes.chunks_exact_mut(4) {
+                phase = (phase + 440) % 48000;
+                let sample = if phase < 24000 { 3000i16 } else { -3000 };
+                frame[..2].copy_from_slice(&sample.to_le_bytes());
+                frame[2..].copy_from_slice(&sample.to_le_bytes());
+            }
+        };
+        let mut queued = 0;
+        let mut frames = 0;
+        for _ in 0..24 {
+            stream.queue_output(c, &mut tone).map_err(xhci_text)?;
+            queued += 1;
+        }
+        if key.is_some() {
+            console_println!("usb-pcm: HID and PCM queued");
+        }
+        for _ in 0..6000 {
+            c.service_periodic(2_000_000).map_err(xhci_text)?;
+            if let Some(k) = key
+                && let Some(event) = c.poll_event().map_err(xhci_text)?
+                && event.slot() == k.slot
+                && event.endpoint() == c.interrupt_dci()
+                && event.completion_code() == 1
+            {
+                let mut report = [0; 8];
+                c.read_interrupt(&mut report).map_err(xhci_text)?;
+                if report[2] != 0 {
+                    keys += 1;
+                }
+                c.interrupt_in(8).map_err(xhci_text)?;
+            }
+            while let Some(n) = stream.reap(c, &mut []).map_err(xhci_text)? {
+                frames += n / 4;
+                if queued < 2000 {
+                    stream.queue_output(c, &mut tone).map_err(xhci_text)?;
+                    queued += 1;
+                }
+            }
+            if stream.completed + stream.missed >= 2000 {
+                break;
+            }
+        }
+        console_println!(
+            "usb-pcm: completed={} frames={frames} missed={}",
+            stream.completed,
+            stream.missed
+        );
+        stream
+            .close(c, &mut claims)
+            .map_err(|e| format!("close: {e}"))?;
+        if let Some(k) = key {
+            console_println!("usb-pcm: keyboard presses={keys}");
+            if slot != k.slot {
+                c.disable_slot(k.slot).map_err(xhci_text)?;
+            }
+        }
+        c.disable_slot(slot).map_err(xhci_text)?;
+        Ok(())
+    }
+
     fn serve_console(service: &mut KeyboardService<HidTransport>) -> Result<(), String> {
         console_println!("usb-keyboard: serving");
         let mut first = true;

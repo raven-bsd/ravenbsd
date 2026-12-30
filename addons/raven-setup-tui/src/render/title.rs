@@ -765,6 +765,26 @@ fn footer_map(app: &App) -> FooterKeyMap {
                             bind(&["esc"], "Esc", "cancel dialog"),
                         ]],
                     )
+                } else if app.page_has_tabs()
+                    && !page_state.view.nodes.iter().any(|node| {
+                        node.extensions
+                            .contains_key(crate::view::TABLE_FILL_EXTENSION)
+                    })
+                {
+                    let mut keys = vec![
+                        bind(&["[", "]"], "[ ]", "tabs"),
+                        bind(&["tab", "shift+tab"], "Tab", "next"),
+                    ];
+                    if page_state.fields.values().any(|f|matches!(&f.control,crate::view::FieldControl::Slider{slider} if slider.vertical)) {
+                        keys.push(bind(&["left","right"],"←→","band"));
+                        keys.push(bind(&["up","down"],"↑↓","gain"));
+                    }
+                    keys.extend([
+                        bind(&["enter"], "Enter", "activate"),
+                        bind(&["ctrl+a"], "Ctrl+A", "apply"),
+                        bind(&["esc"], "Esc", "back"),
+                    ]);
+                    (keys.clone(), vec![keys, page.clone()])
                 } else if page_state
                     .view
                     .nodes
