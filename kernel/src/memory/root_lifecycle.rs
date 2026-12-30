@@ -978,6 +978,37 @@ impl RootLifecycle {
         })
     }
 
+    /// Resume ownership of an existing retirement marker after a failed destruction attempt
+    /// was contained and retried.
+    ///
+    /// Returns `None` unless the marker is live, retiring and physically matches `root`.
+    pub fn resume_retirement(
+        &self,
+        root: u64,
+        incarnation: RootIncarnation,
+    ) -> Option<Retirement<'_>> {
+        if root == 0 || !root.is_multiple_of(0x1000) || incarnation.is_none() {
+            return None;
+        }
+        let root = Self::align(root);
+        let guard = self.lock_guard();
+        let (index, registered_root, state) = self.slot_live_locked(incarnation)?;
+        if registered_root != root || state != ENTRY_STATE_RETIRING {
+            return None;
+        }
+        let had_borrows = self
+            .roots
+            .get(index)
+            .is_some_and(|slot| slot.borrows.load(Ordering::SeqCst) != 0);
+        drop(guard);
+        Some(Retirement {
+            _lifecycle: self,
+            incarnation,
+            root,
+            had_borrows,
+        })
+    }
+
     /// Invalidate and free the retirement marker after the old tree is safe.
     ///
     /// The slot becomes free while the old generation is retained; a future registration of the

@@ -1178,3 +1178,26 @@ fn supplied_borrow_witness_must_match_issuer_root_and_incarnation_even_when_acti
     drop(foreign_b);
     first.finish_retirement(retirement);
 }
+
+#[test]
+fn contained_destruction_marker_resumes_once_and_rejects_non_retiring_roots() {
+    let lifecycle = RootLifecycle::new();
+    let a = lifecycle.register_root(ROOT_A).expect("register A");
+    assert!(lifecycle.initialize_current(0, ROOT_A, a));
+    assert!(lifecycle.resume_retirement(ROOT_A, a).is_none());
+    let _retained_marker = lifecycle
+        .begin_retirement(ROOT_A, a)
+        .expect("publish retirement marker");
+    assert!(lifecycle.is_retiring(a));
+    assert!(!lifecycle.validate_active_binding(ROOT_A, a));
+    assert!(lifecycle.validate_binding(ROOT_A, a));
+    let resumed = lifecycle
+        .resume_retirement(ROOT_A, a)
+        .expect("resume retained marker");
+    assert_eq!(resumed.root(), ROOT_A);
+    assert_eq!(resumed.incarnation(), a);
+    lifecycle.finish_retirement(resumed);
+    assert!(!lifecycle.validate_binding(ROOT_A, a));
+    assert!(!lifecycle.is_retiring(a));
+    assert!(lifecycle.resume_retirement(ROOT_A, a).is_none());
+}

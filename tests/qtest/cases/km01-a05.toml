@@ -53,6 +53,15 @@ regex = 'km01-a05 +writer-first-shrink ok$'
 regex = 'km01-a05 +same-va-replacement ok$'
 
 [[expect]]
+regex = 'km01-a05 +replacement-detachment ok$'
+
+[[expect]]
+regex = 'km01-a05 +word-boundary-replacement ok$'
+
+[[expect]]
+regex = 'km01-a05 +drop-saturation ok$'
+
+[[expect]]
 regex = 'km01-a05 +reader-guard ok$'
 
 [[expect]]

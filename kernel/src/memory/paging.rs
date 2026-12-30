@@ -312,6 +312,20 @@ pub(crate) fn with_root_mapper<R>(
     Ok(operation(&mut mapper))
 }
 
+/// Translate one user leaf through a borrowed, frozen address-space root.
+///
+/// Caller holds backing read exclusion and either the owning address-space lock or a root borrow
+/// that keeps destruction waiting, so the page-table tree cannot be mutated or freed.
+pub(crate) fn translate_user_root_leaf(
+    root: u64,
+    address: u64,
+) -> Option<(PhysAddr, PageFlags, PageSize)> {
+    let virt = VirtAddr::new(address)?;
+    with_root_mapper(PhysAddr(root), |mapper| mapper.translate(virt))
+        .ok()
+        .flatten()
+}
+
 /// Run `operation` with a mapper over the active kernel root.
 pub fn with_kernel_mapper<R>(
     operation: impl FnOnce(&mut KernelMapper<'_>) -> R,

@@ -45,13 +45,15 @@ impl MappingPin {
         self.count.load(Ordering::Acquire) != 0
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_count_for_test(&self, count: u32) {
+    /// Selftest hook: inject an exact pin count without billions of mappings.
+    #[allow(dead_code)]
+    pub(crate) fn set_count_for_selftest(&self, count: u32) {
         self.count.store(count, Ordering::SeqCst);
     }
 
-    #[cfg(test)]
-    pub(crate) fn count_for_test(&self) -> u32 {
+    /// Selftest hook: observe the exact pin count.
+    #[allow(dead_code)]
+    pub(crate) fn count_for_selftest(&self) -> u32 {
         self.count.load(Ordering::SeqCst)
     }
 }

@@ -521,16 +521,16 @@ pub struct UserAddressSpace {
     stack_base: u64,
 }
 
-/// Stable mapping identity captured from an address space for shared-futex key resolution.
+/// Stable owner identity and retained mapping pins captured for a robust-list walk.
 ///
 /// A robust-list walk keeps this snapshot together with a root borrow so owner destruction can
-/// remove the process's address-space slot without losing the mapping identity needed to wake a
-/// waiter on a shared object.
+/// remove the process's address-space slot without losing the mapping pins or root identity.
+/// Per-word mapping resolution uses the live address space while attached and the detached-root
+/// identity table published by destruction while detached.
 pub(crate) struct FutexIdentitySnapshot {
     process_id: u64,
     root: u64,
     incarnation: RootIncarnation,
-    vmas: Vec<Vma>,
     objects: Vec<ObjectMapping>,
 }
 
@@ -555,34 +555,6 @@ impl FutexIdentitySnapshot {
 
     pub(crate) fn incarnation(&self) -> RootIncarnation {
         self.incarnation
-    }
-
-    pub(crate) fn shared_futex_key(&self, address: u64) -> Result<Option<(u64, u64)>, Errno> {
-        if !self.vmas.iter().any(|vma| vma.contains(address)) {
-            return Err(Errno::EINVAL);
-        }
-        let Some(mapping) = self
-            .objects
-            .iter()
-            .find(|mapping| mapping.contains(address))
-        else {
-            return Ok(None);
-        };
-        if !mapping.shared {
-            return Ok(None);
-        }
-        let offset = address
-            .checked_sub(mapping.start)
-            .and_then(|delta| mapping.offset.checked_add(delta))
-            .ok_or(Errno::EINVAL)?;
-        Ok(Some((mapping.object.id(), offset)))
-    }
-
-    pub(crate) fn futex_key(&self, address: u64) -> Result<(u64, u64), Errno> {
-        match self.shared_futex_key(address)? {
-            Some((object, offset)) => Ok(crate::syscall::futex::shared_futex_key(object, offset)),
-            None => Ok((self.process_id, address)),
-        }
     }
 }
 
@@ -609,6 +581,190 @@ impl Drop for FutexKeyPin {
             object.remove_borrowed_mapping();
         }
     }
+}
+
+/// One mapping identity retained for a detached root while admitted borrowers finish.
+struct DetachedFutexMapping {
+    start: u64,
+    len: u64,
+    offset: u64,
+    shared: bool,
+    object: Weak<MemObject>,
+}
+
+impl DetachedFutexMapping {
+    fn contains(&self, address: u64) -> bool {
+        address >= self.start && address < self.start.saturating_add(self.len)
+    }
+}
+
+/// Actual mapping tree of a root detached from its process slot for deferred destruction.
+///
+/// The destruction owner publishes this before retirement admission so a robust walk using the
+/// borrowed root resolves the actual B mapping rather than its stale initial snapshot.
+struct DetachedFutexIdentity {
+    root: u64,
+    incarnation: RootIncarnation,
+    vmas: Vec<Vma>,
+    mappings: Vec<DetachedFutexMapping>,
+}
+
+static DETACHED_FUTEX_IDENTITIES: Mutex<Vec<DetachedFutexIdentity>> = Mutex::new(Vec::new());
+
+fn remove_detached_futex_identity(incarnation: RootIncarnation) {
+    DETACHED_FUTEX_IDENTITIES
+        .lock()
+        .retain(|entry| entry.incarnation != incarnation);
+}
+
+/// One mapping-bound word operation: the read, owner-death update and wake key all refer to the
+/// same mapping identity and, for a committed write, the same physical leaf.
+pub(crate) struct FutexWordBinding {
+    key_pin: FutexKeyPin,
+    root: u64,
+    incarnation: RootIncarnation,
+    detached: bool,
+    generation: u32,
+    process_id: u64,
+    physical: Option<u64>,
+    writable: bool,
+}
+
+impl FutexWordBinding {
+    pub(crate) fn key(&self) -> Option<(u64, u64)> {
+        self.key_pin.key()
+    }
+
+    pub(crate) fn is_detached(&self) -> bool {
+        self.detached
+    }
+}
+
+/// Outcome of committing one owner-death word to a bound mapping.
+pub(crate) enum FutexWordCommit {
+    Written,
+    Changed,
+}
+
+fn translate_futex_word(
+    result: Option<(PhysAddr, PageFlags, PageSize)>,
+    address: u64,
+) -> (Option<u64>, bool) {
+    let Some((physical, flags, size)) = result else {
+        return (None, false);
+    };
+    if !flags.is_present() || !flags.is_user() {
+        return (None, false);
+    }
+    let mask = size.bytes().saturating_sub(1);
+    let offset = address & mask;
+    let physical = physical.0.checked_add(offset);
+    (physical, flags.is_writable())
+}
+
+fn translate_root_futex_word(root: u64, address: u64) -> (Option<u64>, bool) {
+    translate_futex_word(
+        crate::memory::paging::translate_user_root_leaf(root, address),
+        address,
+    )
+}
+
+fn write_physical_word(physical: u64, value: u32) -> Result<(), Errno> {
+    let pointer = frame::phys_to_virt(frame::PhysAddr(physical));
+    if pointer.is_null() {
+        return Err(Errno::EFAULT);
+    }
+    let bytes = value.to_ne_bytes();
+    // SAFETY: the physical address was resolved from the bound user leaf and remains owned by
+    // either the pinned object, the frozen detached root, or the address-space lock held by the
+    // committing caller; writing four bytes stays inside that frame.
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len());
+    }
+    core::sync::atomic::fence(Ordering::Release);
+    Ok(())
+}
+
+/// Resolve and pin the actual mapping of a detached root at `address`.
+///
+/// Caller holds backing read exclusion. The root remains borrowed and frozen while destruction
+/// waits for the borrower to finish, so the published mapping table is stable for the access.
+pub(crate) fn bind_detached_futex_word(
+    root: u64,
+    incarnation: RootIncarnation,
+    address: u64,
+    process_id: u64,
+) -> Result<Option<FutexWordBinding>, Errno> {
+    let table = DETACHED_FUTEX_IDENTITIES.lock();
+    let Some(identity) = table
+        .iter()
+        .find(|identity| identity.root == root && identity.incarnation == incarnation)
+    else {
+        return Ok(None);
+    };
+    let in_vma = identity.vmas.iter().any(|vma| vma.contains(address));
+    let mapping = identity
+        .mappings
+        .iter()
+        .find(|mapping| mapping.contains(address));
+    let mut pinned_object = None;
+    let key = if !in_vma {
+        None
+    } else if let Some(mapping) = mapping {
+        let Some(object) = mapping.object.upgrade() else {
+            return Err(Errno::EFAULT);
+        };
+        let key = if mapping.shared {
+            let offset = address
+                .checked_sub(mapping.start)
+                .and_then(|delta| mapping.offset.checked_add(delta));
+            offset.map(|offset| crate::syscall::futex::shared_futex_key(object.id(), offset))
+        } else {
+            Some((process_id, address))
+        };
+        if !object.try_add_borrowed_mapping() {
+            return Err(Errno::ENOMEM);
+        }
+        pinned_object = Some(object);
+        key
+    } else {
+        Some((process_id, address))
+    };
+    let key_pin = FutexKeyPin {
+        key,
+        pinned: pinned_object.is_some(),
+        object: pinned_object,
+    };
+    let identity_root = identity.root;
+    let identity_incarnation = identity.incarnation;
+    drop(table);
+    let (physical, writable) = translate_root_futex_word(identity_root, address);
+    Ok(Some(FutexWordBinding {
+        key_pin,
+        root: identity_root,
+        incarnation: identity_incarnation,
+        detached: true,
+        generation: 0,
+        process_id,
+        physical,
+        writable,
+    }))
+}
+
+/// Commit an owner-death word to a detached-root binding whose page tables are frozen until the
+/// borrower drains.
+pub(crate) fn commit_detached_futex_word(
+    binding: &FutexWordBinding,
+    _address: u64,
+    value: u32,
+) -> Result<(), Errno> {
+    if !binding.detached || binding.physical.is_none() || !binding.writable {
+        return Err(Errno::EFAULT);
+    }
+    let Some(physical) = binding.physical else {
+        return Err(Errno::EFAULT);
+    };
+    write_physical_word(physical, value)
 }
 
 /// Deferred TLB shootdown and frame recycling after an `unmap`.
@@ -858,12 +1014,8 @@ const INITFS_BATCH_PAGES: usize = 64;
 const ANON_BATCH_PAGES: usize = 64;
 
 impl UserAddressSpace {
-    /// Capture the mapping identity needed to resolve shared futex keys during a robust walk.
+    /// Capture the owner identity and retain mapping pins for the duration of a robust walk.
     pub(crate) fn futex_identity_snapshot(&self, process_id: u64) -> Option<FutexIdentitySnapshot> {
-        let count = self.vmas.iter().count();
-        let mut vmas = Vec::new();
-        vmas.try_reserve_exact(count).ok()?;
-        vmas.extend(self.vmas.iter());
         let mut objects = Vec::new();
         objects.try_reserve_exact(self.objects.len()).ok()?;
         for mapping in &self.objects {
@@ -880,7 +1032,6 @@ impl UserAddressSpace {
             process_id,
             root: self.root().0,
             incarnation: self.root_incarnation(),
-            vmas,
             objects,
         })
     }
@@ -920,6 +1071,113 @@ impl UserAddressSpace {
             object: Some(Arc::clone(&mapping.object)),
             pinned: true,
         })
+    }
+
+    fn translate_futex_word(&mut self, address: u64) -> (Option<u64>, bool) {
+        let Some(virt) = VirtAddr::new(address) else {
+            return (None, false);
+        };
+        let result = self
+            .aspace
+            .mapper()
+            .ok()
+            .and_then(|mut mapper| mapper.translate(virt));
+        translate_futex_word(result, address)
+    }
+
+    /// Bind one user word to the current mapping identity and physical leaf in this space.
+    pub(crate) fn bind_futex_word(
+        &mut self,
+        address: u64,
+        process_id: u64,
+    ) -> Result<FutexWordBinding, Errno> {
+        let key_pin = self.pin_futex_key(address, process_id)?;
+        let generation = self.mapping_generation;
+        let (physical, writable) = self.translate_futex_word(address);
+        Ok(FutexWordBinding {
+            key_pin,
+            root: self.root().0,
+            incarnation: self.root_incarnation(),
+            detached: false,
+            generation,
+            process_id,
+            physical,
+            writable,
+        })
+    }
+
+    /// Commit an owner-death word only if the bound mapping is still the current mapping.
+    pub(crate) fn commit_futex_word(
+        &mut self,
+        binding: &FutexWordBinding,
+        address: u64,
+        value: u32,
+    ) -> Result<FutexWordCommit, Errno> {
+        if binding.detached
+            || binding.root != self.root().0
+            || binding.incarnation != self.root_incarnation()
+            || binding.generation != self.mapping_generation
+        {
+            return Ok(FutexWordCommit::Changed);
+        }
+        let current_key = match self.shared_futex_key(address) {
+            Ok(Some((object, offset))) => {
+                Some(crate::syscall::futex::shared_futex_key(object, offset))
+            }
+            Ok(None) => Some((binding.process_id, address)),
+            Err(_) => None,
+        };
+        if current_key != binding.key() {
+            return Ok(FutexWordCommit::Changed);
+        }
+        let (physical, writable) = self.translate_futex_word(address);
+        if physical != binding.physical {
+            return Ok(FutexWordCommit::Changed);
+        }
+        let Some(physical) = physical else {
+            return Err(Errno::EFAULT);
+        };
+        if !writable {
+            return Err(Errno::EFAULT);
+        }
+        write_physical_word(physical, value)?;
+        Ok(FutexWordCommit::Written)
+    }
+
+    /// Publish the actual detached mapping tree for a root entering destruction.
+    fn publish_detached_futex_identity(&self) -> bool {
+        let count = self.vmas.iter().count();
+        let mut vmas = Vec::new();
+        if vmas.try_reserve_exact(count).is_err() {
+            return false;
+        }
+        vmas.extend(self.vmas.iter());
+        let mut mappings = Vec::new();
+        if mappings.try_reserve_exact(self.objects.len()).is_err() {
+            return false;
+        }
+        for mapping in &self.objects {
+            mappings.push(DetachedFutexMapping {
+                start: mapping.start,
+                len: mapping.len,
+                offset: mapping.offset,
+                shared: mapping.shared,
+                object: Arc::downgrade(&mapping.object),
+            });
+        }
+        let identity = DetachedFutexIdentity {
+            root: self.aspace.root().0,
+            incarnation: self.aspace.root_incarnation(),
+            vmas,
+            mappings,
+        };
+        let mut table = DETACHED_FUTEX_IDENTITIES.lock();
+        table.retain(|entry| entry.incarnation != identity.incarnation);
+        if table.try_reserve(1).is_err() {
+            return false;
+        }
+        table.push(identity);
+        true
     }
 
     /// Alias ranges represented by this address space's live object mappings.
@@ -3580,16 +3838,29 @@ impl UserAddressSpace {
     /// outside all process/address-space locks for admitted borrowers and CPU departure, free data,
     /// then retire the root. Returns false without freeing ownership if pin or switch fails closed.
     fn reclaim(&mut self, switch_to_kernel: bool) -> bool {
+        self.reclaim_internal(switch_to_kernel, false)
+    }
+
+    fn reclaim_internal(&mut self, switch_to_kernel: bool, resume_owned_marker: bool) -> bool {
         let root = self.aspace.root().0;
         let incarnation = self.aspace.root_incarnation();
-        // Pin mappings before publishing intent: backing revocation can never free a mapped
-        // frame while deferred destruction is still being set up. Borrow admission is then
-        // serialized by the lifecycle marker below; an admitted borrower is waited for.
-        if !self.pin_object_mappings() {
+        // Publish the actual mapping tree before retirement intent so a borrower resolving a
+        // detached root can bind B rather than its stale initial snapshot. Pin mappings before
+        // publishing intent so backing revocation cannot free a mapped frame while destruction
+        // waits for admitted borrowers.
+        if !self.publish_detached_futex_identity() || !self.pin_object_mappings() {
             return false;
         }
         let retirement: Option<crate::memory::root_lifecycle::Retirement<'static>> =
-            ROOT_LIFECYCLE.begin_retirement(root, incarnation).ok();
+            match ROOT_LIFECYCLE.begin_retirement(root, incarnation) {
+                Ok(retirement) => Some(retirement),
+                Err(crate::memory::root_lifecycle::RetirementError::AlreadyRetiring)
+                    if resume_owned_marker =>
+                {
+                    ROOT_LIFECYCLE.resume_retirement(root, incarnation)
+                }
+                Err(_) => None,
+            };
         if switch_to_kernel && !try_activate_kernel_space() {
             // Keep the owner, data, pins and any published marker retained fail-stop. The
             // caller must not release protection while this address space may still be installed.
@@ -3607,6 +3878,7 @@ impl UserAddressSpace {
         // `ManuallyDrop` so the consumed owner is retired here rather than by a second Drop.
         let aspace = unsafe { core::mem::ManuallyDrop::take(&mut self.aspace) };
         aspace.retire_with(retirement);
+        remove_detached_futex_identity(incarnation);
         true
     }
 
@@ -4116,9 +4388,128 @@ impl UserAddressSpace {
     }
 }
 
+/// A complete address-space owner retained after ordinary destruction failed.
+struct QuarantinedSpace {
+    root: u64,
+    incarnation: RootIncarnation,
+    marker_owned: bool,
+    owner: UserAddressSpace,
+}
+
+static QUARANTINED_SPACES: Mutex<Vec<QuarantinedSpace>> = Mutex::new(Vec::new());
+
+impl UserAddressSpace {
+    /// Move every owned field out for containment after a failed reclaim; the caller keeps the
+    /// resulting owner alive until cleanup is retried or terminal containment is entered.
+    fn take_owner_for_quarantine(&mut self) -> UserAddressSpace {
+        // SAFETY: `self` is the consumed Drop value; `aspace` is only moved once and the
+        // original field remains `ManuallyDrop`, so no second destructor can run.
+        let aspace = unsafe { core::mem::ManuallyDrop::take(&mut self.aspace) };
+        let vmas = core::mem::replace(&mut self.vmas, Vmas::new(USER_MIN..USER_END));
+        let objects = core::mem::take(&mut self.objects);
+        let mmio = core::mem::take(&mut self.mmio);
+        let dma = core::mem::take(&mut self.dma);
+        let inherit = core::mem::take(&mut self.inherit);
+        UserAddressSpace {
+            aspace: core::mem::ManuallyDrop::new(aspace),
+            space_id: self.space_id,
+            vmas,
+            objects,
+            mmio,
+            dma,
+            inherit,
+            mapping_generation: self.mapping_generation,
+            mmap_base: self.mmap_base,
+            stack_base: self.stack_base,
+        }
+    }
+
+    /// Close admission and preserve the complete owner when ordinary destruction cannot pin.
+    fn contain_failed_reclaim(&mut self) {
+        let root = self.aspace.root().0;
+        let incarnation = self.aspace.root_incarnation();
+        // Abandoning the marker intentionally leaves the incarnation retiring/inaccessible.
+        let marker_owned = ROOT_LIFECYCLE.begin_retirement(root, incarnation).is_ok();
+        let mut table = QUARANTINED_SPACES.lock();
+        if table.try_reserve(1).is_err() {
+            drop(table);
+            crate::arch::halt();
+        }
+        let owner = self.take_owner_for_quarantine();
+        table.push(QuarantinedSpace {
+            root,
+            incarnation,
+            marker_owned,
+            owner,
+        });
+    }
+}
+
+fn requarantine_space(
+    root: u64,
+    incarnation: RootIncarnation,
+    marker_owned: bool,
+    owner: UserAddressSpace,
+) {
+    let _ = ROOT_LIFECYCLE.begin_retirement(root, incarnation);
+    let mut table = QUARANTINED_SPACES.lock();
+    if table.try_reserve(1).is_err() {
+        drop(table);
+        core::mem::forget(owner);
+        crate::arch::halt();
+    }
+    table.push(QuarantinedSpace {
+        root,
+        incarnation,
+        marker_owned,
+        owner,
+    });
+}
+
+/// Number of complete owners retained by failed ordinary destruction.
+#[allow(dead_code)]
+pub(crate) fn quarantined_spaces() -> usize {
+    QUARANTINED_SPACES.lock().len()
+}
+
+/// Retry one contained destruction exactly once after its recoverable condition clears.
+#[allow(dead_code)]
+pub(crate) fn retry_quarantined_destruction(incarnation: RootIncarnation) -> bool {
+    let entry = {
+        let mut table = QUARANTINED_SPACES.lock();
+        let Some(index) = table
+            .iter()
+            .position(|entry| entry.incarnation == incarnation)
+        else {
+            return false;
+        };
+        table.remove(index)
+    };
+    let QuarantinedSpace {
+        root,
+        incarnation: entry_incarnation,
+        marker_owned,
+        owner,
+    } = entry;
+    let mut owner = core::mem::ManuallyDrop::new(owner);
+    if owner.reclaim_internal(false, marker_owned) {
+        owner.drop_empty_storage();
+        true
+    } else {
+        // SAFETY: reclaim failed before consuming the inner root owner; restore the complete
+        // owner to containment without running its destructor twice.
+        let owner = unsafe { core::mem::ManuallyDrop::take(&mut owner) };
+        requarantine_space(root, entry_incarnation, marker_owned, owner);
+        false
+    }
+}
+
 impl Drop for UserAddressSpace {
     fn drop(&mut self) {
-        let _ = self.reclaim(false);
+        if self.reclaim(false) {
+            return;
+        }
+        self.contain_failed_reclaim();
     }
 }
 

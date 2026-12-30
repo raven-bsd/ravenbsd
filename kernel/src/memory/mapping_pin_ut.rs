@@ -18,9 +18,9 @@ fn acquire_and_release_pair_exactly() {
 #[test]
 fn saturation_refuses_without_changing_existing_protection() {
     let pin = MappingPin::new();
-    pin.set_count_for_test(u32::MAX);
+    pin.set_count_for_selftest(u32::MAX);
     assert!(!pin.try_acquire());
-    assert_eq!(pin.count_for_test(), u32::MAX);
+    assert_eq!(pin.count_for_selftest(), u32::MAX);
     assert!(pin.is_pinned());
 }
 
@@ -28,11 +28,11 @@ fn saturation_refuses_without_changing_existing_protection() {
 fn partial_acquisition_failure_rolls_back_only_acquired_pins() {
     let first = MappingPin::new();
     let second = MappingPin::new();
-    second.set_count_for_test(u32::MAX);
+    second.set_count_for_selftest(u32::MAX);
     let pins = [&first, &second];
     assert!(!try_acquire_all(pins));
     assert!(!first.is_pinned());
-    assert_eq!(second.count_for_test(), u32::MAX);
+    assert_eq!(second.count_for_selftest(), u32::MAX);
     assert!(second.is_pinned());
 }
 

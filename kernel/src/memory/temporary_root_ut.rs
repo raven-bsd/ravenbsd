@@ -421,6 +421,11 @@ fn production_paths_use_deferred_reclamation_data_pins_and_borrowed_protocol() {
     assert!(robust.contains("backing_lifecycle()"));
     assert!(robust.contains("pin_current_key("));
     assert!(robust.contains("FutexKeyPin"));
+    assert!(robust.contains("fn bind_word("));
+    assert!(robust.contains("fn commit_word("));
+    assert!(robust.contains("fn owner_died_and_wake("));
+    assert!(!robust.contains("write_u32_and_wake"));
+    assert_eq!(robust.matches("walk_entry(&walker").count(), 2);
     assert!(!robust.contains("mov cr3"));
     assert!(!robust.contains("ttbr0_el1"));
     let aspace = include_str!("aspace.rs");
@@ -441,6 +446,13 @@ fn production_paths_use_deferred_reclamation_data_pins_and_borrowed_protocol() {
     assert!(uspace.contains("futex_identity_snapshot"));
     assert!(uspace.contains("pin_futex_key"));
     assert!(uspace.contains("FutexKeyPin"));
+    assert!(uspace.contains("DETACHED_FUTEX_IDENTITIES"));
+    assert!(uspace.contains("bind_detached_futex_word"));
+    assert!(uspace.contains("commit_detached_futex_word"));
+    assert!(uspace.contains("FutexWordBinding"));
+    assert!(uspace.contains("fn contain_failed_reclaim"));
+    assert!(uspace.contains("retry_quarantined_destruction"));
+    assert!(uspace.contains("if self.reclaim(false)"));
     assert!(uspace.contains("activate_borrowed_user_root"));
     assert!(uspace.contains("begin_borrowed_activation"));
     assert!(!uspace.contains("core::mem::forget(vmas)"));
@@ -463,6 +475,7 @@ fn production_paths_use_deferred_reclamation_data_pins_and_borrowed_protocol() {
     assert!(lifecycle.contains("begin_borrowed_activation"));
     assert!(lifecycle.contains("wait_for_borrow_drain"));
     assert!(lifecycle.contains("borrows: AtomicU32"));
+    assert!(lifecycle.contains("resume_retirement"));
     assert!(!lifecycle.contains("RetirementError::Borrowed"));
     let temporary = include_str!("temporary_root.rs");
     assert!(temporary.contains("issued_by("));

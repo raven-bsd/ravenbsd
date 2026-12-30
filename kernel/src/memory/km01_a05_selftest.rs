@@ -156,6 +156,20 @@ fn write_robust_head(space: &mut UserAddressSpace, address: u64, step: u32) {
     }
 }
 
+fn write_robust_head_with_word(space: &mut UserAddressSpace, address: u64, word: u32, step: u32) {
+    write_robust_head(space, address, step);
+    let offset = 16i64;
+    if space
+        .write_user(address.saturating_add(8), &offset.to_le_bytes())
+        .is_err()
+        || space
+            .write_user(address.saturating_add(32), &word.to_le_bytes())
+            .is_err()
+    {
+        fail(step.saturating_add(1));
+    }
+}
+
 fn map_robust_head(process: &Arc<Process>, address: u64, step: u32) {
     let mut guard = process.address_space.lock();
     let Some(space) = guard.as_mut() else {
@@ -1473,6 +1487,408 @@ fn run_same_va_replacement(
     kprintln!("km01-a05: same-va-replacement ok");
 }
 
+fn run_replacement_detachment(
+    saved_root: u64,
+    saved_incarnation: RootIncarnation,
+    phase: u64,
+    step: u32,
+) {
+    let target = match process::new_empty_process() {
+        Ok(process) => process,
+        Err(_) => fail(step),
+    };
+    let head = phase_address(phase);
+    let wait_va = phase_address(phase.saturating_add(2));
+    let object_a = match MemObject::new(1) {
+        Ok(object) => object,
+        Err(_) => fail(step.saturating_add(1)),
+    };
+    let object_b = match MemObject::new(1) {
+        Ok(object) => object,
+        Err(_) => fail(step.saturating_add(2)),
+    };
+    let rw = (prot::READ | prot::WRITE) as u8;
+    {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(step.saturating_add(3));
+        };
+        if space
+            .map_memobj(head, PAGE, 0, rw, rw, object_a.clone(), true, None)
+            .is_err()
+        {
+            fail(step.saturating_add(4));
+        }
+        write_robust_head(space, head, step.saturating_add(5));
+    }
+    register_entry(&target, head, step.saturating_add(6));
+    let (target_root, target_incarnation) = target_binding(&target, step.saturating_add(7));
+    *DESTROY_TARGET.lock() = Some(Arc::clone(&target));
+    arm_temporary_root_pause(1, TemporaryRootStage::AfterActivation);
+    let worker = spawn_worker(
+        saved_root,
+        saved_incarnation,
+        worker_walk_target,
+        step.saturating_add(8),
+    );
+    wait_until(step.saturating_add(9), temporary_root_pause_reached);
+    if !hardware_matches(target_root)
+        || ROOT_LIFECYCLE.current_root(1) != target_root
+        || ROOT_LIFECYCLE.current_incarnation(1) != target_incarnation
+        || ROOT_LIFECYCLE.borrow_count(target_incarnation) != 1
+    {
+        fail(step.saturating_add(10));
+    }
+    let old = {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(step.saturating_add(11));
+        };
+        match space.unmap(head, PAGE) {
+            Ok(deferred) => deferred,
+            Err(_) => fail(step.saturating_add(12)),
+        }
+    };
+    if !old.finish() {
+        fail(step.saturating_add(13));
+    }
+    {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(step.saturating_add(14));
+        };
+        if space
+            .map_memobj(head, PAGE, 0, rw, rw, object_b.clone(), true, None)
+            .is_err()
+        {
+            fail(step.saturating_add(15));
+        }
+        write_robust_head(space, head, step.saturating_add(16));
+    }
+    let main = kernel_process();
+    {
+        let mut guard = main.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(step.saturating_add(35));
+        };
+        if space
+            .map_memobj(wait_va, PAGE, 0, rw, rw, object_b.clone(), true, None)
+            .is_err()
+        {
+            fail(step.saturating_add(36));
+        }
+    }
+    let mut waiter_space = new_space(step.saturating_add(17));
+    if waiter_space
+        .map_memobj(wait_va, PAGE, 0, rw, rw, object_b.clone(), true, None)
+        .is_err()
+    {
+        fail(step.saturating_add(18));
+    }
+    let waiter_root = waiter_space.root().0;
+    let waiter_incarnation = waiter_space.root_incarnation();
+    WAIT_ADDRESS.store(wait_va.saturating_add(16), Ordering::Release);
+    WAIT_EXPECTED.store(head as u32, Ordering::Release);
+    WAITER_READY.store(false, Ordering::Release);
+    WAITER_DONE.store(false, Ordering::Release);
+    WAITER_STATUS.store(i32::MIN, Ordering::Release);
+    let waiter = match super::selftest_roots::spawn_on_root(
+        2,
+        "km01-a05-detach-waiter",
+        waiter_entry,
+        waiter_root,
+        waiter_incarnation,
+    ) {
+        Ok(thread) => thread,
+        Err(_) => fail(step.saturating_add(19)),
+    };
+    wait_until(step.saturating_add(20), || {
+        WAITER_READY.load(Ordering::Acquire)
+            && waiter.state() == ThreadState::Blocked
+            && crate::syscall::futex::waiters_len() != 0
+    });
+    let free_before = frame::stats().free_bytes;
+    let space = target.address_space.lock().take();
+    let Some(space) = space else {
+        fail(step.saturating_add(21));
+    };
+    let destroyer = start_destroyer(step.saturating_add(34));
+    queue_space_destruction(space, step.saturating_add(22));
+    wait_destroyer_started(step.saturating_add(23));
+    wait_until(step.saturating_add(24), || {
+        ROOT_LIFECYCLE.is_retiring(target_incarnation)
+    });
+    if ROOT_LIFECYCLE.borrow_count(target_incarnation) != 1
+        || frame::stats().free_bytes != free_before
+        || WAITER_DONE.load(Ordering::Acquire)
+    {
+        fail(step.saturating_add(25));
+    }
+    release_temporary_root_pause();
+    disarm_temporary_root_pause();
+    wait_worker_done(&worker, step.saturating_add(26));
+    wait_destroyer_done(&destroyer, step.saturating_add(27));
+    wait_until(step.saturating_add(28), || {
+        WAITER_DONE.load(Ordering::Acquire) && waiter.state() == ThreadState::Dead
+    });
+    let Some(physical_a) = object_a.frame_at(0) else {
+        fail(step.saturating_add(29));
+    };
+    let Some(physical_b) = object_b.frame_at(0) else {
+        fail(step.saturating_add(30));
+    };
+    if WAITER_STATUS.load(Ordering::Acquire) != 0
+        || physical_u32(frame::PhysAddr(physical_a), 16, step.saturating_add(31)) != head as u32
+        || physical_u32(frame::PhysAddr(physical_b), 16, step.saturating_add(32))
+            != word_after_owner_died(head)
+        || object_a.has_borrowed_mapping()
+        || object_b.has_borrowed_mapping()
+        || ROOT_LIFECYCLE.validate_binding(target_root, target_incarnation)
+        || ROOT_LIFECYCLE.is_retiring(target_incarnation)
+        || ROOT_LIFECYCLE.has_borrows(target_incarnation)
+        || frame::stats().free_bytes <= free_before
+    {
+        fail(step.saturating_add(33));
+    }
+    drop(destroyer);
+    drop(worker);
+    drop(waiter);
+    *DESTROY_TARGET.lock() = None;
+    process::unregister_pid(target.id);
+    drop(target);
+    drop(waiter_space);
+    kprintln!("km01-a05: replacement-detachment ok");
+}
+
+fn run_word_boundary_replacement(
+    saved_root: u64,
+    saved_incarnation: RootIncarnation,
+    phase: u64,
+    step: u32,
+) {
+    const A_WORD: u32 = 0x8000_0011;
+    const B_WORD: u32 = 0x0000_0022;
+    let target = match process::new_empty_process() {
+        Ok(process) => process,
+        Err(_) => fail(step),
+    };
+    let head = phase_address(phase);
+    let wait_va = phase_address(phase.saturating_add(2));
+    let object_a = match MemObject::new(1) {
+        Ok(object) => object,
+        Err(_) => fail(step.saturating_add(1)),
+    };
+    let object_b = match MemObject::new(1) {
+        Ok(object) => object,
+        Err(_) => fail(step.saturating_add(2)),
+    };
+    let rw = (prot::READ | prot::WRITE) as u8;
+    {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(step.saturating_add(3));
+        };
+        if space
+            .map_memobj(head, PAGE, 0, rw, rw, object_a.clone(), true, None)
+            .is_err()
+        {
+            fail(step.saturating_add(4));
+        }
+        write_robust_head_with_word(space, head, A_WORD, step.saturating_add(5));
+    }
+    register_entry(&target, head, step.saturating_add(6));
+    let (target_root, target_incarnation) = target_binding(&target, step.saturating_add(7));
+    *DESTROY_TARGET.lock() = Some(Arc::clone(&target));
+    let main = kernel_process();
+    {
+        let mut guard = main.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(step.saturating_add(28));
+        };
+        if space
+            .map_memobj(wait_va, PAGE, 0, rw, rw, object_b.clone(), true, None)
+            .is_err()
+        {
+            fail(step.saturating_add(29));
+        }
+    }
+    let mut waiter_space = new_space(step.saturating_add(8));
+    if waiter_space
+        .map_memobj(wait_va, PAGE, 0, rw, rw, object_b.clone(), true, None)
+        .is_err()
+        || waiter_space
+            .write_user(wait_va.saturating_add(32), &B_WORD.to_le_bytes())
+            .is_err()
+    {
+        fail(step.saturating_add(9));
+    }
+    let waiter_root = waiter_space.root().0;
+    let waiter_incarnation = waiter_space.root_incarnation();
+    WAIT_ADDRESS.store(wait_va.saturating_add(32), Ordering::Release);
+    WAIT_EXPECTED.store(B_WORD, Ordering::Release);
+    WAITER_READY.store(false, Ordering::Release);
+    WAITER_DONE.store(false, Ordering::Release);
+    WAITER_STATUS.store(i32::MIN, Ordering::Release);
+    let waiter = match super::selftest_roots::spawn_on_root(
+        2,
+        "km01-a05-boundary-waiter",
+        waiter_entry,
+        waiter_root,
+        waiter_incarnation,
+    ) {
+        Ok(thread) => thread,
+        Err(_) => fail(step.saturating_add(10)),
+    };
+    wait_until(step.saturating_add(11), || {
+        WAITER_READY.load(Ordering::Acquire)
+            && waiter.state() == ThreadState::Blocked
+            && crate::syscall::futex::waiters_len() != 0
+    });
+    robust::arm_word_access_pause();
+    let worker = spawn_worker(
+        saved_root,
+        saved_incarnation,
+        worker_walk_target,
+        step.saturating_add(12),
+    );
+    wait_until(step.saturating_add(13), robust::word_access_pause_reached);
+    if ROOT_LIFECYCLE.current_root(1) != target_root
+        || ROOT_LIFECYCLE.current_incarnation(1) != target_incarnation
+        || ROOT_LIFECYCLE.borrow_count(target_incarnation) != 1
+    {
+        fail(step.saturating_add(14));
+    }
+    let old = {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(step.saturating_add(15));
+        };
+        match space.unmap(head, PAGE) {
+            Ok(deferred) => deferred,
+            Err(_) => fail(step.saturating_add(16)),
+        }
+    };
+    if !old.finish() {
+        fail(step.saturating_add(17));
+    }
+    {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(step.saturating_add(18));
+        };
+        if space
+            .map_memobj(head, PAGE, 0, rw, rw, object_b.clone(), true, None)
+            .is_err()
+        {
+            fail(step.saturating_add(19));
+        }
+        write_robust_head_with_word(space, head, B_WORD, step.saturating_add(20));
+    }
+    robust::release_word_access_pause();
+    robust::disarm_word_access_pause();
+    wait_worker_done(&worker, step.saturating_add(21));
+    wait_until(step.saturating_add(22), || {
+        WAITER_DONE.load(Ordering::Acquire) && waiter.state() == ThreadState::Dead
+    });
+    let Some(physical_a) = object_a.frame_at(0) else {
+        fail(step.saturating_add(23));
+    };
+    let Some(physical_b) = object_b.frame_at(0) else {
+        fail(step.saturating_add(24));
+    };
+    if WAITER_STATUS.load(Ordering::Acquire) != 0
+        || physical_u32(frame::PhysAddr(physical_a), 32, step.saturating_add(25)) != A_WORD
+        || physical_u32(frame::PhysAddr(physical_b), 32, step.saturating_add(26))
+            != word_after_owner_died(u64::from(B_WORD))
+        || object_a.has_borrowed_mapping()
+        || object_b.has_borrowed_mapping()
+    {
+        fail(step.saturating_add(27));
+    }
+    robust::disarm_word_access_pause();
+    drop(waiter);
+    drop(worker);
+    *DESTROY_TARGET.lock() = None;
+    process::unregister_pid(target.id);
+    drop(target);
+    drop(waiter_space);
+    kprintln!("km01-a05: word-boundary-replacement ok");
+}
+
+fn run_drop_saturation(phase: u64, step: u32) {
+    let mut space = new_space(step);
+    let root = space.root().0;
+    let incarnation = space.root_incarnation();
+    let first_va = phase_address(phase);
+    let second_va = phase_address(phase.saturating_add(1));
+    let object1 = match MemObject::new(1) {
+        Ok(object) => object,
+        Err(_) => fail(step.saturating_add(1)),
+    };
+    let object2 = match MemObject::new(1) {
+        Ok(object) => object,
+        Err(_) => fail(step.saturating_add(2)),
+    };
+    let Some(physical1) = object1.frame_at(0) else {
+        fail(step.saturating_add(3));
+    };
+    let rw = (prot::READ | prot::WRITE) as u8;
+    if space
+        .map_memobj(first_va, PAGE, 0, rw, rw, object1.clone(), true, None)
+        .is_err()
+        || space
+            .map_memobj(second_va, PAGE, 0, rw, rw, object2.clone(), true, None)
+            .is_err()
+    {
+        fail(step.saturating_add(4));
+    }
+    object1.borrowed_mapping_pin().set_count_for_selftest(1);
+    object2
+        .borrowed_mapping_pin()
+        .set_count_for_selftest(u32::MAX);
+    let weak1 = MemShared::downgrade(&object1);
+    drop(object1);
+    let spaces_before = uspace::quarantined_spaces();
+    let free_before = frame::stats().free_bytes;
+    drop(space);
+    let mut first_survived = false;
+    if let Some(object) = weak1.upgrade() {
+        first_survived = object.borrowed_mapping_pin().count_for_selftest() == 1
+            && object.frame_at(0) == Some(physical1);
+    }
+    if !ROOT_LIFECYCLE.is_retiring(incarnation)
+        || ROOT_LIFECYCLE.validate_active_binding(root, incarnation)
+        || !ROOT_LIFECYCLE.validate_binding(root, incarnation)
+        || frame::stats().free_bytes != free_before
+        || !first_survived
+        || object2.borrowed_mapping_pin().count_for_selftest() != u32::MAX
+        || uspace::quarantined_spaces() != spaces_before.saturating_add(1)
+    {
+        fail(step.saturating_add(5));
+    }
+    object2.borrowed_mapping_pin().set_count_for_selftest(1);
+    if !uspace::retry_quarantined_destruction(incarnation) {
+        fail(step.saturating_add(6));
+    }
+    if uspace::quarantined_spaces() != spaces_before
+        || ROOT_LIFECYCLE.validate_binding(root, incarnation)
+        || ROOT_LIFECYCLE.is_retiring(incarnation)
+        || frame::is_table_frame(frame::PhysAddr(root))
+        || frame::stats().free_bytes <= free_before
+        || weak1.upgrade().is_some()
+        || object2.borrowed_mapping_pin().count_for_selftest() != 1
+        || !object2.has_borrowed_mapping()
+        || uspace::retry_quarantined_destruction(incarnation)
+    {
+        fail(step.saturating_add(7));
+    }
+    object2.remove_borrowed_mapping();
+    if object2.has_borrowed_mapping() || object2.borrowed_mapping_pin().count_for_selftest() != 0 {
+        fail(step.saturating_add(8));
+    }
+    kprintln!("km01-a05: drop-saturation ok");
+}
+
 #[cfg(target_arch = "x86_64")]
 fn table_path(root: PhysAddr, address: u64, step: u32) -> [u64; 3] {
     if VirtAddr::new(address).is_none() {
@@ -1695,6 +2111,9 @@ fn monitor() {
     run_active_release(saved_root, saved_incarnation, 20, 340);
     run_writer_first_shrink(saved_root, saved_incarnation, 22, 380);
     run_same_va_replacement(saved_root, saved_incarnation, 24, 420);
+    run_replacement_detachment(saved_root, saved_incarnation, 28, 470);
+    run_word_boundary_replacement(saved_root, saved_incarnation, 32, 520);
+    run_drop_saturation(36, 560);
     #[cfg(target_arch = "x86_64")]
     run_reader_guard(
         &target,

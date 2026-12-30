@@ -11,6 +11,7 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::futex;
@@ -20,7 +21,7 @@ use spin::Mutex;
 use crate::memory::root_lifecycle::ROOT_LIFECYCLE;
 use crate::process::{self, Process};
 use crate::sched;
-use crate::usercopy::{copy_from_user, copy_to_user};
+use crate::usercopy::copy_from_user;
 
 /// Linux `struct robust_list_head` size on the 64-bit ABI.
 pub const HEAD_SIZE: usize = 24;
@@ -35,6 +36,71 @@ struct Entry {
 }
 
 static LISTS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+
+static WORD_PAUSE_ARMED: AtomicBool = AtomicBool::new(false);
+static WORD_PAUSE_REACHED: AtomicBool = AtomicBool::new(false);
+static WORD_PAUSE_RELEASE: AtomicBool = AtomicBool::new(false);
+
+/// Selftest hook: pause the next robust owner-death word operation after its read.
+#[allow(dead_code)]
+pub(crate) fn arm_word_access_pause() {
+    WORD_PAUSE_REACHED.store(false, Ordering::SeqCst);
+    WORD_PAUSE_RELEASE.store(false, Ordering::SeqCst);
+    WORD_PAUSE_ARMED.store(true, Ordering::SeqCst);
+}
+
+/// True once the armed word-access boundary was reached.
+#[allow(dead_code)]
+pub(crate) fn word_access_pause_reached() -> bool {
+    WORD_PAUSE_REACHED.load(Ordering::Acquire)
+}
+
+/// Release a paused word-access boundary.
+#[allow(dead_code)]
+pub(crate) fn release_word_access_pause() {
+    WORD_PAUSE_RELEASE.store(true, Ordering::SeqCst);
+}
+
+/// Clear the word-access pause after a fixture completes or aborts.
+#[allow(dead_code)]
+pub(crate) fn disarm_word_access_pause() {
+    WORD_PAUSE_ARMED.store(false, Ordering::SeqCst);
+    WORD_PAUSE_RELEASE.store(true, Ordering::SeqCst);
+    WORD_PAUSE_REACHED.store(false, Ordering::SeqCst);
+}
+
+fn word_access_pause_point() {
+    if !WORD_PAUSE_ARMED.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    WORD_PAUSE_REACHED.store(true, Ordering::Release);
+    #[cfg(target_arch = "aarch64")]
+    let saved_daif: u64;
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: the selftest pause runs under the scheduler critical section; temporarily enabling
+    // IRQ delivery lets a targeted TLB shootdown SGI acknowledge while the root is installed.
+    // The saved DAIF is restored before returning into the word operation.
+    unsafe {
+        core::arch::asm!(
+            "mrs {}, daif",
+            "msr daifclr, #2",
+            out(reg) saved_daif,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    while !WORD_PAUSE_RELEASE.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: restore the exact DAIF captured above on the same CPU.
+    unsafe {
+        core::arch::asm!(
+            "msr daif, {}",
+            in(reg) saved_daif,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
 
 /// `ROBUST_LIST_SET(head, len)` for the calling thread.
 pub fn set(head: u64, len: u64) -> Result<(), Errno> {
@@ -161,11 +227,11 @@ pub fn walk_thread() -> Result<(), Errno> {
 
 /// Walk every registered robust list of `process` (process termination).
 ///
-/// One target borrow and one stable mapping-identity snapshot span all registered lists and
-/// waiter wakes. Owner destruction may publish retirement intent concurrently, but the admitted
-/// borrower remains protected until every list has been processed and the temporary root has
-/// been restored. Shared futex keys are resolved from the retained snapshot, not by relocking the
-/// process address-space slot that destruction may already have removed.
+/// One target borrow and one retained owner snapshot span all registered lists and waiter wakes.
+/// Owner destruction may publish retirement intent concurrently, but the admitted borrower remains
+/// protected until every list has been processed and the temporary root has been restored. Each
+/// word resolves the actual mapping of the borrowed root through the live slot or the detached
+/// mapping table published by destruction, never a stale initial key.
 pub fn walk_process(process: &Arc<Process>) {
     if !has_process_entries(process.id) {
         return;
@@ -214,8 +280,7 @@ struct RobustWalker<'a> {
 
 impl RobustWalker<'_> {
     /// Resolve the current mapping identity under the backing reader/slot locks, or return
-    /// `None` when this process no longer owns the borrowed root and the retained snapshot is
-    /// authoritative.
+    /// `None` when this process no longer owns the borrowed root.
     fn pin_current_key(
         &self,
         address: u64,
@@ -233,6 +298,70 @@ impl RobustWalker<'_> {
         space
             .pin_futex_key(address, self.snapshot.process_id())
             .map(Some)
+    }
+
+    /// Bind one user word to the actual mapping of the borrowed root. A detached root resolves
+    /// through the destruction owner's published mapping table; the caller spins briefly while a
+    /// just-taken slot has not reached that publication point.
+    fn bind_word(&self, address: u64) -> Result<crate::memory::uspace::FutexWordBinding, Errno> {
+        loop {
+            let attached = {
+                let _backing = crate::memory::uspace::backing_lifecycle();
+                let mut guard = self.process.address_space.lock();
+                if let Some(space) = guard.as_mut()
+                    && space.root().0 == self.snapshot.root()
+                    && space.root_incarnation() == self.snapshot.incarnation()
+                {
+                    Some(space.bind_futex_word(address, self.snapshot.process_id())?)
+                } else {
+                    None
+                }
+            };
+            if let Some(binding) = attached {
+                return Ok(binding);
+            }
+            let detached = {
+                let _backing = crate::memory::uspace::backing_lifecycle();
+                crate::memory::uspace::bind_detached_futex_word(
+                    self.snapshot.root(),
+                    self.snapshot.incarnation(),
+                    address,
+                    self.snapshot.process_id(),
+                )?
+            };
+            if let Some(binding) = detached {
+                return Ok(binding);
+            }
+            if !ROOT_LIFECYCLE.validate_binding(self.snapshot.root(), self.snapshot.incarnation())
+                || ROOT_LIFECYCLE.is_retiring(self.snapshot.incarnation())
+            {
+                return Err(Errno::EFAULT);
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// Commit the owner-death word only when the mapping bound for the read is still current.
+    fn commit_word(
+        &self,
+        binding: &crate::memory::uspace::FutexWordBinding,
+        address: u64,
+        value: u32,
+    ) -> Result<bool, Errno> {
+        if binding.is_detached() {
+            let _backing = crate::memory::uspace::backing_lifecycle();
+            crate::memory::uspace::commit_detached_futex_word(binding, address, value)?;
+            return Ok(true);
+        }
+        let _backing = crate::memory::uspace::backing_lifecycle();
+        let mut guard = self.process.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            return Ok(false);
+        };
+        match space.commit_futex_word(binding, address, value)? {
+            crate::memory::uspace::FutexWordCommit::Written => Ok(true),
+            crate::memory::uspace::FutexWordCommit::Changed => Ok(false),
+        }
     }
 
     fn read_bytes(&self, address: u64, out: &mut [u8]) -> Result<(), Errno> {
@@ -253,44 +382,29 @@ impl RobustWalker<'_> {
         Ok(i64::from_ne_bytes(bytes))
     }
 
-    fn read_u32(&self, address: u64) -> Result<u32, Errno> {
-        let mut bytes = [0u8; 4];
-        self.read_bytes(address, &mut bytes)?;
-        Ok(u32::from_ne_bytes(bytes))
-    }
-
-    fn write_u32_and_wake(&self, address: u64, value: u32, max: usize) -> Result<(), Errno> {
-        // Resolve and pin the mapping now visible in the installed root. The address-space
-        // lock is released before usercopy so external unmap/shootdown and the table-reader
-        // path can progress; a second resolution after the write catches same-VA replacement
-        // and wakes both candidate keys.
-        let pin = self.pin_current_key(address)?;
-        let key = pin
-            .as_ref()
-            .and_then(crate::memory::uspace::FutexKeyPin::key)
-            .or_else(|| self.snapshot.futex_key(address).ok());
-        copy_to_user(UserSlice::new(address, 4)?, &value.to_ne_bytes())?;
-        let mut replacement_key = None;
-        let mut replacement_pin = None;
-        if pin.is_some()
-            && let Ok(Some(after)) = self.pin_current_key(address)
-        {
-            if let Some(after_key) = after.key()
-                && Some(after_key) != key
-            {
-                replacement_key = Some(after_key);
+    /// Common owner-death word operation used by both thread and process walks.
+    ///
+    /// Bind the actual mapping, read the word through usercopy (preserving external unmap,
+    /// shootdown and table-reader progress), then commit the update only if the mapping bound
+    /// for the read is still current. A replacement at the read/write boundary retries against
+    /// the new mapping so flags from the old object are never applied to the new one, and the
+    /// wake key is the key of the mapping that was actually written.
+    fn owner_died_and_wake(&self, address: u64, max: usize) -> Result<(), Errno> {
+        loop {
+            let binding = self.bind_word(address)?;
+            let mut bytes = [0u8; 4];
+            copy_from_user(&mut bytes, UserSlice::new(address, 4)?)?;
+            word_access_pause_point();
+            let word = u32::from_ne_bytes(bytes);
+            let updated = (word & !futex::OWNER_TID) | futex::OWNER_DIED;
+            if !self.commit_word(&binding, address, updated)? {
+                continue;
             }
-            replacement_pin = Some(after);
+            if let Some((space, key)) = binding.key() {
+                let _ = crate::syscall::futex::wake_resolved(space, key, max);
+            }
+            return Ok(());
         }
-        if let Some((space, key)) = key {
-            let _ = crate::syscall::futex::wake_resolved(space, key, max);
-        }
-        if let Some(replacement) = replacement_key {
-            let _ = crate::syscall::futex::wake_resolved(replacement.0, replacement.1, max);
-        }
-        drop(replacement_pin);
-        drop(pin);
-        Ok(())
     }
 }
 
@@ -307,9 +421,7 @@ fn walk_entry(walker: &RobustWalker<'_>, head: u64, _len: u64) -> Result<(), Err
         if address & 3 != 0 || !is_user_address(address) {
             return Err(Errno::EINVAL);
         }
-        let word = walker.read_u32(address)?;
-        let word = (word & !futex::OWNER_TID) | futex::OWNER_DIED;
-        walker.write_u32_and_wake(address, word, 1)?;
+        walker.owner_died_and_wake(address, 1)?;
         next = following;
         count = count.saturating_add(1);
     }
