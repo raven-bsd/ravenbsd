@@ -14,6 +14,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
         ["bench", "--both"] => 10,
         ["bench", "--tx"] => 11,
         ["reset"] => 9,
+        ["reset", "--test-recovery"] => 12,
         ["cancel"] => 6,
         [
             "baud",

@@ -2,7 +2,9 @@
 //! Private AUX worker. `plat:bluetooth` exposes only bounded diagnostics;
 //! the single scheme dispatcher never waits for a controller or firmware.
 use super::{AuxInterrupt, Errno, Error, Mailbox, OwnedAux, ShutdownGpio, now, uart};
-use crate::control::{CANCEL, IDLE, JOB, OFFLINE, STARTING};
+use crate::control::{
+    CANCEL, IDLE, JOB, OFFLINE, OPERATING_RATE, RECOVERY_TEST, STARTING, fallback,
+};
 use alloc::{format, string::String, vec};
 use core::{fmt::Write, sync::atomic::Ordering};
 use pi4_radio::{
@@ -82,7 +84,8 @@ impl OwnedAux {
     ) -> Result<(), Error> {
         let mut space = vec![0; 128 * 1024];
         let mut health = Health::default();
-        let mut rate = 230400;
+        let mut rate = OPERATING_RATE;
+        let mut test_recovery = false;
         let mut reset = false;
         let mut failures = 0;
         let mut devices = Devices::default();
@@ -126,10 +129,19 @@ impl OwnedAux {
                 })?;
             }
             reset = true;
-            let result = self.session(mailbox, hz, &mut rate, patch, &mut devices, &health);
+            let short_install = core::mem::take(&mut test_recovery);
+            let result = self.session(
+                mailbox,
+                hz,
+                &mut rate,
+                patch,
+                &mut devices,
+                &health,
+                short_install,
+            );
             match result {
                 Ok(next) => {
-                    rate = next;
+                    test_recovery = next == RECOVERY_TEST;
                     failures = 0;
                 }
                 Err(e) => {
@@ -140,13 +152,17 @@ impl OwnedAux {
                         Error::Timeout => health.timeouts += 1,
                         _ => {}
                     }
-                    health.failed_rate = rate;
+                    if !short_install {
+                        health.failed_rate = rate;
+                    }
                     if failures >= 2 {
                         return Err(e);
                     }
                     failures += 1;
                     health.recovery += 1;
-                    rate = if rate > 230400 { 230400 } else { 115200 };
+                    if !short_install || e != Error::Timeout {
+                        rate = fallback(rate);
+                    }
                 }
             }
             JOB.store(STARTING, Ordering::Release);
@@ -161,24 +177,33 @@ impl OwnedAux {
         patch: raven_pi4::bluetooth::Patch<'_>,
         devices: &mut Devices,
         health: &Health,
+        short_install: bool,
     ) -> Result<u32, Error> {
         let mut aux = uart(&mut self.registers);
         let irq = &mut self.irq;
         let begin = now()?;
-        let deadline = begin + 45_000;
+        // Root-only recovery diagnostic: bound one real download to two
+        // seconds. Consume the request before starting; retries always get
+        // the normal budget and the identical authenticated HCD.
+        let deadline = begin + if short_install { 2000 } else { 45_000 };
         let mut records = 0;
         let mut bytes = 0;
-        patch.install(
-            &mut |c, e, limit| {
-                let end = deadline.min(now()? + u64::from(limit));
-                let n = aux.exchange_irq(c, e, || Ok(end.saturating_sub(now()?) as u32), irq)?;
-                records += 1;
-                bytes += c.len();
-                Ok(n)
-            },
-            || Ok(deadline.saturating_sub(now()?) as u32),
-            delay,
-        )?;
+        patch
+            .install(
+                &mut |c, e, limit| {
+                    let end = deadline.min(now()? + u64::from(limit));
+                    let n =
+                        aux.exchange_irq(c, e, || Ok(end.saturating_sub(now()?) as u32), irq)?;
+                    records += 1;
+                    bytes += c.len();
+                    Ok(n)
+                },
+                || Ok(deadline.saturating_sub(now()?) as u32),
+                delay,
+            )
+            .inspect_err(|e| {
+                console_println!("platd: BT install stopped after {records} exchanges: {e:?}")
+            })?;
         let install = now()? - begin;
         console_println!(
             "platd: BT {PATCH} installed {records} exchanges {bytes} bytes {install} ms"
@@ -210,8 +235,8 @@ impl OwnedAux {
         };
         let result = (|| loop {
             let next = pipe.run(mailbox, hz, timing, mtu, count, install, health)?;
-            if next == 9 {
-                return Ok(*rate);
+            if matches!(next, 9 | RECOVERY_TEST) {
+                return Ok(next);
             }
             if next == *rate {
                 continue;
@@ -461,7 +486,7 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>, I: AuxInterrupt> Pipe<'
                 self.pump(100)?;
             }
             let job = JOB.load(Ordering::Acquire);
-            if job >= 115200 || job == 9 {
+            if job >= 115200 || matches!(job, 9 | RECOVERY_TEST) {
                 return Ok(job);
             }
             if matches!(job, 5 | 10 | 11) {
