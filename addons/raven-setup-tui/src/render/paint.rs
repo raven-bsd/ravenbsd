@@ -781,6 +781,77 @@ impl<'a> PageRenderer<'a> {
         }
     }
 
+    fn draw_vertical_sliders(&mut self, node: &ViewNode, spec: &Value) {
+        let count = node.children.len() as u16;
+        if count == 0 {
+            return;
+        }
+        let margin = spec["bottom_margin"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(u16::MAX as u64) as u16;
+        let top = self.y.saturating_add(1);
+        let available = self.fill_to.saturating_sub(top).saturating_sub(margin);
+        let height = available
+            .min(
+                spec["height"]
+                    .as_u64()
+                    .unwrap_or(u16::MAX as u64)
+                    .min(u16::MAX as u64) as u16,
+            )
+            .max(3);
+        let axis = Rect::new(PAGE_INSET, top, 3, height);
+        let x = axis.right() + 1;
+        let width = self.width.saturating_sub(x + PAGE_INSET);
+        let col = |i: u16| x + (u32::from(i) * u32::from(width) / u32::from(count)) as u16;
+        for (i, child) in node.children.iter().enumerate() {
+            let Some(field) = self.page.fields.get_mut(&child.id) else {
+                continue;
+            };
+            let selected = matches!(&self.focus,Some(FocusItem::Field(id)) if id==&child.id);
+            style_control(&mut field.control, self.theme, selected, self.surface);
+            let FieldControl::Slider { slider } = &mut field.control else {
+                continue;
+            };
+            slider.caption = field.label.clone();
+            slider.set_thumb(if self.ascii { '*' } else { '━' });
+            if selected {
+                self.focus_row_y = Some(top);
+                slider.thumb_style = Style::new()
+                    .fg(self.theme.highlight)
+                    .add_modifier(Modifier::BOLD);
+                slider.value_style = slider.thumb_style;
+            }
+            if i == 0
+                && let Ok((range, _)) = raven_setup::sdk::view::Slider::from_node(child)
+            {
+                slider.render_scale(
+                    axis,
+                    self.buf,
+                    &[
+                        (range.max, &format!("{:+}", range.max)),
+                        (range.min, &range.min.to_string()),
+                        (0, "0"),
+                    ],
+                );
+                put(
+                    self.buf,
+                    axis.x,
+                    axis.bottom() - 2,
+                    axis.width,
+                    spec["unit"].as_str().unwrap_or(""),
+                    Style::new().fg(self.theme.muted),
+                );
+            }
+            let left = col(i as u16);
+            slider.render_vertical(
+                Rect::new(left, top, col(i as u16 + 1) - left, height),
+                self.buf,
+            );
+        }
+        self.y = top + height;
+    }
+
     fn is_inline_action(node: &ViewNode) -> bool {
         node.kind == ViewNodeKind::Action && node.extensions.contains_key(INLINE_ACTION_EXTENSION)
     }
@@ -838,6 +909,16 @@ impl<'a> PageRenderer<'a> {
                 };
                 self.draw_heading(&title);
                 self.draw_nodes(&node.children, &title);
+            }
+            ViewNodeKind::Form
+                if node
+                    .extensions
+                    .contains_key(raven_setup::sdk::view::VERTICAL_SLIDERS_EXTENSION) =>
+            {
+                self.draw_vertical_sliders(
+                    node,
+                    &node.extensions[raven_setup::sdk::view::VERTICAL_SLIDERS_EXTENSION],
+                );
             }
             ViewNodeKind::Form
             | ViewNodeKind::ActionBar
@@ -1888,9 +1969,7 @@ fn draw_page(
         area.width,
         theme.surface,
     );
-    if full_table {
-        renderer.fill_to = table_height;
-    }
+    renderer.fill_to = table_height;
     let page_title = renderer.page_title.clone();
     if !has_section(&page_nodes) && !nodes_have_tabs(&page_nodes) {
         renderer.draw_heading(&page_title);

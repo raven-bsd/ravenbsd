@@ -62,6 +62,9 @@ pub const DROPDOWN_EXTENSION: &str = "x-setup-dropdown";
 pub const DROPDOWN_FEATURE: &str = "view.choice.dropdown";
 /// Render an integer Numeric node as a bounded slider.
 pub const SLIDER_EXTENSION: &str = "x-setup-slider";
+/// A form containing a row of vertical sliders with a shared signed scale.
+/// Optional `unit`, `height`, and `bottom_margin` configure its layout.
+pub const VERTICAL_SLIDERS_EXTENSION: &str = "x-setup-vertical-sliders";
 /// Presentation feature required by slider nodes.
 pub const SLIDER_FEATURE: &str = "view.numeric.slider";
 /// Request a temporary preview for this bound field or action, never a draft mutation.

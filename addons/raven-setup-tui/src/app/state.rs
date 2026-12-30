@@ -1477,6 +1477,16 @@ impl App {
             }
             KeyCode::Tab => self.move_focus(1),
             KeyCode::BackTab => self.move_focus(-1),
+            KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right
+                if matches!((&self.screen,self.current_focus()),(Screen::Page(page),Some(FocusItem::Field(id)))
+                    if matches!(page.fields.get(&id).map(|f|&f.control),Some(FieldControl::Slider{slider}) if slider.vertical)) =>
+            {
+                match key.code {
+                    KeyCode::Left => self.move_focus(-1),
+                    KeyCode::Right => self.move_focus(1),
+                    _ => self.forward_focus_key(&key),
+                }
+            }
             KeyCode::Up => self.handle_up_down(-1),
             KeyCode::Down => self.handle_up_down(1),
             KeyCode::Enter => match self.current_focus() {
@@ -2292,6 +2302,12 @@ impl App {
                 true
             }
             Action::Confirm => {
+                let refresh = matches!(&self.screen,Screen::Page(page) if find_node(&page.view,&id)
+                    .is_some_and(|node|node.extensions.get(raven_setup::sdk::view::DRAFT_ACTION_EXTENSION)==Some(&Value::Bool(true))));
+                if refresh && let Err(error) = self.flush_active_page_edits(false) {
+                    self.show_error(&error);
+                    return true;
+                }
                 if let Screen::Page(page) = &mut self.screen
                     && let Some(field) = page.fields.get_mut(&id)
                 {
@@ -2319,7 +2335,13 @@ impl App {
                         }
                     }
                 }
-                self.commit_field(&id);
+                if refresh {
+                    if let Err(error) = self.flush_active_page_edits(true) {
+                        self.show_error(&error);
+                    }
+                } else {
+                    self.commit_field(&id);
+                }
                 true
             }
             Action::CloseAndMove(delta) => {
@@ -2365,6 +2387,13 @@ impl App {
                 {
                     field.control.set_text(&previous);
                     self.show_error(&error);
+                } else if find_node(&page.view, &id).is_some_and(|node| {
+                    node.extensions
+                        .get(raven_setup::sdk::view::DRAFT_ACTION_EXTENSION)
+                        == Some(&Value::Bool(true))
+                }) && let Err(error) = self.flush_active_page_edits(true)
+                {
+                    self.show_error(&error);
                 }
             }
         }
@@ -2388,6 +2417,8 @@ impl App {
         }
         if let Err(error) = self.reload_page(true) {
             self.show_error(&error);
+        } else {
+            self.reset_active_baseline();
         }
     }
 
@@ -2406,7 +2437,7 @@ impl App {
         }
     }
 
-    fn page_has_tabs(&self) -> bool {
+    pub(crate) fn page_has_tabs(&self) -> bool {
         let Screen::Page(page) = &self.screen else {
             return false;
         };
@@ -2452,6 +2483,11 @@ impl App {
         let capability = binding.capability;
         let session = page.session.clone();
         let caller = self.caller.clone();
+        // Establish the edited draft before absorbing the tab-only change.
+        if let Err(error) = self.flush_active_page_edits(true) {
+            self.show_error(&error);
+            return false;
+        }
         match self
             .plane
             .invoke(&caller, &session, &capability, &arguments)
@@ -2962,6 +2998,8 @@ impl App {
             ));
             return;
         };
+        let draft_action = matches!(&self.screen,Screen::Page(page) if find_node(&page.view,id)
+            .is_some_and(|node|node.extensions.get(raven_setup::sdk::view::DRAFT_ACTION_EXTENSION)==Some(&Value::Bool(true))));
         if let Screen::Page(page) = &self.screen
             && find_node(&page.view, id).is_some_and(|node| {
                 node.extensions
@@ -2974,6 +3012,7 @@ impl App {
                     .preview(&self.caller, &page.session, &capability, &arguments)
             {
                 self.show_error(&error);
+                return;
             } else if page
                 .fields
                 .values()
@@ -2981,7 +3020,9 @@ impl App {
             {
                 self.refresh_action_captions(true);
             }
-            return;
+            if !draft_action {
+                return;
+            }
         }
         let kind = match &self.screen {
             Screen::Page(page) => capability_kind(&page.capabilities, &capability),
@@ -3031,8 +3072,6 @@ impl App {
             return;
         }
         if !immediate {
-            let draft_action = matches!(&self.screen,Screen::Page(page) if find_node(&page.view,id)
-                .is_some_and(|n|n.extensions.get(raven_setup::sdk::view::DRAFT_ACTION_EXTENSION)==Some(&Value::Bool(true))));
             self.handle_mutation_reload(!draft_action);
             return;
         }

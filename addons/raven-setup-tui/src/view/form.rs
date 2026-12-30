@@ -334,6 +334,8 @@ impl FieldControl {
                     ratatui_glamour::widgets::slider::Model::new(spec.min, spec.max, value);
                 slider.set_step(spec.step);
                 slider.suffix = spec.suffix;
+                slider.vertical =
+                    node.extensions[raven_setup::sdk::view::SLIDER_EXTENSION]["vertical"] == true;
                 Some(Self::Slider { slider })
             }
             ViewNodeKind::Numeric => Some(Self::Numeric {
