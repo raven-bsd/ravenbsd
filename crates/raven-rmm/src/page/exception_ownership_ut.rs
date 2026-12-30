@@ -555,6 +555,121 @@ fn fresh_rollback_clear_failure_reports_incomplete_and_keeps_the_leaf() {
 }
 
 #[test]
+fn fresh_recorded_outcomes_classify_cleared_and_preexisting_frames() {
+    let mut harness = Harness::new(64);
+    harness.map(BASE + FRAME, 41).expect("pre-map page 1");
+    let mut outcomes = [FreshFrameOutcome::NeverInstalled; 2];
+    let result = {
+        let mut mapper = Mapper::new(
+            PhysAddr(ROOT * FRAME),
+            &mut harness.alloc,
+            &harness.phys,
+            &mut harness.tlb,
+        )
+        .expect("root");
+        mapper.map_fresh_pages_recorded(
+            VirtAddr::new(BASE).expect("canonical"),
+            &[PhysAddr(40 * FRAME), PhysAddr(41 * FRAME)],
+            PageFlags::kernel_rw(),
+            &mut outcomes,
+        )
+    };
+    assert_eq!(result, Err(MapError::AlreadyMapped));
+    assert_eq!(
+        outcomes,
+        [FreshFrameOutcome::Cleared, FreshFrameOutcome::PreExisting],
+        "a fully proven rollback distinguishes the cleared caller frame from the pre-existing leaf"
+    );
+    let mut mapper = Mapper::new(
+        PhysAddr(ROOT * FRAME),
+        &mut harness.alloc,
+        &harness.phys,
+        &mut harness.tlb,
+    )
+    .expect("root");
+    assert!(
+        mapper
+            .translate(VirtAddr::new(BASE).expect("canonical"))
+            .is_none()
+    );
+    assert_eq!(
+        mapper
+            .translate(VirtAddr::new(BASE + FRAME).expect("canonical"))
+            .map(|(physical, _, _)| physical),
+        Some(PhysAddr(41 * FRAME)),
+        "the pre-existing leaf must stay untouched"
+    );
+}
+
+#[test]
+fn fresh_recorded_outcomes_report_partial_clear_and_never_installed_frames() {
+    let mut harness = Harness::new(64);
+    harness.map(BASE + 2 * FRAME, 42).expect("pre-map page 2");
+    let leaf_table = *harness.alloc.created.last().expect("leaf table");
+    // Page 0 install: leaf read + write (#1, #2). Page 1 install: leaf read + write (#3, #4).
+    // Page 2 conflict: leaf read (#5). Rollback page 0: leaf read + clear write + empty-table
+    // probe (#6, #7, #8). Rollback page 1: leaf read (#9), then fail its clear write (#10).
+    let fail_at = harness.phys.lookup_count(leaf_table * FRAME) + 10;
+    harness.phys.fail_once_at(leaf_table * FRAME, fail_at);
+    let mut outcomes = [FreshFrameOutcome::NeverInstalled; 3];
+    let result = {
+        let mut mapper = Mapper::new(
+            PhysAddr(ROOT * FRAME),
+            &mut harness.alloc,
+            &harness.phys,
+            &mut harness.tlb,
+        )
+        .expect("root");
+        mapper.map_fresh_pages_recorded(
+            VirtAddr::new(BASE).expect("canonical"),
+            &[
+                PhysAddr(40 * FRAME),
+                PhysAddr(41 * FRAME),
+                PhysAddr(43 * FRAME),
+            ],
+            PageFlags::kernel_rw(),
+            &mut outcomes,
+        )
+    };
+    assert_eq!(result, Err(MapError::RollbackIncomplete));
+    assert_eq!(
+        outcomes,
+        [
+            FreshFrameOutcome::Cleared,
+            FreshFrameOutcome::Unresolved,
+            FreshFrameOutcome::PreExisting
+        ],
+        "partial rollback must distinguish cleared, unresolved and pre-existing slots"
+    );
+    let mut mapper = Mapper::new(
+        PhysAddr(ROOT * FRAME),
+        &mut harness.alloc,
+        &harness.phys,
+        &mut harness.tlb,
+    )
+    .expect("root");
+    assert!(
+        mapper
+            .translate(VirtAddr::new(BASE).expect("canonical"))
+            .is_none()
+    );
+    assert_eq!(
+        mapper
+            .translate(VirtAddr::new(BASE + FRAME).expect("canonical"))
+            .map(|(physical, _, _)| physical),
+        Some(PhysAddr(41 * FRAME)),
+        "the uncleared caller leaf remains represented for durable containment"
+    );
+    assert_eq!(
+        mapper
+            .translate(VirtAddr::new(BASE + 2 * FRAME).expect("canonical"))
+            .map(|(physical, _, _)| physical),
+        Some(PhysAddr(42 * FRAME)),
+        "the pre-existing leaf is not ours and stays untouched"
+    );
+}
+
+#[test]
 fn translate_checked_distinguishes_unreadable_absent_and_present() {
     let mut harness = Harness::new(64);
     harness.map(BASE, 40).expect("map");

@@ -28,8 +28,8 @@ use raven_abi::layout::aarch64::HHDM_BASE;
 use raven_abi::layout::x86_64::HHDM_BASE;
 use raven_bootinfo::{BootInfo, MemoryKind, MemoryRegion, PhysRange};
 use raven_rmm::{
-    Encoding, Entry, MapError, Mapper, PageFlags, PageSize, PageTable, PhysAddr, TlbFlusher,
-    VirtAddr, page_align_down, page_align_up,
+    Encoding, Entry, FreshFrameOutcome, MapError, Mapper, PageFlags, PageSize, PageTable, PhysAddr,
+    TlbFlusher, VirtAddr, page_align_down, page_align_up,
 };
 
 use crate::boot::BootData;
@@ -611,6 +611,13 @@ pub fn map_heap_range(offset: u64, len: u64) -> Result<(), MapError> {
     heap_frames(length, base)
 }
 
+/// Selftest-only entry to the production heap fresh-map path at an unused scratch base.
+#[allow(dead_code)]
+pub(crate) fn test_heap_map_at(base: u64, len: u64) -> Result<(), MapError> {
+    let length = page_align_up(len).ok_or(MapError::NotCanonical)?;
+    heap_frames(length, base)
+}
+
 /// Unmap `len` bytes of previously mapped heap frames and return them to the allocator.
 pub fn unmap_heap_range(offset: u64, len: u64) -> Result<(), MapError> {
     let length = page_align_up(len).ok_or(MapError::NotCanonical)?;
@@ -621,13 +628,149 @@ pub fn unmap_heap_range(offset: u64, len: u64) -> Result<(), MapError> {
 
 /// Frames per heap allocation/mapping batch. Bounds the allocator lock window to 64 frames.
 const HEAP_BATCH_FRAMES: usize = 64;
+/// Maximum pages tracked by one heap mapping transaction (the 4 MiB initial heap).
+const HEAP_TRACK_MAX_PAGES: usize = 1024;
+
+fn free_heap_released_frames(frames: &[frame::PhysAddr]) -> bool {
+    let mut retained = false;
+    for chunk in frames.chunks(frame::FREE_BATCH_CAPACITY) {
+        let result = frame::free_batch(chunk);
+        if !result.rejected.is_empty() {
+            if result.rejected.retained_len() > 0 {
+                retained = true;
+            }
+            crate::memory::table_retire::quarantine_rejected_frames(result.rejected);
+        }
+    }
+    retained
+}
+
+fn reconcile_heap_outcomes(frames: &[frame::PhysAddr], outcomes: &[FreshFrameOutcome]) -> bool {
+    let mut any_retained = false;
+    let mut safe = [frame::PhysAddr(0); HEAP_BATCH_FRAMES];
+    let mut retained = [frame::PhysAddr(0); HEAP_BATCH_FRAMES];
+    let mut safe_len = 0usize;
+    let mut retained_len = 0usize;
+    for (index, physical) in frames.iter().enumerate() {
+        let outcome = outcomes
+            .get(index)
+            .copied()
+            .unwrap_or(FreshFrameOutcome::Unresolved);
+        let safe_to_release = matches!(
+            outcome,
+            FreshFrameOutcome::Cleared
+                | FreshFrameOutcome::NeverInstalled
+                | FreshFrameOutcome::PreExisting
+        );
+        if safe_to_release {
+            if let Some(slot) = safe.get_mut(safe_len) {
+                *slot = *physical;
+                safe_len = safe_len.saturating_add(1);
+            }
+            if safe_len == HEAP_BATCH_FRAMES {
+                any_retained |= free_heap_released_frames(safe.get(..safe_len).unwrap_or(&[]));
+                safe_len = 0;
+            }
+        } else {
+            any_retained = true;
+            if let Some(slot) = retained.get_mut(retained_len) {
+                *slot = *physical;
+                retained_len = retained_len.saturating_add(1);
+            }
+            if retained_len == HEAP_BATCH_FRAMES {
+                crate::memory::table_retire::quarantine_retained_rollback(
+                    retained.get(..retained_len).unwrap_or(&[]),
+                );
+                retained_len = 0;
+            }
+        }
+    }
+    if safe_len > 0 {
+        any_retained |= free_heap_released_frames(safe.get(..safe_len).unwrap_or(&[]));
+    }
+    if retained_len > 0 {
+        crate::memory::table_retire::quarantine_retained_rollback(
+            retained.get(..retained_len).unwrap_or(&[]),
+        );
+    }
+    any_retained
+}
+
+fn reconcile_heap_tracked(base: u64, frames: &[frame::PhysAddr]) -> bool {
+    let mut any_retained = false;
+    let mut safe = [frame::PhysAddr(0); HEAP_BATCH_FRAMES];
+    let mut retained = [frame::PhysAddr(0); HEAP_BATCH_FRAMES];
+    let mut safe_len = 0usize;
+    let mut retained_len = 0usize;
+    for (index, physical) in frames.iter().enumerate() {
+        let unresolved = match base
+            .checked_add((index as u64).saturating_mul(frame::PAGE_SIZE))
+            .and_then(VirtAddr::new)
+        {
+            Some(virt) => {
+                let result = with_kernel_mapper(|mapper| match mapper.translate_checked(virt) {
+                    Ok(None) => Ok(false),
+                    Ok(Some((mapped, _, _))) => {
+                        if mapped.0 == physical.0 {
+                            mapper.unmap(virt).map(|_| false)
+                        } else {
+                            Ok(false)
+                        }
+                    }
+                    Err(error) => Err(error),
+                });
+                !matches!(result, Ok(Ok(false)))
+            }
+            None => true,
+        };
+        if unresolved {
+            any_retained = true;
+            if let Some(slot) = retained.get_mut(retained_len) {
+                *slot = *physical;
+                retained_len = retained_len.saturating_add(1);
+            }
+            if retained_len == HEAP_BATCH_FRAMES {
+                crate::memory::table_retire::quarantine_retained_rollback(
+                    retained.get(..retained_len).unwrap_or(&[]),
+                );
+                retained_len = 0;
+            }
+        } else {
+            if let Some(slot) = safe.get_mut(safe_len) {
+                *slot = *physical;
+                safe_len = safe_len.saturating_add(1);
+            }
+            if safe_len == HEAP_BATCH_FRAMES {
+                any_retained |= free_heap_released_frames(safe.get(..safe_len).unwrap_or(&[]));
+                safe_len = 0;
+            }
+        }
+    }
+    if safe_len > 0 {
+        any_retained |= free_heap_released_frames(safe.get(..safe_len).unwrap_or(&[]));
+    }
+    if retained_len > 0 {
+        crate::memory::table_retire::quarantine_retained_rollback(
+            retained.get(..retained_len).unwrap_or(&[]),
+        );
+    }
+    any_retained
+}
 
 /// Shared body of [`map_heap_range`]: map `length` bytes of fresh frames at `base`.
 ///
 /// Frames are allocated in bounded batches under one allocator lock and published with one range
 /// invalidation per batch (FreeBSD `pmap_qenter`: store the fresh leaves, then one `dsb(ishst)`).
-/// Any failure unwinds the pages mapped by this call and returns their frames.
+/// Any failure unwinds only proven-safe pages and retains every unresolved frame under durable
+/// per-identity ownership.
 fn heap_frames(length: u64, base: u64) -> Result<(), MapError> {
+    let total_pages =
+        usize::try_from(length / frame::PAGE_SIZE).map_err(|_| MapError::NotCanonical)?;
+    if total_pages > HEAP_TRACK_MAX_PAGES {
+        return Err(MapError::NotCanonical);
+    }
+    let mut tracked_frames = [frame::PhysAddr(0); HEAP_TRACK_MAX_PAGES];
+    let mut tracked = 0usize;
     let mut mapped = 0u64;
     while mapped < length {
         let remaining = length.saturating_sub(mapped);
@@ -639,8 +782,13 @@ fn heap_frames(length: u64, base: u64) -> Result<(), MapError> {
         };
         let count = frame::alloc_zeroed_batch(batch);
         if count == 0 {
-            rollback_heap_frames(base, mapped);
-            return Err(MapError::OutOfFrames);
+            let incomplete =
+                reconcile_heap_tracked(base, tracked_frames.get(..tracked).unwrap_or(&[]));
+            return Err(if incomplete {
+                MapError::RollbackIncomplete
+            } else {
+                MapError::OutOfFrames
+            });
         }
         let virt = VirtAddr::new(base.checked_add(mapped).ok_or(MapError::NotCanonical)?)
             .ok_or(MapError::NotCanonical)?;
@@ -649,28 +797,49 @@ fn heap_frames(length: u64, base: u64) -> Result<(), MapError> {
             *slot = rmm_phys(*frame);
         }
         let Some(rmm_batch) = rmm_frames.get(..count) else {
-            for frame in frames.iter().take(count) {
-                let _ = frame::free_frame(*frame);
-            }
-            rollback_heap_frames(base, mapped);
-            return Err(MapError::OutOfFrames);
+            let rejected = free_heap_released_frames(frames.get(..count).unwrap_or(&[]));
+            let prior = reconcile_heap_tracked(base, tracked_frames.get(..tracked).unwrap_or(&[]));
+            return Err(if rejected || prior {
+                MapError::RollbackIncomplete
+            } else {
+                MapError::OutOfFrames
+            });
+        };
+        let mut outcomes = [FreshFrameOutcome::NeverInstalled; HEAP_BATCH_FRAMES];
+        let Some(outcome_slice) = outcomes.get_mut(..count) else {
+            let rejected = free_heap_released_frames(frames.get(..count).unwrap_or(&[]));
+            let prior = reconcile_heap_tracked(base, tracked_frames.get(..tracked).unwrap_or(&[]));
+            return Err(if rejected || prior {
+                MapError::RollbackIncomplete
+            } else {
+                MapError::OutOfFrames
+            });
         };
         let result = with_kernel_mapper(|mapper| {
-            mapper.map_fresh_pages(virt, rmm_batch, PageFlags::kernel_rw())
+            mapper.map_fresh_pages_recorded(virt, rmm_batch, PageFlags::kernel_rw(), outcome_slice)
         })
         .and_then(|leaves| leaves);
         if let Err(error) = result {
-            if error == MapError::RollbackIncomplete {
-                // Keep the still-mapped frames and prior heap pages allocated and mapped;
-                // freeing them here would permit reuse under surviving translations.
-                return Err(error);
-            }
-            for frame in frames.iter().take(count) {
-                let _ = frame::free_frame(*frame);
-            }
-            rollback_heap_frames(base, mapped);
-            return Err(error);
+            let current = reconcile_heap_outcomes(
+                frames.get(..count).unwrap_or(&[]),
+                outcomes.get(..count).unwrap_or(&[]),
+            );
+            let prior = reconcile_heap_tracked(base, tracked_frames.get(..tracked).unwrap_or(&[]));
+            return Err(
+                if error == MapError::RollbackIncomplete || current || prior {
+                    MapError::RollbackIncomplete
+                } else {
+                    error
+                },
+            );
         }
+        let Some(slots) = tracked_frames.get_mut(tracked..tracked.saturating_add(count)) else {
+            crate::arch::halt();
+        };
+        for (slot, frame) in slots.iter_mut().zip(frames.iter()) {
+            *slot = *frame;
+        }
+        tracked = tracked.saturating_add(count);
         mapped = mapped.saturating_add((count as u64).saturating_mul(frame::PAGE_SIZE));
     }
     Ok(())

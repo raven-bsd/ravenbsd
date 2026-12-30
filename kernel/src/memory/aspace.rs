@@ -114,6 +114,18 @@ impl<'a> AddressSpaceMapper<'a> {
         self.inner.map_fresh_pages(virt, frames, flags)
     }
 
+    /// Map fresh non-contiguous pages and report exact per-frame rollback outcomes.
+    pub fn map_fresh_pages_recorded(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+        outcomes: &mut [raven_rmm::FreshFrameOutcome],
+    ) -> Result<u64, MapError> {
+        self.inner
+            .map_fresh_pages_recorded(virt, frames, flags, outcomes)
+    }
+
     /// Map fresh pages and report their publication counts.
     pub fn map_fresh_pages_counted(
         &mut self,
@@ -122,6 +134,18 @@ impl<'a> AddressSpaceMapper<'a> {
         flags: PageFlags,
     ) -> Result<FreshMap, MapError> {
         self.inner.map_fresh_pages_counted(virt, frames, flags)
+    }
+
+    /// Map fresh pages, publication counts and exact per-frame rollback outcomes.
+    pub fn map_fresh_pages_counted_recorded(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+        outcomes: &mut [raven_rmm::FreshFrameOutcome],
+    ) -> Result<FreshMap, MapError> {
+        self.inner
+            .map_fresh_pages_counted_recorded(virt, frames, flags, outcomes)
     }
 
     /// Allocate a new address-space root copying another root's upper half.

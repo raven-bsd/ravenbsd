@@ -40,6 +40,9 @@ regex = 'km01 +unlink-failure-quarantine ok tables=4$'
 regex = 'km01 +rollback-incomplete-containment ok$'
 
 [[expect]]
+regex = 'km01 +rollback-partial-reconcile ok$'
+
+[[expect]]
 regex = 'km01 +unmap-unreadable ok$'
 
 [[expect]]
@@ -53,6 +56,18 @@ regex = 'km01 +revoke-reservation ok$'
 
 [[expect]]
 regex = 'km01 +post-mutation-alloc ok allocs=0$'
+
+[[expect]]
+regex = 'km01 +object-rollback-ownership ok$'
+
+[[expect]]
+regex = 'km01 +dma-rollback-ownership ok$'
+
+[[expect]]
+regex = 'km01 +mmio-rollback-ownership ok$'
+
+[[expect]]
+regex = 'km01 +heap-rollback-reconcile ok$'
 
 [[expect]]
 regex = 'km01 +remote-completion ok delayed_ms=[0-9]+$'
@@ -80,6 +95,9 @@ regex = 'km01 +quarantine-capacity ok overflow=[1-9][0-9]* leaked-tables=50$'
 
 [[expect]]
 regex = 'km01 +overflow-rejection-identities ok tables=5 frames=4$'
+
+[[expect]]
+regex = 'km01 +rejection-fallback-exhausted ok tables=9 frames=9$'
 
 [[expect]]
 regex = 'km01 +rejection-batch-overflow ok released=7 rejected=9 tables=9$'

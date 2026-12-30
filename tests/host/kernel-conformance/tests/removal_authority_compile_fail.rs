@@ -839,6 +839,12 @@ pub mod memory {{
             _frame: raven_rmm::PhysAddr,
             _error: crate::memory::frame::FreeError,
         ) -> bool {{ false }}
+        pub fn quarantine_rejected_frames(
+            _batch: crate::memory::frame::RejectedFrameBatch,
+        ) {{}}
+        pub fn quarantine_retained_rollback(
+            _frames: &[crate::memory::frame::PhysAddr],
+        ) {{}}
     }}
     pub mod frame {{
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -853,7 +859,20 @@ pub mod memory {{
             FaultInjection,
             ReleasedUnnormalized,
         }}
+        pub struct RejectedFrameBatch;
+        impl RejectedFrameBatch {{
+            pub fn is_empty(&self) -> bool {{ true }}
+            pub fn retained_len(&self) -> usize {{ 0 }}
+        }}
+        pub struct FreeBatchResult {{
+            pub freed: usize,
+            pub rejected: RejectedFrameBatch,
+        }}
         pub const PAGE_SIZE: u64 = 4096;
+        pub const FREE_BATCH_CAPACITY: usize = 64;
+        pub fn free_batch(_frames: &[PhysAddr]) -> FreeBatchResult {{
+            FreeBatchResult {{ freed: 0, rejected: RejectedFrameBatch }}
+        }}
         pub fn alloc_zeroed_table_frame() -> Option<(PhysAddr, TableToken)> {{ None }}
         pub fn free_unlinked_table_frame(
             _frame: PhysAddr,

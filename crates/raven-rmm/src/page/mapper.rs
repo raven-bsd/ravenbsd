@@ -60,6 +60,48 @@ pub struct FreshMap {
     pub publications: Publications,
 }
 
+/// Fate of one caller-supplied frame after a fresh-map transaction.
+///
+/// A failed transaction reports every input slot so the caller can release only frames whose
+/// leaves are proven absent and retain unresolved identities under a durable owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreshFrameOutcome {
+    /// The transaction succeeded and installed this frame's leaf.
+    Installed,
+    /// This transaction installed the leaf and rollback proved it removed.
+    Cleared,
+    /// This transaction installed the leaf and rollback could not prove it removed.
+    Unresolved,
+    /// The mapping failed before this caller frame was installed.
+    NeverInstalled,
+    /// The mapping failed because this slot already held a leaf; the caller frame was never
+    /// installed and the pre-existing leaf was left untouched.
+    PreExisting,
+}
+
+fn set_all_fresh_outcomes(
+    outcomes: &mut Option<&mut [FreshFrameOutcome]>,
+    outcome: FreshFrameOutcome,
+) {
+    if let Some(slice) = outcomes.as_mut() {
+        for slot in (*slice).iter_mut() {
+            *slot = outcome;
+        }
+    }
+}
+
+fn set_fresh_outcome(
+    outcomes: &mut Option<&mut [FreshFrameOutcome]>,
+    index: usize,
+    outcome: FreshFrameOutcome,
+) {
+    if let Some(slice) = outcomes.as_mut()
+        && let Some(slot) = (*slice).get_mut(index)
+    {
+        *slot = outcome;
+    }
+}
+
 /// Result of one range-removal transaction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UnmapRange {
@@ -918,6 +960,21 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
             .map(|mapped| mapped.leaves)
     }
 
+    /// Map fresh non-contiguous pages and report every input frame's disposition.
+    ///
+    /// On failure the caller can distinguish cleared, still-unresolved, never-installed and
+    /// pre-existing slots. The transaction remains allocation-free in the mapper.
+    pub fn map_fresh_pages_recorded(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+        outcomes: &mut [FreshFrameOutcome],
+    ) -> Result<u64, MapError> {
+        self.map_fresh_pages_counted_recorded(virt, frames, flags, outcomes)
+            .map(|mapped| mapped.leaves)
+    }
+
     /// Map a list of non-contiguous 4 KiB frames and report the TLB publications it issued.
     ///
     /// This is the observable form of [`Mapper::map_fresh_pages`]: a caller that measures a
@@ -929,6 +986,28 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         frames: &[PhysAddr],
         flags: PageFlags,
     ) -> Result<FreshMap, MapError> {
+        self.map_fresh_pages_inner(virt, frames, flags, None)
+    }
+
+    /// Observable fresh-map form that also fills exact per-frame rollback outcomes.
+    pub fn map_fresh_pages_counted_recorded(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+        outcomes: &mut [FreshFrameOutcome],
+    ) -> Result<FreshMap, MapError> {
+        self.map_fresh_pages_inner(virt, frames, flags, Some(outcomes))
+    }
+
+    fn map_fresh_pages_inner(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+        mut outcomes: Option<&mut [FreshFrameOutcome]>,
+    ) -> Result<FreshMap, MapError> {
+        set_all_fresh_outcomes(&mut outcomes, FreshFrameOutcome::NeverInstalled);
         if flags.is_write_execute() {
             return Err(MapError::WriteExecute);
         }
@@ -958,22 +1037,71 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         }
 
         let mut installed = 0u64;
-        for frame in frames {
+        let mut failure = None;
+        for (index, frame) in frames.iter().enumerate() {
             let Some(address) = virt.data().checked_add(installed) else {
-                let error = self.fresh_failure(virt, installed, MapError::NotCanonical);
-                return Err(error);
+                failure = Some((index, MapError::NotCanonical, false));
+                break;
             };
             let Some(page) = VirtAddr::new_raw(address) else {
-                let error = self.fresh_failure(virt, installed, MapError::NotCanonical);
-                return Err(error);
+                failure = Some((index, MapError::NotCanonical, false));
+                break;
             };
             if let Err(error) = self.map_unflushed(page, *frame, flags, PageSize::Size4K) {
-                let error = self.fresh_failure(virt, installed, error);
-                return Err(error);
+                failure = Some((index, error, error == MapError::AlreadyMapped));
+                break;
             }
             installed = installed.saturating_add(crate::PAGE_SIZE);
         }
+        if let Some((failed_index, error, preexisting)) = failure {
+            let installed_pages = usize::try_from(installed / crate::PAGE_SIZE).unwrap_or(0);
+            let mut any_unresolved = false;
+            for index in 0..installed_pages {
+                let address = virt
+                    .data()
+                    .saturating_add((index as u64).saturating_mul(crate::PAGE_SIZE));
+                let outcome = match VirtAddr::new_raw(address) {
+                    Some(page) => {
+                        let mut sink = PruneSink::Keep;
+                        match self.unmap_unflushed(page, &mut sink) {
+                            Ok(_) => FreshFrameOutcome::Cleared,
+                            Err(_) => match self.translate_checked(page) {
+                                Ok(None) => FreshFrameOutcome::Cleared,
+                                Ok(Some(_)) | Err(_) => {
+                                    any_unresolved = true;
+                                    FreshFrameOutcome::Unresolved
+                                }
+                            },
+                        }
+                    }
+                    None => {
+                        any_unresolved = true;
+                        FreshFrameOutcome::Unresolved
+                    }
+                };
+                set_fresh_outcome(&mut outcomes, index, outcome);
+            }
+            set_fresh_outcome(
+                &mut outcomes,
+                failed_index,
+                if preexisting {
+                    FreshFrameOutcome::PreExisting
+                } else {
+                    FreshFrameOutcome::NeverInstalled
+                },
+            );
+            if installed > 0 {
+                count(&RANGE_INVALIDATIONS);
+                self.tlb.flush_range(virt, installed);
+            }
+            return Err(if any_unresolved {
+                MapError::RollbackIncomplete
+            } else {
+                error
+            });
+        }
         let leaves = frames.len() as u64;
+        set_all_fresh_outcomes(&mut outcomes, FreshFrameOutcome::Installed);
         count_add(&FRESH_LEAVES, leaves);
         count(&RANGE_INVALIDATIONS);
         self.tlb.flush_range(virt, installed);

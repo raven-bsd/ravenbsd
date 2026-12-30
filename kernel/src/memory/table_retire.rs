@@ -29,7 +29,7 @@
 //! discarded and no quarantined frame can re-enter the allocator.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use raven_kmem::Shared as Arc;
 use raven_rmm::{DetachedTables, Encoding, PageList, PhysAddr};
@@ -84,6 +84,55 @@ impl RejectionFallback {
 
 static REJECTION_FALLBACK: spin::Mutex<RejectionFallback> =
     spin::Mutex::new(RejectionFallback::new());
+
+/// Heap-backed durable overflow node for rejection batches beyond the fixed fallback.
+///
+/// Nodes are allocated and populated outside all spin locks, then linked under the overflow lock
+/// without allocating. They live for the lifetime of the boot so every identity/reason remains
+/// queryable; this is the durable tier beyond the fixed 512-slot allocation-free fallback.
+struct OverflowRejectionNode {
+    entries: Vec<FallbackRejection>,
+    next: usize,
+}
+
+struct RejectionOverflow {
+    tables: usize,
+    frames: usize,
+}
+
+impl RejectionOverflow {
+    const fn new() -> Self {
+        Self {
+            tables: 0,
+            frames: 0,
+        }
+    }
+}
+
+static REJECTION_OVERFLOW: spin::Mutex<RejectionOverflow> =
+    spin::Mutex::new(RejectionOverflow::new());
+
+/// Terminal container used when even the durable overflow allocation is unavailable.
+///
+/// The complete unrecorded batch is moved here inline and stays queryable. A second batch that
+/// also cannot be allocated halts fail-stop before its owned identities can be discarded.
+struct TerminalRejections {
+    tables: Option<frame::RejectedTableBatch>,
+    frames: Option<frame::RejectedFrameBatch>,
+}
+
+impl TerminalRejections {
+    const fn new() -> Self {
+        Self {
+            tables: None,
+            frames: None,
+        }
+    }
+}
+
+static TERMINAL_REJECTIONS: spin::Mutex<TerminalRejections> =
+    spin::Mutex::new(TerminalRejections::new());
+static TEST_FAIL_REJECTION_OVERFLOW: AtomicBool = AtomicBool::new(false);
 
 /// One failed unmap or capture retirement retained for the lifetime of the boot.
 struct QuarantineRecord {
@@ -186,6 +235,7 @@ static QUARANTINED_ROOTS: AtomicU64 = AtomicU64::new(0);
 static REJECTED_TABLE_IDENTITIES: AtomicU64 = AtomicU64::new(0);
 static REJECTED_FRAME_IDENTITIES: AtomicU64 = AtomicU64::new(0);
 static REJECTION_FALLBACK_OVERFLOW: AtomicU64 = AtomicU64::new(0);
+static REJECTION_TERMINAL_BATCHES: AtomicU64 = AtomicU64::new(0);
 static OVERFLOW_RECORDS: AtomicU64 = AtomicU64::new(0);
 static OVERFLOW_FRAMES: AtomicU64 = AtomicU64::new(0);
 static OVERFLOW_TABLES: AtomicU64 = AtomicU64::new(0);
@@ -287,6 +337,17 @@ pub(crate) fn rejected_frame_identities() -> u64 {
     REJECTED_FRAME_IDENTITIES.load(Ordering::Acquire)
 }
 
+/// Fixed fallback slots currently occupied for a rejection class (test diagnostic).
+pub(crate) fn rejection_fallback_used(table: bool) -> usize {
+    let fallback = REJECTION_FALLBACK.lock();
+    let entries = if table {
+        &fallback.tables
+    } else {
+        &fallback.frames
+    };
+    entries.iter().filter(|entry| entry.used).count()
+}
+
 /// True when the ledger retains the exact table frame identity in any quarantine record.
 pub(crate) fn quarantined_table_contains(frame: PhysAddr) -> bool {
     let ledger = LEDGER.lock();
@@ -306,39 +367,255 @@ pub(crate) fn quarantined_table_contains(frame: PhysAddr) -> bool {
         return true;
     }
     drop(ledger);
-    REJECTION_FALLBACK
-        .lock()
-        .tables
-        .iter()
-        .any(|entry| entry.used && entry.frame == frame)
+    rejected_table_disposition(frame).is_some()
 }
 
-fn retain_rejection_fallback(table: bool, frame: PhysAddr, kind: frame::FrameRejectionKind) {
-    let mut fallback = REJECTION_FALLBACK.lock();
-    let entries = if table {
-        &mut fallback.tables
-    } else {
-        &mut fallback.frames
+fn retain_rejection_fallback(
+    entries: &mut [FallbackRejection],
+    frame: PhysAddr,
+    kind: frame::FrameRejectionKind,
+) -> bool {
+    let Some(slot) = entries.iter_mut().find(|slot| !slot.used) else {
+        return false;
     };
-    if let Some(slot) = entries.iter_mut().find(|slot| !slot.used) {
-        *slot = FallbackRejection {
-            frame,
-            kind,
-            used: true,
+    *slot = FallbackRejection {
+        frame,
+        kind,
+        used: true,
+    };
+    true
+}
+
+fn store_fixed_tables(batch: &frame::RejectedTableBatch) -> usize {
+    let len = batch.len();
+    let mut stored = 0usize;
+    let mut fallback = REJECTION_FALLBACK.lock();
+    for index in 0..len {
+        let Some(frame) = batch.as_slice().get(index) else {
+            break;
         };
-        return;
+        let Some(kind) = batch.kind(index) else {
+            break;
+        };
+        if !retain_rejection_fallback(&mut fallback.tables, PhysAddr(frame.0), kind) {
+            break;
+        }
+        stored = stored.saturating_add(1);
     }
-    drop(fallback);
-    let overflow = REJECTION_FALLBACK_OVERFLOW.fetch_add(1, Ordering::AcqRel);
-    if overflow == 0 {
+    stored
+}
+
+fn store_fixed_frames(batch: &frame::RejectedFrameBatch) -> usize {
+    let len = batch.len();
+    let mut stored = 0usize;
+    let mut fallback = REJECTION_FALLBACK.lock();
+    for index in 0..len {
+        let Some(frame) = batch.as_slice().get(index) else {
+            break;
+        };
+        let Some(kind) = batch.kind(index) else {
+            break;
+        };
+        if !retain_rejection_fallback(&mut fallback.frames, PhysAddr(frame.0), kind) {
+            break;
+        }
+        stored = stored.saturating_add(1);
+    }
+    stored
+}
+
+fn push_rejection_overflow(table: bool, entries: Vec<FallbackRejection>) -> Result<(), ()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    if TEST_FAIL_REJECTION_OVERFLOW.swap(false, Ordering::AcqRel) {
+        return Err(());
+    }
+    let entry_count = u64::try_from(entries.len()).unwrap_or(u64::MAX);
+    let mut storage = Vec::new();
+    storage.try_reserve_exact(1).map_err(|_| ())?;
+    storage.push(OverflowRejectionNode { entries, next: 0 });
+    let node = storage.as_mut_ptr() as usize;
+    core::mem::forget(storage);
+    let mut overflow = REJECTION_OVERFLOW.lock();
+    let head = if table {
+        overflow.tables
+    } else {
+        overflow.frames
+    };
+    // SAFETY: `node` points to the forgotten single-element Vec allocation and remains live for
+    // the rest of the boot. Only this locked publication writes its `next` field before linking;
+    // query paths only read published nodes.
+    unsafe {
+        (*(node as *mut OverflowRejectionNode)).next = head;
+    }
+    if table {
+        overflow.tables = node;
+    } else {
+        overflow.frames = node;
+    }
+    drop(overflow);
+    let previous = REJECTION_FALLBACK_OVERFLOW.fetch_add(entry_count, Ordering::AcqRel);
+    if previous == 0 {
         kprintln!(
-            "km01: rejection fallback table full; retaining overflow identity={:#x}",
-            frame.0
+            "km01: rejection fallback full; retaining {entry_count} identities in durable overflow"
         );
     }
+    Ok(())
 }
 
-/// Exact disposition recorded for a rejected table identity, including fallback storage.
+fn overflow_table_entries(
+    batch: &frame::RejectedTableBatch,
+    start: usize,
+) -> Result<Vec<FallbackRejection>, ()> {
+    let len = batch.len().saturating_sub(start);
+    let mut entries = Vec::new();
+    entries.try_reserve_exact(len).map_err(|_| ())?;
+    for index in start..batch.len() {
+        let Some(frame) = batch.as_slice().get(index) else {
+            return Err(());
+        };
+        let Some(kind) = batch.kind(index) else {
+            return Err(());
+        };
+        entries.push(FallbackRejection {
+            frame: PhysAddr(frame.0),
+            kind,
+            used: true,
+        });
+    }
+    Ok(entries)
+}
+
+fn overflow_frame_entries(
+    batch: &frame::RejectedFrameBatch,
+    start: usize,
+) -> Result<Vec<FallbackRejection>, ()> {
+    let len = batch.len().saturating_sub(start);
+    let mut entries = Vec::new();
+    entries.try_reserve_exact(len).map_err(|_| ())?;
+    for index in start..batch.len() {
+        let Some(frame) = batch.as_slice().get(index) else {
+            return Err(());
+        };
+        let Some(kind) = batch.kind(index) else {
+            return Err(());
+        };
+        entries.push(FallbackRejection {
+            frame: PhysAddr(frame.0),
+            kind,
+            used: true,
+        });
+    }
+    Ok(entries)
+}
+
+fn terminal_store_tables(batch: &frame::RejectedTableBatch, start: usize) {
+    let mut copy = frame::RejectedTableBatch::new();
+    for index in start..batch.len() {
+        if let (Some(frame), Some(kind)) = (batch.as_slice().get(index), batch.kind(index)) {
+            let _ = copy.push(*frame, kind);
+        }
+    }
+    let count = copy.len();
+    let mut terminal = TERMINAL_REJECTIONS.lock();
+    if terminal.tables.is_some() {
+        drop(terminal);
+        // No storage remains for another complete unrecorded batch. Fail-stop with the record
+        // still live on the caller stack so neither ownership nor identity can be discarded.
+        crate::arch::halt();
+    }
+    terminal.tables = Some(copy);
+    drop(terminal);
+    REJECTION_FALLBACK_OVERFLOW.fetch_add(count as u64, Ordering::AcqRel);
+    REJECTION_TERMINAL_BATCHES.fetch_add(1, Ordering::AcqRel);
+    kprintln!(
+        "km01: rejection overflow allocation unavailable; terminal containment identities={count}"
+    );
+}
+
+fn terminal_store_frames(batch: &frame::RejectedFrameBatch, start: usize) {
+    let mut copy = frame::RejectedFrameBatch::new();
+    for index in start..batch.len() {
+        if let (Some(frame), Some(kind)) = (batch.as_slice().get(index), batch.kind(index)) {
+            let _ = copy.push(*frame, kind);
+        }
+    }
+    let count = copy.len();
+    let mut terminal = TERMINAL_REJECTIONS.lock();
+    if terminal.frames.is_some() {
+        drop(terminal);
+        crate::arch::halt();
+    }
+    terminal.frames = Some(copy);
+    drop(terminal);
+    REJECTION_FALLBACK_OVERFLOW.fetch_add(count as u64, Ordering::AcqRel);
+    REJECTION_TERMINAL_BATCHES.fetch_add(1, Ordering::AcqRel);
+    kprintln!(
+        "km01: rejection overflow allocation unavailable; terminal containment identities={count}"
+    );
+}
+
+fn overflow_disposition(table: bool, frame: PhysAddr) -> Option<frame::FrameRejectionKind> {
+    let mut node = {
+        let overflow = REJECTION_OVERFLOW.lock();
+        if table {
+            overflow.tables
+        } else {
+            overflow.frames
+        }
+    };
+    while node != 0 {
+        // SAFETY: nodes are leaked Vec allocations linked only after initialization and never
+        // mutated or freed afterwards; `node` was read under the overflow lock.
+        let entry = unsafe { &*(node as *const OverflowRejectionNode) };
+        if let Some(found) = entry
+            .entries
+            .iter()
+            .find(|candidate| candidate.used && candidate.frame == frame)
+        {
+            return Some(found.kind);
+        }
+        node = entry.next;
+    }
+    None
+}
+
+fn terminal_disposition(table: bool, frame: PhysAddr) -> Option<frame::FrameRejectionKind> {
+    let terminal = TERMINAL_REJECTIONS.lock();
+    if table {
+        terminal.tables.as_ref().and_then(|batch| {
+            batch
+                .as_slice()
+                .iter()
+                .position(|candidate| candidate.0 == frame.0)
+                .and_then(|index| batch.kind(index))
+        })
+    } else {
+        terminal.frames.as_ref().and_then(|batch| {
+            batch
+                .as_slice()
+                .iter()
+                .position(|candidate| candidate.0 == frame.0)
+                .and_then(|index| batch.kind(index))
+        })
+    }
+}
+
+fn fixed_disposition(table: bool, frame: PhysAddr) -> Option<frame::FrameRejectionKind> {
+    let fallback = REJECTION_FALLBACK.lock();
+    let entries = if table {
+        &fallback.tables
+    } else {
+        &fallback.frames
+    };
+    entries
+        .iter()
+        .find(|entry| entry.used && entry.frame == frame)
+        .map(|entry| entry.kind)
+}
+
+/// Exact disposition recorded for a rejected table identity, including durable fallback storage.
 pub(crate) fn rejected_table_disposition(frame: PhysAddr) -> Option<frame::FrameRejectionKind> {
     let in_records = {
         let ledger = LEDGER.lock();
@@ -354,15 +631,12 @@ pub(crate) fn rejected_table_disposition(frame: PhysAddr) -> Option<frame::Frame
     if in_records.is_some() {
         return in_records;
     }
-    REJECTION_FALLBACK
-        .lock()
-        .tables
-        .iter()
-        .find(|entry| entry.used && entry.frame == frame)
-        .map(|entry| entry.kind)
+    fixed_disposition(true, frame)
+        .or_else(|| overflow_disposition(true, frame))
+        .or_else(|| terminal_disposition(true, frame))
 }
 
-/// Exact disposition recorded for a rejected ordinary-frame identity, including fallback storage.
+/// Exact disposition recorded for a rejected ordinary-frame identity, including durable fallback.
 pub(crate) fn rejected_frame_disposition(frame: PhysAddr) -> Option<frame::FrameRejectionKind> {
     let in_records = {
         let ledger = LEDGER.lock();
@@ -378,12 +652,23 @@ pub(crate) fn rejected_frame_disposition(frame: PhysAddr) -> Option<frame::Frame
     if in_records.is_some() {
         return in_records;
     }
-    REJECTION_FALLBACK
-        .lock()
-        .frames
-        .iter()
-        .find(|entry| entry.used && entry.frame == frame)
-        .map(|entry| entry.kind)
+    fixed_disposition(false, frame)
+        .or_else(|| overflow_disposition(false, frame))
+        .or_else(|| terminal_disposition(false, frame))
+}
+
+/// Number of complete batches retained by terminal containment after overflow allocation failure.
+pub(crate) fn terminal_rejection_batches() -> u64 {
+    REJECTION_TERMINAL_BATCHES.load(Ordering::Acquire)
+}
+
+/// Deterministic selftest hook: fail the next durable overflow allocation once.
+pub(crate) fn test_arm_rejection_overflow_allocation_failure() {
+    TEST_FAIL_REJECTION_OVERFLOW.store(true, Ordering::Release);
+}
+
+pub(crate) fn test_disarm_rejection_overflow_allocation_failure() {
+    TEST_FAIL_REJECTION_OVERFLOW.store(false, Ordering::Release);
 }
 
 /// Failed records that did not fit in the fixed ledger slots and were deliberately retained
@@ -572,6 +857,21 @@ pub(crate) fn quarantine_rejected_frames(batch: frame::RejectedFrameBatch) {
     store_record(record, retained, 0);
 }
 
+/// Retain unresolved fresh-transaction frames under durable per-identity ownership.
+///
+/// Each chunk is one bounded inline rejection batch; overflow beyond the fixed fallback is moved
+/// to the same durable overflow/terminal tiers as allocator rejections without allocating in the
+/// frame-lock critical section.
+pub(crate) fn quarantine_retained_rollback(frames: &[frame::PhysAddr]) {
+    for chunk in frames.chunks(frame::FREE_BATCH_CAPACITY) {
+        let mut batch = frame::RejectedFrameBatch::new();
+        for physical in chunk {
+            let _ = batch.push(*physical, frame::FrameRejectionKind::Retained);
+        }
+        quarantine_rejected_frames(batch);
+    }
+}
+
 /// Retain detached page-table frames whose completion failed.
 pub(crate) fn quarantine_tables(tables: DetachedTables) {
     let table_count = u64::try_from(tables.len()).unwrap_or(u64::MAX);
@@ -603,22 +903,29 @@ fn store_record(record: QuarantineRecord, frame_count: u64, table_count: u64) {
     OVERFLOW_FRAMES.fetch_add(frame_count, Ordering::AcqRel);
     OVERFLOW_TABLES.fetch_add(table_count, Ordering::AcqRel);
     // Rejected dispositions are inline batches whose storage would vanish with a forgotten stack
-    // record. Move every identity and reason into the durable fallback before forgetting the
-    // rest of the owned record.
-    for index in 0..record.rejected_tables.len() {
-        if let (Some(frame), Some(kind)) = (
-            record.rejected_tables.as_slice().get(index),
-            record.rejected_tables.kind(index),
-        ) {
-            retain_rejection_fallback(true, PhysAddr(frame.0), kind);
+    // record. Move the complete batch into fixed fallback capacity when it all fits, otherwise
+    // into a durable heap overflow node, and finally into terminal containment if allocation is
+    // unavailable. No identity or disposition is discarded on the overflow path.
+    if !record.rejected_tables.is_empty() {
+        let stored = store_fixed_tables(&record.rejected_tables);
+        if stored < record.rejected_tables.len() {
+            match overflow_table_entries(&record.rejected_tables, stored)
+                .and_then(|entries| push_rejection_overflow(true, entries))
+            {
+                Ok(()) => {}
+                Err(()) => terminal_store_tables(&record.rejected_tables, stored),
+            }
         }
     }
-    for index in 0..record.rejected_frames.len() {
-        if let (Some(frame), Some(kind)) = (
-            record.rejected_frames.as_slice().get(index),
-            record.rejected_frames.kind(index),
-        ) {
-            retain_rejection_fallback(false, PhysAddr(frame.0), kind);
+    if !record.rejected_frames.is_empty() {
+        let stored = store_fixed_frames(&record.rejected_frames);
+        if stored < record.rejected_frames.len() {
+            match overflow_frame_entries(&record.rejected_frames, stored)
+                .and_then(|entries| push_rejection_overflow(false, entries))
+            {
+                Ok(()) => {}
+                Err(()) => terminal_store_frames(&record.rejected_frames, stored),
+            }
         }
     }
     // Deliberately leak the owned record: dropping the vectors would release their backing

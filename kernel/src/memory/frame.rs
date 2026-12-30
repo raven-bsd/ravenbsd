@@ -327,7 +327,7 @@ pub const FREE_BATCH_CAPACITY: usize = 64;
 /// class as quarantined physical ownership and record the other dispositions explicitly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameRejectionKind {
-    /// A known allocated exceptional table frame remains exclusively retained.
+    /// A known allocated frame remains exclusively retained.
     Retained,
     /// A known allocated frame was refused by deterministic synthetic fault injection.
     RetainedInjected,

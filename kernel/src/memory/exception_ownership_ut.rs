@@ -277,3 +277,65 @@ fn vma_remove_and_root_construction_use_fallible_ownership_dispositions() {
     assert!(prune.contains("quarantine_table"));
     assert!(prune.contains("mark_failed"));
 }
+
+#[test]
+fn incomplete_rollback_and_exhausted_fallback_preserve_identity() {
+    let lib = include_str!("../../../crates/raven-rmm/src/lib.rs");
+    assert!(lib.contains("FreshFrameOutcome"));
+    let mapper = include_str!("../../../crates/raven-rmm/src/page/mapper.rs");
+    assert!(mapper.contains("map_fresh_pages_recorded"));
+    assert!(mapper.contains("map_fresh_pages_counted_recorded"));
+    let uspace = include_str!("uspace.rs");
+    assert!(uspace.contains("map_fresh_pages_recorded"));
+    assert!(uspace.contains("FreshFrameOutcome::Unresolved"));
+    assert!(uspace.contains("quarantine_retained_rollback"));
+    assert!(uspace.contains("rollback_foreign"));
+    assert!(uspace.contains("has_object_mapping"));
+    assert!(uspace.contains("if !listed_alias && !space.has_object_mapping(object.id())"));
+    let memobj_start = uspace
+        .find("pub(crate) fn map_memobj_with_hold(")
+        .expect("memobj mapping");
+    let memobj_end = uspace[memobj_start..]
+        .find("pub(crate) fn hold_exec_tail(")
+        .map(|offset| memobj_start + offset)
+        .expect("memobj boundary");
+    let memobj = &uspace[memobj_start..memobj_end];
+    assert!(memobj.contains("prefix_len"));
+    assert!(memobj.contains("object.add_client_ref();"));
+    assert!(memobj.contains("grant,"));
+    assert!(memobj.contains("text_hold,"));
+    assert!(memobj.contains("insert_object(ObjectMapping"));
+    let mmio_start = uspace.find("pub fn map_mmio(").expect("mmio mapping");
+    let mmio_end = uspace[mmio_start..]
+        .find("pub fn map_dma(")
+        .map(|offset| mmio_start + offset)
+        .expect("mmio boundary");
+    let mmio = &uspace[mmio_start..mmio_end];
+    assert!(mmio.contains("prefix_len"));
+    assert!(mmio.contains("self.mmio.push(MmioMapping"));
+    let dma_start = uspace.find("pub fn map_dma(").expect("dma mapping");
+    let dma_end = uspace[dma_start..]
+        .find("pub(crate) fn begin_file_replace(")
+        .map(|offset| dma_start + offset)
+        .expect("dma boundary");
+    let dma = &uspace[dma_start..dma_end];
+    assert!(dma.contains("prefix_len"));
+    assert!(dma.contains("self.dma.push(DmaMapping"));
+    let paging = include_str!("paging.rs");
+    assert!(paging.contains("map_fresh_pages_recorded"));
+    assert!(paging.contains("quarantine_retained_rollback"));
+    assert!(paging.contains("reconcile_heap_outcomes"));
+    assert!(paging.contains("reconcile_heap_tracked"));
+    assert!(paging.contains("HEAP_TRACK_MAX_PAGES"));
+    let table_retire = include_str!("table_retire.rs");
+    assert!(table_retire.contains("quarantine_retained_rollback"));
+    assert!(table_retire.contains("OverflowRejectionNode"));
+    assert!(table_retire.contains("TERMINAL_REJECTIONS"));
+    assert!(table_retire.contains("store_fixed_tables"));
+    assert!(table_retire.contains("overflow_disposition"));
+    assert!(table_retire.contains("terminal_disposition"));
+    assert!(table_retire.contains("terminal_store_tables"));
+    assert!(table_retire.contains("terminal_store_frames"));
+    assert!(table_retire.contains("rejection_fallback_used"));
+    assert!(table_retire.contains("REJECTION_FALLBACK_SLOTS"));
+}
