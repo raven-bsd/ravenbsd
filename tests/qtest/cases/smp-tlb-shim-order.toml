@@ -32,6 +32,9 @@ unordered = true
 regex = '^smp-tlb-shim: map=0x[0-9a-f]+ alias=0x[0-9a-f]+$'
 
 [[expect]]
+regex = '^smp-tlb-shim: fork-cow writes=[1-9][0-9]*$'
+
+[[expect]]
 regex = '^smp-tlb-shim: summary waiters=2 tlb_rounds=8 tlb_stale=0$'
 
 [[expect]]
@@ -41,4 +44,4 @@ regex = '^smp-tlb-shim: ok$'
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|smp-tlb-shim: fail|smp-tlb-shim: worker failed|smp-tlb-shim: stale|aarch64-smp(?:: | +)tlb .*timeout|tlb shootdown ack release|tlb context seq=\d+ completed=false'
+regex = '(?i)panic|EXCEPTION|smp-tlb-shim: fail|smp-tlb-shim: worker failed|smp-tlb-shim: fork cow failed|smp-tlb-shim: stale|aarch64-smp(?:: | +)tlb .*timeout|tlb shootdown ack release|tlb context seq=\d+ completed=false'

@@ -154,8 +154,15 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
         .map_anonymous(BASE + 3 * PAGE, PAGE, (prot::READ | prot::WRITE) as u8)
         .expect("module selftest COW page");
     let mut cow = UserAddressSpace::new(AddressSpace::new().expect("module selftest COW root"));
-    cow.fork_clone_from(&mut space)
+    let mut cow_flushes = Vec::new();
+    cow.fork_clone_from(&mut space, &mut cow_flushes)
         .expect("module selftest shared COW page");
+    for (start, len) in cow_flushes {
+        assert!(
+            crate::sched::smp::shootdown::flush_range(start, len),
+            "module selftest COW shootdown"
+        );
+    }
     space
         .map_anonymous(BASE, PAGE, (prot::READ | prot::WRITE) as u8)
         .expect("module selftest writable page");

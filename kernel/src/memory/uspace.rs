@@ -909,6 +909,19 @@ fn next_mapping_id() -> u64 {
     NEXT_MAPPING_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Record a parent write-protection range for the post-fork TLB shootdown, coalescing adjacent
+/// pages. Accumulating before the call is required: the caller must drop both address-space
+/// locks before waiting for remote acknowledgements.
+fn record_parent_flush(ranges: &mut Vec<(u64, u64)>, start: u64, len: u64) {
+    if let Some(last) = ranges.last_mut()
+        && last.0.saturating_add(last.1) == start
+    {
+        last.1 = last.1.saturating_add(len);
+        return;
+    }
+    ranges.push((start, len));
+}
+
 /// Number of data frames retained because a revocation was unconfirmed.
 pub fn quarantined_frames() -> u64 {
     table_retire::quarantined_frames()
@@ -2244,7 +2257,16 @@ impl UserAddressSpace {
     /// are skipped, `ZERO_ON_FORK` ranges get fresh zeroed frames, shared object mappings keep
     /// their shared writability, and absent pager pages stay absent. Device windows (MMIO and
     /// DMA) are not inherited; the child keeps no mapping for them.
-    pub fn fork_clone_from(&mut self, source: &mut UserAddressSpace) -> Result<(), Errno> {
+    ///
+    /// Every parent page write-protection that needs a remote invalidation is appended to
+    /// `parent_flushes`; this method never waits for an acknowledgement while the caller holds the
+    /// parent and child address-space locks. The caller must release both locks and issue those
+    /// shootdowns before returning a fork result.
+    pub fn fork_clone_from(
+        &mut self,
+        source: &mut UserAddressSpace,
+        parent_flushes: &mut Vec<(u64, u64)>,
+    ) -> Result<(), Errno> {
         if self.vmas.len() != 1 || !self.objects.is_empty() {
             return Err(Errno::EINVAL);
         }
@@ -2262,9 +2284,6 @@ impl UserAddressSpace {
             .iter()
             .map(|mapping| (mapping.start, mapping.len))
             .collect();
-        // The parent's root is the one whose remote translations the write-protect changes;
-        // capture it before the mapper borrows the address space.
-        let parent_root = source.root().0;
         // Install the object side table before mapping any page: a later failure drops this
         // address space and `free_user_frames` must be able to tell object-owned pages from
         // private copies even when only part of the clone was built.
@@ -2307,7 +2326,6 @@ impl UserAddressSpace {
 
             let pages = pages_in(vma.len())?;
             let mut child_mapper = self.aspace.mapper().map_err(map_errno)?;
-            let mut parent_changed = false;
             let mut page = 0u64;
             while page < pages {
                 let Some(address) = vma.start().checked_add(page.saturating_mul(PAGE_SIZE)) else {
@@ -2397,16 +2415,9 @@ impl UserAddressSpace {
                     if let Err(error) = parent_mapper.protect(virt, leaf_flags(vma.prot(), false)) {
                         return Err(map_errno(error));
                     }
-                    parent_changed = true;
+                    record_parent_flush(parent_flushes, address, PAGE_SIZE);
                 }
                 page = page.saturating_add(1);
-            }
-            if parent_changed {
-                let _ = crate::sched::smp::shootdown::flush_range_for_root(
-                    parent_root,
-                    vma.start(),
-                    vma.len(),
-                );
             }
             self.inherit.push(InheritRange {
                 start: vma.start(),

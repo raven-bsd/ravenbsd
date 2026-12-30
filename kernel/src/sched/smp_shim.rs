@@ -42,6 +42,7 @@ pub mod percpu {
     use super::MAX_CPUS;
 
     static PREEMPT: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+    static FAULT_PHASE: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
     /// One while this CPU holds an address-space mutex that may need a TLB shootdown.
     static UNMAP_LOCK_HELD: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 
@@ -102,15 +103,21 @@ pub mod percpu {
         crate::arch::percpu::mark_online(cpu);
     }
 
-    /// Record a page-fault diagnostic stage (x86-only in this tree).
+    /// Record a page-fault diagnostic stage on this CPU.
     #[inline]
-    pub fn note_page_fault_phase(_phase: u64) {}
+    pub fn note_page_fault_phase(phase: u64) {
+        if let Some(slot) = FAULT_PHASE.get(this_cpu()) {
+            slot.store(u32::try_from(phase).unwrap_or(u32::MAX), Ordering::Relaxed);
+        }
+    }
 
-    /// Read the page-fault diagnostic stage (x86-only in this tree).
-    #[allow(dead_code)]
+    /// Read the page-fault diagnostic stage of `cpu`.
     #[inline]
-    pub fn page_fault_phase(_cpu: usize) -> u64 {
-        0
+    pub fn page_fault_phase(cpu: usize) -> u64 {
+        FAULT_PHASE
+            .get(cpu)
+            .map(|slot| u64::from(slot.load(Ordering::Relaxed)))
+            .unwrap_or(0)
     }
 
     /// Mark whether this CPU holds an address-space mutex across a potential TLB shootdown.
@@ -531,7 +538,7 @@ pub mod shootdown {
     // existing slot guard. Never wait for a stalled CPU, follow a raw thread
     // pointer, or print addresses. None means the slot was busy or empty.
     #[cold]
-    fn running(cpu: usize) -> Option<(u64, u32, u64, u64)> {
+    fn running(cpu: usize) -> Option<(u64, u32, u64, u64, u64)> {
         let _critical = crate::sync::critical();
         let slot = crate::sched::try_lock_cpu(cpu)?;
         let state = slot.as_ref()?;
@@ -541,6 +548,7 @@ pub mod shootdown {
             thread.tid,
             thread.observed_syscall.load(Ordering::Relaxed),
             state.switches,
+            percpu::page_fault_phase(cpu),
         ))
     }
 
