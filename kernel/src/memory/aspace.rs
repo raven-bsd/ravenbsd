@@ -17,16 +17,29 @@ use raven_rmm::{
 
 #[cfg(target_arch = "x86_64")]
 use crate::memory::paging;
-use crate::memory::paging::{KernelFrameAllocator, KernelMapper, KernelPhysMemory, KernelTlb};
+use crate::memory::paging::{KernelMapperBackend, OwnerKernelMapper};
 use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootIncarnation, RootLease};
 use crate::memory::table_retire::{self, PendingTableRetirement};
+
+/// Owner-issued authority required to construct an identity-bound raw address-space mapper and
+/// its private kernel backend. The field is private to this module, so sibling modules cannot
+/// synthesize the capability or use `paging` helpers with an invented root identity.
+pub(crate) struct OwnerMapperCapability {
+    _private: (),
+}
+
+impl OwnerMapperCapability {
+    const fn new() -> Self {
+        Self { _private: () }
+    }
+}
 
 /// A mapper over an address-space root that cannot perform unguarded table pruning.
 ///
 /// Only the bound [`RemovalOwner`] obtains the underlying mapper and its private detached
 /// collection; ordinary mapping/protection code sees this wrapper's safe surface.
 pub struct AddressSpaceMapper<'a> {
-    inner: KernelMapper<'a>,
+    inner: OwnerKernelMapper<'a>,
 }
 
 impl<'a> AddressSpaceMapper<'a> {
@@ -104,10 +117,10 @@ impl<'a> AddressSpaceMapper<'a> {
     }
 
     /// Allocate a new address-space root copying another root's upper half.
-    pub fn new_address_space(
+    pub(crate) fn new_address_space(
         &mut self,
         copy_kernel_half_from: PhysAddr,
-    ) -> Result<PhysAddr, MapError> {
+    ) -> Result<raven_rmm::NewAddressSpace<crate::memory::frame::TableToken>, MapError> {
         self.inner.new_address_space(copy_kernel_half_from)
     }
 }
@@ -116,12 +129,7 @@ impl<'a> AddressSpaceMapper<'a> {
 pub struct AddressSpace {
     root: PhysAddr,
     incarnation: RootIncarnation,
-    #[allow(dead_code)] // The mappers borrow these owners for their lifetimes.
-    allocator: KernelFrameAllocator,
-    #[allow(dead_code)]
-    memory: KernelPhysMemory,
-    #[allow(dead_code)]
-    tlb: KernelTlb,
+    backend: KernelMapperBackend,
 }
 
 impl AddressSpace {
@@ -129,17 +137,19 @@ impl AddressSpace {
     #[cfg(target_arch = "x86_64")]
     pub fn new() -> Result<Self, MapError> {
         let source = paging::kernel_root().ok_or(MapError::OutOfFrames)?;
-        let root = paging::with_kernel_mapper(|mapper| mapper.new_address_space(source))??;
+        let new_space = paging::with_kernel_mapper(|mapper| mapper.new_address_space(source))??;
+        let (root, token) = new_space.into_parts();
         let incarnation = match ROOT_LIFECYCLE.register_root(root.0) {
             Ok(incarnation) => incarnation,
             Err(_) => {
                 let _ = crate::memory::frame::free_unlinked_table_frame(
                     crate::memory::frame::PhysAddr(root.0),
+                    token,
                 );
                 return Err(MapError::OutOfFrames);
             }
         };
-        if !crate::memory::frame::mark_table_live(crate::memory::frame::PhysAddr(root.0)) {
+        if !crate::memory::frame::mark_table_live(crate::memory::frame::PhysAddr(root.0), token) {
             let _ = ROOT_LIFECYCLE
                 .begin_retirement(root.0, incarnation)
                 .map(|retirement| ROOT_LIFECYCLE.finish_retirement(retirement));
@@ -148,24 +158,23 @@ impl AddressSpace {
         Ok(Self {
             root,
             incarnation,
-            allocator: KernelFrameAllocator,
-            memory: KernelPhysMemory,
-            tlb: KernelTlb,
+            backend: KernelMapperBackend::new(&OwnerMapperCapability::new()),
         })
     }
 
     /// Create a new empty address space with its own zeroed TTBR0 root.
     #[cfg(target_arch = "aarch64")]
     pub fn new() -> Result<Self, MapError> {
-        let root = crate::memory::frame::alloc_zeroed_table_frame().ok_or(MapError::OutOfFrames)?;
+        let (root, token) =
+            crate::memory::frame::alloc_zeroed_table_frame().ok_or(MapError::OutOfFrames)?;
         let incarnation = match ROOT_LIFECYCLE.register_root(root.0) {
             Ok(incarnation) => incarnation,
             Err(_) => {
-                let _ = crate::memory::frame::free_unlinked_table_frame(root);
+                let _ = crate::memory::frame::free_unlinked_table_frame(root, token);
                 return Err(MapError::OutOfFrames);
             }
         };
-        if !crate::memory::frame::mark_table_live(root) {
+        if !crate::memory::frame::mark_table_live(root, token) {
             let _ = ROOT_LIFECYCLE
                 .begin_retirement(root.0, incarnation)
                 .map(|retirement| ROOT_LIFECYCLE.finish_retirement(retirement));
@@ -174,9 +183,7 @@ impl AddressSpace {
         Ok(Self {
             root: PhysAddr(root.0),
             incarnation,
-            allocator: KernelFrameAllocator,
-            memory: KernelPhysMemory,
-            tlb: KernelTlb,
+            backend: KernelMapperBackend::new(&OwnerMapperCapability::new()),
         })
     }
 
@@ -190,27 +197,12 @@ impl AddressSpace {
         self.incarnation
     }
 
-    fn raw_mapper_with_identity(&mut self, identity: u64) -> Result<KernelMapper<'_>, MapError> {
-        #[cfg(target_arch = "x86_64")]
-        {
-            raven_rmm::Mapper::with_identity(
-                self.root,
-                identity,
-                &mut self.allocator,
-                &self.memory,
-                &mut self.tlb,
-            )
-        }
-        #[cfg(target_arch = "aarch64")]
-        {
-            raven_rmm::Mapper::with_encoding_and_identity(
-                self.root,
-                identity,
-                &mut self.allocator,
-                &self.memory,
-                &mut self.tlb,
-            )
-        }
+    fn raw_mapper_with_identity(
+        &mut self,
+        identity: u64,
+    ) -> Result<OwnerKernelMapper<'_>, MapError> {
+        let authority = OwnerMapperCapability::new();
+        self.backend.mapper(self.root, identity, &authority)
     }
 
     /// A mapper over this address space with the architecture's descriptor encoding.

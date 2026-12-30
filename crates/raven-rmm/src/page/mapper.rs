@@ -69,6 +69,32 @@ pub struct UnmapRange {
     pub publications: Publications,
 }
 
+/// A newly created address-space root and its outstanding construction token.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "the root construction token must be published or unwound"]
+pub struct NewAddressSpace<T> {
+    /// The freshly zeroed root frame.
+    pub root: PhysAddr,
+    /// Exclusive construction ownership of `root`.
+    pub token: T,
+}
+
+impl<T> NewAddressSpace<T> {
+    /// Split into the root address and its construction token.
+    pub fn into_parts(self) -> (PhysAddr, T) {
+        (self.root, self.token)
+    }
+}
+
+struct PendingTable<A: FrameAllocator> {
+    parent_phys: PhysAddr,
+    parent_level: u8,
+    parent_index: usize,
+    frame: PhysAddr,
+    token: Option<A::Token>,
+    admitted: bool,
+}
+
 /// Mapping-operation counters collected since boot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MappingStats {
@@ -255,25 +281,24 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         }
 
         let target_level = size.level();
-        // New intermediate tables are allocated but not linked until the leaf is in place. If a
-        // later allocation or the leaf write fails, they have never been reachable from the root
-        // and can be returned directly: they are never-linked allocations, not detached live
-        // tables.
-        let mut new_tables: [Option<(PhysAddr, u8, usize, PhysAddr)>; 3] = [None; 3];
+        // New intermediate tables are allocated under exclusive construction tokens but not
+        // linked until the leaf is in place. Any error before publication consumes those tokens
+        // through `free_unlinked`.
+        let mut new_tables: [Option<PendingTable<A>>; 3] = [None, None, None];
         let mut table = PageTable::new(self.root, (E::PAGE_LEVELS - 1) as u8);
         loop {
             let index = table.index_of(virt);
             let entry = match table.entry_acquire(self.memory, index) {
                 Some(entry) => entry,
                 None => {
-                    self.free_unlinked(&new_tables);
+                    self.free_unlinked(&mut new_tables);
                     return Err(MapError::OutOfFrames);
                 }
             };
 
             if table.level() == target_level {
                 if E::is_present(entry.raw()) {
-                    self.free_unlinked(&new_tables);
+                    self.free_unlinked(&mut new_tables);
                     if target_level > 0 && E::is_table(entry.raw(), target_level) {
                         return Err(MapError::HugePageConflict);
                     }
@@ -281,49 +306,56 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
                 }
                 let new_entry = Entry::from_raw(E::leaf(phys, flags, size));
                 if !table.set_entry(self.memory, index, new_entry) {
-                    self.free_unlinked(&new_tables);
+                    self.free_unlinked(&mut new_tables);
                     return Err(MapError::OutOfFrames);
                 }
                 break;
             }
 
             if E::is_present(entry.raw()) && !E::is_table(entry.raw(), table.level()) {
-                self.free_unlinked(&new_tables);
+                self.free_unlinked(&mut new_tables);
                 return Err(MapError::HugePageConflict);
             }
 
             table = if E::is_present(entry.raw()) {
                 let child = entry.address();
                 if !child.0.is_multiple_of(crate::PAGE_SIZE) {
-                    self.free_unlinked(&new_tables);
+                    self.free_unlinked(&mut new_tables);
                     return Err(MapError::HugePageConflict);
                 }
                 PageTable::new(child, table.level() - 1)
             } else {
-                let frame = match self.allocator.allocate() {
-                    Some(frame) => frame,
+                let (frame, token) = match self.allocator.allocate_table() {
+                    Some(allocation) => allocation,
                     None => {
-                        self.free_unlinked(&new_tables);
+                        self.free_unlinked(&mut new_tables);
                         return Err(MapError::OutOfFrames);
                     }
                 };
                 if !frame.0.is_multiple_of(crate::PAGE_SIZE) || frame.0 > E::PHYS_ADDR_MASK {
-                    self.allocator.free_unlinked(frame);
-                    self.free_unlinked(&new_tables);
+                    self.allocator.free_unlinked(frame, token);
+                    self.free_unlinked(&mut new_tables);
                     return Err(MapError::NotCanonical);
                 }
                 if let Err(error) = self.zero_frame(frame) {
-                    self.allocator.free_unlinked(frame);
-                    self.free_unlinked(&new_tables);
+                    self.allocator.free_unlinked(frame, token);
+                    self.free_unlinked(&mut new_tables);
                     return Err(error);
                 }
                 let parent = table;
                 let Some(slot) = new_tables.iter_mut().find(|slot| slot.is_none()) else {
-                    self.allocator.free_unlinked(frame);
-                    self.free_unlinked(&new_tables);
+                    self.allocator.free_unlinked(frame, token);
+                    self.free_unlinked(&mut new_tables);
                     return Err(MapError::OutOfFrames);
                 };
-                *slot = Some((parent.phys(), parent.level(), index, frame));
+                *slot = Some(PendingTable {
+                    parent_phys: parent.phys(),
+                    parent_level: parent.level(),
+                    parent_index: index,
+                    frame,
+                    token: Some(token),
+                    admitted: false,
+                });
                 PageTable::new(frame, table.level() - 1)
             };
         }
@@ -332,17 +364,75 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         // PhysMemory the link stores below cannot fail; if one still does, the frames that were
         // linked must not be freed without architecture completion. Keeping them retained is the
         // safe failure disposition, while allocation failures above have already returned only
-        // never-linked frames.
-        for slot in new_tables.iter().flatten() {
-            let (parent_phys, _parent_level, parent_index, _frame) = *slot;
-            if parent_index >= crate::PAGE_ENTRIES
-                || self.memory.phys_to_virt(parent_phys).is_null()
+        // never-linked frames through their tokens.
+        for entry in new_tables.iter().flatten() {
+            if entry.parent_index >= crate::PAGE_ENTRIES
+                || self.memory.phys_to_virt(entry.parent_phys).is_null()
             {
-                self.free_unlinked(&new_tables);
+                self.free_unlinked(&mut new_tables);
                 return Err(MapError::OutOfFrames);
             }
         }
 
+        // Admit every new frame before any parent link can publish a reachable pointer. Admission
+        // consumes each construction token and returns a rollback-capable admission token. If any
+        // admission fails, roll back only the already-admitted prefix using those tokens, then
+        // unwind every still-construction frame.
+        for index in 0..new_tables.len() {
+            let Some(mut entry) = new_tables[index].take() else {
+                continue;
+            };
+            let frame = entry.frame;
+            let token = entry.token.take().unwrap_or_default();
+            match self.allocator.table_linked(frame, token) {
+                Ok(admitted) => {
+                    entry.token = Some(admitted);
+                    entry.admitted = true;
+                    new_tables[index] = Some(entry);
+                }
+                Err((_, token)) => {
+                    entry.token = Some(token);
+                    entry.admitted = false;
+                    new_tables[index] = Some(entry);
+                    for previous in new_tables.iter_mut() {
+                        let Some(mut previous_entry) = previous.take() else {
+                            continue;
+                        };
+                        if previous_entry.admitted {
+                            let previous_frame = previous_entry.frame;
+                            let previous_token = previous_entry.token.take().unwrap_or_default();
+                            match self
+                                .allocator
+                                .table_unlinked(previous_frame, previous_token)
+                            {
+                                Ok(token) | Err((_, token)) => {
+                                    previous_entry.token = Some(token);
+                                }
+                            }
+                            previous_entry.admitted = false;
+                        }
+                        *previous = Some(previous_entry);
+                    }
+                    self.free_unlinked(&mut new_tables);
+                    return Err(MapError::OutOfFrames);
+                }
+            }
+        }
+
+        // Consume every admission right before the first parent link can publish a table. After
+        // this point no token exists that can return a published frame to construction ownership.
+        for entry in new_tables.iter_mut().flatten() {
+            let frame = entry.frame;
+            let Some(token) = entry.token.take() else {
+                return Err(MapError::OutOfFrames);
+            };
+            if !self.allocator.table_published(frame, token) {
+                return Err(MapError::OutOfFrames);
+            }
+            entry.admitted = false;
+        }
+
+        let user = flags.is_user();
         // Link top-down after the leaf write. Every child frame was zeroed and the leaf
         // descriptor was installed before this loop. Each parent link is published with release
         // ordering; a concurrent walker loads every parent link with acquire ordering before it
@@ -351,33 +441,19 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         // on a valid direct map; if a broken PhysMemory still fails, unlink what was linked and
         // retain every new frame instead of returning a possibly walked table frame to the
         // allocator.
-        let user = flags.is_user();
-        // Close construction ownership for every new frame before any parent link can publish
-        // a reachable pointer. If one transition fails, revert the still-unpublished prefix and
-        // unwind only frames that remain construction-owned.
-        let mut admitted = 0usize;
-        for slot in new_tables.iter().flatten() {
-            let frame = slot.3;
-            if !self.allocator.table_linked(frame) {
-                for previous in new_tables[..admitted].iter().flatten() {
-                    let _ = self.allocator.table_unlinked(previous.3);
-                }
-                self.free_unlinked(&new_tables);
-                return Err(MapError::OutOfFrames);
-            }
-            admitted = admitted.saturating_add(1);
-        }
-        for (linked, slot) in new_tables.iter().flatten().enumerate() {
-            let (parent_phys, parent_level, parent_index, frame) = *slot;
-            let parent = PageTable::new(parent_phys, parent_level);
+        for (linked, entry) in new_tables.iter().flatten().enumerate() {
+            let parent = PageTable::new(entry.parent_phys, entry.parent_level);
             if !parent.set_entry_release(
                 self.memory,
-                parent_index,
-                Entry::from_raw(E::table(frame, user)),
+                entry.parent_index,
+                Entry::from_raw(E::table(entry.frame, user)),
             ) {
                 for previous in new_tables[..linked].iter().rev().flatten() {
-                    let (pp, pl, pi, _) = *previous;
-                    let _ = PageTable::new(pp, pl).set_entry(self.memory, pi, Entry::from_raw(0));
+                    let _ = PageTable::new(previous.parent_phys, previous.parent_level).set_entry(
+                        self.memory,
+                        previous.parent_index,
+                        Entry::from_raw(0),
+                    );
                 }
                 // Every frame is already live-owned; none may be returned through construction
                 // unwind after publication began. Fail closed by retaining them.
@@ -889,35 +965,39 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
     ///
     /// The upper half is entries 256..512: bit 47 of the virtual address selects TTBR0 vs TTBR1
     /// on aarch64 and the user vs kernel half on x86-64, so the same split applies to both.
+    /// The returned root remains construction-owned until its token is published or unwound.
     pub fn new_address_space(
         &mut self,
         copy_kernel_half_from: PhysAddr,
-    ) -> Result<PhysAddr, MapError> {
+    ) -> Result<NewAddressSpace<A::Token>, MapError> {
         if !copy_kernel_half_from.0.is_multiple_of(crate::PAGE_SIZE)
             || copy_kernel_half_from.0 > E::PHYS_ADDR_MASK
         {
             return Err(MapError::Misaligned);
         }
-        let root = self.allocator.allocate().ok_or(MapError::OutOfFrames)?;
+        let (root, token) = self
+            .allocator
+            .allocate_table()
+            .ok_or(MapError::OutOfFrames)?;
         if !root.0.is_multiple_of(crate::PAGE_SIZE) || root.0 > E::PHYS_ADDR_MASK {
-            self.allocator.free_unlinked(root);
+            self.allocator.free_unlinked(root, token);
             return Err(MapError::NotCanonical);
         }
         if let Err(error) = self.zero_frame(root) {
-            self.allocator.free_unlinked(root);
+            self.allocator.free_unlinked(root, token);
             return Err(error);
         }
         let source = match self.frame_pointer(copy_kernel_half_from) {
             Ok(pointer) => pointer,
             Err(error) => {
-                self.allocator.free_unlinked(root);
+                self.allocator.free_unlinked(root, token);
                 return Err(error);
             }
         };
         let destination = match self.frame_pointer(root) {
             Ok(pointer) => pointer,
             Err(error) => {
-                self.allocator.free_unlinked(root);
+                self.allocator.free_unlinked(root, token);
                 return Err(error);
             }
         };
@@ -930,7 +1010,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
                 (*destination.add(index)).store(value, Ordering::Relaxed);
             }
         }
-        Ok(root)
+        Ok(NewAddressSpace { root, token })
     }
 
     fn locate(&self, virt: VirtAddr) -> Option<(PageTable, usize, Entry, PageSize)> {
@@ -989,12 +1069,15 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         }
         let mut retained = false;
         if let PruneSink::Detach(detached) = sink
-            && self.allocator.table_detached(child.phys())
+            && let Some(token) = self.allocator.table_detached(child.phys())
         {
             if detached.push_within_capacity(child.phys(), virt.data()) {
                 retained = true;
+                // Dropping the detach token leaves the frame detached under the collection's
+                // ownership until validated completion.
+                let _ = token;
             } else {
-                self.allocator.table_reattached(child.phys());
+                let _ = self.allocator.table_reattached(child.phys(), token);
             }
         }
         if !retained {
@@ -1004,9 +1087,13 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         }
     }
 
-    fn free_unlinked(&mut self, tables: &[Option<(PhysAddr, u8, usize, PhysAddr)>; 3]) {
-        for entry in tables.iter().flatten() {
-            self.allocator.free_unlinked(entry.3);
+    fn free_unlinked(&mut self, tables: &mut [Option<PendingTable<A>>; 3]) {
+        for slot in tables.iter_mut() {
+            if let Some(mut entry) = slot.take()
+                && let Some(token) = entry.token.take()
+            {
+                self.allocator.free_unlinked(entry.frame, token);
+            }
         }
     }
 

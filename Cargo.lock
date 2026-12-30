@@ -2029,6 +2029,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-frame-ownership"
+version = "0.1.0"
+dependencies = [
+ "raven-rmm",
+]
+
+[[package]]
 name = "raven-frames"
 version = "0.1.0"
 

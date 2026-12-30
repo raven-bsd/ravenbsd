@@ -17,7 +17,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use alloc::vec::Vec;
 
-use raven_rmm::{Entry, MapError, PageFlags, PageSize, PageTable, PhysAddr, VirtAddr};
+use raven_rmm::{Entry, MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 
 use crate::boot;
 use crate::kprintln;
@@ -1049,39 +1049,16 @@ fn tlb_test(cpus: usize) -> Result<(), &'static str> {
 }
 
 fn leaf_entry(address: u64) -> Result<Entry, &'static str> {
-    let root = paging::kernel_root().ok_or("no kernel root")?;
-    let memory = paging::KernelPhysMemory;
-    let virt = VirtAddr::new(address).ok_or("bad address")?;
-    let mut table = PageTable::new(root, 3);
-    while table.level() > 0 {
-        let index = table.index_of(virt);
-        table = table.next(&memory, index).ok_or("missing table")?;
-    }
-    let index = table.index_of(virt);
-    table.entry(&memory, index).ok_or("missing entry")
+    paging::kernel_leaf_entry(address)
 }
 
 fn set_accessed(address: u64, set: bool) -> Result<(), &'static str> {
-    let root = paging::kernel_root().ok_or("no kernel root")?;
-    let memory = paging::KernelPhysMemory;
-    let virt = VirtAddr::new(address).ok_or("bad address")?;
-    let mut table = PageTable::new(root, 3);
-    while table.level() > 0 {
-        let index = table.index_of(virt);
-        table = table.next(&memory, index).ok_or("missing table")?;
-    }
-    let index = table.index_of(virt);
-    let entry = table.entry(&memory, index).ok_or("missing entry")?;
-    let raw = if set {
-        entry.raw() | ACCESSED
-    } else {
-        entry.raw() & !ACCESSED
-    };
-    if table.set_entry(&memory, index, Entry::from_raw(raw)) {
-        Ok(())
-    } else {
-        Err("cannot write entry")
-    }
+    paging::update_kernel_leaf_entry(
+        address,
+        |raw| {
+            if set { raw | ACCESSED } else { raw & !ACCESSED }
+        },
+    )
 }
 
 fn cleanup(frames: &[frame::PhysAddr]) {

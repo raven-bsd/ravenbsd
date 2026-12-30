@@ -150,6 +150,7 @@ members = [
     "tests/qtest/cases/thread-tid-fixture",
     "xtask",
     "tests/host/kernel-conformance",
+    "tests/host/frame-ownership",
     "tests/qtest",
     "tests/genet",
     "tests/ufs-oracle",

@@ -18,8 +18,7 @@ use raven_rmm::Aarch64Encoding as TestEncoding;
 #[cfg(target_arch = "x86_64")]
 use raven_rmm::X86_64Encoding as TestEncoding;
 use raven_rmm::{
-    DETACHED_TABLES_CAPACITY, Encoding, FrameAllocator as RmmFrameAllocator, MapError, PageFlags,
-    PageList, PageSize, PageTable, PhysAddr, VirtAddr,
+    DETACHED_TABLES_CAPACITY, MapError, PageFlags, PageList, PageSize, PhysAddr, VirtAddr,
 };
 
 use crate::boot;
@@ -49,6 +48,7 @@ static RACE_READY: AtomicBool = AtomicBool::new(false);
 static RACE_DONE: AtomicBool = AtomicBool::new(false);
 static RACE_OK: AtomicBool = AtomicBool::new(false);
 static RACE_DURING_PAUSE: AtomicBool = AtomicBool::new(false);
+static RACE_CONTENDED: AtomicBool = AtomicBool::new(false);
 
 fn fail(step: u32) -> ! {
     kprintln!("km01: failed step={step}");
@@ -128,27 +128,7 @@ fn translate(space: &mut AddressSpace, address: u64) -> Option<PhysAddr> {
 }
 
 fn table_path(root: PhysAddr, address: u64) -> Vec<PhysAddr> {
-    let mut tables = Vec::new();
-    let Some(virt) = VirtAddr::new(address) else {
-        return tables;
-    };
-    let memory = paging::KernelPhysMemory;
-    let mut table = PageTable::new(root, (TestEncoding::PAGE_LEVELS - 1) as u8);
-    while table.level() > 0 {
-        let index = table.index_of(virt);
-        let Some(entry) = table.entry_acquire(&memory, index) else {
-            break;
-        };
-        if !TestEncoding::is_present(entry.raw())
-            || !TestEncoding::is_table(entry.raw(), table.level())
-        {
-            break;
-        }
-        let child = entry.address();
-        tables.push(child);
-        table = PageTable::new(child, table.level().saturating_sub(1));
-    }
-    tables
+    paging::collect_table_path::<TestEncoding>(root, address).0
 }
 
 fn release_confirmed(owner: table_retire::RemovalOwner, expected: usize, step: u32) {
@@ -632,6 +612,21 @@ fn release_race_helper() {
     while !frame::test_release_pause_reached() {
         core::hint::spin_loop();
     }
+    // Observe the paused operation's held ownership lock before attempting the competing
+    // return. The producer waits for this observation with a bounded timeout, so a helper
+    // descheduled after readiness cannot silently pass by running after the pause is released.
+    let observe_start = time::now_ns();
+    while !frame::test_observe_release_contention() {
+        if time::now_ns().saturating_sub(observe_start) >= 400_000_000 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    RACE_CONTENDED.store(frame::test_release_contention_observed(), Ordering::Release);
+    if !RACE_CONTENDED.load(Ordering::Acquire) {
+        RACE_DONE.store(true, Ordering::Release);
+        sched::exit_thread(0);
+    }
     let target = frame::PhysAddr(frame::test_release_pause_current());
     if frame::free_frame(target).is_ok() {
         RACE_OK.store(true, Ordering::Release);
@@ -648,6 +643,7 @@ fn run_release_race(target: frame::PhysAddr, operation: impl FnOnce()) {
     RACE_DONE.store(false, Ordering::Release);
     RACE_OK.store(false, Ordering::Release);
     RACE_DURING_PAUSE.store(false, Ordering::Release);
+    RACE_CONTENDED.store(false, Ordering::Release);
     let thread = match sched::spawn_kernel_on(1, "km01-race", release_race_helper) {
         Ok(thread) => thread,
         Err(_) => fail(140),
@@ -655,10 +651,17 @@ fn run_release_race(target: frame::PhysAddr, operation: impl FnOnce()) {
     wait_until(141, || RACE_READY.load(Ordering::Acquire));
     frame::test_arm_release_pause(target.0);
     operation();
+    let timed_out = frame::test_release_contention_timed_out();
+    let observed = frame::test_release_contention_observed();
     wait_until(142, || RACE_DONE.load(Ordering::Acquire));
     wait_until(143, || thread.state() == ThreadState::Dead);
     frame::test_disarm_release_pause();
-    if RACE_OK.load(Ordering::Acquire) || RACE_DURING_PAUSE.load(Ordering::Acquire) {
+    if RACE_OK.load(Ordering::Acquire)
+        || RACE_DURING_PAUSE.load(Ordering::Acquire)
+        || !observed
+        || !RACE_CONTENDED.load(Ordering::Acquire)
+        || timed_out
+    {
         fail(144);
     }
     drop(thread);
@@ -678,33 +681,37 @@ fn test_rejected_release_quarantine() {
     if owner.detached_len() != 3 {
         fail(172);
     }
-    let Some(first_table) = table_frames.first() else {
-        fail(172);
-    };
-    let rejected = frame::PhysAddr(first_table.0);
-    if !frame::mark_table_reattached(rejected) {
-        fail(173);
-    }
     let tables_before = table_retire::quarantined_tables();
     let ranges_before = table_retire::quarantined_ranges();
     let Some(pending) = owner.seal() else {
         fail(174);
     };
+    frame::test_arm_release_rejection(1);
     let released = match pending.complete() {
         table_retire::TableCompletion::Released(confirmed) => confirmed.release(),
         table_retire::TableCompletion::Failed(quarantined) => {
+            frame::test_disarm_release_rejection();
             drop(quarantined);
             fail(175);
         }
     };
+    frame::test_disarm_release_rejection();
     let table_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
     let range_delta = table_retire::quarantined_ranges().saturating_sub(ranges_before);
     if released != 2 || table_delta != 1 || range_delta != 1 {
         fail(176);
     }
-    if !frame::is_table_frame(rejected)
-        || frame::free_frame(rejected) != Err(frame::FreeError::TableOwned)
-    {
+    let mut quarantined_kept = 0usize;
+    for table in &table_frames {
+        let physical = frame::PhysAddr(table.0);
+        if frame::is_table_frame(physical) {
+            quarantined_kept = quarantined_kept.saturating_add(1);
+            if frame::free_frame(physical) != Err(frame::FreeError::TableOwned) {
+                fail(177);
+            }
+        }
+    }
+    if quarantined_kept != 1 {
         fail(177);
     }
     free_frame(data);
@@ -713,6 +720,108 @@ fn test_rejected_release_quarantine() {
         fail(178);
     }
     kprintln!("km01: rejected-release-quarantine ok tables={table_delta}");
+}
+
+fn detached_owner_with_full_capacity(step: u32) -> (AddressSpace, table_retire::RemovalOwner) {
+    let mut space = new_root();
+    let pages = 20usize;
+    let mut data_frames = Vec::new();
+    for index in 0..pages {
+        let address =
+            LOCAL_BASE.saturating_add((index as u64).saturating_mul(PageSize::Size2M.bytes()));
+        let data = alloc_frame();
+        map_page(&mut space, address, data);
+        data_frames.push(data);
+    }
+    let span = PageSize::Size2M.bytes().saturating_mul(pages as u64);
+    let mut owner = begin_owner(&space, LOCAL_BASE, span, step);
+    for index in 0..pages {
+        let address =
+            LOCAL_BASE.saturating_add((index as u64).saturating_mul(PageSize::Size2M.bytes()));
+        let unmapped = unmap_retiring(&mut space, address, &mut owner);
+        if let Some(data) = data_frames.get(index) {
+            if unmapped.0 != data.0 {
+                fail(step.saturating_add(1));
+            }
+            free_frame(*data);
+        }
+    }
+    if owner.detached_len() != DETACHED_TABLES_CAPACITY {
+        fail(step.saturating_add(2));
+    }
+    (space, owner)
+}
+
+fn test_release_rejection_batch_quarantine() {
+    let (space, owner) = detached_owner_with_full_capacity(190);
+    let Some(pending) = owner.seal() else {
+        fail(192);
+    };
+    let confirmed = match pending.complete() {
+        table_retire::TableCompletion::Released(confirmed) => confirmed,
+        table_retire::TableCompletion::Failed(quarantined) => {
+            drop(quarantined);
+            fail(193);
+        }
+    };
+    let tables_before = table_retire::quarantined_tables();
+    let ranges_before = table_retire::quarantined_ranges();
+    let overflow_before = table_retire::overflow_records();
+    let overflow_tables_before = table_retire::overflow_tables();
+    frame::test_arm_release_rejection(9);
+    let released = confirmed.release();
+    frame::test_disarm_release_rejection();
+    let tables_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
+    let ranges_delta = table_retire::quarantined_ranges().saturating_sub(ranges_before);
+    let overflow_delta = table_retire::overflow_records().saturating_sub(overflow_before);
+    let overflow_tables_delta =
+        table_retire::overflow_tables().saturating_sub(overflow_tables_before);
+    if released != 7
+        || tables_delta != 9
+        || ranges_delta != 1
+        || overflow_delta != 0
+        || overflow_tables_delta != 0
+    {
+        fail(194);
+    }
+    drop(space);
+    kprintln!("km01: rejection-batch-quarantine ok released=7 rejected=9 tables=9");
+}
+
+fn test_release_rejection_batch_overflow() {
+    let (space, owner) = detached_owner_with_full_capacity(195);
+    let Some(pending) = owner.seal() else {
+        fail(197);
+    };
+    let confirmed = match pending.complete() {
+        table_retire::TableCompletion::Released(confirmed) => confirmed,
+        table_retire::TableCompletion::Failed(quarantined) => {
+            drop(quarantined);
+            fail(198);
+        }
+    };
+    let tables_before = table_retire::quarantined_tables();
+    let ranges_before = table_retire::quarantined_ranges();
+    let overflow_before = table_retire::overflow_records();
+    let overflow_tables_before = table_retire::overflow_tables();
+    frame::test_arm_release_rejection(9);
+    let released = confirmed.release();
+    frame::test_disarm_release_rejection();
+    let tables_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
+    let ranges_delta = table_retire::quarantined_ranges().saturating_sub(ranges_before);
+    let overflow_delta = table_retire::overflow_records().saturating_sub(overflow_before);
+    let overflow_tables_delta =
+        table_retire::overflow_tables().saturating_sub(overflow_tables_before);
+    if released != 7
+        || tables_delta != 9
+        || ranges_delta != 1
+        || overflow_delta == 0
+        || overflow_tables_delta != 9
+    {
+        fail(199);
+    }
+    drop(space);
+    kprintln!("km01: rejection-batch-overflow ok released=7 rejected=9 tables=9");
 }
 
 fn test_concurrent_release_race() {
@@ -754,14 +863,13 @@ fn test_concurrent_release_race() {
     }
 
     // Construction unwind uses the same non-freeable release phase.
-    let mut alloc = paging::KernelFrameAllocator;
-    let Some(table) = RmmFrameAllocator::allocate(&mut alloc) else {
+    let Some((table, token)) = frame::alloc_zeroed_table_frame() else {
         fail(151);
     };
-    let target = frame::PhysAddr(table.0);
+    let target = table;
     let mut unwound = false;
     run_release_race(target, || {
-        unwound = frame::free_unlinked_table_frame(target).is_ok();
+        unwound = frame::free_unlinked_table_frame(target, token).is_ok();
     });
     if !unwound || frame::is_table_frame(target) {
         fail(152);
@@ -771,14 +879,12 @@ fn test_concurrent_release_race() {
     // serialized behind the holds lock.
     let mut allocated = None;
     run_release_race(frame::PhysAddr(0), || {
-        let mut alloc = paging::KernelFrameAllocator;
-        allocated =
-            RmmFrameAllocator::allocate(&mut alloc).map(|physical| frame::PhysAddr(physical.0));
+        allocated = frame::alloc_zeroed_table_frame();
     });
-    let Some(table) = allocated else {
+    let Some((table, token)) = allocated else {
         fail(185);
     };
-    if !frame::is_table_frame(table) || frame::free_unlinked_table_frame(table).is_err() {
+    if !frame::is_table_frame(table) || frame::free_unlinked_table_frame(table, token).is_err() {
         fail(186);
     }
     kprintln!("km01: concurrent-release ok");
@@ -983,42 +1089,37 @@ fn test_failed_owner_cannot_seal() {
 fn test_allocator_boundary() {
     let free_before = frame::stats().free_bytes;
     let mut space = new_root();
-    let root_frame = space.root();
-    if frame::free_frame(frame::PhysAddr(root_frame.0)) != Err(frame::FreeError::TableOwned)
-        || frame::free_unlinked_table_frame(frame::PhysAddr(root_frame.0))
-            != Err(frame::FreeError::TableOwned)
-    {
+    let root_frame = frame::PhysAddr(space.root().0);
+    if frame::free_frame(root_frame) != Err(frame::FreeError::TableOwned) {
         fail(90);
     }
     let probe = alloc_frame();
     let mixed_probe = alloc_frame();
-    let mixed = [mixed_probe, frame::PhysAddr(root_frame.0)];
+    let mixed = [mixed_probe, root_frame];
     if frame::free_batch(&mixed) != 1 {
         fail(92);
     }
-    // Loader reclaim walks and FrameAllocator::free must skip table-owned frames.
+    // Loader reclaim walks skip table-owned frames.
     let before_range = frame::stats().free_bytes;
     if frame::free_range(root_frame.0, PAGE) != 0 || frame::stats().free_bytes != before_range {
         fail(98);
     }
-    let mut alloc = paging::KernelFrameAllocator;
-    RmmFrameAllocator::free(&mut alloc, root_frame);
-    if !frame::is_table_frame(frame::PhysAddr(root_frame.0)) {
+    if !frame::is_table_frame(root_frame) {
         fail(95);
     }
-    // A construction frame is confined: generic free rejects it, free_unlinked returns it.
-    let Some(table) = RmmFrameAllocator::allocate(&mut alloc) else {
+
+    // A construction frame is confined: generic free rejects it, and only its exclusive token
+    // can unwind it.
+    let Some((table, token)) = frame::alloc_zeroed_table_frame() else {
         fail(94);
     };
-    if frame::free_frame(frame::PhysAddr(table.0)) != Err(frame::FreeError::TableOwned) {
+    if frame::free_frame(table) != Err(frame::FreeError::TableOwned) {
         fail(99);
     }
-    RmmFrameAllocator::free(&mut alloc, table);
-    if !frame::is_table_frame(frame::PhysAddr(table.0)) {
+    if !frame::is_table_frame(table) || frame::free_unlinked_table_frame(table, token).is_err() {
         fail(96);
     }
-    RmmFrameAllocator::free_unlinked(&mut alloc, table);
-    if frame::is_table_frame(frame::PhysAddr(table.0)) {
+    if frame::is_table_frame(table) {
         fail(97);
     }
 
@@ -1029,14 +1130,53 @@ fn test_allocator_boundary() {
     if table_frames.len() != 3 {
         fail(100);
     }
-    // Once linked, a published child has already lost construction authority.
-    for table in &table_frames {
-        let physical = frame::PhysAddr(table.0);
-        if !frame::is_table_frame(physical)
-            || frame::free_unlinked_table_frame(physical) != Err(frame::FreeError::TableOwned)
-            || frame::free_frame(physical) != Err(frame::FreeError::TableOwned)
+    // Once published, root and child frames reject generic release and foreign construction
+    // tokens cannot roll them back, admit them, or unwind them.
+    let published_tables: Vec<frame::PhysAddr> = core::iter::once(root_frame)
+        .chain(
+            table_frames
+                .iter()
+                .map(|physical| frame::PhysAddr(physical.0)),
+        )
+        .collect();
+    for physical in &published_tables {
+        if !frame::is_table_frame(*physical)
+            || frame::free_frame(*physical) != Err(frame::FreeError::TableOwned)
         {
             fail(110);
+        }
+        let Some((scratch, token)) = frame::alloc_zeroed_table_frame() else {
+            fail(111);
+        };
+        match frame::rollback_admitted_frame(*physical, token) {
+            Err((failed, token)) if failed == *physical => {
+                if frame::free_unlinked_table_frame(scratch, token).is_err() {
+                    fail(112);
+                }
+            }
+            _ => fail(112),
+        }
+        let Some((scratch, token)) = frame::alloc_zeroed_table_frame() else {
+            fail(113);
+        };
+        match frame::admit_table_frame(*physical, token) {
+            Err((failed, token)) if failed == *physical => {
+                if frame::free_unlinked_table_frame(scratch, token).is_err() {
+                    fail(114);
+                }
+            }
+            _ => fail(114),
+        }
+        let Some((scratch, token)) = frame::alloc_zeroed_table_frame() else {
+            fail(115);
+        };
+        match frame::free_unlinked_table_frame(*physical, token) {
+            Err((frame::FreeError::TableOwned, token)) => {
+                if frame::free_unlinked_table_frame(scratch, token).is_err() {
+                    fail(116);
+                }
+            }
+            _ => fail(117),
         }
     }
     let mut owner = begin_owner(&space, LOCAL_BASE, PAGE, 101);
@@ -1048,7 +1188,6 @@ fn test_allocator_boundary() {
         let detached_frame = frame::PhysAddr(table.0);
         if !frame::is_table_frame(detached_frame)
             || frame::free_frame(detached_frame) != Err(frame::FreeError::TableOwned)
-            || frame::free_unlinked_table_frame(detached_frame) != Err(frame::FreeError::TableOwned)
         {
             fail(102);
         }
@@ -1062,9 +1201,38 @@ fn test_allocator_boundary() {
         {
             fail(104);
         }
-        RmmFrameAllocator::free(&mut alloc, PhysAddr(table.0));
-        if !frame::is_table_frame(detached_frame) {
-            fail(105);
+        let Some((scratch, token)) = frame::alloc_zeroed_table_frame() else {
+            fail(118);
+        };
+        match frame::free_unlinked_table_frame(detached_frame, token) {
+            Err((frame::FreeError::TableOwned, token)) => {
+                if frame::free_unlinked_table_frame(scratch, token).is_err() {
+                    fail(105);
+                }
+            }
+            _ => fail(105),
+        }
+        let Some((scratch, token)) = frame::alloc_zeroed_table_frame() else {
+            fail(119);
+        };
+        match frame::rollback_admitted_frame(detached_frame, token) {
+            Err((failed, token)) if failed == detached_frame => {
+                if frame::free_unlinked_table_frame(scratch, token).is_err() {
+                    fail(120);
+                }
+            }
+            _ => fail(121),
+        }
+        let Some((scratch, token)) = frame::alloc_zeroed_table_frame() else {
+            fail(122);
+        };
+        match frame::admit_table_frame(detached_frame, token) {
+            Err((failed, token)) if failed == detached_frame => {
+                if frame::free_unlinked_table_frame(scratch, token).is_err() {
+                    fail(123);
+                }
+            }
+            _ => fail(124),
         }
     }
     let Some(pending) = owner.seal() else {
@@ -1315,7 +1483,9 @@ fn monitor() {
     test_remote_completion();
     test_partial_root_quarantine_freeslot();
     test_refused_root_teardown();
+    test_release_rejection_batch_quarantine();
     test_address_space_quarantine_capacity();
+    test_release_rejection_batch_overflow();
     test_partial_root_quarantine_overflow();
     test_owner_rejects_foreign_address_space();
     test_failed_owner_cannot_seal();

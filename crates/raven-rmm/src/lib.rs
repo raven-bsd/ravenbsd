@@ -26,8 +26,8 @@ pub use arch::x86_64::{
 };
 pub use page::{
     Aarch64Encoding, DETACHED_TABLES_CAPACITY, DetachedTables, Encoding, Entry, FreshMap, Mapper,
-    MappingStats, PageFlags, PageList, PageSize, PageTable, Publications, UnmapRange,
-    X86_64Encoding, mapping_stats,
+    MappingStats, NewAddressSpace, PageFlags, PageList, PageSize, PageTable, Publications,
+    UnmapRange, X86_64Encoding, mapping_stats,
 };
 
 use core::fmt;
@@ -121,8 +121,20 @@ impl VirtAddr {
 }
 
 /// A source of zeroed page-table frames.
+///
+/// Table frames are allocated under an exclusive construction token. The token is consumed by
+/// [`Self::free_unlinked`] for unpublished unwind, by [`Self::table_linked`] for prepublication
+/// admission and by [`Self::table_published`] before the frame becomes reachable through a parent
+/// link. Caller-fabricated physical addresses or tokens cannot regain construction ownership once
+/// the token has been consumed.
 pub trait FrameAllocator {
-    /// Allocate one 4 KiB frame. The frame contents are not trusted.
+    /// Opaque ownership proof for one unpublished construction allocation.
+    ///
+    /// Host models may use a zero-sized default token; the kernel uses a private token bound to
+    /// the frame and phase. Tokens are consumed by value and must not be `Copy`.
+    type Token: Default;
+
+    /// Allocate one ordinary 4 KiB frame.
     fn allocate(&mut self) -> Option<PhysAddr>;
 
     /// Return a frame previously returned by [`FrameAllocator::allocate`].
@@ -131,38 +143,61 @@ pub trait FrameAllocator {
     /// allocators enforce table ownership on both paths.
     fn free(&mut self, frame: PhysAddr);
 
-    /// Return a never-linked construction frame after a mapper allocation/link failure.
+    /// Allocate one page-table frame with an exclusive construction token.
+    fn allocate_table(&mut self) -> Option<(PhysAddr, Self::Token)> {
+        self.allocate().map(|frame| (frame, Self::Token::default()))
+    }
+
+    /// Return a never-linked construction frame, consuming its exclusive token.
     ///
     /// The default forwards to [`Self::free`] so host models and existing allocators keep their
-    /// original accounting. The kernel implementation overrides this to confine construction
-    /// unwind to frames that were never published or detached.
-    fn free_unlinked(&mut self, frame: PhysAddr) {
+    /// original accounting. The kernel implementation confines construction unwind to the token's
+    /// outstanding unpublished frame.
+    fn free_unlinked(&mut self, frame: PhysAddr, _token: Self::Token) {
         self.free(frame);
     }
 
-    /// Close construction ownership before the mapper publishes a parent link to this frame.
+    /// Admit a construction frame before publication.
     ///
-    /// Returning false aborts publication; the mapper reverts previously admitted frames and
-    /// unwinds only those that remain construction-owned.
-    fn table_linked(&mut self, _frame: PhysAddr) -> bool {
-        true
+    /// Consumes the construction token and returns an admission token that may be rolled back
+    /// once before publication. Returning an error returns the still-construction token.
+    fn table_linked(
+        &mut self,
+        _frame: PhysAddr,
+        token: Self::Token,
+    ) -> Result<Self::Token, (PhysAddr, Self::Token)> {
+        Ok(token)
     }
 
-    /// Revert a construction-right revocation that happened before publication.
-    fn table_unlinked(&mut self, _frame: PhysAddr) -> bool {
-        true
-    }
-
-    /// Notify the allocator that an attached table frame is being detached into a removal owner.
+    /// Roll back a prepublication admission, recovering the construction token.
     ///
-    /// Returning false leaves the table attached; the kernel implementation enforces its table
-    /// ownership state machine here.
-    fn table_detached(&mut self, _frame: PhysAddr) -> bool {
+    /// After [`Self::table_published`] the admission token is gone and the frame can never
+    /// return to construction ownership.
+    fn table_unlinked(
+        &mut self,
+        _frame: PhysAddr,
+        token: Self::Token,
+    ) -> Result<Self::Token, (PhysAddr, Self::Token)> {
+        Ok(token)
+    }
+
+    /// Consume the admission right before a parent link publishes the frame.
+    fn table_published(&mut self, _frame: PhysAddr, _token: Self::Token) -> bool {
         true
     }
 
-    /// Undo a just-attempted detachment when linking the detached collection fails.
-    fn table_reattached(&mut self, _frame: PhysAddr) {}
+    /// Notify the allocator that an attached live table frame is being detached.
+    ///
+    /// The returned token is required to roll the detachment back with
+    /// [`Self::table_reattached`]; dropping it leaves the frame detached for the collection.
+    fn table_detached(&mut self, _frame: PhysAddr) -> Option<Self::Token> {
+        Some(Self::Token::default())
+    }
+
+    /// Undo a just-attempted detachment using its exclusive token.
+    fn table_reattached(&mut self, _frame: PhysAddr, _token: Self::Token) -> bool {
+        true
+    }
 }
 
 /// Access to physical memory through a direct map.

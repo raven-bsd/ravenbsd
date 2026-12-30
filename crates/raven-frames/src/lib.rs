@@ -20,7 +20,7 @@ mod pool;
 pub use buddy::{Block, BuddyAllocator, BuddyError, BuddyStats, FrameState, NoPager, Pager};
 pub use cache::{CpuFrameStats, FrameCache, FrameSource};
 pub use hold::{
-    HoldError, HoldSegment, HoldTable, PIN_COUNT_MASK, PIN_PENDING_FREE, PinBatch,
+    HoldError, HoldSegment, HoldTable, PIN_COUNT_MASK, PIN_PENDING_FREE, PinBatch, TABLE_ADMITTED,
     TABLE_CONSTRUCTION, TABLE_DETACHED, TABLE_LIVE, TABLE_NORMAL, TABLE_RELEASING,
 };
 pub use imp::*;

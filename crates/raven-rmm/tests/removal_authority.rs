@@ -56,6 +56,8 @@ impl FakeAlloc {
 }
 
 impl FrameAllocator for FakeAlloc {
+    type Token = ();
+
     fn allocate(&mut self) -> Option<PhysAddr> {
         let frame = match self.free.pop() {
             Some(frame) => frame,

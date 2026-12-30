@@ -28,8 +28,8 @@ use raven_abi::layout::aarch64::HHDM_BASE;
 use raven_abi::layout::x86_64::HHDM_BASE;
 use raven_bootinfo::{BootInfo, MemoryKind, MemoryRegion, PhysRange};
 use raven_rmm::{
-    FrameAllocator as RmmFrameAllocator, MapError, Mapper, PageFlags, PageSize, PageTable,
-    PhysAddr, PhysMemory, TlbFlusher, VirtAddr, page_align_down, page_align_up,
+    Encoding, Entry, MapError, Mapper, PageFlags, PageSize, PageTable, PhysAddr, TlbFlusher,
+    VirtAddr, page_align_down, page_align_up,
 };
 
 use crate::boot::BootData;
@@ -172,137 +172,62 @@ fn map_direct_memory<T: TlbFlusher, E: raven_rmm::Encoding>(
     Ok(mapped)
 }
 
-/// Page-table frames currently allocated through [`KernelFrameAllocator`] (test-only metric).
-static PAGE_TABLE_FRAMES: AtomicU64 = AtomicU64::new(0);
+#[path = "paging_backend.rs"]
+mod backend;
 
-/// Page-table frames currently allocated (K449 test-only metric).
-#[allow(dead_code)] // Retained for the next diagnostic image; the sampler zeroed the column (20a6cb182).
-pub fn page_table_frames() -> u64 {
-    PAGE_TABLE_FRAMES.load(Ordering::Acquire)
+pub use backend::page_table_frames;
+#[allow(unused_imports)]
+pub use backend::table_release_failures;
+use backend::{KernelFrameAllocator, KernelPhysMemory};
+pub(crate) use backend::{note_page_table_frames_released, note_table_release_failures};
+
+/// Storage and raw-mapper construction for an address-space owner.
+///
+/// The constructor and mapper builder require the owner capability defined privately in
+/// `memory::aspace`; sibling modules cannot synthesize a retiring mapper with an invented
+/// identity or construct the backend components.
+pub(crate) struct KernelMapperBackend {
+    allocator: backend::OwnerFrameAllocator,
+    memory: KernelPhysMemory,
+    tlb: backend::KernelTlb,
 }
 
-/// Record page-table frames returned to the allocator after validated retirement.
-pub(crate) fn note_page_table_frames_released(freed: u64) {
-    let _ = PAGE_TABLE_FRAMES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-        Some(count.saturating_sub(freed))
-    });
-}
-
-/// Record page-table frames rejected by the allocator during validated release.
-pub(crate) fn note_table_release_failures(failed: u64) {
-    if failed == 0 {
-        return;
-    }
-    let first = TABLE_RELEASE_FAILURES.fetch_add(failed, Ordering::AcqRel);
-    if first == 0 {
-        kprintln!("paging: {failed} page-table frames rejected by allocator");
-    }
-}
-
-static TABLE_RELEASE_FAILURES: AtomicU64 = AtomicU64::new(0);
-
-/// Number of page-table frames the frame allocator refused to release (diagnostic).
-#[allow(dead_code)]
-pub fn table_release_failures() -> u64 {
-    TABLE_RELEASE_FAILURES.load(Ordering::Acquire)
-}
-
-/// A frame allocator backed by the kernel's own bitmap allocator.
-pub struct KernelFrameAllocator;
-
-impl RmmFrameAllocator for KernelFrameAllocator {
-    fn allocate(&mut self) -> Option<PhysAddr> {
-        let physical = frame::alloc_zeroed_table_frame().map(rmm_phys);
-        if physical.is_some() {
-            PAGE_TABLE_FRAMES.fetch_add(1, Ordering::AcqRel);
-        }
-        physical
-    }
-
-    fn free(&mut self, frame: PhysAddr) {
-        // The trait `free` is the generic mapped-frame path. Page-table frames are rejected
-        // here so a caller cannot bypass validated retirement or construction-unwind authority.
-        let _ = frame::free_frame(frame_phys(frame));
-    }
-
-    fn free_unlinked(&mut self, frame: PhysAddr) {
-        if frame::free_unlinked_table_frame(frame_phys(frame)).is_ok() {
-            let _ = PAGE_TABLE_FRAMES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                count.checked_sub(1)
-            });
+impl KernelMapperBackend {
+    pub(crate) fn new(_authority: &crate::memory::aspace::OwnerMapperCapability) -> Self {
+        let (allocator, memory, tlb) = backend::new_owner_components();
+        Self {
+            allocator,
+            memory,
+            tlb,
         }
     }
 
-    fn table_linked(&mut self, frame: PhysAddr) -> bool {
-        frame::mark_table_live(frame_phys(frame))
-    }
-
-    fn table_unlinked(&mut self, frame: PhysAddr) -> bool {
-        frame::mark_table_unlinked(frame_phys(frame))
-    }
-
-    fn table_detached(&mut self, frame: PhysAddr) -> bool {
-        frame::mark_table_detached(frame_phys(frame))
-    }
-
-    fn table_reattached(&mut self, frame: PhysAddr) {
-        let _ = frame::mark_table_reattached(frame_phys(frame));
-    }
-}
-
-/// Direct-map access used by the mapper.
-pub struct KernelPhysMemory;
-
-impl PhysMemory for KernelPhysMemory {
-    fn phys_to_virt(&self, phys: PhysAddr) -> *mut u8 {
-        frame::phys_to_virt(frame_phys(phys))
-    }
-}
-
-/// TLB invalidation for the active kernel tables.
-pub struct KernelTlb;
-
-#[cfg(target_arch = "x86_64")]
-impl TlbFlusher for KernelTlb {
-    fn flush(&mut self, virt: VirtAddr) {
-        // SAFETY: `invlpg` is a ring-0 instruction that only invalidates one TLB entry.
-        unsafe {
-            core::arch::asm!(
-                "invlpg [{}]",
-                in(reg) virt.data(),
-                options(nostack, preserves_flags),
-            );
+    pub(crate) fn mapper<'a>(
+        &'a mut self,
+        root: PhysAddr,
+        identity: u64,
+        _authority: &crate::memory::aspace::OwnerMapperCapability,
+    ) -> Result<OwnerKernelMapper<'a>, MapError> {
+        #[cfg(target_arch = "x86_64")]
+        {
+            Mapper::with_identity(
+                root,
+                identity,
+                &mut self.allocator,
+                &self.memory,
+                &mut self.tlb,
+            )
         }
-    }
-
-    fn flush_all(&mut self) {
-        // SAFETY: reloading CR3 with its current value invalidates non-global TLB entries; it does
-        // not change the address space.
-        unsafe {
-            core::arch::asm!(
-                "mov rax, cr3",
-                "mov cr3, rax",
-                out("rax") _,
-                options(nostack, preserves_flags),
-            );
+        #[cfg(target_arch = "aarch64")]
+        {
+            Mapper::with_encoding_and_identity(
+                root,
+                identity,
+                &mut self.allocator,
+                &self.memory,
+                &mut self.tlb,
+            )
         }
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-impl TlbFlusher for KernelTlb {
-    fn flush(&mut self, virt: VirtAddr) {
-        crate::arch::mmu::tlb_flush_page(virt.data());
-    }
-
-    fn flush_range(&mut self, start: VirtAddr, len: u64) {
-        // One `dsb ishst`/`dsb ish` pair around the whole walk, never one barrier pair per leaf
-        // (FreeBSD `pmap_invalidate_range`).
-        crate::arch::mmu::tlb_flush_range(start.data(), len);
-    }
-
-    fn flush_all(&mut self) {
-        crate::arch::mmu::tlb_flush_all();
     }
 }
 
@@ -343,26 +268,54 @@ impl TlbFlusher for InactiveKernelTlb {
 
 /// The kernel mapper over the active root.
 #[cfg(target_arch = "x86_64")]
-pub type KernelMapper<'a> = Mapper<'a, KernelFrameAllocator, KernelPhysMemory, KernelTlb>;
+pub type KernelMapper<'a> =
+    Mapper<'a, backend::KernelFrameAllocator, backend::KernelPhysMemory, backend::KernelTlb>;
 
 /// The kernel mapper over the active TTBR1 root.
 #[cfg(target_arch = "aarch64")]
-pub type KernelMapper<'a> =
-    Mapper<'a, KernelFrameAllocator, KernelPhysMemory, KernelTlb, raven_rmm::Aarch64Encoding>;
+pub type KernelMapper<'a> = Mapper<
+    'a,
+    backend::KernelFrameAllocator,
+    backend::KernelPhysMemory,
+    backend::KernelTlb,
+    raven_rmm::Aarch64Encoding,
+>;
+
+/// The kernel mapper over an address-space owner backend (retirement-capable).
+#[cfg(target_arch = "x86_64")]
+pub(crate) type OwnerKernelMapper<'a> =
+    Mapper<'a, backend::OwnerFrameAllocator, backend::KernelPhysMemory, backend::KernelTlb>;
+
+/// The kernel mapper over an address-space owner backend (aarch64).
+#[cfg(target_arch = "aarch64")]
+pub(crate) type OwnerKernelMapper<'a> = Mapper<
+    'a,
+    backend::OwnerFrameAllocator,
+    backend::KernelPhysMemory,
+    backend::KernelTlb,
+    raven_rmm::Aarch64Encoding,
+>;
+
+/// Run `operation` with a non-retiring mapper over `root` (identity zero).
+pub(crate) fn with_root_mapper<R>(
+    root: PhysAddr,
+    operation: impl FnOnce(&mut KernelMapper<'_>) -> R,
+) -> Result<R, MapError> {
+    let (mut allocator, memory, mut tlb) = backend::new_components();
+    #[cfg(target_arch = "x86_64")]
+    let mut mapper = Mapper::with_identity(root, 0, &mut allocator, &memory, &mut tlb)?;
+    #[cfg(target_arch = "aarch64")]
+    let mut mapper =
+        Mapper::with_encoding_and_identity(root, 0, &mut allocator, &memory, &mut tlb)?;
+    Ok(operation(&mut mapper))
+}
 
 /// Run `operation` with a mapper over the active kernel root.
 pub fn with_kernel_mapper<R>(
     operation: impl FnOnce(&mut KernelMapper<'_>) -> R,
 ) -> Result<R, MapError> {
     let root = kernel_root().ok_or(MapError::OutOfFrames)?;
-    let mut allocator = KernelFrameAllocator;
-    let memory = KernelPhysMemory;
-    let mut tlb = KernelTlb;
-    #[cfg(target_arch = "x86_64")]
-    let mut mapper = Mapper::new(root, &mut allocator, &memory, &mut tlb)?;
-    #[cfg(target_arch = "aarch64")]
-    let mut mapper = Mapper::with_encoding(root, &mut allocator, &memory, &mut tlb)?;
-    Ok(operation(&mut mapper))
+    with_root_mapper(root, operation)
 }
 
 /// Build and activate the kernel address space.
@@ -385,23 +338,22 @@ pub fn init(
         .checked_sub(data.info.kernel_phys_base)
         .ok_or(PagingError::BadKernelAddress)?;
 
-    let root = frame::alloc_zeroed_table_frame().ok_or(PagingError::OutOfFrames)?;
+    let (root, root_token) = frame::alloc_zeroed_table_frame().ok_or(PagingError::OutOfFrames)?;
     let root_incarnation = match crate::memory::root_lifecycle::ROOT_LIFECYCLE.register_root(root.0)
     {
         Ok(incarnation) => incarnation,
         Err(_) => {
-            let _ = frame::free_unlinked_table_frame(root);
+            let _ = frame::free_unlinked_table_frame(root, root_token);
             return Err(PagingError::OutOfFrames);
         }
     };
-    let mut allocator = KernelFrameAllocator;
-    let memory = KernelPhysMemory;
+    let (mut allocator, memory, _) = backend::new_components();
     let mut tlb = InactiveKernelTlb;
     let mut mapper = Mapper::new(rmm_phys(root), &mut allocator, &memory, &mut tlb)?;
 
     let hhdm_bytes = map_direct_memory(&mut mapper, data.memory_map, module_range.or(fixture))?;
     map_kernel_image(&mut mapper, kernel_offset)?;
-    if !frame::mark_table_live(root) {
+    if !frame::mark_table_live(root, root_token) {
         return Err(PagingError::OutOfFrames);
     }
     activate(root, root_incarnation);
@@ -450,22 +402,21 @@ pub fn init(
 
     crate::arch::mmu::init_mair_tcr();
 
-    let root = frame::alloc_zeroed_table_frame().ok_or(PagingError::OutOfFrames)?;
-    let Some(user_root) = frame::alloc_zeroed_table_frame() else {
-        let _ = frame::free_unlinked_table_frame(root);
+    let (root, root_token) = frame::alloc_zeroed_table_frame().ok_or(PagingError::OutOfFrames)?;
+    let Some((user_root, user_root_token)) = frame::alloc_zeroed_table_frame() else {
+        let _ = frame::free_unlinked_table_frame(root, root_token);
         return Err(PagingError::OutOfFrames);
     };
     let user_root_incarnation =
         match crate::memory::root_lifecycle::ROOT_LIFECYCLE.register_root(user_root.0) {
             Ok(incarnation) => incarnation,
             Err(_) => {
-                let _ = frame::free_unlinked_table_frame(root);
-                let _ = frame::free_unlinked_table_frame(user_root);
+                let _ = frame::free_unlinked_table_frame(root, root_token);
+                let _ = frame::free_unlinked_table_frame(user_root, user_root_token);
                 return Err(PagingError::OutOfFrames);
             }
         };
-    let mut allocator = KernelFrameAllocator;
-    let memory = KernelPhysMemory;
+    let (mut allocator, memory, _) = backend::new_components();
     let mut tlb = InactiveKernelTlb;
     let mut mapper: Mapper<
         '_,
@@ -519,7 +470,9 @@ pub fn init(
     }
 
     map_kernel_image(&mut mapper, kernel_offset)?;
-    if !frame::mark_table_live(root) || !frame::mark_table_live(user_root) {
+    if !frame::mark_table_live(root, root_token)
+        || !frame::mark_table_live(user_root, user_root_token)
+    {
         return Err(PagingError::OutOfFrames);
     }
     // The switch runs in the kernel image mapping, which is identical in the old (loader) and new
@@ -730,7 +683,7 @@ pub fn wx_violations() -> u64 {
     let Some(root) = kernel_root() else {
         return u64::MAX;
     };
-    let memory = KernelPhysMemory;
+    let (_, memory, _) = backend::new_components();
     let mut count = 0u64;
     walk_wx(PageTable::new(root, 3), &memory, &mut count);
     count
@@ -742,7 +695,7 @@ pub fn wx_violations() -> u64 {
     let Some(root) = kernel_root() else {
         return u64::MAX;
     };
-    let memory = KernelPhysMemory;
+    let (_, memory, _) = backend::new_components();
     let mut count = 0u64;
     walk_wx_aarch64(PageTable::new(root, 3), &memory, &mut count);
     count
@@ -933,7 +886,7 @@ fn reclaim_loader() -> u64 {
     let mut frames = 0u64;
     for region in memory_map() {
         if region.kind() == Some(MemoryKind::LoaderReclaimable) {
-            frames = frames.saturating_add(frame::free_range(region.base, region.len));
+            frames = frames.saturating_add(frame::reclaim_reserved_range(region.base, region.len));
         }
     }
     frames
@@ -1081,6 +1034,260 @@ fn activate(
     // roots change.
     unsafe {
         crate::arch::mmu::switch_tables(user_root.0, root.0, incarnation);
+    }
+}
+
+/// Which required descriptor was missing while reading a table path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TableWalkError {
+    /// The descriptor storage was unreadable.
+    MissingEntry,
+    /// The descriptor was not present.
+    NotPresent,
+    /// A non-leaf descriptor was not a child table.
+    NotTable,
+}
+
+/// Collect the child-table frames along the walk to `address` (excluding the root and leaf).
+pub(crate) fn collect_table_path<E: Encoding>(
+    root: PhysAddr,
+    address: u64,
+) -> (alloc::vec::Vec<PhysAddr>, Option<TableWalkError>) {
+    let mut tables = alloc::vec::Vec::new();
+    let Some(virt) = VirtAddr::new(address) else {
+        return (tables, Some(TableWalkError::NotPresent));
+    };
+    let (_, memory, _) = backend::new_components();
+    let mut table = PageTable::new(root, E::PAGE_LEVELS.saturating_sub(1) as u8);
+    while table.level() > 0 {
+        let index = table.index_of(virt);
+        let Some(entry) = table.entry_acquire(&memory, index) else {
+            return (tables, Some(TableWalkError::MissingEntry));
+        };
+        if !E::is_present(entry.raw()) {
+            return (tables, Some(TableWalkError::NotPresent));
+        }
+        if !E::is_table(entry.raw(), table.level()) {
+            return (tables, Some(TableWalkError::NotTable));
+        }
+        let child = entry.address();
+        tables.push(child);
+        table = PageTable::new(child, table.level().saturating_sub(1));
+    }
+    let index = table.index_of(virt);
+    let Some(entry) = table.entry_acquire(&memory, index) else {
+        return (tables, Some(TableWalkError::MissingEntry));
+    };
+    if !E::is_present(entry.raw()) {
+        return (tables, Some(TableWalkError::NotPresent));
+    }
+    (tables, None)
+}
+
+fn entry_is_child<E: Encoding>(entry: Entry, level: u8) -> bool {
+    E::is_present(entry.raw()) && E::is_table(entry.raw(), level)
+}
+
+fn count_table_tree<E: Encoding>(
+    table_phys: PhysAddr,
+    level: u8,
+    memory: &KernelPhysMemory,
+) -> u64 {
+    let table = PageTable::new(table_phys, level);
+    let mut count = 1u64;
+    if level == 0 {
+        return count;
+    }
+    let mut index = 0usize;
+    while index < raven_rmm::PAGE_ENTRIES {
+        let Some(entry) = table.entry_acquire(memory, index) else {
+            index = index.saturating_add(1);
+            continue;
+        };
+        if entry_is_child::<E>(entry, table.level()) {
+            count = count.saturating_add(count_table_tree::<E>(
+                entry.address(),
+                level.saturating_sub(1),
+                memory,
+            ));
+        }
+        index = index.saturating_add(1);
+    }
+    count
+}
+
+/// Count the root and all attached child tables in the user half of `root`.
+pub(crate) fn count_user_table_tree<E: Encoding>(root: PhysAddr) -> u64 {
+    let (_, memory, _) = backend::new_components();
+    let root_table = PageTable::new(root, E::PAGE_LEVELS.saturating_sub(1) as u8);
+    let mut count = 1u64;
+    let mut index = 0usize;
+    while index < 256 {
+        let Some(entry) = root_table.entry_acquire(&memory, index) else {
+            index = index.saturating_add(1);
+            continue;
+        };
+        if entry_is_child::<E>(entry, root_table.level()) {
+            count = count.saturating_add(count_table_tree::<E>(
+                entry.address(),
+                root_table.level().saturating_sub(1),
+                &memory,
+            ));
+        }
+        index = index.saturating_add(1);
+    }
+    count
+}
+
+/// Decision returned by the detachment callback for one child table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DetachStep {
+    /// Child retained in the detached list; continue the walk.
+    Continue,
+    /// Detachment failed; restore the parent link and mark the walk incomplete.
+    Rollback,
+    /// Stop the walk immediately after retaining this child (selftest fault injection).
+    Halt,
+}
+
+fn detach_user_subtree_inner<E: Encoding>(
+    table_phys: PhysAddr,
+    level: u8,
+    root_entries: usize,
+    memory: &KernelPhysMemory,
+    detached: &mut alloc::vec::Vec<PhysAddr>,
+    accept: &mut impl FnMut(PhysAddr, &mut alloc::vec::Vec<PhysAddr>) -> DetachStep,
+) -> bool {
+    let table = PageTable::new(table_phys, level);
+    if level == 0 {
+        return true;
+    }
+    let mut complete = true;
+    let mut index = 0usize;
+    while index < root_entries {
+        let Some(entry) = table.entry_acquire(memory, index) else {
+            complete = false;
+            index = index.saturating_add(1);
+            continue;
+        };
+        if entry_is_child::<E>(entry, table.level()) {
+            let child = entry.address();
+            if table.set_entry(memory, index, Entry::from_raw(0)) {
+                let child_level = level.saturating_sub(1);
+                if detach_user_subtree_inner::<E>(
+                    child,
+                    child_level,
+                    raven_rmm::PAGE_ENTRIES,
+                    memory,
+                    detached,
+                    accept,
+                ) {
+                    match accept(child, detached) {
+                        DetachStep::Continue => {}
+                        DetachStep::Rollback => {
+                            let _ = table.set_entry_release(memory, index, entry);
+                            complete = false;
+                        }
+                        DetachStep::Halt => return false,
+                    }
+                } else {
+                    let _ = table.set_entry_release(memory, index, entry);
+                    complete = false;
+                }
+            } else {
+                complete = false;
+            }
+        }
+        index = index.saturating_add(1);
+    }
+    complete
+}
+
+/// Detach every child table below `table_phys`, delegating acceptance/marking to `accept`.
+pub(crate) fn detach_user_subtree<E: Encoding>(
+    table_phys: PhysAddr,
+    level: u8,
+    root_entries: usize,
+    detached: &mut alloc::vec::Vec<PhysAddr>,
+    accept: &mut impl FnMut(PhysAddr, &mut alloc::vec::Vec<PhysAddr>) -> DetachStep,
+) -> bool {
+    let (_, memory, _) = backend::new_components();
+    detach_user_subtree_inner::<E>(table_phys, level, root_entries, &memory, detached, accept)
+}
+
+#[cfg(target_arch = "x86_64")]
+struct ReaderPhysMemory;
+
+#[cfg(target_arch = "x86_64")]
+impl raven_rmm::PhysMemory for ReaderPhysMemory {
+    fn phys_to_virt(&self, phys: PhysAddr) -> *mut u8 {
+        crate::memory::table_reader::before_table_read(phys);
+        frame::phys_to_virt(frame_phys(phys))
+    }
+}
+
+/// Production software-walk check for present non-user leaves under the reader guard.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn user_range_user_accessible_walk(root: u64, address: u64, length: u64) -> bool {
+    let Some(end) = address.checked_add(length) else {
+        return false;
+    };
+    let (mut allocator, _, mut tlb) = backend::new_components();
+    let memory = ReaderPhysMemory;
+    let Ok(mut mapper) = Mapper::new(PhysAddr(root), &mut allocator, &memory, &mut tlb) else {
+        return false;
+    };
+    let mut page = address & !(frame::PAGE_SIZE - 1);
+    while page < end {
+        let Some(virt) = VirtAddr::new(page) else {
+            return false;
+        };
+        if let Some((_, flags, _)) = mapper.translate(virt)
+            && flags.is_present()
+            && !flags.is_user()
+        {
+            return false;
+        }
+        page = page.saturating_add(frame::PAGE_SIZE);
+    }
+    true
+}
+
+/// Read the leaf entry for `address` in the active kernel tables.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn kernel_leaf_entry(address: u64) -> Result<Entry, &'static str> {
+    let root = kernel_root().ok_or("no kernel root")?;
+    let (_, memory, _) = backend::new_components();
+    let virt = VirtAddr::new(address).ok_or("bad address")?;
+    let mut table = PageTable::new(root, 3);
+    while table.level() > 0 {
+        let index = table.index_of(virt);
+        table = table.next(&memory, index).ok_or("missing table")?;
+    }
+    let index = table.index_of(virt);
+    table.entry(&memory, index).ok_or("missing entry")
+}
+
+/// Update the raw leaf descriptor for `address` in the active kernel tables.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn update_kernel_leaf_entry(
+    address: u64,
+    update: impl FnOnce(u64) -> u64,
+) -> Result<(), &'static str> {
+    let root = kernel_root().ok_or("no kernel root")?;
+    let (_, memory, _) = backend::new_components();
+    let virt = VirtAddr::new(address).ok_or("bad address")?;
+    let mut table = PageTable::new(root, 3);
+    while table.level() > 0 {
+        let index = table.index_of(virt);
+        table = table.next(&memory, index).ok_or("missing table")?;
+    }
+    let index = table.index_of(virt);
+    let entry = table.entry(&memory, index).ok_or("missing entry")?;
+    if table.set_entry(&memory, index, Entry::from_raw(update(entry.raw()))) {
+        Ok(())
+    } else {
+        Err("cannot write entry")
     }
 }
 

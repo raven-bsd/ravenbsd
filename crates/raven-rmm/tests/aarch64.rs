@@ -63,6 +63,8 @@ impl FakeAlloc {
 }
 
 impl FrameAllocator for FakeAlloc {
+    type Token = ();
+
     fn allocate(&mut self) -> Option<PhysAddr> {
         if self.next >= self.limit {
             return None;

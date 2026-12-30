@@ -196,6 +196,9 @@ impl<const NCPUS: usize, const CACHE_CAP: usize, const REMOTE_CAP: usize>
     /// The frame lands in the freeing CPU's bounded remote queue; when the queue fills, it is
     /// folded into the cache (or freed to the source), keeping the path bounded.
     pub fn remote_free(&mut self, source: &mut impl FrameSource, cpu: usize, frame: u64) {
+        if self.contains(frame) {
+            return;
+        }
         if self.cpus[cpu].remote_len == REMOTE_CAP {
             self.fold_remote(source, cpu);
         }

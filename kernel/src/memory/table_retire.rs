@@ -32,7 +32,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use raven_kmem::Shared as Arc;
-use raven_rmm::{DetachedTables, Encoding, Entry, PageList, PageTable, PhysAddr};
+use raven_rmm::{DetachedTables, Encoding, PageList, PhysAddr};
 
 use crate::kprintln;
 use crate::memory::aspace::{RootTeardown, SealedRemoval};
@@ -56,7 +56,7 @@ struct QuarantineRecord {
     mappings: Option<Vec<ObjectMapping>>,
     tables: DetachedTables,
     detached_tables: Option<Vec<PhysAddr>>,
-    rejected_tables: PageList,
+    rejected_tables: frame::RejectedTableBatch,
 }
 
 impl QuarantineRecord {
@@ -67,7 +67,7 @@ impl QuarantineRecord {
             mappings: None,
             tables: DetachedTables::empty(),
             detached_tables: None,
-            rejected_tables: PageList::new(),
+            rejected_tables: frame::RejectedTableBatch::new(),
         }
     }
 
@@ -289,7 +289,7 @@ pub(crate) fn quarantine_unmap(
         mappings: (!mappings.is_empty()).then_some(mappings),
         tables,
         detached_tables: None,
-        rejected_tables: PageList::new(),
+        rejected_tables: frame::RejectedTableBatch::new(),
     };
     store_record(record, frame_count, table_count);
 }
@@ -308,14 +308,17 @@ pub(crate) fn quarantine_capture_frames(frames: PageList) {
         mappings: None,
         tables: DetachedTables::empty(),
         detached_tables: None,
-        rejected_tables: PageList::new(),
+        rejected_tables: frame::RejectedTableBatch::new(),
     };
     store_record(record, frame_count, 0);
 }
 
-/// Retain table frames rejected by allocator release; their identities remain non-reusable.
-pub(crate) fn quarantine_rejected_tables(frames: PageList) {
-    let count = u64::try_from(frames.len()).unwrap_or(u64::MAX);
+/// Retain one bounded batch of table frames rejected by allocator release.
+///
+/// The batch is fixed inline storage owned by the caller; recording it performs no heap
+/// allocation and the caller invokes this only after releasing the frame locks.
+pub(crate) fn quarantine_rejected_tables(batch: frame::RejectedTableBatch) {
+    let count = u64::try_from(batch.len()).unwrap_or(u64::MAX);
     if count == 0 {
         return;
     }
@@ -327,7 +330,7 @@ pub(crate) fn quarantine_rejected_tables(frames: PageList) {
         mappings: None,
         tables: DetachedTables::empty(),
         detached_tables: None,
-        rejected_tables: frames,
+        rejected_tables: batch,
     };
     store_record(record, 0, count);
 }
@@ -346,7 +349,7 @@ pub(crate) fn quarantine_tables(tables: DetachedTables) {
         mappings: None,
         tables,
         detached_tables: None,
-        rejected_tables: PageList::new(),
+        rejected_tables: frame::RejectedTableBatch::new(),
     };
     store_record(record, 0, table_count);
 }
@@ -434,7 +437,7 @@ fn quarantine_root_with_frames(root: PhysAddr, remaining_tables: u64, detached: 
         mappings: None,
         tables: DetachedTables::empty(),
         detached_tables: Some(detached),
-        rejected_tables: PageList::new(),
+        rejected_tables: frame::RejectedTableBatch::new(),
     };
     store_record(record, 0, detached_count);
 }
@@ -460,28 +463,27 @@ fn release_authorized_frames(authority: &TableReleaseAuthority, frames: &[PhysAd
     // have retained a child-table physical address across the shootdown interrupt. Drain A01
     // readers after architectural completion and before any detached table enters the allocator.
     crate::memory::table_reader::quiesce_readers();
-    const RELEASE_BATCH: usize = 32;
     let mut freed = 0usize;
-    let mut rejected_frames = PageList::new();
     let mut rejected = 0usize;
-    let mut batch = [frame::PhysAddr(0); RELEASE_BATCH];
-    for chunk in frames.chunks(RELEASE_BATCH) {
+    let mut batch = [frame::PhysAddr(0); frame::TABLE_RELEASE_BATCH];
+    for chunk in frames.chunks(frame::TABLE_RELEASE_BATCH) {
         let count = chunk.len();
         for (slot, frame) in batch.iter_mut().zip(chunk.iter()) {
             *slot = frame::PhysAddr(frame.0);
         }
         let Some(slice) = batch.get(..count) else {
+            // The chunk size equals the fixed batch capacity; any short slice is still bounded.
             rejected = rejected.saturating_add(count);
-            for frame in chunk {
-                rejected_frames.push(*frame);
-            }
             continue;
         };
         let (batch_freed, batch_rejected) = frame::release_table_frames(authority, slice);
         freed = freed.saturating_add(batch_freed);
-        rejected = rejected.saturating_add(batch_rejected.len());
-        for frame in batch_rejected.as_slice() {
-            rejected_frames.push(*frame);
+        let batch_len = batch_rejected.len();
+        if batch_len > 0 {
+            rejected = rejected.saturating_add(batch_len);
+            // Quarantine happens here, after `release_table_frames` has released both frame
+            // locks; rejection storage is fixed inline and never allocates.
+            quarantine_rejected_tables(batch_rejected);
         }
     }
     if freed > 0 {
@@ -489,7 +491,6 @@ fn release_authorized_frames(authority: &TableReleaseAuthority, frames: &[PhysAd
     }
     if rejected > 0 {
         paging::note_table_release_failures(rejected as u64);
-        quarantine_rejected_tables(rejected_frames);
     }
     freed
 }
@@ -782,112 +783,7 @@ fn retire_root_translations(root: PhysAddr) {
     }
 }
 
-fn count_user_table_tree<E: Encoding>(root: PhysAddr, memory: &paging::KernelPhysMemory) -> u64 {
-    let root_table = PageTable::new(root, E::PAGE_LEVELS.saturating_sub(1) as u8);
-    let mut count = 1u64;
-    let mut index = 0usize;
-    while index < USER_ROOT_ENTRIES {
-        let Some(entry) = root_table.entry_acquire(memory, index) else {
-            index = index.saturating_add(1);
-            continue;
-        };
-        if entry_is_child::<E>(entry, root_table.level()) {
-            count = count.saturating_add(count_table_tree::<E>(
-                entry.address(),
-                root_table.level().saturating_sub(1),
-                memory,
-            ));
-        }
-        index = index.saturating_add(1);
-    }
-    count
-}
-
-fn count_table_tree<E: Encoding>(
-    table_phys: PhysAddr,
-    level: u8,
-    memory: &paging::KernelPhysMemory,
-) -> u64 {
-    let table = PageTable::new(table_phys, level);
-    let mut count = 1u64;
-    if level == 0 {
-        return count;
-    }
-    let mut index = 0usize;
-    while index < raven_rmm::PAGE_ENTRIES {
-        let Some(entry) = table.entry_acquire(memory, index) else {
-            index = index.saturating_add(1);
-            continue;
-        };
-        if entry_is_child::<E>(entry, table.level()) {
-            count = count.saturating_add(count_table_tree::<E>(
-                entry.address(),
-                level.saturating_sub(1),
-                memory,
-            ));
-        }
-        index = index.saturating_add(1);
-    }
-    count
-}
-
-fn entry_is_child<E: Encoding>(entry: Entry, level: u8) -> bool {
-    E::is_present(entry.raw()) && E::is_table(entry.raw(), level)
-}
-
-fn detach_user_subtree<E: Encoding>(
-    table_phys: PhysAddr,
-    level: u8,
-    root_entries: usize,
-    memory: &paging::KernelPhysMemory,
-    detached: &mut Vec<PhysAddr>,
-) -> bool {
-    let table = PageTable::new(table_phys, level);
-    if level == 0 {
-        return true;
-    }
-    let mut complete = true;
-    let mut index = 0usize;
-    while index < root_entries {
-        let Some(entry) = table.entry_acquire(memory, index) else {
-            complete = false;
-            index = index.saturating_add(1);
-            continue;
-        };
-        if entry_is_child::<E>(entry, level) {
-            let child = entry.address();
-            if table.set_entry(memory, index, Entry::from_raw(0)) {
-                let child_level = level.saturating_sub(1);
-                if detach_user_subtree::<E>(
-                    child,
-                    child_level,
-                    raven_rmm::PAGE_ENTRIES,
-                    memory,
-                    detached,
-                ) && frame::mark_table_detached(crate::memory::frame::PhysAddr(child.0))
-                {
-                    detached.push(child);
-                    if test_partial_detach_failure(detached.len()) {
-                        return false;
-                    }
-                } else {
-                    let _ = table.set_entry_release(memory, index, entry);
-                    complete = false;
-                }
-            } else {
-                complete = false;
-            }
-        }
-        index = index.saturating_add(1);
-    }
-    complete
-}
-
-fn free_user_tables_generic<E: Encoding>(
-    root: PhysAddr,
-    incarnation: RootIncarnation,
-    memory: &paging::KernelPhysMemory,
-) {
+fn free_user_tables_generic<E: Encoding>(root: PhysAddr, incarnation: RootIncarnation) {
     let root_bits = root.0;
     let canonical = root_bits != 0
         && root_bits.is_multiple_of(frame::PAGE_SIZE)
@@ -908,13 +804,13 @@ fn free_user_tables_generic<E: Encoding>(
     let validated = PhysAddr(retirement.root());
     retirement.wait_for_departure();
     if !root_unreferenced(&retirement) {
-        let tables = count_user_table_tree::<E>(validated, memory);
+        let tables = paging::count_user_table_tree::<E>(validated);
         quarantine_root(validated, tables);
         return;
     }
     // Completed architectural root retirement before any detach or release.
     retire_root_translations(validated);
-    let table_count = count_user_table_tree::<E>(validated, memory);
+    let table_count = paging::count_user_table_tree::<E>(validated);
     let Ok(capacity) = usize::try_from(table_count) else {
         quarantine_root(validated, table_count);
         return;
@@ -924,20 +820,30 @@ fn free_user_tables_generic<E: Encoding>(
         quarantine_root(validated, table_count);
         return;
     }
-    let complete = detach_user_subtree::<E>(
+    let complete = paging::detach_user_subtree::<E>(
         validated,
         E::PAGE_LEVELS.saturating_sub(1) as u8,
         USER_ROOT_ENTRIES,
-        memory,
         &mut frames,
+        &mut |child, detached| {
+            if frame::mark_table_detached(crate::memory::frame::PhysAddr(child.0)).is_none() {
+                return paging::DetachStep::Rollback;
+            }
+            detached.push(child);
+            if test_partial_detach_failure(detached.len()) {
+                paging::DetachStep::Halt
+            } else {
+                paging::DetachStep::Continue
+            }
+        },
     );
     if !complete {
-        let remaining = count_user_table_tree::<E>(validated, memory);
+        let remaining = paging::count_user_table_tree::<E>(validated);
         quarantine_root_with_frames(validated, remaining, frames);
         return;
     }
-    if !frame::mark_table_detached(crate::memory::frame::PhysAddr(validated.0)) {
-        let remaining = count_user_table_tree::<E>(validated, memory);
+    if frame::mark_table_detached(crate::memory::frame::PhysAddr(validated.0)).is_none() {
+        let remaining = paging::count_user_table_tree::<E>(validated);
         quarantine_root_with_frames(validated, remaining, frames);
         return;
     }
@@ -951,9 +857,8 @@ fn free_user_tables_generic<E: Encoding>(
 /// Tear down one consumed address-space root. Only `AddressSpace::drop` can mint the token.
 pub(crate) fn retire_address_space(teardown: RootTeardown) {
     let (root, incarnation) = teardown.into_parts();
-    let memory = paging::KernelPhysMemory;
     #[cfg(target_arch = "x86_64")]
-    free_user_tables_generic::<raven_rmm::X86_64Encoding>(root, incarnation, &memory);
+    free_user_tables_generic::<raven_rmm::X86_64Encoding>(root, incarnation);
     #[cfg(target_arch = "aarch64")]
-    free_user_tables_generic::<raven_rmm::Aarch64Encoding>(root, incarnation, &memory);
+    free_user_tables_generic::<raven_rmm::Aarch64Encoding>(root, incarnation);
 }

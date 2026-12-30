@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-frame-ownership"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+test = false
+
+[dependencies]
+raven-rmm = { path = "../../../crates/raven-rmm" }

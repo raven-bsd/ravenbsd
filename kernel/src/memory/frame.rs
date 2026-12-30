@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::kprintln;
 use crate::sync::IrqSpinLock;
 use raven_bootinfo::{MemoryKind, MemoryRegion};
-use raven_rmm::{PageList, PhysAddr as PagePhysAddr};
+use raven_rmm::PhysAddr as PagePhysAddr;
 
 #[path = "frame_bootstrap.rs"]
 #[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
@@ -45,7 +45,8 @@ use cache::FrameCache;
 #[cfg(test)]
 use hold::HoldSegment;
 use hold::{
-    HoldTable, TABLE_CONSTRUCTION, TABLE_DETACHED, TABLE_LIVE, TABLE_NORMAL, TABLE_RELEASING,
+    HoldTable, TABLE_ADMITTED, TABLE_CONSTRUCTION, TABLE_DETACHED, TABLE_LIVE, TABLE_NORMAL,
+    TABLE_RELEASING,
 };
 use pool::FramePool;
 
@@ -134,25 +135,76 @@ impl LocalCache {
         }
     }
 
-    fn push(&mut self, frame: u64) -> bool {
+    fn push(&mut self, cpu: usize, frame: u64) -> bool {
         if self.len == LOCAL_CAP {
             return false;
         }
         let Some(slot) = self.frames.get_mut(self.len) else {
             return false;
         };
+        let was_empty = self.len == 0;
         *slot = frame;
         self.len = self.len.saturating_add(1);
+        if was_empty {
+            mark_local_nonempty(cpu);
+        }
         true
     }
 
-    fn pop(&mut self) -> Option<u64> {
+    fn pop(&mut self, cpu: usize) -> Option<u64> {
         if self.len == 0 {
             return None;
         }
         self.len = self.len.saturating_sub(1);
-        self.frames.get(self.len).copied()
+        let frame = self.frames.get(self.len).copied();
+        if self.len == 0 {
+            clear_local_nonempty(cpu);
+        }
+        frame
     }
+
+    fn contains(&self, frame: u64) -> bool {
+        self.frames
+            .get(..self.len)
+            .is_some_and(|frames| frames.contains(&frame))
+    }
+}
+
+/// Bitmask of magazines that currently hold at least one frame. Pushes require the allocator
+/// lock, so a snapshot taken while holding it cannot miss a magazine that becomes nonempty.
+static LOCAL_NONEMPTY: AtomicU64 = AtomicU64::new(0);
+
+fn local_bit(cpu: usize) -> Option<u64> {
+    1u64.checked_shl(u32::try_from(cpu).ok()?)
+}
+
+fn mark_local_nonempty(cpu: usize) {
+    if let Some(bit) = local_bit(cpu) {
+        LOCAL_NONEMPTY.fetch_or(bit, Ordering::Release);
+    }
+}
+
+fn clear_local_nonempty(cpu: usize) {
+    if let Some(bit) = local_bit(cpu) {
+        LOCAL_NONEMPTY.fetch_and(!bit, Ordering::Release);
+    }
+}
+
+/// True when any local magazine currently holds `frame`. Callers hold the allocator lock, so no
+/// concurrent refill can move a frame into a magazine during the scan.
+fn contains_local(frame: u64) -> bool {
+    let mut mask = LOCAL_NONEMPTY.load(Ordering::Acquire);
+    while mask != 0 {
+        let cpu = usize::try_from(mask.trailing_zeros()).unwrap_or(NCPUS);
+        let bit = mask & mask.wrapping_neg();
+        mask &= !bit;
+        if let Some(magazine) = LOCAL.get(cpu)
+            && magazine.lock().contains(frame)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Local magazines, one per possible CPU. The allocator lock is taken only by a refill.
@@ -259,6 +311,87 @@ pub enum FreeError {
     TableOwned,
 }
 
+/// Maximum frames processed by one bounded table-release batch.
+pub(crate) const TABLE_RELEASE_BATCH: usize = 32;
+
+/// Bounded inline rejection storage for one table-release batch.
+///
+/// No heap allocation is needed to retain rejected frame identities; the caller quarantines the
+/// batch after the frame locks are released.
+pub struct RejectedTableBatch {
+    frames: [PhysAddr; TABLE_RELEASE_BATCH],
+    len: usize,
+}
+
+impl RejectedTableBatch {
+    pub(crate) const fn new() -> Self {
+        Self {
+            frames: [PhysAddr(0); TABLE_RELEASE_BATCH],
+            len: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, frame: PhysAddr) -> bool {
+        if self.len >= TABLE_RELEASE_BATCH {
+            return false;
+        }
+        let Some(slot) = self.frames.get_mut(self.len) else {
+            return false;
+        };
+        *slot = frame;
+        self.len = self.len.saturating_add(1);
+        true
+    }
+
+    /// Number of rejected identities retained in this batch.
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// True when the batch rejected no frames.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Rejected frame identities in release order.
+    pub fn as_slice(&self) -> &[PhysAddr] {
+        self.frames.get(..self.len).unwrap_or(&[])
+    }
+}
+
+impl Default for RejectedTableBatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TableTokenPhase {
+    Invalid,
+    Construction,
+    Admitted,
+    Detached,
+}
+
+/// Opaque construction/detachment ownership proof for one page-table frame.
+///
+/// Fields are private to this module. Tokens are consumed by value and are never `Copy`/`Clone`;
+/// the default value is invalid and rejected by every transition.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TableToken {
+    frame: PhysAddr,
+    phase: TableTokenPhase,
+}
+
+impl Default for TableToken {
+    fn default() -> Self {
+        Self {
+            frame: PhysAddr(0),
+            phase: TableTokenPhase::Invalid,
+        }
+    }
+}
+
 struct State {
     pool: FramePool<'static, ORDERS>,
     cache: Cache,
@@ -280,10 +413,14 @@ static TEST_RELEASE_PAUSE_ARMED: AtomicBool = AtomicBool::new(false);
 static TEST_RELEASE_PAUSE_REACHED: AtomicBool = AtomicBool::new(false);
 static TEST_RELEASE_PAUSE_TARGET: AtomicU64 = AtomicU64::new(0);
 static TEST_RELEASE_PAUSE_CURRENT: AtomicU64 = AtomicU64::new(0);
+static TEST_RELEASE_CONTENTION_OBSERVED: AtomicBool = AtomicBool::new(false);
+static TEST_RELEASE_CONTENTION_TIMEOUT: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn test_arm_release_pause(frame: u64) {
     TEST_RELEASE_PAUSE_TARGET.store(frame, Ordering::Release);
     TEST_RELEASE_PAUSE_REACHED.store(false, Ordering::Release);
+    TEST_RELEASE_CONTENTION_OBSERVED.store(false, Ordering::Release);
+    TEST_RELEASE_CONTENTION_TIMEOUT.store(false, Ordering::Release);
     TEST_RELEASE_PAUSE_ARMED.store(true, Ordering::Release);
 }
 
@@ -292,6 +429,64 @@ pub(crate) fn test_disarm_release_pause() {
     TEST_RELEASE_PAUSE_REACHED.store(false, Ordering::Release);
     TEST_RELEASE_PAUSE_TARGET.store(0, Ordering::Release);
     TEST_RELEASE_PAUSE_CURRENT.store(0, Ordering::Release);
+    TEST_RELEASE_CONTENTION_OBSERVED.store(false, Ordering::Release);
+    TEST_RELEASE_CONTENTION_TIMEOUT.store(false, Ordering::Release);
+}
+
+pub(crate) fn test_release_contention_observed() -> bool {
+    TEST_RELEASE_CONTENTION_OBSERVED.load(Ordering::Acquire)
+}
+
+pub(crate) fn test_release_contention_timed_out() -> bool {
+    TEST_RELEASE_CONTENTION_TIMEOUT.load(Ordering::Acquire)
+}
+
+/// Observe that the paused operation currently holds the frame-ownership lock.
+///
+/// The competing CPU calls this before attempting its own acquisition; a successful `try_lock`
+/// would mean the pause point is not actually serializing the operation.
+pub(crate) fn test_observe_release_contention() -> bool {
+    match FRAME_HOLDS.try_lock() {
+        Some(guard) => {
+            drop(guard);
+            false
+        }
+        None => {
+            TEST_RELEASE_CONTENTION_OBSERVED.store(true, Ordering::Release);
+            true
+        }
+    }
+}
+
+/// Selftest-only deterministic table-release rejection count.
+static TEST_REJECT_RELEASES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn test_arm_release_rejection(count: u64) {
+    TEST_REJECT_RELEASES.store(count, Ordering::Release);
+}
+
+pub(crate) fn test_disarm_release_rejection() {
+    TEST_REJECT_RELEASES.store(0, Ordering::Release);
+}
+
+fn test_release_rejected() -> bool {
+    loop {
+        let remaining = TEST_REJECT_RELEASES.load(Ordering::Acquire);
+        if remaining == 0 {
+            return false;
+        }
+        if TEST_REJECT_RELEASES
+            .compare_exchange(
+                remaining,
+                remaining.saturating_sub(1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            return true;
+        }
+    }
 }
 
 pub(crate) fn test_release_pause_reached() -> bool {
@@ -315,7 +510,12 @@ fn test_release_pause_point(frame: u64) {
     TEST_RELEASE_PAUSE_CURRENT.store(frame, Ordering::Release);
     TEST_RELEASE_PAUSE_REACHED.store(true, Ordering::Release);
     let start = crate::time::now_ns();
-    while crate::time::now_ns().saturating_sub(start) < 25_000_000 {
+    const CONTENTION_TIMEOUT_NS: u64 = 500_000_000;
+    while !TEST_RELEASE_CONTENTION_OBSERVED.load(Ordering::Acquire) {
+        if crate::time::now_ns().saturating_sub(start) >= CONTENTION_TIMEOUT_NS {
+            TEST_RELEASE_CONTENTION_TIMEOUT.store(true, Ordering::Release);
+            break;
+        }
         core::hint::spin_loop();
     }
     TEST_RELEASE_PAUSE_REACHED.store(false, Ordering::Release);
@@ -493,18 +693,15 @@ pub fn init_in_direct_map(
 /// Enable or disable the per-CPU frame magazines (`frames_percpu=off` disables them).
 pub fn set_percpu_enabled(enabled: bool) {
     PERCPU_ENABLED.store(enabled, Ordering::Release);
-    // Drain the local allocation magazines first; the lock order everywhere is local -> allocator.
-    for magazine in &LOCAL {
-        let mut local = magazine.lock();
-        let mut state = ALLOCATOR.lock();
-        if let Some(state) = state.as_mut() {
-            while let Some(frame) = local.pop() {
+    // Canonical lock order is holds -> allocator -> local magazine.
+    let mut state = ALLOCATOR.lock();
+    if let Some(state) = state.as_mut() {
+        for (cpu, magazine) in LOCAL.iter().enumerate() {
+            let mut local = magazine.lock();
+            while let Some(frame) = local.pop(cpu) {
                 let _ = state.pool.free_frame(frame);
             }
         }
-    }
-    let mut state = ALLOCATOR.lock();
-    if let Some(state) = state.as_mut() {
         // Drain anything already cached so the disabled path starts from the pool.
         while let Some(frame) = state.cache.pop_any() {
             let _ = state.pool.free_frame(frame);
@@ -518,51 +715,62 @@ pub fn set_percpu_enabled(enabled: bool) {
 /// A local-magazine hit is served without the global allocator lock; a miss refills one bounded
 /// batch from the per-CPU cache under that lock (FreeBSD `uma_zalloc_arg`/`cache_alloc_item`).
 pub fn alloc_frame() -> Option<PhysAddr> {
-    if PERCPU_ENABLED.load(Ordering::Acquire) {
-        let cpu = crate::sched::smp::percpu::this_cpu();
-        if let Some(magazine) = LOCAL.get(cpu) {
+    let cpu = crate::sched::smp::percpu::this_cpu();
+    if PERCPU_ENABLED.load(Ordering::Acquire)
+        && let Some(magazine) = LOCAL.get(cpu)
+    {
+        {
             let mut local = magazine.lock();
-            if let Some(number) = local.pop() {
+            if let Some(number) = local.pop(cpu) {
                 local.hits = local.hits.saturating_add(1);
                 return number.checked_mul(PAGE_SIZE).map(PhysAddr);
             }
             local.misses = local.misses.saturating_add(1);
-            let mut state = ALLOCATOR.lock();
-            let state = state.as_mut()?;
-            if state.percpu {
-                let mut filled = 0usize;
-                while filled < LOCAL_CAP {
-                    match state.cache.alloc(&mut state.pool, cpu) {
-                        Ok(number) => {
-                            if !local.push(number) {
-                                state.cache.free(&mut state.pool, cpu, number);
-                                break;
-                            }
-                            filled = filled.saturating_add(1);
-                        }
-                        Err(_) => break,
-                    }
-                }
-                local.refills = local.refills.saturating_add(1);
-                state.note_pressure();
-                if let Some(number) = local.pop() {
-                    local.hits = local.hits.saturating_add(1);
-                    return number.checked_mul(PAGE_SIZE).map(PhysAddr);
-                }
-                return None;
-            }
         }
+        // Canonical lock order: allocator before the local magazine.
+        let mut guard = ALLOCATOR.lock();
+        let state = guard.as_mut()?;
+        if state.percpu {
+            let mut local = magazine.lock();
+            if let Some(number) = local.pop(cpu) {
+                local.hits = local.hits.saturating_add(1);
+                state.note_pressure();
+                return number.checked_mul(PAGE_SIZE).map(PhysAddr);
+            }
+            let mut filled = 0usize;
+            while filled < LOCAL_CAP {
+                match state.cache.alloc(&mut state.pool, cpu) {
+                    Ok(number) => {
+                        if !local.push(cpu, number) {
+                            state.cache.free(&mut state.pool, cpu, number);
+                            break;
+                        }
+                        filled = filled.saturating_add(1);
+                    }
+                    Err(_) => break,
+                }
+            }
+            local.refills = local.refills.saturating_add(1);
+            state.note_pressure();
+            if let Some(number) = local.pop(cpu) {
+                local.hits = local.hits.saturating_add(1);
+                return number.checked_mul(PAGE_SIZE).map(PhysAddr);
+            }
+            return None;
+        }
+        let frame = state.pool.alloc_frame().ok();
+        state.note_pressure();
+        return frame.and_then(|number| number.checked_mul(PAGE_SIZE).map(PhysAddr));
     }
-    let mut state = ALLOCATOR.lock();
-    let state = state.as_mut()?;
+    let mut guard = ALLOCATOR.lock();
+    let state = guard.as_mut()?;
     let frame = if state.percpu {
-        let cpu = crate::sched::smp::percpu::this_cpu();
         state.cache.alloc(&mut state.pool, cpu).ok()
     } else {
         state.pool.alloc_frame().ok()
     };
     state.note_pressure();
-    frame?.checked_mul(PAGE_SIZE).map(PhysAddr)
+    frame.and_then(|number| number.checked_mul(PAGE_SIZE).map(PhysAddr))
 }
 
 /// Local-magazine counters `(hits, misses, refills, cached_frames)` across all CPUs.
@@ -647,11 +855,11 @@ pub fn alloc_zeroed_batch(frames: &mut [PhysAddr]) -> usize {
     {
         let mut local = magazine.lock();
         while count < frames.len() {
-            let Some(number) = local.pop() else {
+            let Some(number) = local.pop(cpu) else {
                 break;
             };
             let Some(physical) = number.checked_mul(PAGE_SIZE).map(PhysAddr) else {
-                let _ = local.push(number);
+                let _ = local.push(cpu, number);
                 break;
             };
             local.hits = local.hits.saturating_add(1);
@@ -676,7 +884,7 @@ pub fn alloc_zeroed_batch(frames: &mut [PhysAddr]) -> usize {
             if let Some(magazine) = LOCAL.get(cpu) {
                 let mut local = magazine.lock();
                 for slot in frames.iter().take(count) {
-                    let _ = local.push(slot.0 / PAGE_SIZE);
+                    let _ = local.push(cpu, slot.0 / PAGE_SIZE);
                 }
             }
             return 0;
@@ -692,7 +900,11 @@ pub fn alloc_zeroed_batch(frames: &mut [PhysAddr]) -> usize {
                 break;
             };
             let Some(physical) = number.checked_mul(PAGE_SIZE).map(PhysAddr) else {
-                let _ = state.free(number);
+                if state.percpu {
+                    state.cache.free(&mut state.pool, cpu, number);
+                } else {
+                    let _ = state.pool.free_frame(number);
+                }
                 break;
             };
             if let Some(slot) = frames.get_mut(offset) {
@@ -753,8 +965,8 @@ pub fn alloc_zeroed_frame() -> Option<PhysAddr> {
     zero_allocation(alloc_frame()?)
 }
 
-/// Allocate one frame for a page table, marking it as construction-owned until linked/live.
-pub(crate) fn alloc_zeroed_table_frame() -> Option<PhysAddr> {
+/// Allocate one frame for a page table and return its exclusive construction token.
+pub(crate) fn alloc_zeroed_table_frame() -> Option<(PhysAddr, TableToken)> {
     // Claim construction ownership while the frame is still hidden behind both locks so a
     // competing generic free can never observe a fresh allocation as an ordinary frame.
     let physical = {
@@ -777,16 +989,20 @@ pub(crate) fn alloc_zeroed_table_frame() -> Option<PhysAddr> {
         }
         physical
     };
+    let token = TableToken {
+        frame: physical,
+        phase: TableTokenPhase::Construction,
+    };
     let pointer = phys_to_virt(physical);
     if pointer.is_null() {
-        let _ = free_unlinked_table_frame(physical);
+        let _ = free_unlinked_table_frame(physical, token);
         return None;
     }
     // SAFETY: `physical` is a freshly claimed construction frame and the HHDM maps it writable.
     unsafe {
         core::ptr::write_bytes(pointer, 0, PAGE_SIZE as usize);
     }
-    Some(physical)
+    Some((physical, token))
 }
 
 fn table_state(physical: u64) -> Option<u8> {
@@ -803,41 +1019,104 @@ fn transition_table_state(physical: u64, expected: u8, next: u8) -> bool {
         .is_some_and(|holds| holds.transition_table(physical, expected, next))
 }
 
-/// Mark a construction table frame as linked/live in a page-table tree.
-pub(crate) fn mark_table_live(frame: PhysAddr) -> bool {
+/// Publish a construction root table directly to live ownership.
+pub(crate) fn mark_table_live(frame: PhysAddr, token: TableToken) -> bool {
+    if token.phase != TableTokenPhase::Construction || token.frame != frame {
+        return false;
+    }
     transition_table_state(frame.0, TABLE_CONSTRUCTION, TABLE_LIVE)
 }
 
-/// Mark a construction table frame as linked/live in a page-table tree.
-pub(crate) fn mark_table_unlinked(frame: PhysAddr) -> bool {
-    transition_table_state(frame.0, TABLE_LIVE, TABLE_CONSTRUCTION)
+/// Admit a construction table before publication, consuming its construction token.
+pub(crate) fn admit_table_frame(
+    frame: PhysAddr,
+    token: TableToken,
+) -> Result<TableToken, (PhysAddr, TableToken)> {
+    if token.phase != TableTokenPhase::Construction || token.frame != frame {
+        return Err((frame, token));
+    }
+    if !transition_table_state(frame.0, TABLE_CONSTRUCTION, TABLE_ADMITTED) {
+        return Err((frame, token));
+    }
+    Ok(TableToken {
+        frame,
+        phase: TableTokenPhase::Admitted,
+    })
+}
+
+/// Roll back a prepublication admission, recovering the construction token.
+pub(crate) fn rollback_admitted_frame(
+    frame: PhysAddr,
+    token: TableToken,
+) -> Result<TableToken, (PhysAddr, TableToken)> {
+    if token.phase != TableTokenPhase::Admitted || token.frame != frame {
+        return Err((frame, token));
+    }
+    if !transition_table_state(frame.0, TABLE_ADMITTED, TABLE_CONSTRUCTION) {
+        return Err((frame, token));
+    }
+    Ok(TableToken {
+        frame,
+        phase: TableTokenPhase::Construction,
+    })
+}
+
+/// Consume the admission right immediately before a parent link publishes the table.
+pub(crate) fn publish_admitted_frame(frame: PhysAddr, token: TableToken) -> bool {
+    if token.phase != TableTokenPhase::Admitted || token.frame != frame {
+        return false;
+    }
+    transition_table_state(frame.0, TABLE_ADMITTED, TABLE_LIVE)
 }
 
 /// Mark a live table frame as detached into a bound removal owner.
-pub(crate) fn mark_table_detached(frame: PhysAddr) -> bool {
-    transition_table_state(frame.0, TABLE_LIVE, TABLE_DETACHED)
+///
+/// The returned token is the exclusive rollback capability for this detachment.
+pub(crate) fn mark_table_detached(frame: PhysAddr) -> Option<TableToken> {
+    if !transition_table_state(frame.0, TABLE_LIVE, TABLE_DETACHED) {
+        return None;
+    }
+    Some(TableToken {
+        frame,
+        phase: TableTokenPhase::Detached,
+    })
 }
 
 /// Restore a just-detached table frame when the parent entry could not be cleared.
-pub(crate) fn mark_table_reattached(frame: PhysAddr) -> bool {
+pub(crate) fn mark_table_reattached(frame: PhysAddr, token: TableToken) -> bool {
+    if token.phase != TableTokenPhase::Detached || token.frame != frame {
+        return false;
+    }
     transition_table_state(frame.0, TABLE_DETACHED, TABLE_LIVE)
 }
 
-/// Free a never-linked construction table frame.
-pub(crate) fn free_unlinked_table_frame(frame: PhysAddr) -> Result<(), FreeError> {
-    if !frame.0.is_multiple_of(PAGE_SIZE) {
-        return Err(FreeError::OutOfRange);
+/// Free a never-linked construction table frame, consuming its exclusive token.
+///
+/// Validation errors return the still-unconsumed token so a caller testing a mismatched frame
+/// can recover its own construction allocation; a token accepted into the release transition is
+/// consumed before the non-freeable commit begins.
+pub(crate) fn free_unlinked_table_frame(
+    frame: PhysAddr,
+    token: TableToken,
+) -> Result<(), (FreeError, TableToken)> {
+    if !frame.0.is_multiple_of(PAGE_SIZE)
+        || token.phase != TableTokenPhase::Construction
+        || token.frame != frame
+    {
+        return Err((FreeError::TableOwned, token));
     }
     RELEASE_LOCKS.fetch_add(1, Ordering::AcqRel);
     RELEASE_BATCHES.fetch_add(1, Ordering::AcqRel);
     let mut holds = FRAME_HOLDS.lock();
     let mut allocator = ALLOCATOR.lock();
     let Some(table) = holds.as_mut() else {
-        return Err(FreeError::TableOwned);
+        return Err((FreeError::TableOwned, token));
     };
     if !table.transition_table(frame.0, TABLE_CONSTRUCTION, TABLE_RELEASING) {
-        return Err(FreeError::TableOwned);
+        return Err((FreeError::TableOwned, token));
     }
+    // The token is consumed by the ownership transition; it cannot be reused afterwards.
+    let _ = token;
     test_release_pause_point(frame.0);
     let result = match allocator.as_mut() {
         Some(state) => free_in_allocator(state, frame),
@@ -850,23 +1129,24 @@ pub(crate) fn free_unlinked_table_frame(frame: PhysAddr) -> Result<(), FreeError
         }
         Err(error) => {
             let _ = table.transition_table(frame.0, TABLE_RELEASING, TABLE_CONSTRUCTION);
-            Err(error)
+            Err((error, TableToken::default()))
         }
     }
 }
 
-/// Release a validated detached table frame batch through the kernel retirement authority.
+/// Release one bounded validated detached table batch through the kernel retirement authority.
 ///
 /// Every frame must be in the `Detached` state; generic/copy-derived addresses outside a
 /// validated owner are rejected without entering the allocator. The table state stays in the
 /// non-freeable releasing phase across the allocator commit under the same holds -> allocator
-/// lock order used by generic frees. Rejected frame identities are returned for quarantine.
+/// lock order used by generic frees. Rejected frame identities are returned in fixed inline
+/// storage for quarantine after the locks have been released.
 pub(crate) fn release_table_frames(
     _authority: &crate::memory::table_retire::TableReleaseAuthority,
     frames: &[PhysAddr],
-) -> (usize, PageList) {
+) -> (usize, RejectedTableBatch) {
     let mut freed = 0usize;
-    let mut rejected = PageList::new();
+    let mut rejected = RejectedTableBatch::new();
     if frames.is_empty() {
         return (0, rejected);
     }
@@ -874,13 +1154,17 @@ pub(crate) fn release_table_frames(
     RELEASE_BATCHES.fetch_add(1, Ordering::AcqRel);
     let mut holds = FRAME_HOLDS.lock();
     let mut allocator = ALLOCATOR.lock();
-    for frame in frames {
-        let accepted = frame.0.is_multiple_of(PAGE_SIZE)
+    let count = frames.len().min(TABLE_RELEASE_BATCH);
+    let batch = frames.get(..count).unwrap_or(&[]);
+    for frame in batch {
+        let rejected_by_test = test_release_rejected();
+        let accepted = !rejected_by_test
+            && frame.0.is_multiple_of(PAGE_SIZE)
             && holds.as_mut().is_some_and(|table| {
                 table.transition_table(frame.0, TABLE_DETACHED, TABLE_RELEASING)
             });
         if !accepted {
-            rejected.push(PagePhysAddr(frame.0));
+            let _ = rejected.push(*frame);
             continue;
         }
         test_release_pause_point(frame.0);
@@ -895,13 +1179,13 @@ pub(crate) fn release_table_frames(
             if normalized {
                 freed = freed.saturating_add(1);
             } else {
-                rejected.push(PagePhysAddr(frame.0));
+                let _ = rejected.push(*frame);
             }
         } else {
             let _ = holds.as_mut().is_some_and(|table| {
                 table.transition_table(frame.0, TABLE_RELEASING, TABLE_DETACHED)
             });
-            rejected.push(PagePhysAddr(frame.0));
+            let _ = rejected.push(*frame);
         }
     }
     (freed, rejected)
@@ -942,20 +1226,16 @@ pub(crate) fn alloc_forward_frame() -> Option<PhysAddr> {
 ///
 /// A contiguous run cannot use frames that a CPU is holding in its local magazine, so the
 /// pressure path drains them first (FreeBSD `cache_drain` bounds the per-CPU bucket before the
-/// zone allocates). The lock order is the documented local magazine then allocator.
-fn drain_local_magazines() -> u64 {
+/// zone allocates). The caller holds the allocator lock; locking order is allocator -> magazine.
+fn drain_local_magazines(state: &mut State) -> u64 {
     let mut drained = 0u64;
-    for magazine in &LOCAL {
+    for (cpu, magazine) in LOCAL.iter().enumerate() {
         let mut local = magazine.lock();
         if local.len == 0 {
             continue;
         }
-        let mut state = ALLOCATOR.lock();
-        let Some(state) = state.as_mut() else {
-            break;
-        };
         let mut moved = 0u64;
-        while let Some(frame) = local.pop() {
+        while let Some(frame) = local.pop(cpu) {
             if state.pool.free_frame(frame).is_ok() {
                 moved = moved.saturating_add(1);
             }
@@ -984,9 +1264,9 @@ pub fn alloc_contiguous_range(
 ) -> Option<PhysAddr> {
     // Return stranded local frames first so their physical space is visible to the contiguous
     // walk; the drain is bounded by the magazine capacity and CPU count.
-    drain_local_magazines();
-    let mut state = ALLOCATOR.lock();
-    let state = state.as_mut()?;
+    let mut guard = ALLOCATOR.lock();
+    let state = guard.as_mut()?;
+    let _ = drain_local_magazines(state);
     let result = state
         .pool
         .alloc_contiguous_range(pages, align_pages, min_frame, max_frame)
@@ -1176,20 +1456,22 @@ impl State {
     }
 
     fn free(&mut self, frame: u64) -> Result<(), FreeError> {
-        match self.pool.state(frame) {
+        let state = match self.pool.state(frame) {
             None => return Err(FreeError::OutOfRange),
             Some(FrameState::Free) => return Err(FreeError::DoubleFree),
-            Some(FrameState::Reserved) => {
-                // Loader/ACPI reclaim: release a managed reservation through the pool.
-                return self
-                    .pool
-                    .release_frame(frame)
-                    .map_err(|_| FreeError::OutOfRange);
-            }
-            Some(FrameState::Allocated) => {}
-        }
-        if self.cache.contains(frame) {
+            Some(state) => state,
+        };
+        // A frame still held by any free inventory (per-CPU cache/remote queue or local
+        // magazine) is not allocated to the caller and cannot be returned again.
+        if self.cache.contains(frame) || contains_local(frame) {
             return Err(FreeError::DoubleFree);
+        }
+        if state == FrameState::Reserved {
+            // Loader/ACPI reclaim: release a managed reservation through the pool.
+            return self
+                .pool
+                .release_frame(frame)
+                .map_err(|_| FreeError::OutOfRange);
         }
         if self.percpu {
             let cpu = crate::sched::smp::percpu::this_cpu();
@@ -1328,7 +1610,42 @@ pub fn free_range(base: u64, len: u64) -> u64 {
             .as_ref()
             .and_then(|table| table.table_state(frame.saturating_mul(PAGE_SIZE)))
             .is_some_and(|state| state != TABLE_NORMAL);
-        if !table_owned && state.pool.release_frame(frame).is_ok() {
+        if !table_owned && state.free(frame).is_ok() {
+            freed = freed.saturating_add(1);
+        }
+        offset = offset.saturating_add(1);
+    }
+    freed
+}
+
+/// Loader/ACPI reclaim: release only frames that remain in the reserved pool state.
+///
+/// A wrongly classified loader region must not free a live allocation; generic returns of
+/// allocated frames use [`free_range`].
+pub(crate) fn reclaim_reserved_range(base: u64, len: u64) -> u64 {
+    if !base.is_multiple_of(PAGE_SIZE) {
+        return 0;
+    }
+    let frames = len >> 12;
+    let mut freed = 0u64;
+    let holds = FRAME_HOLDS.lock();
+    let mut state = ALLOCATOR.lock();
+    let Some(state) = state.as_mut() else {
+        return 0;
+    };
+    let mut offset = 0u64;
+    while offset < frames {
+        let frame = (base >> 12).saturating_add(offset);
+        let table_owned = holds
+            .as_ref()
+            .and_then(|table| table.table_state(frame.saturating_mul(PAGE_SIZE)))
+            .is_some_and(|state| state != TABLE_NORMAL);
+        if !table_owned
+            && state.pool.state(frame) == Some(FrameState::Reserved)
+            && !state.cache.contains(frame)
+            && !contains_local(frame)
+            && state.pool.release_frame(frame).is_ok()
+        {
             freed = freed.saturating_add(1);
         }
         offset = offset.saturating_add(1);

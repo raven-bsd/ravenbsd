@@ -61,6 +61,8 @@ impl FakeAlloc {
 }
 
 impl FrameAllocator for FakeAlloc {
+    type Token = ();
+
     fn allocate(&mut self) -> Option<PhysAddr> {
         let frame = match self.free.pop() {
             Some(frame) => frame,
@@ -537,7 +539,7 @@ fn new_address_space_copies_the_upper_half() {
                 PageSize::Size4K,
             )
             .unwrap();
-        mapper.new_address_space(root_frame).unwrap()
+        mapper.new_address_space(root_frame).unwrap().root
     });
     let source = PageTable::new(root_frame, 3);
     let destination = PageTable::new(new_root, 3);

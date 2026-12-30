@@ -82,6 +82,8 @@ impl FakeAlloc {
 }
 
 impl FrameAllocator for FakeAlloc {
+    type Token = ();
+
     fn allocate(&mut self) -> Option<PhysAddr> {
         let frame = match self.free.pop() {
             Some(frame) => frame,
@@ -109,20 +111,24 @@ impl FrameAllocator for FakeAlloc {
         self.free.push(number);
     }
 
-    fn free_unlinked(&mut self, frame: PhysAddr) {
+    fn free_unlinked(&mut self, frame: PhysAddr, _token: ()) {
         self.free_unlinked_calls = self.free_unlinked_calls.saturating_add(1);
         self.free(frame);
     }
 
-    fn table_linked(&mut self, _frame: PhysAddr) -> bool {
+    fn table_linked(&mut self, frame: PhysAddr, token: ()) -> Result<(), (PhysAddr, ())> {
         let call = self.linked_calls;
         self.linked_calls = self.linked_calls.saturating_add(1);
-        self.reject_link_at != Some(call)
+        if self.reject_link_at == Some(call) {
+            Err((frame, token))
+        } else {
+            Ok(token)
+        }
     }
 
-    fn table_unlinked(&mut self, _frame: PhysAddr) -> bool {
+    fn table_unlinked(&mut self, _frame: PhysAddr, token: ()) -> Result<(), (PhysAddr, ())> {
         self.unlinked_calls = self.unlinked_calls.saturating_add(1);
-        true
+        Ok(token)
     }
 }
 

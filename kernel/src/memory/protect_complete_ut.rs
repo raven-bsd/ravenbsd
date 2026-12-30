@@ -328,3 +328,64 @@ fn asid_rollover_retains_active_and_reclaims_inactive() {
         "an inactive ASID was never reclaimed after rollover"
     );
 }
+
+#[test]
+fn ownership_closure_invariants_are_enforced_in_production_sources() {
+    let aspace = include_str!("aspace.rs");
+    let paging = include_str!("paging.rs");
+    let backend = include_str!("paging_backend.rs");
+    let frame = include_str!("frame.rs");
+    let table_retire = include_str!("table_retire.rs");
+    let cache = include_str!("../../../crates/raven-frames/src/cache.rs");
+
+    // Removal authority: only the address-space owner capability constructs the identity-bound
+    // backend, and the ordinary backend components expose no construction literal.
+    assert!(aspace.contains("pub(crate) struct OwnerMapperCapability"));
+    assert!(aspace.contains("KernelMapperBackend::new(&OwnerMapperCapability::new())"));
+    assert!(paging.contains("pub(crate) fn with_root_mapper"));
+    assert!(backend.contains("pub(super) fn new_components"));
+    assert!(backend.contains("pub(super) fn new_owner_components"));
+    assert!(!backend.contains("pub struct KernelFrameAllocator;"));
+    assert!(backend.contains("impl_kernel_frame_allocator!(KernelFrameAllocator, |_frame| None)"));
+    assert!(
+        backend.contains(
+            "impl_kernel_frame_allocator!(OwnerFrameAllocator, frame::mark_table_detached)"
+        )
+    );
+
+    // Construction authority: opaque tokens and strict phases replace PA-only reverse
+    // transitions; published frames cannot return to construction.
+    assert!(frame.contains("pub struct TableToken"));
+    assert!(frame.contains("enum TableTokenPhase"));
+    assert!(frame.contains("TABLE_ADMITTED"));
+    assert!(!frame.contains("fn mark_table_unlinked"));
+    assert!(frame.contains("pub(crate) fn admit_table_frame"));
+    assert!(frame.contains("pub(crate) fn rollback_admitted_frame"));
+    assert!(frame.contains("pub(crate) fn publish_admitted_frame"));
+    assert!(frame.contains("pub(crate) fn free_unlinked_table_frame"));
+    assert!(frame.contains("token.phase != TableTokenPhase::Construction"));
+    assert!(frame.contains("token.phase != TableTokenPhase::Admitted"));
+    assert!(frame.contains("token.phase != TableTokenPhase::Detached"));
+
+    // Rejection/quarantine: fixed inline batch storage, quarantine after unlocking.
+    assert!(frame.contains("pub(crate) const TABLE_RELEASE_BATCH: usize = 32"));
+    assert!(frame.contains("pub struct RejectedTableBatch"));
+    assert!(!frame.contains("PageList"));
+    assert!(table_retire.contains("rejected_tables: frame::RejectedTableBatch"));
+    assert!(!table_retire.contains("let mut rejected_frames = PageList::new()"));
+    assert!(table_retire.contains("quarantine_rejected_tables(batch_rejected)"));
+
+    // Duplicate release: every generic return checks cache and local magazine inventory; loader
+    // reclaim is reserved-only.
+    assert!(frame.contains("if self.cache.contains(frame) || contains_local(frame)"));
+    assert!(frame.contains("fn reclaim_reserved_range"));
+    assert!(paging.contains("frame::reclaim_reserved_range"));
+    assert!(cache.contains("if self.contains(frame) {"));
+
+    // Deterministic contention: the pause waits for an observed contended acquisition with a
+    // bounded timeout rather than a fixed sleep.
+    assert!(frame.contains("test_observe_release_contention"));
+    assert!(frame.contains("TEST_RELEASE_CONTENTION_OBSERVED"));
+    assert!(frame.contains("CONTENTION_TIMEOUT_NS"));
+    assert!(!frame.contains("25_000_000"));
+}

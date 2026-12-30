@@ -20,8 +20,6 @@ use raven_abi::layout::aarch64::{USER_END, USER_MIN};
 use raven_abi::layout::x86_64::{USER_END, USER_MIN};
 use raven_abi::types::prot;
 use raven_pager::PageState;
-#[cfg(target_arch = "x86_64")]
-use raven_rmm::Mapper;
 use raven_rmm::page::{NO_EXECUTE, PRESENT};
 use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_vma::{Backing, PAGE_SIZE, Vma, VmaError, Vmas};
@@ -4201,23 +4199,6 @@ fn none_leaf_flags() -> PageFlags {
     PageFlags::from_bits(PRESENT | NO_EXECUTE)
 }
 
-/// Direct-map memory used by the x86-64 software page-table reader.
-///
-/// The wrapper is the production walker's memory backend; it reports each child-table physical
-/// address to the reader lifetime module immediately before the descriptor is accessed, which
-/// gives the deterministic selftest a pre-child suspension point without adding a path that
-/// bypasses the real `Mapper::translate` walk.
-#[cfg(target_arch = "x86_64")]
-struct SoftwareReaderPhysMemory;
-
-#[cfg(target_arch = "x86_64")]
-impl raven_rmm::PhysMemory for SoftwareReaderPhysMemory {
-    fn phys_to_virt(&self, phys: PhysAddr) -> *mut u8 {
-        crate::memory::table_reader::before_table_read(phys);
-        raven_rmm::PhysMemory::phys_to_virt(&paging::KernelPhysMemory, phys)
-    }
-}
-
 /// True when every present leaf in `[address, address + length)` is user-accessible.
 ///
 /// x86-64 `rep movsb` at CPL0 ignores the U/S bit on reads, so `PROT_NONE`'s present
@@ -4232,30 +4213,8 @@ impl raven_rmm::PhysMemory for SoftwareReaderPhysMemory {
 /// this guard is dropped.
 #[cfg(target_arch = "x86_64")]
 pub fn user_range_user_accessible(root: u64, address: u64, length: u64) -> bool {
-    let Some(end) = address.checked_add(length) else {
-        return false;
-    };
     let _reader = crate::memory::table_reader::TableReaderGuard::enter();
-    let mut allocator = paging::KernelFrameAllocator;
-    let memory = SoftwareReaderPhysMemory;
-    let mut tlb = paging::KernelTlb;
-    let Ok(mut mapper) = Mapper::new(PhysAddr(root), &mut allocator, &memory, &mut tlb) else {
-        return false;
-    };
-    let mut page = address & !(PAGE_SIZE - 1);
-    while page < end {
-        let Some(virt) = VirtAddr::new(page) else {
-            return false;
-        };
-        if let Some((_, flags, _)) = mapper.translate(virt)
-            && flags.is_present()
-            && !flags.is_user()
-        {
-            return false;
-        }
-        page = page.saturating_add(PAGE_SIZE);
-    }
-    true
+    paging::user_range_user_accessible_walk(root, address, length)
 }
 
 /// Map one 4 KiB user leaf, seeding the intermediate tables as user-owned for `PROT_NONE`.

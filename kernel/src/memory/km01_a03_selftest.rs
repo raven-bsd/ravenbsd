@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use raven_abi::types::prot;
-use raven_rmm::{Aarch64Encoding, Encoding, PageFlags, PageTable, PhysAddr, VirtAddr};
+use raven_rmm::{Aarch64Encoding, PageFlags, PhysAddr, VirtAddr};
 
 use crate::arch::mmu;
 use crate::boot;
@@ -119,30 +119,21 @@ fn translate_present(space: &mut UserAddressSpace, address: u64) -> bool {
 }
 
 fn record_table_path(root: u64, address: u64, tables: &mut Vec<u64>, step: u32) {
-    let Some(virt) = VirtAddr::new(address) else {
+    if VirtAddr::new(address).is_none() {
         fail(step);
-    };
-    let memory = paging::KernelPhysMemory;
-    let mut table = PageTable::new(PhysAddr(root), (Aarch64Encoding::PAGE_LEVELS - 1) as u8);
-    loop {
-        let index = table.index_of(virt);
-        let Some(entry) = table.entry_acquire(&memory, index) else {
-            fail(step.saturating_add(1));
-        };
-        if !Aarch64Encoding::is_present(entry.raw()) {
-            fail(step.saturating_add(2));
-        }
-        if table.level() == 0 {
-            return;
-        }
-        if !Aarch64Encoding::is_table(entry.raw(), table.level()) {
-            fail(step.saturating_add(3));
-        }
-        let child = entry.address();
-        if child.0 != (root & !(PAGE - 1)) && !tables.contains(&child.0) {
+    }
+    let (path, error) = paging::collect_table_path::<Aarch64Encoding>(PhysAddr(root), address);
+    match error {
+        None => {}
+        Some(paging::TableWalkError::MissingEntry) => fail(step.saturating_add(1)),
+        Some(paging::TableWalkError::NotPresent) => fail(step.saturating_add(2)),
+        Some(paging::TableWalkError::NotTable) => fail(step.saturating_add(3)),
+    }
+    let aligned_root = root & !(PAGE - 1);
+    for child in path {
+        if child.0 != aligned_root && !tables.contains(&child.0) {
             tables.push(child.0);
         }
-        table = PageTable::new(child, table.level().saturating_sub(1));
     }
 }
 

@@ -240,3 +240,16 @@ fn contains_detects_cached_and_remote_frames_and_free_ignores_duplicates() {
     cache.remote_free(&mut buddy, 1, frame);
     assert!(cache.contains(frame));
 }
+
+#[test]
+fn duplicate_remote_free_is_rejected() {
+    buddy!(storage, buddy);
+    let mut cache = Cache::new(1, 0, 24, 1, 8);
+    let frame = cache.alloc(&mut buddy, 0).expect("alloc");
+    assert_eq!(cache.cached_total(), 0);
+    cache.remote_free(&mut buddy, 0, frame);
+    cache.remote_free(&mut buddy, 0, frame);
+    assert_eq!(cache.remote_frames(0), 1, "duplicate remote entry");
+    assert_eq!(cache.alloc(&mut buddy, 0).expect("reused"), frame);
+    assert_eq!(cache.remote_frames(0), 0);
+}

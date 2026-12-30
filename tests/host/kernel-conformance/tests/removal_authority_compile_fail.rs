@@ -130,9 +130,11 @@ mod memory {{
     pub mod frame {{
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub struct PhysAddr(pub u64);
-        pub fn alloc_zeroed_table_frame() -> Option<PhysAddr> {{ None }}
-        pub fn free_unlinked_table_frame(_frame: PhysAddr) -> Result<(), ()> {{ Ok(()) }}
-        pub fn mark_table_live(_frame: PhysAddr) -> bool {{ true }}
+        #[derive(Default)]
+        pub struct TableToken;
+        pub fn alloc_zeroed_table_frame() -> Option<(PhysAddr, TableToken)> {{ None }}
+        pub fn free_unlinked_table_frame(_frame: PhysAddr, _token: TableToken) -> Result<(), ()> {{ Ok(()) }}
+        pub fn mark_table_live(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
     }}
     pub mod root_lifecycle {{
         use core::marker::PhantomData;
@@ -170,6 +172,7 @@ mod memory {{
         use core::ptr;
         pub struct KernelFrameAllocator;
         impl raven_rmm::FrameAllocator for KernelFrameAllocator {{
+            type Token = crate::memory::frame::TableToken;
             fn allocate(&mut self) -> Option<raven_rmm::PhysAddr> {{ None }}
             fn free(&mut self, _frame: raven_rmm::PhysAddr) {{}}
         }}
@@ -183,6 +186,19 @@ mod memory {{
             fn flush_all(&mut self) {{}}
         }}
         pub type KernelMapper<'a> = raven_rmm::Mapper<'a, KernelFrameAllocator, KernelPhysMemory, KernelTlb, raven_rmm::X86_64Encoding>;
+        pub type OwnerKernelMapper<'a> = KernelMapper<'a>;
+        pub struct KernelMapperBackend;
+        impl KernelMapperBackend {{
+            pub fn new(_authority: &crate::memory::aspace::OwnerMapperCapability) -> Self {{ Self }}
+            pub fn mapper<'a>(
+                &'a mut self,
+                _root: raven_rmm::PhysAddr,
+                _identity: u64,
+                _authority: &crate::memory::aspace::OwnerMapperCapability,
+            ) -> Result<OwnerKernelMapper<'a>, raven_rmm::MapError> {{
+                Err(raven_rmm::MapError::OutOfFrames)
+            }}
+        }}
         pub fn kernel_root() -> Option<raven_rmm::PhysAddr> {{ None }}
         pub fn with_kernel_mapper<R>(_operation: impl FnOnce(&mut KernelMapper<'_>) -> R) -> Result<R, raven_rmm::MapError> {{
             Err(raven_rmm::MapError::OutOfFrames)
@@ -279,9 +295,281 @@ fn kernel_owner_and_destruction_boundaries_reject_forbidden_operations() {
             "pub fn bad(t: raven_rmm::DetachedTables, l: memory::root_lifecycle::RootLease<'static>) { let _ = memory::aspace::SealedRemoval { tables: t, lease: l, root: raven_rmm::PhysAddr(4096), incarnation: memory::root_lifecycle::RootIncarnation::from_raw(1) }; }",
             "private",
         ),
+        (
+            "owner_mapper_capability_not_forgeable",
+            "pub fn bad() { let _ = memory::aspace::OwnerMapperCapability { _private: () }; }",
+            "private",
+        ),
     ] {
         let output = compile_kernel_aspace(&root, &rlib, name, body);
         assert!(!output.status.success(), "{name} unexpectedly compiled");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(expected),
+            "{name} failed without expected {expected:?}:\n{stderr}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn compile_kernel_backend(
+    root: &Path,
+    rlib: &Path,
+    name: &str,
+    body: &str,
+) -> std::process::Output {
+    let source_path = root.join(format!("{name}.rs"));
+    let output_path = root.join(format!("{name}.rmeta"));
+    let backend = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../kernel/src/memory/paging_backend.rs")
+        .canonicalize()
+        .expect("production paging_backend.rs");
+    let snippet = format!(
+        r#"#![allow(dead_code, unused_imports)]
+extern crate raven_rmm;
+#[macro_export]
+macro_rules! kprintln {{
+    ($($arg:tt)*) => {{ let _ = format_args!($($arg)*); }};
+}}
+mod memory {{
+    pub mod frame {{
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub struct PhysAddr(pub u64);
+        #[derive(Default)]
+        pub struct TableToken;
+        pub fn alloc_zeroed_frame() -> Option<PhysAddr> {{ None }}
+        pub fn alloc_zeroed_table_frame() -> Option<(PhysAddr, TableToken)> {{ None }}
+        pub fn free_unlinked_table_frame(_frame: PhysAddr, _token: TableToken) -> Result<(), ((), TableToken)> {{ Ok(()) }}
+        pub fn admit_table_frame(_frame: PhysAddr, token: TableToken) -> Result<TableToken, (PhysAddr, TableToken)> {{ Ok(token) }}
+        pub fn rollback_admitted_frame(_frame: PhysAddr, token: TableToken) -> Result<TableToken, (PhysAddr, TableToken)> {{ Ok(token) }}
+        pub fn publish_admitted_frame(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
+        pub fn mark_table_detached(_frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
+        pub fn mark_table_reattached(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
+        pub fn free_frame(_frame: PhysAddr) -> Result<(), ()> {{ Ok(()) }}
+        pub fn phys_to_virt(_frame: PhysAddr) -> *mut u8 {{ core::ptr::null_mut() }}
+    }}
+}}
+#[path = {:?}]
+mod paging_backend;
+{body}
+"#,
+        backend.display().to_string()
+    );
+    fs::write(&source_path, snippet).expect("write backend compile snippet");
+    let deps = rlib.parent().expect("rlib deps directory");
+    Command::new("rustc")
+        .arg("--edition=2024")
+        .arg("--crate-type=lib")
+        .arg("--emit=metadata")
+        .arg("-o")
+        .arg(&output_path)
+        .arg("-L")
+        .arg(format!("dependency={}", deps.display()))
+        .arg("--extern")
+        .arg(format!("raven_rmm={}", rlib.display()))
+        .arg(&source_path)
+        .output()
+        .expect("invoke rustc")
+}
+
+#[test]
+fn kernel_backend_cannot_be_constructed_for_retiring_mutation() {
+    let root = std::env::temp_dir().join(format!("raven-kernel-backend-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create backend compile directory");
+    let exe = std::env::current_exe().expect("current test executable");
+    let deps = exe.parent().expect("test binary directory");
+    let rlib = find_rlib(deps, "libraven_rmm-");
+
+    let positive = compile_kernel_backend(
+        &root,
+        &rlib,
+        "valid_backend_metrics",
+        "pub fn ok() { let _ = paging_backend::page_table_frames(); }",
+    );
+    assert!(
+        positive.status.success(),
+        "production paging_backend control failed to compile:\n{}",
+        String::from_utf8_lossy(&positive.stderr)
+    );
+
+    for (name, body, expected) in [
+        (
+            "forged_identity_mapper",
+            r#"pub fn bad() {
+            let mut alloc = paging_backend::KernelFrameAllocator;
+            let memory = paging_backend::KernelPhysMemory;
+            let mut tlb = paging_backend::KernelTlb;
+            let root = raven_rmm::PhysAddr(4096);
+            let _ = raven_rmm::Mapper::with_identity(root, 7, &mut alloc, &memory, &mut tlb).unwrap();
+            let _ = raven_rmm::DetachedTables::begin_removal(root, 7, 0x400000, 4096).unwrap();
+        }"#,
+            "private",
+        ),
+        (
+            "backend_allocator_literal",
+            "pub fn bad() { let _ = paging_backend::KernelFrameAllocator { _private: () }; }",
+            "private",
+        ),
+        (
+            "backend_memory_literal",
+            "pub fn bad() { let _ = paging_backend::KernelPhysMemory { _private: () }; }",
+            "private",
+        ),
+        (
+            "backend_tlb_literal",
+            "pub fn bad() { let _ = paging_backend::KernelTlb { _private: () }; }",
+            "private",
+        ),
+        (
+            "free_unlinked_without_token",
+            "pub fn bad(alloc: &mut paging_backend::KernelFrameAllocator) { raven_rmm::FrameAllocator::free_unlinked(alloc, raven_rmm::PhysAddr(4096)); }",
+            "arguments",
+        ),
+        (
+            "table_unlinked_without_token",
+            "pub fn bad(alloc: &mut paging_backend::KernelFrameAllocator) { let _ = raven_rmm::FrameAllocator::table_unlinked(alloc, raven_rmm::PhysAddr(4096)); }",
+            "arguments",
+        ),
+        (
+            "table_reattached_without_token",
+            "pub fn bad(alloc: &mut paging_backend::KernelFrameAllocator) { let _ = raven_rmm::FrameAllocator::table_reattached(alloc, raven_rmm::PhysAddr(4096)); }",
+            "arguments",
+        ),
+        (
+            "table_linked_without_token",
+            "pub fn bad(alloc: &mut paging_backend::KernelFrameAllocator) { let _ = raven_rmm::FrameAllocator::table_linked(alloc, raven_rmm::PhysAddr(4096)); }",
+            "arguments",
+        ),
+        (
+            "table_published_without_token",
+            "pub fn bad(alloc: &mut paging_backend::KernelFrameAllocator) { let _ = raven_rmm::FrameAllocator::table_published(alloc, raven_rmm::PhysAddr(4096)); }",
+            "arguments",
+        ),
+    ] {
+        let output = compile_kernel_backend(&root, &rlib, name, body);
+        assert!(
+            !output.status.success(),
+            "{name} unexpectedly compiled:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(expected),
+            "{name} failed without expected {expected:?}:\n{stderr}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn compile_kernel_backend_wrapped(
+    root: &Path,
+    rlib: &Path,
+    name: &str,
+    body: &str,
+) -> std::process::Output {
+    let source_path = root.join(format!("{name}.rs"));
+    let output_path = root.join(format!("{name}.rmeta"));
+    let backend = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../kernel/src/memory/paging_backend.rs")
+        .canonicalize()
+        .expect("production paging_backend.rs");
+    let snippet = format!(
+        r#"#![allow(dead_code, unused_imports)]
+extern crate raven_rmm;
+#[macro_export]
+macro_rules! kprintln {{
+    ($($arg:tt)*) => {{ let _ = format_args!($($arg)*); }};
+}}
+mod memory {{
+    pub mod frame {{
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub struct PhysAddr(pub u64);
+        #[derive(Default)]
+        pub struct TableToken;
+        pub fn alloc_zeroed_frame() -> Option<PhysAddr> {{ None }}
+        pub fn alloc_zeroed_table_frame() -> Option<(PhysAddr, TableToken)> {{ None }}
+        pub fn free_unlinked_table_frame(_frame: PhysAddr, _token: TableToken) -> Result<(), ((), TableToken)> {{ Ok(()) }}
+        pub fn admit_table_frame(_frame: PhysAddr, token: TableToken) -> Result<TableToken, (PhysAddr, TableToken)> {{ Ok(token) }}
+        pub fn rollback_admitted_frame(_frame: PhysAddr, token: TableToken) -> Result<TableToken, (PhysAddr, TableToken)> {{ Ok(token) }}
+        pub fn publish_admitted_frame(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
+        pub fn mark_table_detached(_frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
+        pub fn mark_table_reattached(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
+        pub fn free_frame(_frame: PhysAddr) -> Result<(), ()> {{ Ok(()) }}
+        pub fn phys_to_virt(_frame: PhysAddr) -> *mut u8 {{ core::ptr::null_mut() }}
+    }}
+}}
+mod paging {{
+    #[path = {:?}]
+    mod backend;
+    pub use backend::{{page_table_frames, table_release_failures}};
+}}
+{body}
+"#,
+        backend.display().to_string()
+    );
+    fs::write(&source_path, snippet).expect("write wrapped backend snippet");
+    let deps = rlib.parent().expect("rlib deps directory");
+    Command::new("rustc")
+        .arg("--edition=2024")
+        .arg("--crate-type=lib")
+        .arg("--emit=metadata")
+        .arg("-o")
+        .arg(&output_path)
+        .arg("-L")
+        .arg(format!("dependency={}", deps.display()))
+        .arg("--extern")
+        .arg(format!("raven_rmm={}", rlib.display()))
+        .arg(&source_path)
+        .output()
+        .expect("invoke rustc")
+}
+
+#[test]
+fn kernel_backend_module_is_private_to_paging() {
+    let root =
+        std::env::temp_dir().join(format!("raven-kernel-backend-wrap-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create wrapped backend directory");
+    let exe = std::env::current_exe().expect("current test executable");
+    let deps = exe.parent().expect("test binary directory");
+    let rlib = find_rlib(deps, "libraven_rmm-");
+
+    let positive = compile_kernel_backend_wrapped(
+        &root,
+        &rlib,
+        "valid_wrapped_metrics",
+        "pub fn ok() { let _ = paging::page_table_frames(); }",
+    );
+    assert!(
+        positive.status.success(),
+        "wrapped production backend control failed to compile:\n{}",
+        String::from_utf8_lossy(&positive.stderr)
+    );
+
+    for (name, body, expected) in [
+        (
+            "backend_module_private",
+            "pub fn bad() { let _ = paging::backend::page_table_frames(); }",
+            "private",
+        ),
+        (
+            "new_components_not_reexported",
+            "pub fn bad() { let _ = paging::new_components(); }",
+            "cannot find",
+        ),
+        (
+            "backend_allocator_not_reexported",
+            "pub fn bad() { let _ = paging::KernelFrameAllocator; }",
+            "cannot find",
+        ),
+    ] {
+        let output = compile_kernel_backend_wrapped(&root, &rlib, name, body);
+        assert!(
+            !output.status.success(),
+            "{name} unexpectedly compiled:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.contains(expected),

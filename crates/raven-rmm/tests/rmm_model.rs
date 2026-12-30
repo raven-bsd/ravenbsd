@@ -97,6 +97,8 @@ impl FakeAlloc {
 }
 
 impl FrameAllocator for FakeAlloc {
+    type Token = ();
+
     fn allocate(&mut self) -> Option<PhysAddr> {
         let frame = match self.free.pop() {
             Some(frame) => frame,
@@ -526,7 +528,10 @@ fn new_address_space_frees_the_new_root_on_direct_map_failure() {
         let root = harness.root;
         let before = harness.alloc.freed_count();
         harness.with(|mapper| {
-            assert_eq!(mapper.new_address_space(root), Err(MapError::OutOfFrames));
+            assert_eq!(
+                mapper.new_address_space(root).map(|space| space.root),
+                Err(MapError::OutOfFrames)
+            );
         });
         assert_eq!(
             harness.alloc.freed_count(),

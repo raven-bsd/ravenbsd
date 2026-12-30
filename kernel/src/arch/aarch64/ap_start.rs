@@ -14,7 +14,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use raven_rmm::{Mapper, PageFlags, PageSize, PhysAddr, VirtAddr};
+use raven_rmm::{PageFlags, PageSize, PhysAddr, VirtAddr};
 
 use crate::kprintln;
 use crate::memory::{frame, paging};
@@ -209,21 +209,19 @@ fn read_mailbox(index: usize) -> u64 {
 /// Build the low identity root for the stub's physical code page.
 fn identity_root(stub_phys: u64) -> Option<u64> {
     let root = frame::alloc_zeroed_frame()?;
-    let mut allocator = paging::KernelFrameAllocator;
-    let memory = paging::KernelPhysMemory;
-    let mut tlb = paging::KernelTlb;
-    let mut mapper: paging::KernelMapper<'_> =
-        Mapper::with_encoding(PhysAddr(root.0), &mut allocator, &memory, &mut tlb).ok()?;
     let block = stub_phys & !(0x20_0000 - 1);
     let virt = VirtAddr::new(block)?;
-    mapper
-        .map(
-            virt,
-            PhysAddr(block),
-            PageFlags::kernel_rx(),
-            PageSize::Size2M,
-        )
-        .ok()?;
+    paging::with_root_mapper(PhysAddr(root.0), |mapper| {
+        mapper
+            .map(
+                virt,
+                PhysAddr(block),
+                PageFlags::kernel_rx(),
+                PageSize::Size2M,
+            )
+            .ok()
+    })
+    .ok()??;
     Some(root.0)
 }
 

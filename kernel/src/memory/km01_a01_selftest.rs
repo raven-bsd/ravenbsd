@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::prot;
-use raven_rmm::{Encoding, PageTable, PhysAddr, VirtAddr, X86_64Encoding};
+use raven_rmm::{PhysAddr, VirtAddr, X86_64Encoding};
 use raven_usercopy::UserSlice;
 
 use crate::boot;
@@ -121,28 +121,16 @@ fn unmap_page(address: u64, step: u32) -> crate::memory::uspace::UnmapDeferred {
 
 /// Collect the three intermediate table frames that a last-leaf unmap detaches.
 fn table_path(root: PhysAddr, address: u64, step: u32) -> [u64; 3] {
-    let memory = paging::KernelPhysMemory;
-    let Some(virt) = VirtAddr::new(address) else {
+    if VirtAddr::new(address).is_none() {
         fail(step);
-    };
-    let mut table = PageTable::new(root, (X86_64Encoding::PAGE_LEVELS - 1) as u8);
+    }
+    let (path, error) = paging::collect_table_path::<X86_64Encoding>(root, address);
+    if error.is_some() || path.len() != 3 {
+        fail(step.saturating_add(1));
+    }
     let mut frames = [0u64; 3];
-    let mut index = 0usize;
-    while index < 3 {
-        let entry = match table.entry_acquire(&memory, table.index_of(virt)) {
-            Some(entry) => entry,
-            None => fail(step.saturating_add(1)),
-        };
-        if !X86_64Encoding::is_present(entry.raw())
-            || !X86_64Encoding::is_table(entry.raw(), table.level())
-        {
-            fail(step.saturating_add(2));
-        }
-        if let Some(slot) = frames.get_mut(index) {
-            *slot = entry.address().0;
-        }
-        table = PageTable::new(entry.address(), table.level().saturating_sub(1));
-        index = index.saturating_add(1);
+    for (slot, child) in frames.iter_mut().zip(path.iter()) {
+        *slot = child.0;
     }
     frames
 }
@@ -238,13 +226,11 @@ fn translate_mapping(
     root: u64,
     address: u64,
 ) -> Result<Option<(PhysAddr, raven_rmm::PageFlags)>, ()> {
-    let mut allocator = paging::KernelFrameAllocator;
-    let memory = paging::KernelPhysMemory;
-    let mut tlb = paging::KernelTlb;
-    let mut mapper = raven_rmm::Mapper::new(PhysAddr(root), &mut allocator, &memory, &mut tlb)
-        .map_err(|_| ())?;
     let virt = VirtAddr::new(address).ok_or(())?;
-    Ok(mapper.translate(virt).map(|(phys, flags, _)| (phys, flags)))
+    paging::with_root_mapper(PhysAddr(root), |mapper| {
+        mapper.translate(virt).map(|(phys, flags, _)| (phys, flags))
+    })
+    .map_err(|_| ())
 }
 
 fn publication_releaser_entry() {
