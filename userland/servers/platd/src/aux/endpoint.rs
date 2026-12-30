@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Packet endpoint shared by the sole platform dispatcher and AUX worker.
 use super::{AuxInterrupt, Error, LevelIrq, now};
-use crate::{
-    control::{JOB, STARTING},
-    host::Lease,
-};
+use crate::{control::JOB, host::Lease};
 use core::sync::atomic::{AtomicU16, Ordering};
 use pi4_radio::hci::MAX_FRAME;
 use raven_abi::{errno::Errno, types::Handle};
@@ -87,8 +84,7 @@ pub(super) fn closed() -> bool {
 
 pub(super) fn retire() {
     let mut slot = CHANNEL.lock();
-    JOB.store(STARTING, Ordering::Release);
-    let old = slot.take();
+    let old = crate::host::retire(&JOB, &mut *slot);
     drop(slot);
     if let Some(ch) = old {
         NOTIFY.notify();

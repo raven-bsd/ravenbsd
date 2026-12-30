@@ -95,6 +95,133 @@ impl Mailbox for Expander<'_> {
     }
 }
 
+#[cfg(feature = "bluetooth-service")]
+#[test]
+fn last_close_and_fatal_error_shut_down_before_any_reload() {
+    use crate::{
+        control::{IDLE, STARTING},
+        host::{Lease, retire},
+        recovery::controller_epoch,
+    };
+    use core::sync::atomic::{AtomicU32, Ordering};
+    for (fatal, stuck) in [(false, false), (true, false), (false, true)] {
+        let events = RefCell::new(Vec::new());
+        let mut board = Expander {
+            events: &events,
+            raw: true,
+            inverted: false,
+            stuck,
+        };
+        let gpio = ShutdownGpio::from_cells(2, 0).unwrap();
+        let time = Cell::new(0);
+        let now = || Ok(time.get());
+        let delay = |ms| {
+            time.set(time.get() + ms);
+            Ok(())
+        };
+        let state = AtomicU32::new(IDLE);
+        let slot = RefCell::new(Some(Lease::claim(&state, 17, 1021).unwrap()));
+        let release = || {
+            drop(retire(&state, &mut *slot.borrow_mut()));
+        };
+        let unavailable = || {
+            assert!(slot.borrow().is_none());
+            assert_eq!(state.load(Ordering::Acquire), STARTING);
+            assert!(matches!(Lease::claim(&state, 18, 1021), Err(Errno::EBUSY)));
+        };
+        let result = controller_epoch(
+            gpio,
+            &mut board,
+            false,
+            |_| Ok(()),
+            |_, ()| {
+                if fatal {
+                    return Err(Error::Transport);
+                }
+                slot.borrow_mut().as_mut().unwrap().closed = true;
+                Ok(())
+            },
+            release,
+            now,
+            delay,
+        );
+        unavailable();
+        assert_eq!(&*events.borrow(), &["power off", "readback"]);
+        if stuck {
+            assert_eq!(result, Err(RecoveryError::Mailbox(Errno::EIO)));
+            continue;
+        }
+        assert_eq!(
+            result.unwrap(),
+            if fatal { Err(Error::Transport) } else { Ok(()) }
+        );
+        assert!(!board.raw);
+        for error in [Errno::ENOENT, Errno::EBADMSG] {
+            let result = controller_epoch(
+                gpio,
+                &mut board,
+                true,
+                |m| {
+                    unavailable();
+                    assert!(!m.raw);
+                    Err(RecoveryError::Firmware(error))
+                },
+                |_, ()| -> Result<(), Error> { panic!("unverified firmware") },
+                release,
+                now,
+                delay,
+            );
+            assert_eq!(result, Err(RecoveryError::Firmware(error)));
+            assert!(!board.raw);
+            unavailable();
+        }
+        // A failed download, even the final allowed attempt, ends powered off.
+        let result = controller_epoch(
+            gpio,
+            &mut board,
+            true,
+            |_| Ok(()),
+            |m, ()| {
+                assert!(m.raw);
+                unavailable();
+                Err::<(), _>(Error::Timeout)
+            },
+            release,
+            now,
+            delay,
+        );
+        assert_eq!(result, Ok(Err(Error::Timeout)));
+        unavailable();
+        assert!(!board.raw);
+        // Simulate fresh valid initialization and the worker publishing ready.
+        controller_epoch(
+            gpio,
+            &mut board,
+            true,
+            |m| {
+                assert!(!m.raw);
+                Ok(())
+            },
+            |m, ()| {
+                assert!(m.raw);
+                unavailable();
+                state.store(IDLE, Ordering::Release);
+                let next = Lease::claim(&state, 18, 1021).unwrap();
+                assert_eq!(next.check(17), Err(Errno::EPIPE));
+                *slot.borrow_mut() = Some(next);
+                Ok(())
+            },
+            release,
+            now,
+            delay,
+        )
+        .unwrap()
+        .unwrap();
+        unavailable();
+        assert!(!board.raw);
+    }
+}
+
 #[test]
 fn recovers_only_after_verified_power_cycle_and_matching_rom() {
     for (inverted, stuck, early, wrong_rom) in [

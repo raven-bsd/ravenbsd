@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Private AUX worker. `plat:bluetooth` exposes only bounded diagnostics;
 //! the single scheme dispatcher never waits for a controller or firmware.
-use super::{AuxInterrupt, Errno, Error, Mailbox, OwnedAux, ShutdownGpio, endpoint, now, uart};
+use super::{AuxInterrupt, Errno, Error, OwnedAux, endpoint, now, uart};
 use crate::control::HOST;
 use crate::control::{
     CANCEL, IDLE, JOB, OFFLINE, OPERATING_RATE, RECOVERY_TEST, STARTING, fallback,
 };
+use crate::recovery::RecoveryError;
 use alloc::{format, string::String, vec};
 use core::{fmt::Write, sync::atomic::Ordering};
 use pi4_radio::{
     discovery::{Devices, Scan},
     hci::{Link, MAX_FRAME},
 };
+use raven_pi4::bluetooth::ShutdownGpio;
 use raven_pi4::{
     bluetooth::{AuxRx, PATCH, Timing, acl_buffers},
     radio::{H4, PI4_B},
 };
+use raven_plat::Mailbox;
 use raven_rt::console_println;
 use raven_scheme::{Client, SpinLock};
 /// Submit a bounded operation from the platform dispatcher.
@@ -92,56 +95,73 @@ impl OwnedAux {
         let mut failures = 0;
         let mut devices = Devices::default();
         loop {
+            let short_install = core::mem::take(&mut test_recovery);
             let mount_deadline = now()? + 120_000;
-            let patch = loop {
-                match pi4_radio::firmware::bluetooth(&Client::new(), PI4_B, &mut space, || {
-                    if now().is_ok_and(|t| t < mount_deadline) {
-                        Ok(())
-                    } else {
-                        Err(Errno::ETIMEDOUT)
-                    }
-                }) {
-                    Ok(p) => break p,
-                    Err(e)
-                        if matches!(
-                            e,
-                            Errno::ENOENT | Errno::ENODEV | Errno::ENOSYS | Errno::EAGAIN
-                        ) && now()? < mount_deadline =>
-                    {
-                        delay(500)?
-                    }
+            let result = loop {
+                let attempt = crate::recovery::controller_epoch(
+                    gpio,
+                    mailbox,
+                    reset,
+                    |mailbox| {
+                        let patch = pi4_radio::firmware::bluetooth(
+                            &Client::new(),
+                            PI4_B,
+                            &mut space,
+                            || {
+                                if now().is_ok_and(|t| t < mount_deadline) {
+                                    Ok(())
+                                } else {
+                                    Err(Errno::ETIMEDOUT)
+                                }
+                            },
+                        )
+                        .map_err(RecoveryError::Firmware)?;
+                        if clock(mailbox).map_err(RecoveryError::Controller)? != hz {
+                            return Err(RecoveryError::Controller(Error::Transport));
+                        }
+                        Ok(patch)
+                    },
+                    |mailbox, patch| {
+                        if reset {
+                            health.reset += 1;
+                            console_println!("platd: BT recovering at bootstrap speed");
+                            self.identify(hz, 6500)?.patch.ok_or(Error::Identity)?;
+                        }
+                        let result = self.session(
+                            mailbox,
+                            hz,
+                            &mut rate,
+                            patch,
+                            &mut devices,
+                            &health,
+                            short_install,
+                        );
+                        // An install failure can precede construction of the IRQ pipe.
+                        // A UART error still returns through controller_epoch's BT_ON shutdown.
+                        uart(&mut self.registers).quiesce()?;
+                        result
+                    },
+                    endpoint::retire,
+                    now,
+                    |ms| raven_rt::nanosleep(ms * 1_000_000).map_err(|_| Error::Transport),
+                );
+                match attempt {
+                    Ok(result) => break result,
+                    Err(RecoveryError::Firmware(
+                        Errno::ENOENT | Errno::ENODEV | Errno::ENOSYS | Errno::EAGAIN,
+                    )) if now()? < mount_deadline => delay(500)?,
                     Err(e) => {
-                        console_println!("platd: BT UFS verification: {e:?}");
-                        return Err(Error::Firmware);
+                        console_println!("platd: BT verification or power control failed: {e:?}");
+                        return Err(match e {
+                            RecoveryError::Controller(error) => error,
+                            RecoveryError::Firmware(_) => Error::Firmware,
+                            RecoveryError::Mailbox(_) => Error::Transport,
+                        });
                     }
                 }
             };
-            if clock(mailbox)? != hz {
-                return Err(Error::Transport);
-            }
-            if reset {
-                health.reset += 1;
-                console_println!("platd: BT recovering at bootstrap speed");
-                self.recover(mailbox, gpio, hz, 6500).map_err(|e| {
-                    console_println!("platd: BT recovery failed: {e:?}");
-                    match e {
-                        crate::recovery::RecoveryError::Controller(error) => error,
-                        _ => Error::Transport,
-                    }
-                })?;
-            }
+            console_println!("platd: BT shutdown verified");
             reset = true;
-            let short_install = core::mem::take(&mut test_recovery);
-            let result = self.session(
-                mailbox,
-                hz,
-                &mut rate,
-                patch,
-                &mut devices,
-                &health,
-                short_install,
-            );
-            endpoint::retire();
             match result {
                 Ok(next) => {
                     test_recovery = next == RECOVERY_TEST;

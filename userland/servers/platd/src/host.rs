@@ -7,6 +7,13 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use pi4_radio::hci::MAX_FRAME;
 use raven_abi::errno::Errno;
 
+/// Called under the channel lock. Exclude new opens before dropping the
+/// old file and keep them excluded through firmware and ROM verification.
+pub(super) fn retire<T>(state: &AtomicU32, slot: &mut Option<T>) -> Option<T> {
+    state.store(crate::control::STARTING, Ordering::Release);
+    slot.take()
+}
+
 pub(super) fn admission<const N: usize>(
     link: &pi4_radio::hci::Link,
     h4: &raven_pi4::radio::H4<N>,

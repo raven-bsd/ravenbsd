@@ -95,8 +95,12 @@ on successful write, never on a failed submission.
   UART failure or a stalled transmission retires the lease and wakes the
   reader. Stale handles fail with `EPIPE`; close and reopen. A fresh open
   uses a new cookie. Never replay a packet or carry credits across opens.
-  The platform resets only BT_ON, verifies ROM and firmware again and
-  restores operational speed before accepting another claim. Allow time
+  The platform retires the handle and deasserts only BT_ON, checking
+  readback before consulting the retry budget or reading firmware again.
+  BT_ON stays inactive during verification. A failed shutdown is logged
+  and leaves the endpoint offline; physical power state is then uncertain.
+  Only after successful verification does the worker enable BT_ON, check
+  ROM identity, reload and restore speed before another claim. Allow time
   for firmware loading (about 11 s on the tested board).
 * `raven bluetooth status`, `stats` and `devices` show the last standalone
   snapshot with an ownership marker. Scan, cancel, reset, baud and benchmark

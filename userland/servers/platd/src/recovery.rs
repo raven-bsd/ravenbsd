@@ -76,6 +76,8 @@ fn set_power(mailbox: &mut impl Mailbox, gpio: ShutdownGpio, enabled: bool) -> R
 /// Recovery failure. No UART object is returned on either error.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RecoveryError {
+    /// Firmware could not be obtained or authenticated before enabling BT_ON.
+    Firmware(Errno),
     /// Firmware rejected the operation or the readback did not agree.
     Mailbox(Errno),
     /// UART, deadline or controller identification failed.
@@ -135,24 +137,64 @@ pub(crate) fn cycle_power(
     mut now: impl FnMut() -> Result<u64, Error>,
     mut delay: impl FnMut(u64) -> Result<(), Error>,
 ) -> Result<(), RecoveryError> {
-    use RecoveryError::{Controller, Mailbox};
+    use RecoveryError::Controller;
     for powered in [false, true] {
         if deadline_ms.saturating_sub(now().map_err(Controller)?) <= POWER_SETTLE_MS {
             return Err(Controller(Error::Timeout));
         }
-        set_power(mailbox, gpio, powered).map_err(Mailbox)?;
-        let start = now().map_err(Controller)?;
-        if deadline_ms.saturating_sub(start) <= POWER_SETTLE_MS {
-            return Err(Controller(Error::Timeout));
-        }
-        delay(POWER_SETTLE_MS).map_err(Controller)?;
-        let end = now().map_err(Controller)?;
-        if end >= deadline_ms || end.saturating_sub(start) < POWER_SETTLE_MS {
-            return Err(Controller(Error::Timeout));
-        }
-        if gpio_level(mailbox, gpio.offset()).map_err(Mailbox)? != gpio.level(powered) {
-            return Err(Mailbox(Errno::EIO));
-        }
+        transition(mailbox, gpio, powered, deadline_ms, &mut now, &mut delay)?;
     }
     Ok(())
+}
+
+fn transition(
+    mailbox: &mut impl Mailbox,
+    gpio: ShutdownGpio,
+    powered: bool,
+    deadline_ms: u64,
+    mut now: impl FnMut() -> Result<u64, Error>,
+    mut delay: impl FnMut(u64) -> Result<(), Error>,
+) -> Result<(), RecoveryError> {
+    use RecoveryError::{Controller, Mailbox};
+    // Even a broken time source must not prevent the shutdown write.
+    set_power(mailbox, gpio, powered).map_err(Mailbox)?;
+    let start = now().map_err(Controller)?;
+    if deadline_ms.saturating_sub(start) <= POWER_SETTLE_MS {
+        return Err(Controller(Error::Timeout));
+    }
+    delay(POWER_SETTLE_MS).map_err(Controller)?;
+    let end = now().map_err(Controller)?;
+    if end >= deadline_ms || end.saturating_sub(start) < POWER_SETTLE_MS {
+        return Err(Controller(Error::Timeout));
+    }
+    if gpio_level(mailbox, gpio.offset()).map_err(Mailbox)? != gpio.level(powered) {
+        return Err(Mailbox(Errno::EIO));
+    }
+    Ok(())
+}
+
+/// Run one verified controller session. The initial ROM is already powered;
+/// every subsequent verification runs with BT_ON held inactive. Returning
+/// the session result (even a terminal error) requires verified shutdown.
+#[cfg(all(feature = "bluetooth-service", any(test, target_os = "none")))]
+pub(crate) fn controller_epoch<M: Mailbox, P, T>(
+    gpio: ShutdownGpio,
+    mailbox: &mut M,
+    restart: bool,
+    verify: impl FnOnce(&mut M) -> Result<P, RecoveryError>,
+    run: impl FnOnce(&mut M, P) -> Result<T, Error>,
+    retire: impl FnOnce(),
+    mut now: impl FnMut() -> Result<u64, Error>,
+    mut delay: impl FnMut(u64) -> Result<(), Error>,
+) -> Result<Result<T, Error>, RecoveryError> {
+    let patch = verify(mailbox)?;
+    let result = if restart {
+        transition(mailbox, gpio, true, u64::MAX, &mut now, &mut delay)
+    } else {
+        Ok(())
+    }
+    .map(|()| run(mailbox, patch));
+    retire();
+    transition(mailbox, gpio, false, u64::MAX, now, delay)?;
+    result
 }
