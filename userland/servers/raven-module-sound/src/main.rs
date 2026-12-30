@@ -501,6 +501,29 @@ struct Sound<M> {
 }
 
 impl<M: Master> Sound<M> {
+    // The Equaliser tab has no volume widgets to collect button events.
+    // Keep the preview's USB levels across a switch, and sample the active
+    // device again at review and commit for presses after the last edit.
+    fn with_button_levels(&self, draft: &Value) -> Result<Settings> {
+        let mut s = settings(draft)?;
+        let id = selection(draft)?;
+        if draft["tab"] == TABS[1]
+            && id != 0
+            && let Some(p) = &self.preview
+        {
+            let levels =
+                if p.selected == id && self.master.routes()?.0 == id && self.master.active_usb()? {
+                    self.master.read()?
+                } else {
+                    p.levels.get(id)
+                };
+            let mut record = s.get(id);
+            record[..2].copy_from_slice(&levels[..2]);
+            s.set(id, record).ok_or_else(invalid)?;
+        }
+        Ok(s)
+    }
+
     fn review(&self, draft: &Value) -> Result<Value> {
         let s = settings(draft)?;
         let available = self.master.routes()?.0;
@@ -662,8 +685,10 @@ impl<M: Master> SetupModule for Sound<M> {
         let running = model(&s, id, selectable)?;
         Ok(ProbeResult {
             class: "sound".into(),
+            // Only a competing save invalidates the draft. Consumer Control
+            // events and fallback routes change the observed mixer state.
             revision: format!(
-                "{:?}:{original:?}",
+                "{:?}",
                 saved
                     .as_ref()
                     .map(|s| (s.default_id, s.entries(), &persistent["equalisers"]))
@@ -970,7 +995,7 @@ impl<M: Master> SetupModule for Sound<M> {
             return Ok(InvokeResult::mutation(""));
         }
         let tab = draft.get("tab").cloned();
-        let mut s = settings(draft)?;
+        let mut s = self.with_button_levels(draft)?;
         let switching = args.get("destination").is_some();
         let id = if switching {
             self.resolve(args)?
@@ -1002,8 +1027,11 @@ impl<M: Master> SetupModule for Sound<M> {
 
     fn plan(&self, base: &ProbeResult, draft: &Value) -> Result<ModulePlan> {
         record(draft)?;
-        let mut content = draft.clone();
-        content.as_object_mut().ok_or_else(invalid)?.remove("tab");
+        let content = model(
+            &self.with_button_levels(draft)?,
+            selection(draft)?,
+            draft.get("profiles").is_some(),
+        )?;
         let draft = &content;
         let mut plan = ModulePlan {
             diff: vec![],
@@ -1050,7 +1078,7 @@ impl<M: Master> SetupModule for Sound<M> {
     }
 
     fn apply(&mut self, draft: &Value, _: &[PlanStep], _: &Value) -> Result<ModuleApplied> {
-        let value = settings(draft)?;
+        let value = self.with_button_levels(draft)?;
         let id = selection(draft)?;
         self.save(&value)?;
         self.master.install(&value, id)?;

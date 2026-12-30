@@ -240,6 +240,66 @@ fn applying_usb_preserves_level_edits_and_compensation_restores_analogue() {
 }
 
 #[test]
+fn hardware_volume_during_eq_does_not_invalidate_apply_but_another_save_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audio.master");
+    let mut plane = ControlPlane::new(ControlConfig::new(dir.path().join("journal"))).unwrap();
+    let caller = Caller::new("tester");
+    plane.policy_mut().grant("tester", Grant::all("sound"));
+    let live = Rc::new(Cell::new([85, 0, 100, 100]));
+    let (a, p) = (live.clone(), path.clone());
+    plane
+        .register_builtin_module(
+            manifest().unwrap(),
+            Box::new(move |_: &ModuleManifest| -> Result<Box<dyn SetupModule>> {
+                Ok(Box::new(Sound {
+                    master: Fake {
+                        preview_id: None,
+                        routes: (33, 33),
+                        live: a.clone(),
+                        tones: Rc::new(Cell::new(0)),
+                        original: None,
+                    },
+                    path: p.clone(),
+                    preview: None,
+                }))
+            }),
+        )
+        .unwrap();
+    let (opened, _) = plane.open_session_view(&caller, "sound", "mixer").unwrap();
+    let id = &opened.session;
+    plane
+        .invoke(&caller, id, SET, &json!({"tab":"Equaliser"}))
+        .unwrap();
+    live.set([95, 0, 100, 100]);
+    let edit = json!({"band4":7});
+    plane.preview(&caller, id, SET, &edit).unwrap();
+    plane.invoke(&caller, id, SET, &edit).unwrap();
+    let plan = plane.plan(&caller, id).unwrap();
+    live.set([95, 1, 100, 100]);
+    plane
+        .apply(
+            &caller,
+            id,
+            &plan.plan_id,
+            &plan.base_revision,
+            &plan.draft_revision,
+            None,
+        )
+        .unwrap();
+    let saved = Settings::decode(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved.get(33), [95, 1, 100, 100]);
+    assert_eq!(saved.equaliser(33).bands()[4], 7);
+    plane.invoke(&caller, id, SET, &json!({"band4":6})).unwrap();
+    let mut competing = saved;
+    competing.set_equaliser(33, Equaliser::FLAT).unwrap();
+    let mut bytes = [0; MAX_SETTINGS];
+    let n = competing.encode(&mut bytes);
+    fs::write(&path, &bytes[..n]).unwrap();
+    assert_eq!(plane.plan(&caller, id).unwrap_err().code, ErrorCode::Stale);
+}
+
+#[test]
 fn live_preview_discard_close_and_transactional_apply() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("audio.master");
