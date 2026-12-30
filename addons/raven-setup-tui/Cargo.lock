@@ -1152,7 +1152,9 @@ dependencies = [
 
 [[package]]
 name = "ratatui-glamour"
-version = "0.12.1"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e334f45cef476248a38a17e187ab1ff3d54d3b8cb7133d8ed5350909e53ec324"
 dependencies = [
  "crossterm 0.29.0",
  "font8x8",
