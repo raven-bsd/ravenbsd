@@ -17,11 +17,15 @@ qemu_extra = ["-smp", "2"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^smp: 2 cpus online$'
+regex = '\bsmp(?:: | +)2 cpus online$'
 
 # The late acknowledgement is reported with the published sequence, not declared a timeout.
 [[expect]]
-regex = '^aarch64-smp: tlb shootdown ack delay on cpu 1 seq=\d+$'
+regex = '\baarch64-smp(?:: | +)tlb shootdown ack delay on cpu 1 seq=\d+$'
+unordered = true
+
+[[expect]]
+regex = '\baarch64-smp(?:: | +)tlb context seq=\d+ completed=true\b'
 unordered = true
 
 [[expect]]
@@ -37,4 +41,4 @@ regex = '^smp-tlb-shim: ok$'
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|smp-tlb-shim: fail|smp-tlb-shim: worker failed|smp-tlb-shim: stale|aarch64-smp: tlb .*timeout'
+regex = '(?i)panic|EXCEPTION|smp-tlb-shim: fail|smp-tlb-shim: worker failed|smp-tlb-shim: stale|aarch64-smp(?:: | +)tlb .*timeout|tlb shootdown ack release|tlb context seq=\d+ completed=false'
