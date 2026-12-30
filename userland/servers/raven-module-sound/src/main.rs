@@ -529,7 +529,6 @@ impl<M: Master> Sound<M> {
                     .zip(bands)
                     .map(|(hz, db)| format!("{hz} Hz: {db:+}"))
                     .collect::<Vec<_>>()
-                    .join(", ")
             };
             let mut item = state(&levels)?;
             item["device"] = json!(label(id));
