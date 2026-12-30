@@ -823,6 +823,14 @@ fn all_lifecycle_acquisition_paths_restore_irq_state() {
         let _ = assert_irq_state_preserved(enabled, || lifecycle.has_leases(a));
         assert_irq_state_preserved(enabled, || drop(lease));
 
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.current_binding(0));
+        let borrow = assert_irq_state_preserved(enabled, || {
+            lifecycle.borrow_root(ROOT_A, a).expect("borrow A")
+        });
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.has_borrows(a));
+        let _ = assert_irq_state_preserved(enabled, || lifecycle.borrow_count(a));
+        assert_irq_state_preserved(enabled, || drop(borrow));
+
         let retirement = assert_irq_state_preserved(enabled, || {
             lifecycle.begin_retirement(ROOT_A, a).expect("retirement A")
         });
@@ -851,6 +859,147 @@ fn retired_lease_drop_restores_both_enabled_and_already_masked_irq_state() {
             host_lock::irq_enabled(),
             enabled,
             "RootLease::drop must release its acquisition and restore prior IRQ state"
+        );
+    }
+    host_lock::set_irq_enabled(true);
+}
+
+#[test]
+fn current_binding_reports_both_root_and_incarnation_atomically() {
+    let (lifecycle, a, _b) = setup_ab();
+    assert_eq!(lifecycle.current_binding(0), Some((ROOT_A, a)));
+    assert_eq!(lifecycle.current_binding(1), None);
+    assert_eq!(
+        lifecycle.current_binding(MAX_CPUS),
+        None,
+        "invalid CPU has no current binding"
+    );
+}
+
+#[test]
+fn borrow_root_requires_a_live_active_aligned_incarnation() {
+    let (lifecycle, a, b) = setup_ab();
+    assert!(lifecycle.borrow_root(ROOT_A, a).is_some());
+    assert!(
+        lifecycle
+            .borrow_root(ROOT_A, RootIncarnation::NONE)
+            .is_none()
+    );
+    assert!(lifecycle.borrow_root(ROOT_B, a).is_none());
+    assert!(lifecycle.borrow_root(ROOT_A + 0x800, a).is_none());
+    assert!(lifecycle.borrow_root(0, a).is_none());
+    assert!(lifecycle.borrow_root(ROOT_B, b).is_some());
+
+    let retirement = lifecycle
+        .begin_retirement(ROOT_B, b)
+        .expect("retirement marker");
+    assert!(lifecycle.borrow_root(ROOT_B, b).is_none());
+    lifecycle.finish_retirement(retirement);
+    assert!(lifecycle.borrow_root(ROOT_B, b).is_none());
+    assert!(!lifecycle.has_borrows(b));
+    assert_eq!(lifecycle.borrow_count(b), 0);
+}
+
+#[test]
+fn borrow_blocks_retirement_until_the_last_borrow_drops() {
+    let (lifecycle, a, _b) = setup_ab();
+    let first = lifecycle.borrow_root(ROOT_A, a).expect("first borrow");
+    let second = lifecycle.borrow_root(ROOT_A, a).expect("second borrow");
+    assert!(lifecycle.has_borrows(a));
+    assert_eq!(lifecycle.borrow_count(a), 2);
+    assert_eq!(
+        lifecycle.begin_retirement(ROOT_A, a).err(),
+        Some(RetirementError::Borrowed)
+    );
+    assert!(lifecycle.validate_active_binding(ROOT_A, a));
+    assert!(!lifecycle.is_retiring(a));
+    assert_eq!(lifecycle.borrow_count(a), 2);
+
+    drop(first);
+    assert_eq!(lifecycle.borrow_count(a), 1);
+    assert_eq!(
+        lifecycle.begin_retirement(ROOT_A, a).err(),
+        Some(RetirementError::Borrowed)
+    );
+    drop(second);
+    assert!(!lifecycle.has_borrows(a));
+    assert_eq!(lifecycle.borrow_count(a), 0);
+
+    let retirement = lifecycle
+        .begin_retirement(ROOT_A, a)
+        .expect("retirement admitted after last borrow drop");
+    assert!(lifecycle.is_retiring(a));
+    assert!(lifecycle.borrow_root(ROOT_A, a).is_none());
+    lifecycle.finish_retirement(retirement);
+}
+
+#[test]
+fn borrowed_root_lifetime_is_preserved_against_retirement_and_reuse() {
+    let lifecycle = RootLifecycle::new();
+    let old = register(&lifecycle, ROOT_A);
+    let borrow = lifecycle.borrow_root(ROOT_A, old).expect("borrow");
+    assert_eq!(
+        lifecycle.begin_retirement(ROOT_A, old).err(),
+        Some(RetirementError::Borrowed)
+    );
+    assert_eq!(lifecycle.registered_root(old), Some(ROOT_A));
+    assert!(lifecycle.validate_active_binding(ROOT_A, old));
+    assert_eq!(
+        lifecycle.register_root(ROOT_A).err(),
+        Some(RegistrationError::AlreadyRegistered)
+    );
+    drop(borrow);
+
+    let retirement = lifecycle
+        .begin_retirement(ROOT_A, old)
+        .expect("retirement after borrow");
+    lifecycle.finish_retirement(retirement);
+    assert!(lifecycle.borrow_root(ROOT_A, old).is_none());
+    assert_eq!(
+        lifecycle.begin_retirement(ROOT_A, old).err(),
+        Some(RetirementError::Stale)
+    );
+    let fresh = register(&lifecycle, ROOT_A);
+    assert_ne!(fresh, old);
+    assert!(lifecycle.borrow_root(ROOT_A, old).is_none());
+    assert!(
+        lifecycle.begin_retirement(ROOT_A, fresh).is_ok(),
+        "fresh incarnation is independently retirable after a refused borrowed reuse"
+    );
+}
+
+#[test]
+fn retirement_refusal_for_borrow_does_not_publish_a_marker() {
+    let (lifecycle, _a, b) = setup_ab();
+    let borrow = lifecycle.borrow_root(ROOT_B, b).expect("borrow B");
+    assert!(!lifecycle.root_referenced(b));
+    assert_eq!(
+        lifecycle.begin_retirement(ROOT_B, b).err(),
+        Some(RetirementError::Borrowed)
+    );
+    assert!(!lifecycle.is_retiring(b));
+    assert_eq!(lifecycle.root_target_mask(ROOT_B), 0);
+    assert!(lifecycle.validate_active_binding(ROOT_B, b));
+    drop(borrow);
+    let retirement = lifecycle
+        .begin_retirement(ROOT_B, b)
+        .expect("marker admitted after borrow drop");
+    lifecycle.finish_retirement(retirement);
+}
+
+#[test]
+fn retired_borrow_drop_restores_prior_irq_state() {
+    for enabled in [true, false] {
+        let lifecycle = RootLifecycle::new();
+        let token = lifecycle.register_root(ROOT_A).expect("root");
+        host_lock::set_irq_enabled(enabled);
+        let borrow = lifecycle.borrow_root(ROOT_A, token).expect("borrow");
+        assert_eq!(host_lock::irq_enabled(), enabled);
+        drop(borrow);
+        assert_eq!(
+            host_lock::irq_enabled(),
+            enabled,
+            "RootBorrow::drop must release its acquisition and restore prior IRQ state"
         );
     }
     host_lock::set_irq_enabled(true);

@@ -868,30 +868,43 @@ pub fn spawn_kernel_on(cpu: usize, name: &str, entry: fn()) -> Result<Arc<Thread
     Ok(thread)
 }
 
-/// Spawn a pinned kernel thread that runs with `root` installed as its user root.
+/// Spawn a pinned kernel thread used by selftests on an opaque selftest root token.
 ///
-/// Used by the KM-01 page-table retirement self-test so an application processor publishes a
-/// real address-space root and can receive a real targeted TLB shootdown. Kernel code and data
-/// remain mapped through the shared kernel half, so the thread never touches user mappings.
-pub(crate) fn spawn_kernel_on_root(
+/// Callers cannot pass a raw root address: the token is constructible only by the memory
+/// selftest subtree from a live root lease, and the thread retains that lease until its first
+/// scheduler selection publishes the incoming root. Every later activation is validated by the
+/// root lifetime protocol, which refuses stale or retiring roots fail-closed. Kernel code and
+/// data remain mapped through the shared kernel half, so the selftest thread never touches user
+/// mappings unless it opts in.
+pub(crate) fn spawn_selftest_kernel_on_root(
     cpu: usize,
     name: &str,
     entry: fn(),
-    root: u64,
-    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+    root: crate::memory::selftest_roots::SelftestRoot,
 ) -> Result<Arc<Thread>, Errno> {
     if cpu >= smp::online_cpus() {
         return Err(Errno::EINVAL);
     }
+    let root_address = root.root();
+    let incarnation = root.incarnation();
+    if root_address == 0
+        || !root_address.is_multiple_of(0x1000)
+        || !crate::memory::root_lifecycle::ROOT_LIFECYCLE
+            .validate_active_binding(root_address, incarnation)
+    {
+        return Err(Errno::EINVAL);
+    }
+    let lease = root.into_lease();
     let process = kernel_process().ok_or(Errno::EINVAL)?;
     let thread = Thread::new_kernel(
         String::from(name),
         process,
         entry,
-        root,
+        root_address,
         incarnation,
         PRIORITY_DEFAULT,
     )?;
+    thread.attach_root_lease(lease);
     thread.pinned.store(true, Ordering::Release);
     if !enqueue_on(cpu, Arc::clone(&thread)) {
         return Err(Errno::EAGAIN);
@@ -1153,6 +1166,7 @@ fn schedule_locked(reason: SwitchReason) {
             next.cr3(),
             next.root_incarnation(),
         );
+        next.release_root_lease();
         state.current = Some(next);
         state.publish_runnable(cpu);
         terminal_switch_out(&current, cpu);
@@ -2116,6 +2130,7 @@ pub fn exit_thread(code: i32) -> ! {
             next.cr3(),
             next.root_incarnation(),
         );
+        next.release_root_lease();
         state.current = Some(next);
         state.publish_runnable(cpu);
         terminal_switch_out(dead, cpu);

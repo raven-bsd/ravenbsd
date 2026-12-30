@@ -28,7 +28,7 @@ use crate::arch::aarch64::fpu::FpuArea;
 #[cfg(target_arch = "x86_64")]
 use crate::arch::x86_64::fpu::FpuArea;
 use crate::memory::paging;
-use crate::memory::root_lifecycle::RootIncarnation;
+use crate::memory::root_lifecycle::{RootIncarnation, RootLease};
 use crate::process::Process;
 
 /// Lowest priority (idle).
@@ -455,6 +455,9 @@ pub struct Thread {
     cr3: AtomicU64,
     /// Registered lifetime incarnation bound to `cr3`.
     root_incarnation: AtomicU64,
+    /// Selftest root lease retained from spawn until the first scheduler selection publishes
+    /// the incoming root and drops the admission-time lifetime hold.
+    root_lease: Mutex<Option<RootLease<'static>>>,
     /// Exit code once the thread is dead.
     pub exit_code: AtomicI32,
     /// Saved preemption depth, transferred by the context switch.
@@ -596,6 +599,17 @@ impl Thread {
             .store(incarnation.raw(), Ordering::Release);
     }
 
+    /// Attach the selftest root lease retained until this thread is first selected.
+    pub(crate) fn attach_root_lease(&self, lease: RootLease<'static>) {
+        *self.root_lease.lock() = Some(lease);
+    }
+
+    /// Drop any pending selftest root lease once the incoming handoff represents the root.
+    pub(crate) fn release_root_lease(&self) {
+        let lease = { self.root_lease.lock().take() };
+        drop(lease);
+    }
+
     /// Current state.
     #[inline]
     pub fn state(&self) -> ThreadState {
@@ -732,6 +746,7 @@ impl Thread {
             kernel_entry: None,
             cr3: AtomicU64::new(cr3),
             root_incarnation: AtomicU64::new(incarnation.raw()),
+            root_lease: Mutex::new(None),
             exit_code: AtomicI32::new(0),
             preempt_count: AtomicU32::new(0),
             slice_ticks: AtomicU32::new(crate::sched::SLICE_TICKS),
@@ -898,6 +913,7 @@ impl Thread {
             kernel_entry: None,
             cr3: AtomicU64::new(cr3),
             root_incarnation: AtomicU64::new(incarnation.raw()),
+            root_lease: Mutex::new(None),
             exit_code: AtomicI32::new(0),
             preempt_count: AtomicU32::new(0),
             slice_ticks: AtomicU32::new(crate::sched::SLICE_TICKS),
@@ -986,6 +1002,7 @@ impl Thread {
             kernel_entry: None,
             cr3: AtomicU64::new(cr3),
             root_incarnation: AtomicU64::new(incarnation.raw()),
+            root_lease: Mutex::new(None),
             exit_code: AtomicI32::new(0),
             preempt_count: AtomicU32::new(0),
             slice_ticks: AtomicU32::new(crate::sched::SLICE_TICKS),

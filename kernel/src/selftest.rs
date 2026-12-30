@@ -26,6 +26,7 @@ pub fn run(cmdline: &CmdLine) {
         Some("km01") => crate::memory::km01_selftest::run(),
         Some("km01-a01") => crate::memory::km01_a01_selftest::run(),
         Some("km01-a02") => crate::memory::km01_a02_selftest::run(),
+        Some("km01-a05") => crate::memory::km01_a05_selftest::run(),
         Some("timer") => timer_selftest(),
         Some("sched") => crate::sched::selftest::run(),
         Some("sched-saturation") => crate::sched::selftest::run_saturation(),

@@ -16,6 +16,7 @@ pub mod km01_a01_selftest;
 pub mod km01_a02_selftest;
 #[cfg(target_arch = "aarch64")]
 pub mod km01_a03_selftest;
+pub mod km01_a05_selftest;
 pub mod km01_selftest;
 pub mod mmio;
 pub mod pager;
@@ -25,8 +26,10 @@ pub mod program_break;
 pub mod program_break_selftest;
 pub mod protect_complete;
 pub mod root_lifecycle;
+pub(crate) mod selftest_roots;
 pub mod table_reader;
 pub mod table_retire;
+pub mod temporary_root;
 pub mod uspace;
 #[cfg(target_arch = "x86_64")]
 pub mod uspace_selftest;

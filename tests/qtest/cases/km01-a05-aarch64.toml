@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
+# KM01-A05: temporary activation through the complete root lifetime protocol (aarch64). CPU 1
+# pauses the production robust-futex temporary walk at each activation/restoration boundary while
+# CPU 0 checks hardware TTBR0 publication and target snapshots; external unmap, capture teardown
+# and process destruction are synchronized against the borrowed root. The x86-only software
+# page-table reader row is intentionally absent on AArch64.
+name = "km01-a05-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 240
+boot_cmdline = "console=ttyAMA0 test-exit=1 selftest=km01-a05"
+qemu_extra = ["-smp", "3"]
+expect_exit = "success"
+
+[[expect]]
+regex = 'km01-a05 +activation-boundary ok$'
+
+[[expect]]
+regex = 'km01-a05 +temporary-activation ok$'
+
+[[expect]]
+regex = 'km01-a05 +restore-boundary ok$'
+
+[[expect]]
+regex = 'km01-a05 +external-unmap ok$'
+
+[[expect]]
+regex = 'km01-a05 +capture-teardown ok$'
+
+[[expect]]
+regex = 'km01-a05 +process-destruction ok retained=1 refused=1$'
+
+[[expect]]
+regex = 'km01-a05 +ok$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|km01-a05 +failed step'

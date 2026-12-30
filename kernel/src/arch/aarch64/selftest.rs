@@ -15,6 +15,7 @@ pub fn run(cmdline: &CmdLine) {
         Some("km01") => crate::memory::km01_selftest::run(),
         Some("km01-a02") => crate::memory::km01_a02_selftest::run(),
         Some("km01-a03") => crate::memory::km01_a03_selftest::run(),
+        Some("km01-a05") => crate::memory::km01_a05_selftest::run(),
         Some("timer") => crate::time::selftest(),
         Some("sched") => crate::sched::selftest::run(),
         Some("kernel-worker-exit") => crate::sched::selftest::kernel_exit::run(),

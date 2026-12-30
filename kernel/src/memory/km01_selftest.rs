@@ -1338,7 +1338,13 @@ fn start_root_target(
     TARGET_READY.store(false, Ordering::Release);
     TARGET_STOP.store(false, Ordering::Release);
     TARGET_DONE.store(false, Ordering::Release);
-    let thread = match sched::spawn_kernel_on_root(1, "km01-root", root_target, root, incarnation) {
+    let thread = match super::selftest_roots::spawn_on_root(
+        1,
+        "km01-root",
+        root_target,
+        root,
+        incarnation,
+    ) {
         Ok(thread) => thread,
         Err(_) => fail(80),
     };

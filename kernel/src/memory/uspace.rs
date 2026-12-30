@@ -31,8 +31,9 @@ use crate::memory::aspace::{AddressSpace, AddressSpaceMapper};
 use crate::memory::frame;
 use crate::memory::paging;
 use crate::memory::program_break::{BreakAction, BreakChange};
-use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootIncarnation, RootLease};
+use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootBorrow, RootIncarnation, RootLease};
 use crate::memory::table_retire;
+use crate::memory::temporary_root::{self, TemporaryRootOutcome};
 use crate::process::handle::MemObject;
 use spin::Mutex;
 
@@ -573,6 +574,14 @@ pub fn quarantined_ranges() -> u64 {
 /// Number of address-space roots retained because no quiescence proof existed.
 pub fn quarantined_roots() -> u64 {
     table_retire::quarantined_roots()
+}
+
+static BORROWED_SPACE_RETENTIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Number of user address spaces whose data ownership was retained fail-stop because a temporary
+/// activation borrow still required its mappings at destruction time.
+pub fn retained_borrowed_spaces() -> u64 {
+    BORROWED_SPACE_RETENTIONS.load(Ordering::Acquire)
 }
 
 impl UnmapDeferred {
@@ -3348,6 +3357,24 @@ impl UserAddressSpace {
 
     /// Free every data frame owned by this address space and clear the VMA tree.
     pub fn free_user_frames(&mut self) {
+        if ROOT_LIFECYCLE.has_borrows(self.root_incarnation()) {
+            // A temporary activation borrows the root and may still walk its mappings. Retain
+            // all data/mapping ownership fail-stop instead of freeing frames underneath it; the
+            // subsequent AddressSpace destruction also observes RetirementError::Borrowed and
+            // retains the page-table tree.
+            BORROWED_SPACE_RETENTIONS.fetch_add(1, Ordering::AcqRel);
+            let vmas = core::mem::replace(&mut self.vmas, Vmas::new(USER_MIN..USER_END));
+            core::mem::forget(vmas);
+            let objects = core::mem::take(&mut self.objects);
+            core::mem::forget(objects);
+            let mmio = core::mem::take(&mut self.mmio);
+            core::mem::forget(mmio);
+            let dma = core::mem::take(&mut self.dma);
+            core::mem::forget(dma);
+            let inherit = core::mem::take(&mut self.inherit);
+            core::mem::forget(inherit);
+            return;
+        }
         let trace = trace_s928();
         let mut share_releases = 0u64;
         let objects = &self.objects;
@@ -4286,6 +4313,38 @@ fn map_errno(error: MapError) -> Errno {
     }
 }
 
+/// Run `function` with a borrowed target user root temporarily installed on this CPU.
+///
+/// The target borrow was acquired under the address-space lifetime interlock. This helper holds
+/// the scheduler critical section, borrows the saved root, switches through the lifecycle
+/// activation/publication path, runs the boundary hooks, restores the saved root and releases
+/// both borrows. Refusal leaves the saved root installed; a failed restoration fails closed.
+pub(crate) fn with_borrowed_user_root<R>(
+    target: RootBorrow<'static>,
+    function: impl FnOnce() -> R,
+) -> Option<R> {
+    let _guard = crate::sync::critical();
+    let cpu = crate::sched::smp::percpu::this_cpu();
+    let outcome = temporary_root::run_temporary_root(
+        &ROOT_LIFECYCLE,
+        cpu,
+        target,
+        0,
+        |root, incarnation, asid| {
+            // SAFETY: both the target and saved roots are borrowed and active, and the kernel
+            // stack/code are mapped in the shared kernel half of both roots.
+            unsafe { activate_user_root(root, incarnation, asid) }
+        },
+        temporary_root::temporary_root_pause,
+        function,
+    );
+    match outcome {
+        TemporaryRootOutcome::Completed { result, .. } => Some(result),
+        TemporaryRootOutcome::Refused => None,
+        TemporaryRootOutcome::RestoreFailed => crate::arch::halt(),
+    }
+}
+
 /// Activate a user page-table root on the current CPU.
 ///
 /// # Safety
@@ -4297,12 +4356,35 @@ pub unsafe fn activate_user_root(root: u64, incarnation: RootIncarnation, asid: 
     #[cfg(target_arch = "x86_64")]
     {
         let _ = asid;
-        let cpu = crate::sched::smp::percpu::this_cpu();
-        let Ok(activation) = ROOT_LIFECYCLE.begin_activation(cpu, root, incarnation) else {
-            return false;
-        };
-        // SAFETY: the caller guarantees `root` is a live page-table root; reloading CR3 also
-        // flushes non-global TLB entries for the old user mappings.
+        install_x86_root(root, incarnation)
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::arch::mmu::switch_ttbr0(root, incarnation, asid)
+    }
+}
+
+/// Install an x86-64 root through the full lifecycle publication boundary.
+///
+/// The activation transition is published before the CR3 write and completed only after the
+/// hardware installation, matching the scheduler switch and AArch64 TTBR0 paths.
+#[cfg(target_arch = "x86_64")]
+fn install_x86_root(root: u64, incarnation: RootIncarnation) -> bool {
+    let cpu = crate::sched::smp::percpu::this_cpu();
+    let Ok(activation) = ROOT_LIFECYCLE.begin_activation(cpu, root, incarnation) else {
+        return false;
+    };
+    if activation.is_transition() {
+        crate::memory::root_lifecycle::switch_pause(
+            crate::memory::root_lifecycle::SwitchStage::TransitionPublished,
+            cpu,
+        );
+        crate::memory::root_lifecycle::switch_pause(
+            crate::memory::root_lifecycle::SwitchStage::BeforeFinalSync,
+            cpu,
+        );
+        // SAFETY: the lifecycle admitted a live aligned root; reloading CR3 also flushes
+        // non-global TLB entries for the old user mappings.
         unsafe {
             core::arch::asm!(
                 "mov cr3, {}",
@@ -4310,14 +4392,14 @@ pub unsafe fn activate_user_root(root: u64, incarnation: RootIncarnation, asid: 
                 options(nostack, preserves_flags),
             );
         }
-        // Publish the incoming root only after the CR3 write installed it.
-        ROOT_LIFECYCLE.complete_activation(activation);
-        true
+        crate::memory::root_lifecycle::switch_pause(
+            crate::memory::root_lifecycle::SwitchStage::AfterFinalSync,
+            cpu,
+        );
     }
-    #[cfg(target_arch = "aarch64")]
-    {
-        crate::arch::mmu::switch_ttbr0(root, incarnation, asid)
-    }
+    // Publish the incoming root only after the CR3 write installed it.
+    ROOT_LIFECYCLE.complete_activation(activation);
+    true
 }
 
 /// Switch to the kernel address space (x86-64: the kernel CR3).
@@ -4352,19 +4434,7 @@ fn activate_kernel_space() {
 
 #[cfg(target_arch = "x86_64")]
 unsafe fn activate_root(root: u64, incarnation: RootIncarnation) -> bool {
-    let cpu = crate::sched::smp::percpu::this_cpu();
-    let Ok(activation) = ROOT_LIFECYCLE.begin_activation(cpu, root, incarnation) else {
-        return false;
-    };
     // SAFETY: `root` is the kernel page-table root; the current kernel stack and code are mapped
     // in the kernel half of every address space.
-    unsafe {
-        core::arch::asm!(
-            "mov cr3, {}",
-            in(reg) root,
-            options(nostack, preserves_flags),
-        );
-    }
-    ROOT_LIFECYCLE.complete_activation(activation);
-    true
+    install_x86_root(root, incarnation)
 }

@@ -78,7 +78,13 @@ fn target_entry() {
 fn spawn_target(root: u64, incarnation: RootIncarnation, step: u32) -> Arc<Thread> {
     TARGET_READY.store(false, Ordering::Release);
     TARGET_STOP.store(false, Ordering::Release);
-    match sched::spawn_kernel_on_root(1, "km01-a02-target", target_entry, root, incarnation) {
+    match super::selftest_roots::spawn_on_root(
+        1,
+        "km01-a02-target",
+        target_entry,
+        root,
+        incarnation,
+    ) {
         Ok(thread) => thread,
         Err(_) => fail(step),
     }

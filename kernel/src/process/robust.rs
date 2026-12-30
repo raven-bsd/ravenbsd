@@ -17,6 +17,7 @@ use raven_abi::types::futex;
 use raven_usercopy::{UserSlice, is_user_address};
 use spin::Mutex;
 
+use crate::memory::root_lifecycle::ROOT_LIFECYCLE;
 use crate::process::{self, Process};
 use crate::sched;
 use crate::usercopy::{copy_from_user, copy_to_user};
@@ -61,6 +62,30 @@ pub fn set(head: u64, len: u64) -> Result<(), Errno> {
     Ok(())
 }
 
+/// Register one robust-list entry for a named process without requiring that process to be
+/// current. Selftest-only support for walking a dedicated target address space.
+#[allow(dead_code)]
+pub(crate) fn register_for_selftest(
+    process_id: u64,
+    thread_id: u64,
+    head: u64,
+    len: u64,
+) -> Result<(), Errno> {
+    if head == 0 || len != HEAD_SIZE as u64 || head & 7 != 0 || !is_user_address(head) {
+        return Err(Errno::EINVAL);
+    }
+    UserSlice::new(head, len).map_err(|_| Errno::EINVAL)?;
+    let mut lists = LISTS.lock();
+    lists.retain(|entry| entry.process_id != process_id);
+    lists.push(Entry {
+        process_id,
+        thread_id,
+        head,
+        len,
+    });
+    Ok(())
+}
+
 fn remove_thread(thread_id: u64) {
     LISTS.lock().retain(|entry| entry.thread_id != thread_id);
 }
@@ -82,6 +107,9 @@ fn take_process(process_id: u64) -> Option<Entry> {
 }
 
 /// Walk the calling thread's robust list, then drop its registration.
+///
+/// The current root is borrowed before the first user access so an external destroyer cannot
+/// retire the mappings underneath this walk even if the thread is concurrently leaving.
 pub fn walk_thread() -> Result<(), Errno> {
     let Some(thread) = sched::current_thread() else {
         return Ok(());
@@ -90,25 +118,36 @@ pub fn walk_thread() -> Result<(), Errno> {
         return Ok(());
     };
     let process = process::current().ok_or(Errno::ESRCH)?;
+    let cpu = crate::sched::smp::percpu::this_cpu();
+    let Some((root, incarnation)) = ROOT_LIFECYCLE.current_binding(cpu) else {
+        return Ok(());
+    };
+    let Some(_borrow) = ROOT_LIFECYCLE.borrow_root(root, incarnation) else {
+        return Ok(());
+    };
     walk_entry(entry.head, entry.len, &process)
 }
 
 /// Walk every registered robust list of `process` (process termination).
 ///
-/// The target address space is activated for the duration of each walk; the
-/// kernel stack and code are mapped in every user root. Faults stop the walk
-/// and are ignored because the process is already terminal.
+/// The target root is borrowed under the address-space lock before the lock is released. The
+/// temporary installation then routes through the full root activation, publication and
+/// restoration protocol, holding both the borrowed target and the saved caller root until the
+/// temporary switch is fully restored. Faults stop the walk and are ignored because the process
+/// is already terminal.
 pub fn walk_process(process: &Arc<Process>) {
     while let Some(entry) = take_process(process.id) {
-        let binding = process
-            .address_space
-            .lock()
-            .as_ref()
-            .map(|space| (space.root().0, space.root_incarnation()));
-        let Some((root, incarnation)) = binding else {
+        let target_borrow = {
+            let guard = process.address_space.lock();
+            let Some(space) = guard.as_ref() else {
+                continue;
+            };
+            ROOT_LIFECYCLE.borrow_root(space.root().0, space.root_incarnation())
+        };
+        let Some(target_borrow) = target_borrow else {
             continue;
         };
-        let _ = with_address_space(root, incarnation, || {
+        let _ = crate::memory::uspace::with_borrowed_user_root(target_borrow, || {
             let _ = walk_entry(entry.head, entry.len, process);
         });
     }
@@ -157,54 +196,6 @@ fn read_u32(address: u64) -> Result<u32, Errno> {
 
 fn write_u32(address: u64, value: u32) -> Result<(), Errno> {
     copy_to_user(UserSlice::new(address, 4)?, &value.to_ne_bytes())
-}
-
-#[cfg(target_arch = "x86_64")]
-fn with_address_space<R>(
-    root: u64,
-    incarnation: crate::memory::root_lifecycle::RootIncarnation,
-    function: impl FnOnce() -> R,
-) -> Option<R> {
-    let _guard = crate::sync::critical();
-    let cpu = crate::sched::smp::percpu::this_cpu();
-    let saved = crate::sched::context::read_cr3();
-    let saved_incarnation = crate::memory::root_lifecycle::ROOT_LIFECYCLE.current_incarnation(cpu);
-    // SAFETY: the target root is a live user root with the shared kernel half mapped; admission
-    // validates the incarnation token captured under the target address-space lock.
-    if !unsafe { crate::memory::uspace::activate_user_root(root, incarnation, 0) } {
-        return None;
-    }
-    let result = function();
-    // SAFETY: `saved` and `saved_incarnation` captured the caller's live root before the switch.
-    if !unsafe { crate::memory::uspace::activate_user_root(saved, saved_incarnation, 0) } {
-        crate::arch::halt();
-    }
-    Some(result)
-}
-
-#[cfg(target_arch = "aarch64")]
-fn with_address_space<R>(
-    root: u64,
-    incarnation: crate::memory::root_lifecycle::RootIncarnation,
-    function: impl FnOnce() -> R,
-) -> Option<R> {
-    let _guard = crate::sync::critical();
-    let cpu = crate::arch::percpu::this_cpu();
-    let saved: u64;
-    // SAFETY: TTBR0 selects another process's user root; TTBR1 (kernel) is unchanged and the
-    // target is not running user code.
-    unsafe {
-        core::arch::asm!("mrs {}, ttbr0_el1", out(reg) saved, options(nomem, nostack, preserves_flags));
-    }
-    let saved_incarnation = crate::memory::root_lifecycle::ROOT_LIFECYCLE.current_incarnation(cpu);
-    if !crate::arch::mmu::switch_ttbr0(root, incarnation, 0) {
-        return None;
-    }
-    let result = function();
-    if !crate::arch::mmu::switch_ttbr0(saved, saved_incarnation, ((saved >> 48) & 0xff) as u16) {
-        crate::arch::halt();
-    }
-    Some(result)
 }
 
 const _: () = assert!(HEAD_SIZE == 24);

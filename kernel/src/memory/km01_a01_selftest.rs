@@ -371,7 +371,7 @@ fn run_race_case_with_setup(
         CONTROLLER_READY.load(Ordering::Acquire)
     });
 
-    let reader = match sched::spawn_kernel_on_root(
+    let reader = match super::selftest_roots::spawn_on_root(
         1,
         "km01-a01-reader",
         reader_entry,
@@ -432,12 +432,16 @@ fn run_reader_only(address: u64, mode: u8, expected_status: i32, step: u32) {
     reset_case();
     READER_MODE.store(u32::from(mode), Ordering::Release);
     CASE_ADDRESS.store(address, Ordering::Release);
-    let reader =
-        match sched::spawn_kernel_on_root(1, "km01-a01-copy", reader_entry, root, root_incarnation)
-        {
-            Ok(thread) => thread,
-            Err(_) => fail(step.saturating_add(1)),
-        };
+    let reader = match super::selftest_roots::spawn_on_root(
+        1,
+        "km01-a01-copy",
+        reader_entry,
+        root,
+        root_incarnation,
+    ) {
+        Ok(thread) => thread,
+        Err(_) => fail(step.saturating_add(1)),
+    };
     wait_until(step.saturating_add(2), || {
         READER_DONE.load(Ordering::Acquire)
     });
@@ -472,7 +476,7 @@ fn run_new_child_publication(phase: u64, step: u32) {
     // the target's leaf-table link in that table is absent. Pause the production walker before
     // it reads that parent slot, then create and release-publish only the new leaf table.
     table_reader::arm_reader_pause(PhysAddr(tables[1]));
-    let reader = match sched::spawn_kernel_on_root(
+    let reader = match super::selftest_roots::spawn_on_root(
         1,
         "km01-a01-pub",
         reader_entry,
