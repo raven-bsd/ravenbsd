@@ -11,6 +11,8 @@ pub fn run(args: &[String]) -> io::Result<()> {
         ["scan", "--ble"] => 3,
         ["scan", "--ble", "--active"] => 4,
         ["bench"] => 5,
+        ["bench", "--both"] => 10,
+        ["reset"] => 9,
         ["cancel"] => 6,
         [
             "baud",

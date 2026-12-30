@@ -146,11 +146,11 @@ fn recovers_only_after_verified_power_cycle_and_matching_rom() {
                 &[
                     "mask UART",
                     "power off",
-                    "readback",
                     "settle",
+                    "readback",
                     "power on",
-                    "readback",
                     "settle",
+                    "readback",
                     "mask UART",
                     "reset",
                     "version",

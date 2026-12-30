@@ -116,11 +116,17 @@ impl OwnedAux {
             }
             if reset {
                 health.reset += 1;
-                self.recover(mailbox, gpio, hz, 6500)
-                    .map_err(|_| Error::Transport)?;
+                console_println!("platd: BT recovering at bootstrap speed");
+                self.recover(mailbox, gpio, hz, 6500).map_err(|e| {
+                    console_println!("platd: BT recovery failed: {e:?}");
+                    match e {
+                        crate::recovery::RecoveryError::Controller(error) => error,
+                        _ => Error::Transport,
+                    }
+                })?;
             }
             reset = true;
-            let result = self.session(mailbox, hz, rate, patch, &mut devices, &health);
+            let result = self.session(mailbox, hz, &mut rate, patch, &mut devices, &health);
             match result {
                 Ok(next) => {
                     rate = next;
@@ -151,7 +157,7 @@ impl OwnedAux {
         &mut self,
         mailbox: &mut impl Mailbox,
         hz: u32,
-        rate: u32,
+        rate: &mut u32,
         patch: raven_pi4::bluetooth::Patch<'_>,
         devices: &mut Devices,
         health: &Health,
@@ -178,10 +184,10 @@ impl OwnedAux {
             "platd: BT {PATCH} installed {records} exchanges {bytes} bytes {install} ms"
         );
         let end = now()? + 2000;
-        let timing = if rate == 115200 {
-            Timing::calculate(hz, rate)?
+        let mut timing = if *rate == 115200 {
+            Timing::calculate(hz, *rate)?
         } else {
-            aux.change_speed(hz, rate, irq, || Ok(end.saturating_sub(now()?) as u32))?
+            aux.change_speed(hz, *rate, irq, || Ok(end.saturating_sub(now()?) as u32))?
         };
         let (mtu, count) = acl_buffers(&mut |c, e, limit| {
             let end = now()? + u64::from(limit);
@@ -202,7 +208,24 @@ impl OwnedAux {
             commands: 0,
             total_ms: 0,
         };
-        let result = pipe.run(mailbox, hz, timing, mtu, count, install, health);
+        let result = (|| loop {
+            let next = pipe.run(mailbox, hz, timing, mtu, count, install, health)?;
+            if next == 9 {
+                return Ok(*rate);
+            }
+            if next == *rate {
+                continue;
+            }
+            if clock(mailbox)? != hz {
+                return Err(Error::Transport);
+            }
+            console_println!("platd: BT live rate change {} -> {next}", *rate);
+            *rate = next;
+            let deadline = now()? + 2000;
+            timing = pipe.uart.retime(hz, next, pipe.irq, || {
+                Ok(deadline.saturating_sub(now()?) as u32)
+            })?;
+        })();
         pipe.link.cancel();
         pipe.uart.quiesce()?;
         pipe.irq.ack()?;
@@ -438,10 +461,15 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>, I: AuxInterrupt> Pipe<'
                 self.pump(100)?;
             }
             let job = JOB.load(Ordering::Acquire);
-            if job >= 115200 {
+            if job >= 115200 || job == 9 {
                 return Ok(job);
             }
-            if job == 5 {
+            if job == 5 || job == 10 {
+                let mut write = [0; 252];
+                write[..4].copy_from_slice(&[1, 19, 12, 248]);
+                if job == 10 {
+                    write[4..].copy_from_slice(&self.cmd::<248>(&[1, 20, 12, 0])?);
+                }
                 let start = now()?;
                 let before = self.link.stats;
                 let irq = self.irqs;
@@ -449,12 +477,18 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>, I: AuxInterrupt> Pipe<'
                     if JOB.load(Ordering::Acquire) == CANCEL {
                         break;
                     }
-                    self.cmd::<248>(&[1, 20, 12, 0])?;
+                    if job == 10 {
+                        self.send(&write)?;
+                    }
+                    let name = self.cmd::<248>(&[1, 20, 12, 0])?;
+                    if job == 10 && name != write[4..] {
+                        return Err(Error::Completion);
+                    }
                 }
                 let elapsed = (now()? - start).max(1);
                 let s = self.link.stats;
                 measurement = format!(
-                    "Read Local Name round trips={} elapsed_ms={elapsed} tx_Bps={} rx_Bps={} IRQ={} (not ACL)\n",
+                    "Local Name commands={} elapsed_ms={elapsed} tx_Bps={} rx_Bps={} IRQ={} (not ACL)\n",
                     s.sent - before.sent,
                     (s.tx - before.tx) * 1000 / elapsed,
                     (s.rx - before.rx) * 1000 / elapsed,

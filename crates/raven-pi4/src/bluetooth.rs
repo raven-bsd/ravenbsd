@@ -421,6 +421,25 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> AuxRx<F> {
         Ok((self.uart.0)(0x58, None)? & (1 << 4) != 0)
     }
 
+    /// Switch an idle, patched controller without dropping BT_ON. The owner
+    /// must stop discovery and finish all outstanding transfers first.
+    pub fn retime(
+        &mut self,
+        core: u32,
+        baud: u32,
+        irq: &mut impl AuxInterrupt,
+        remaining: impl FnMut() -> Result<u32, Error>,
+    ) -> Result<Timing, Error> {
+        if !self.active || !self.tx_idle() || self.uart.status()? & 0x41 != 0x40 {
+            return Err(Error::Transport);
+        }
+        self.stop()?;
+        let timing = self.uart.change_speed(core, baud, irq, remaining)?;
+        (self.uart.0)(AUX_IER, Some(AUX_RX))?;
+        self.active = true;
+        Ok(timing)
+    }
+
     /// Accept a complete HCI command or ACL packet into the single pending
     /// slot. `false` leaves the old packet and the FIFO untouched.
     pub fn queue_tx(&mut self, packet: &[u8]) -> Result<bool, Error> {
@@ -602,7 +621,7 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
         mut remaining: impl FnMut() -> Result<u32, Error>,
     ) -> Result<Timing, Error> {
         let timing = Timing::calculate(core, baud)?;
-        if !matches!(baud, 230_400 | 460_800 | 921_600 | 1_500_000) {
+        if !matches!(baud, 115_200 | 230_400 | 460_800 | 921_600 | 1_500_000) {
             return Err(Error::Transport);
         }
         let mut event = [0; 258];

@@ -1807,7 +1807,7 @@ fn aux_transition_checks_divider_ack_and_version() {
         let mut regs = [0u32; 32];
         let mut tx = Vec::new();
         let mut rx = VecDeque::new();
-        let mut aux = Aux::new(|offset: usize, v| {
+        let aux = Aux::new(|offset: usize, v| {
             if let Some(word) = v {
                 regs[offset / 4] = word;
                 if offset == 0x40 {
@@ -1846,11 +1846,13 @@ fn aux_transition_checks_divider_ack_and_version() {
                 _ => Ok(regs[offset / 4]),
             }
         });
+        let mut stream = aux.receive_irq().unwrap();
         assert_eq!(
-            aux.change_speed(CLOCK, 921600, &mut Irq, || Ok(100))
-                .is_ok(),
+            stream.retime(CLOCK, 921600, &mut Irq, || Ok(100)).is_ok(),
             failure == 0
         );
+        drop(stream);
+        assert_eq!(regs[0x44 / 4], 0);
         assert_eq!(tx.len(), if failure == 1 { 10 } else { 14 });
     }
 }

@@ -44,9 +44,6 @@ fn set_power(mailbox: &mut impl Mailbox, gpio: ShutdownGpio, enabled: bool) -> R
     {
         return Err(Errno::EPROTO);
     }
-    if gpio_level(mailbox, gpio.offset())? != level {
-        return Err(Errno::EIO);
-    }
     Ok(())
 }
 
@@ -95,6 +92,11 @@ where
         delay_ms(POWER_SETTLE_MS).map_err(Controller)?;
         if clock().map_err(Controller)?.saturating_sub(start) < POWER_SETTLE_MS {
             return Err(Controller(Error::Timeout));
+        }
+        // The firmware expander may still report the old value when SET
+        // returns. Sample after settling, before the next transition.
+        if gpio_level(mailbox, gpio.offset()).map_err(Mailbox)? != gpio.level(powered) {
+            return Err(Mailbox(Errno::EIO));
         }
     }
     let result = (|| {
