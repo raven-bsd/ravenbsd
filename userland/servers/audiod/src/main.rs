@@ -91,7 +91,7 @@ mod program {
                     with_mixer(|m| {
                         let mut profiles = PROFILES.lock();
                         let _ = profiles.set(active, m.committed_levels());
-                        let _ = m.switch_output(active, desired, profiles.get(desired));
+                        let _ = m.switch_output(active, desired, &profiles);
                         ACTIVE.store(desired, Ordering::Release);
                     });
                     *guard = Some(device);
@@ -520,7 +520,7 @@ mod program {
                     with_mixer(|m| {
                         *PROFILES.lock() = next;
                         PREFERRED.store(target, Ordering::Release);
-                        m.set_master(&next.get(ACTIVE.load(Ordering::Acquire)))
+                        m.install(&next, ACTIVE.load(Ordering::Acquire))
                     })?;
                     return Ok(buffer.len());
                 }
@@ -548,6 +548,13 @@ mod program {
                     return Ok(buffer.len());
                 }
                 with_mixer(|mixer| match buffer {
+                    [b'P', levels @ ..]
+                        if levels.len() == 4 + raven_proto_audio::settings::EQ_BYTES =>
+                    {
+                        let eq = raven_proto_audio::settings::Equaliser::decode(&levels[4..])
+                            .ok_or(Errno::EINVAL)?;
+                        mixer.preview_profile(file, &levels[..4], eq)
+                    }
                     [b'P', data @ ..] if matches!(data.len(), 2 | 4) => {
                         mixer.preview_master(file, data)
                     }
@@ -698,7 +705,7 @@ mod program {
                 {
                     *PROFILES.lock() = settings;
                     PREFERRED.store(settings.default_id, Ordering::Release);
-                    let _ = with_mixer(|m| m.set_master(&settings.get(0)));
+                    let _ = with_mixer(|m| m.install(&settings, 0));
                 } else {
                     raven_rt::console_eprintln!("audiod: invalid master settings, muted");
                     let _ = with_mixer(|m| m.set_master(&[0, 1]));

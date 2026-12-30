@@ -57,6 +57,37 @@ fn a_new_stream_is_stopped_and_silent() {
 }
 
 #[test]
+fn shared_equaliser_precedes_master_and_preview_is_reversible() {
+    use raven_proto_audio::settings::{Equaliser, Settings};
+    let mut m = Mixer::new();
+    let mut settings = Settings::INITIAL;
+    settings.set(0, [50, 0, 100, 100]).unwrap();
+    settings.set(9, [100, 0, 100, 100]).unwrap();
+    m.install(&settings, 0).unwrap();
+    let stream = started(&mut m, cd());
+    let render = |m: &mut Mixer| {
+        m.write(stream, &pcm(&[12000; 960])).unwrap();
+        let mut out = [0; 960];
+        m.mix_period(&mut out).unwrap();
+        out[0]
+    };
+    assert_eq!(render(&mut m), 6000);
+    let eq = Equaliser {
+        preamp: 12,
+        ..Equaliser::FLAT
+    };
+    m.preview_profile(7, &settings.get(0), eq).unwrap();
+    // The stereo limiter bounds the boosted signal before 50% master gain.
+    assert_eq!(render(&mut m), i16::MAX / 2);
+    m.switch_output(0, 9, &settings).unwrap();
+    assert_eq!(render(&mut m), 12000);
+    m.switch_output(9, 0, &settings).unwrap();
+    assert_eq!(render(&mut m), i16::MAX / 2);
+    m.release_preview(7);
+    assert_eq!(render(&mut m), 6000);
+}
+
+#[test]
 fn two_streams_mix_byte_exactly() {
     let mut mixer = Mixer::new();
     let a = started(&mut mixer, cd());
@@ -372,15 +403,17 @@ fn unplug_and_replug_preserve_only_an_open_preview_on_the_same_output() {
     let edits = [43, 1, 87, 68];
     m.set_master(&usb).unwrap();
     m.preview_master(11, &edits).unwrap();
-    m.switch_output(7, 0, native).unwrap();
+    let mut profiles = raven_proto_audio::settings::Settings::INITIAL;
+    profiles.set(7, usb).unwrap();
+    m.switch_output(7, 0, &profiles).unwrap();
     assert_eq!(m.levels(), native);
     m.release_preview(12);
-    m.switch_output(0, 7, usb).unwrap();
+    m.switch_output(0, 7, &profiles).unwrap();
     assert_eq!(m.levels(), edits);
     assert_eq!(m.committed_levels(), usb);
-    m.switch_output(7, 0, native).unwrap();
+    m.switch_output(7, 0, &profiles).unwrap();
     m.release_preview(11);
-    m.switch_output(0, 7, usb).unwrap();
+    m.switch_output(0, 7, &profiles).unwrap();
     assert_eq!(m.levels(), usb);
 }
 

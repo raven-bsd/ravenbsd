@@ -254,12 +254,16 @@ pub trait DeviceSink {
     fn idle(&mut self) {}
 }
 
+use crate::equaliser::Processor;
+use raven_proto_audio::settings::{Equaliser, Settings};
+
 /// The `audio:out0` device state.
 pub struct Mixer {
     master: [u8; 4],
     hardware_gain: Option<u8>,
-    preview: Option<(u64, [u8; 4])>,
-    suspended_preview: Option<(u64, u64, [u8; 4])>,
+    eq: Processor,
+    preview: Option<(u64, [u8; 4], Equaliser)>,
+    suspended_preview: Option<(u64, u64, [u8; 4], Equaliser)>,
     streams: BTreeMap<u64, Stream>,
     next_id: u64,
     auto_pump: bool,
@@ -279,6 +283,7 @@ impl Mixer {
             streams: BTreeMap::new(),
             master: [100, 0, 100, 100],
             hardware_gain: None,
+            eq: Processor::new(),
             preview: None,
             suspended_preview: None,
             next_id: 1,
@@ -298,20 +303,28 @@ impl Mixer {
 
     /// A temporary Setup preview must never overwrite a device's runtime profile.
     pub fn committed_levels(&self) -> [u8; 4] {
-        self.preview.map_or(self.master, |(_, original)| original)
+        self.preview
+            .map_or(self.master, |(_, original, _)| original)
+    }
+
+    /// Activate a committed profile for the current sink.
+    pub fn install(&mut self, settings: &Settings, id: u64) -> Result<(), Errno> {
+        self.set_master(&settings.get(id))?;
+        self.eq.set(settings.equaliser(id));
+        Ok(())
     }
 
     /// Keep a live preview with its device while using the fallback sink.
     /// Closing its file cancels it even while the device is absent.
-    pub fn switch_output(&mut self, from: u64, to: u64, levels: [u8; 4]) -> Result<(), Errno> {
+    pub fn switch_output(&mut self, from: u64, to: u64, settings: &Settings) -> Result<(), Errno> {
         let pending = self
             .preview
-            .map(|(owner, _)| (from, owner, self.master))
+            .map(|(owner, _, _)| (from, owner, self.master, self.eq.profile))
             .or(self.suspended_preview);
-        self.set_master(&levels)?;
-        if let Some((id, owner, edits)) = pending {
+        self.install(settings, to)?;
+        if let Some((id, owner, edits, eq)) = pending {
             if id == to {
-                self.preview_master(owner, &edits)?;
+                self.preview_profile(owner, &edits, eq)?;
             } else {
                 self.suspended_preview = pending;
             }
@@ -348,12 +361,21 @@ impl Mixer {
 
     /// Keep the original gain until this controller closes or a normal write commits.
     pub fn preview_master(&mut self, owner: u64, data: &[u8]) -> Result<(), Errno> {
-        let (current, original) = self.preview.unwrap_or((owner, self.master));
+        self.preview_profile(owner, data, self.eq.profile)
+    }
+
+    /// Preview both stages under the same mixer-file lease.
+    pub fn preview_profile(&mut self, owner: u64, data: &[u8], eq: Equaliser) -> Result<(), Errno> {
+        let (current, original, old_eq) =
+            self.preview
+                .unwrap_or((owner, self.master, self.eq.profile));
         if current != owner {
             return Err(Errno::EBUSY);
         }
+        let eq = Equaliser::decode(&eq.encode()).ok_or(Errno::EINVAL)?;
         self.set_master(data)?;
-        self.preview = Some((owner, original));
+        self.eq.set(eq);
+        self.preview = Some((owner, original, old_eq));
         Ok(())
     }
 
@@ -361,14 +383,15 @@ impl Mixer {
     pub fn release_preview(&mut self, owner: u64) {
         if self
             .suspended_preview
-            .is_some_and(|(_, file, _)| file == owner)
+            .is_some_and(|(_, file, _, _)| file == owner)
         {
             self.suspended_preview = None;
         }
-        if let Some((current, original)) = self.preview
+        if let Some((current, original, eq)) = self.preview
             && current == owner
         {
             self.master = original;
+            self.eq.set(eq);
             self.preview = None;
         }
     }
@@ -378,7 +401,8 @@ impl Mixer {
         self.hardware_gain = level;
     }
 
-    fn apply_master(&self, out: &mut [i16]) {
+    fn apply_master(&mut self, out: &mut [i16]) {
+        self.eq.process(out);
         let [level, mute, left, right] = self.master;
         if mute != 0 || level == 0 {
             out.fill(0);
