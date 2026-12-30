@@ -39,18 +39,31 @@ cooperative pair of clients never underruns.
 .Pa /dev/mixer
 maps to
 .Dv audio:master .
-The five status bytes are master percentage, mute (0 or 1), left and right
-percentages, and active output (0 null, 1 Pi analogue, 2 HD Audio).
+The first five status bytes are master percentage, mute (0 or 1), left and right
+percentages, and active output (0 null, 1 Pi analogue, 2 HD Audio, 3 USB).
 Writing the first two bytes preserves the channel levels. Writing four sets
 all levels and mute together. Prefix either write with ASCII P for a live
 preview that is restored on close unless committed. The output identifier
 is read-only. Each channel gain multiplies the master gain.
+.Pp
+The stereo equaliser processes the 48 kHz mix before master gain.
+In Setup, open System, Sound and press the right bracket key to
+select Equaliser. Use left and right to select a band and up and down
+to adjust its gain by 1 dB. The preamp and ten bands allow up to
+12 dB of boost or cut. A stereo peak limiter reduces excessive peaks.
+Disabling the equaliser bypasses the preamp and limiter as well.
+.Pp
+Editing a band copies the current preset to Custom before changing it.
+Reset to 0 clears the active curve and preamp while keeping Custom available.
+Apply saves the profiles for all outputs. Discard cancels live edits.
 .Sh FILES
 .Bl -tag -width /etc/services.d/audiod.toml -compact
 .It Pa /etc/services.d/audiod.toml
 Service manifest.
 .It Pa /etc/audio.master
-Four settings bytes saved by Raven Setup. Older two-byte settings start
+Output profiles and boot default saved by Raven Setup.
+RAV2 profiles include equaliser settings. RAV1 and older settings
+start with a flat equaliser. Older two-byte settings start
 both channels at 100 percent.
 Without saved settings the master starts at 85 percent, both channels at
 100 percent and mute off.

@@ -60,7 +60,7 @@ impl Master for Fake {
     fn read(&self) -> Result<Record> {
         Ok(self.live.get())
     }
-    fn preview(&mut self, value: Record) -> Result<()> {
+    fn preview(&mut self, value: Record, _: Equaliser) -> Result<()> {
         self.original.get_or_insert(self.live.get());
         self.live.set(value);
         Ok(())
@@ -82,6 +82,67 @@ impl Master for Fake {
         self.tones.set(self.tones.get() + 1);
         Ok(())
     }
+}
+
+#[test]
+fn custom_curve_survives_reset_presets_output_changes_and_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Sound {
+        path: dir.path().join("audio.master"),
+        preview: None,
+        master: Fake {
+            preview_id: None,
+            routes: (33, 0),
+            live: Rc::new(Cell::new([85, 0, 100, 100])),
+            original: None,
+            tones: Rc::new(Cell::new(0)),
+        },
+    };
+    let mut draft = m.probe().unwrap().running;
+    m.invoke(&mut draft, SET, &json!({"tab":"Equaliser"}))
+        .unwrap();
+    let v = m.view(&draft, "mixer").unwrap();
+    let fields = &v.nodes[0].children;
+    assert_eq!(fields[0].id, "destination");
+    assert_eq!(fields.last().unwrap().id, "save");
+    assert_eq!(
+        fields
+            .iter()
+            .find(|f| f.id == "bands")
+            .unwrap()
+            .children
+            .len(),
+        11
+    );
+    for args in [
+        json!({"preset":"Metal"}),
+        json!({"band0":-9,"preamp":-4}),
+        json!({"preset":"Pop"}),
+        json!({"reset":true}),
+    ] {
+        m.invoke(&mut draft, SET, &args).unwrap();
+    }
+    let eq = settings(&draft).unwrap().equaliser(0);
+    assert_eq!(eq.bands(), [0; 10]);
+    assert_eq!(eq.preamp, 0);
+    assert_eq!(eq.custom[0], -9);
+    assert_eq!(eq.custom[1], 5);
+    m.invoke(&mut draft, SET, &json!({"destination":"Studio speakers"}))
+        .unwrap();
+    assert_eq!(settings(&draft).unwrap().equaliser(33), Equaliser::FLAT);
+    m.invoke(&mut draft, SET, &json!({"preset":"Vocal","enabled":false}))
+        .unwrap();
+    m.invoke(&mut draft, SET, &json!({"destination":ANALOGUE}))
+        .unwrap();
+    m.invoke(&mut draft, SET, &json!({"preset":"Custom"}))
+        .unwrap();
+    assert_eq!(draft["tab"], "Equaliser");
+    m.apply(&draft, &[], &Value::Null).unwrap();
+    let saved = m.saved().unwrap().unwrap();
+    assert_eq!(saved.equaliser(0).bands()[0], -9);
+    assert_eq!(saved.equaliser(33).preset, 5);
+    assert!(!saved.equaliser(33).enabled);
+    assert!(m.invoke(&mut draft, SET, &json!({"band4":13})).is_err());
 }
 
 #[test]
@@ -216,7 +277,7 @@ fn live_preview_discard_close_and_transactional_apply() {
     let fields = &view.view.nodes[0].children;
     assert_eq!(fields[0].extensions[OPTIONS_EXTENSION], json!(["Analogue"]));
     assert_eq!(fields[0].extensions[CHOICE_LIST_EXTENSION], true);
-    for (field, label) in fields[1..4]
+    for (field, label) in fields[2..5]
         .iter()
         .zip(["Left Channel", "Right Channel", "Master"])
     {
@@ -241,7 +302,7 @@ fn live_preview_discard_close_and_transactional_apply() {
         .preview(&caller, id, SET, &json!({"right":81}))
         .unwrap();
     for (field, caption) in
-        fields[1..4]
+        fields[2..5]
             .iter()
             .zip(["Left Channel", "Right Channel", "Both Channels"])
     {

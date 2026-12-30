@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! System → Sound. The module owns all mixer I/O and saved settings.
 
-use raven_proto_audio::settings::{MAX_SETTINGS, Settings};
+use raven_proto_audio::settings::{
+    CENTRES, CUSTOM, EQ_BYTES, Equaliser, MAX_SETTINGS, PRESETS, Settings,
+};
 use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
 use raven_setup::sdk::{DescriptorBuilder, ModuleManifest, view::*};
 use raven_setup::session::{
     InvokeResult, PlanDiffEntry, PlanStep, ProbeResult, StateCategory, ValidationResult, View,
-    ViewNodeKind,
+    ViewNode, ViewNodeKind,
 };
 use raven_setup::transaction::TransactionSemantics::Compensating;
 use raven_setup::wire::{ErrorCode, ProtocolError};
@@ -23,10 +25,131 @@ type Record = [u8; 4];
 const SET: &str = "sound.configure";
 const TEST: &str = "sound.test";
 const ANALOGUE: &str = "Raspberry Pi 4 analogue (3.5 mm)";
+const TABS: [&str; 2] = ["Volume", "Equaliser"];
+
+fn edit_eq(mut eq: Equaliser, args: &Value) -> Result<Equaliser> {
+    if let Some(value) = args.get("enabled") {
+        eq.enabled = value.as_bool().ok_or_else(invalid)?;
+    }
+    if let Some(value) = args.get("preset") {
+        eq.preset = PRESETS
+            .iter()
+            .position(|&s| value == s)
+            .ok_or_else(invalid)? as u8;
+    }
+    let gain = |v: &Value| {
+        v.as_i64()
+            .filter(|n| (-12..=12).contains(n))
+            .map(|n| n as i8)
+            .ok_or_else(invalid)
+    };
+    if let Some(value) = args.get("preamp") {
+        eq.preamp = gain(value)?;
+    }
+    for i in 0..CENTRES.len() {
+        if let Some(value) = args.get(format!("band{i}")) {
+            if eq.preset != CUSTOM {
+                eq.custom = eq.bands();
+                eq.preset = CUSTOM;
+            }
+            eq.custom[i] = gain(value)?;
+        }
+    }
+    if args["reset"] == true {
+        eq.preset = 0;
+        eq.preamp = 0;
+    }
+    Ok(eq)
+}
 fn selection(value: &Value) -> Result<u64> {
     value
         .get("destination")
         .map_or(Ok(0), |v| v.as_u64().ok_or_else(invalid))
+}
+
+fn equaliser_controls(controls: &mut Vec<ViewNode>, eq: Equaliser) -> Result<()> {
+    let mut preset = view_node("preset", ViewNodeKind::Choice)?;
+    preset.label = Some("Preset".into());
+    preset.value = Some(json!(PRESETS[eq.preset as usize]));
+    preset.required = Some(vec![DROPDOWN_FEATURE.into(), PREVIEW_FEATURE.into()]);
+    preset
+        .extensions
+        .insert(DROPDOWN_EXTENSION.into(), json!(true));
+    preset
+        .extensions
+        .insert(OPTIONS_EXTENSION.into(), json!(PRESETS));
+    preset.extensions.insert(
+        BINDING_EXTENSION.into(),
+        json!({"capability":SET,"argument":"preset"}),
+    );
+    preset
+        .extensions
+        .insert(PREVIEW_EXTENSION.into(), json!(true));
+    preset
+        .extensions
+        .insert(DRAFT_ACTION_EXTENSION.into(), json!(true));
+    controls.push(preset);
+    let mut enabled = view_node("enabled", ViewNodeKind::Boolean)?;
+    enabled.label = Some("Enabled".into());
+    enabled.value = Some(json!(eq.enabled));
+    enabled.required = Some(vec![PREVIEW_FEATURE.into()]);
+    enabled.extensions.insert(
+        BINDING_EXTENSION.into(),
+        json!({"capability":SET,"argument":"enabled"}),
+    );
+    enabled
+        .extensions
+        .insert(PREVIEW_EXTENSION.into(), json!(true));
+    controls.push(enabled);
+    let mut bank = view_node("bands", ViewNodeKind::Form)?;
+    bank.extensions.insert(
+        VERTICAL_SLIDERS_EXTENSION.into(),
+        json!({"unit":"dB","bottom_margin":1}),
+    );
+    let mut add = |id: String, label: String, gain: i8| -> Result<()> {
+        let mut slider = view_node(id.clone(), ViewNodeKind::Numeric)?;
+        slider.label = Some(label);
+        slider.value = Some(json!(gain));
+        slider.required = Some(vec![SLIDER_FEATURE.into(), PREVIEW_FEATURE.into()]);
+        slider.extensions.insert(
+            SLIDER_EXTENSION.into(),
+            json!({"min":-12,"max":12,"step":1,"vertical":true}),
+        );
+        slider.extensions.insert(
+            BINDING_EXTENSION.into(),
+            json!({"capability":SET,"argument":id}),
+        );
+        slider
+            .extensions
+            .insert(PREVIEW_EXTENSION.into(), json!(true));
+        if id != "preamp" && eq.preset != CUSTOM {
+            slider
+                .extensions
+                .insert(DRAFT_ACTION_EXTENSION.into(), json!(true));
+        }
+        bank.children.push(slider);
+        Ok(())
+    };
+    add("preamp".into(), "Pre".into(), eq.preamp)?;
+    for (i, (hz, db)) in CENTRES.into_iter().zip(eq.bands()).enumerate() {
+        let label = if hz < 1000 {
+            hz.to_string()
+        } else {
+            format!("{}k", hz / 1000)
+        };
+        add(format!("band{i}"), label, db)?;
+    }
+    controls.push(bank);
+    let mut reset = action_node("reset_eq", "Reset to 0", SET, Some(json!({"reset":true})))?;
+    reset.required = Some(vec![PREVIEW_FEATURE.into()]);
+    reset
+        .extensions
+        .insert(PREVIEW_EXTENSION.into(), json!(true));
+    reset
+        .extensions
+        .insert(DRAFT_ACTION_EXTENSION.into(), json!(true));
+    controls.push(reset);
+    Ok(())
 }
 
 fn settings(draft: &Value) -> Result<Settings> {
@@ -44,11 +167,30 @@ fn settings(draft: &Value) -> Result<Settings> {
     }
     s.set(selection(draft)?, record(draft)?)
         .ok_or_else(invalid)?;
+    if let Some(profiles) = draft.get("equalisers") {
+        for item in profiles.as_array().ok_or_else(invalid)? {
+            let (id, bytes): (u64, [u8; EQ_BYTES]) =
+                serde_json::from_value(item.clone()).map_err(|_| invalid())?;
+            s.set_equaliser(id, Equaliser::decode(&bytes).ok_or_else(invalid)?)
+                .ok_or_else(invalid)?;
+        }
+    }
     Ok(s)
 }
 
 fn model(s: &Settings, id: u64, selectable: bool) -> Result<Value> {
     let mut v = state(&s.get(id))?;
+    let eq: Vec<_> = s
+        .entries()
+        .iter()
+        .filter_map(|&(id, _)| {
+            let e = s.equaliser(id);
+            (e != Equaliser::FLAT).then(|| (id, e.encode()))
+        })
+        .collect();
+    if !eq.is_empty() {
+        v["equalisers"] = json!(eq);
+    }
     if selectable {
         v["destination"] = json!(id);
         v["profiles"] = json!(s.entries());
@@ -140,7 +282,7 @@ trait Master {
     fn install(&mut self, settings: &Settings, id: u64) -> Result<()>;
     fn read(&self) -> Result<Record>;
     fn output(&self) -> Result<&'static str>;
-    fn preview(&mut self, value: Record) -> Result<()>;
+    fn preview(&mut self, value: Record, eq: Equaliser) -> Result<()>;
     fn release(&mut self);
     fn tone(&self, path: &'static str) -> Result<()>;
     fn playing(&self) -> Result<Option<&'static str>> {
@@ -281,7 +423,7 @@ impl Master for Live {
             _ => return Err(invalid()),
         })
     }
-    fn preview(&mut self, [level, mute, left, right]: Record) -> Result<()> {
+    fn preview(&mut self, value: Record, eq: Equaliser) -> Result<()> {
         // audiod holds the original gain for the lifetime of this file.
         if self.mixer.is_none() {
             self.mixer = Some(
@@ -291,10 +433,13 @@ impl Master for Live {
                     .map_err(device)?,
             );
         }
+        let mut packet = [b'P'; 5 + EQ_BYTES];
+        packet[1..5].copy_from_slice(&value);
+        packet[5..].copy_from_slice(&eq.encode());
         self.mixer
             .as_mut()
             .unwrap()
-            .write_all(&[b'P', level, mute, left, right])
+            .write_all(&packet)
             .map_err(device)
     }
     fn release(&mut self) {
@@ -356,6 +501,49 @@ struct Sound<M> {
 }
 
 impl<M: Master> Sound<M> {
+    fn review(&self, draft: &Value) -> Result<Value> {
+        let s = settings(draft)?;
+        let available = self.master.routes()?.0;
+        let name = self.master.usb_name()?;
+        let native = if draft.get("profiles").is_some() {
+            ANALOGUE
+        } else {
+            self.master.output()?
+        };
+        let label = |id: u64| {
+            if id == 0 {
+                native.to_string()
+            } else if id == available {
+                name.clone()
+            } else {
+                let index = s.entries().iter().position(|p| p.0 == id).unwrap_or(0);
+                format!("USB audio {index} (disconnected)")
+            }
+        };
+        let mut outputs = Vec::new();
+        for &(id, levels) in s.entries() {
+            let eq = s.equaliser(id);
+            let curve = |bands: [i8; 10]| {
+                CENTRES
+                    .into_iter()
+                    .zip(bands)
+                    .map(|(hz, db)| format!("{hz} Hz: {db:+}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let mut item = state(&levels)?;
+            item["device"] = json!(label(id));
+            item["equaliser"] = json!({"enabled":eq.enabled,"preset":PRESETS[eq.preset as usize],"preamp (dB)":eq.preamp,"bands (dB)":curve(eq.bands())});
+            if eq.preset != CUSTOM && eq.custom != [0; 10] {
+                item["equaliser"]["custom (dB)"] = json!(curve(eq.custom));
+            }
+            outputs.push(item);
+        }
+        Ok(
+            json!({"default":label(s.default_id),"selected":label(selection(draft)?),"outputs":outputs}),
+        )
+    }
+
     fn resolve(&self, args: &Value) -> Result<u64> {
         let label = args["destination"].as_str().ok_or_else(invalid)?;
         if label == ANALOGUE {
@@ -410,12 +598,16 @@ impl<M: Master> SetupModule for Sound<M> {
         let mut builder = DescriptorBuilder::new(&manifest()?)?
             .state_model(categories())?
             .page("mixer", "Sound", 10)?;
-        for (id, summary, schema) in [
+        for (id, summary, mut schema) in [
             (
                 SET,
-                "Set channel volumes, master volume and mute",
+                "Set channel volumes, master volume, mute and equaliser",
                 json!({"type":"object","properties":{
                 "destination":{"type":"string"},
+                "tab":{"type":"string","enum":TABS},
+                "enabled":{"type":"boolean"},
+                "preset":{"type":"string","enum":PRESETS},
+                "reset":{"type":"boolean"},
                 "set_default":{"type":"boolean"},
                 "volume":{"type":"integer","minimum":0,"maximum":100},"mute":{"type":"boolean"},
                 "left":{"type":"integer","minimum":0,"maximum":100},
@@ -428,6 +620,14 @@ impl<M: Master> SetupModule for Sound<M> {
                 json!({"type":"object","properties":{"channel":{"type":"string","enum":["left","right","both"]}},"additionalProperties":false}),
             ),
         ] {
+            if id == SET {
+                for key in std::iter::once("preamp".to_string())
+                    .chain((0..CENTRES.len()).map(|i| format!("band{i}")))
+                {
+                    schema["properties"][key] =
+                        json!({"type":"integer","minimum":-12,"maximum":12});
+                }
+            }
             builder = builder.capability(CapabilityDescriptor {
                 id: id.into(),
                 kind: CapabilityKind::Mutation,
@@ -465,7 +665,9 @@ impl<M: Master> SetupModule for Sound<M> {
             class: "sound".into(),
             revision: format!(
                 "{:?}:{original:?}",
-                saved.as_ref().map(|s| (s.default_id, s.entries()))
+                saved
+                    .as_ref()
+                    .map(|s| (s.default_id, s.entries(), &persistent["equalisers"]))
             ),
             state_model: categories(),
             observed: state(&live)?,
@@ -511,6 +713,9 @@ impl<M: Master> SetupModule for Sound<M> {
             if selectable { label(default) } else { output }
         );
         selector.label = Some("Device".into());
+        selector
+            .extensions
+            .insert(SPACING_EXTENSION.into(), json!("compact"));
         selector.value = Some(if selectable {
             json!(label(id))
         } else {
@@ -564,63 +769,85 @@ impl<M: Master> SetupModule for Sound<M> {
             button
                 .extensions
                 .insert(DRAFT_ACTION_EXTENSION.into(), json!(true));
+            button
+                .extensions
+                .insert(SPACING_EXTENSION.into(), json!("compact"));
             controls.push(button);
         }
-        let reading = if selectable && id != 0 && available == id && self.master.active_usb()? {
-            Some(state(&self.master.read()?)?)
+        let mut tabs = view_node("sound_tabs", ViewNodeKind::Choice)?;
+        tabs.label = Some("Sound".into());
+        tabs.extensions
+            .insert(SPACING_EXTENSION.into(), json!("compact"));
+        tabs.value = Some(draft.get("tab").cloned().unwrap_or(json!(TABS[0])));
+        tabs.extensions.insert(TABS_EXTENSION.into(), json!(true));
+        tabs.extensions
+            .insert(OPTIONS_EXTENSION.into(), json!(TABS));
+        tabs.extensions
+            .insert(EPHEMERAL_EXTENSION.into(), json!(true));
+        tabs.extensions.insert(
+            BINDING_EXTENSION.into(),
+            json!({"capability":SET,"argument":"tab"}),
+        );
+        controls.push(tabs);
+        if draft["tab"] == TABS[1] {
+            equaliser_controls(&mut controls, settings(draft)?.equaliser(id))?;
         } else {
-            None
-        };
-        for (id, label, kind) in [
-            ("left", "Left Channel", ViewNodeKind::Numeric),
-            ("right", "Right Channel", ViewNodeKind::Numeric),
-            ("volume", "Master", ViewNodeKind::Numeric),
-            ("mute", "Mute", ViewNodeKind::Boolean),
-        ] {
-            let mut node = view_node(id, kind)?;
-            node.label = Some(label.into());
-            node.value = Some(draft[id].clone());
-            if let Some(live) = &reading {
-                node.extensions
-                    .insert(LIVE_READING_EXTENSION.into(), live[id].clone());
-            }
-            node.extensions.insert(
-                BINDING_EXTENSION.into(),
-                json!({"capability":SET,"argument":id}),
-            );
-            node.extensions
-                .insert(PREVIEW_EXTENSION.into(), json!(true));
-            let mut features = vec![PREVIEW_FEATURE.into()];
-            if kind == ViewNodeKind::Numeric {
-                features.push(SLIDER_FEATURE.into());
-                node.extensions.insert(
-                    SLIDER_EXTENSION.into(),
-                    json!({"min":0,"max":100,"step":1,"suffix":"%"}),
-                );
-                let (channel, caption) = match id {
-                    "left" => ("left", "Left Channel"),
-                    "right" => ("right", "Right Channel"),
-                    _ => ("both", "Both Channels"),
-                };
-                let mut test = action_node(
-                    format!("test_{channel}"),
-                    caption,
-                    TEST,
-                    Some(json!({"channel":channel})),
-                )?;
-                test.required = Some(vec![PREVIEW_FEATURE.into()]);
-                test.extensions
-                    .insert(PREVIEW_EXTENSION.into(), json!(true));
-                test.extensions
-                    .insert(INLINE_ACTION_EXTENSION.into(), json!(true));
-                if playing == Some(test_recording(&json!({"channel":channel}))?) {
-                    test.extensions
-                        .insert(BUSY_CAPTION_EXTENSION.into(), json!("Playing..."));
+            let reading = if selectable && id != 0 && available == id && self.master.active_usb()? {
+                Some(state(&self.master.read()?)?)
+            } else {
+                None
+            };
+            for (id, label, kind) in [
+                ("left", "Left Channel", ViewNodeKind::Numeric),
+                ("right", "Right Channel", ViewNodeKind::Numeric),
+                ("volume", "Master", ViewNodeKind::Numeric),
+                ("mute", "Mute", ViewNodeKind::Boolean),
+            ] {
+                let mut node = view_node(id, kind)?;
+                node.label = Some(label.into());
+                node.value = Some(draft[id].clone());
+                if let Some(live) = &reading {
+                    node.extensions
+                        .insert(LIVE_READING_EXTENSION.into(), live[id].clone());
                 }
-                node.children.push(test);
+                node.extensions.insert(
+                    BINDING_EXTENSION.into(),
+                    json!({"capability":SET,"argument":id}),
+                );
+                node.extensions
+                    .insert(PREVIEW_EXTENSION.into(), json!(true));
+                let mut features = vec![PREVIEW_FEATURE.into()];
+                if kind == ViewNodeKind::Numeric {
+                    features.push(SLIDER_FEATURE.into());
+                    node.extensions.insert(
+                        SLIDER_EXTENSION.into(),
+                        json!({"min":0,"max":100,"step":1,"suffix":"%"}),
+                    );
+                    let (channel, caption) = match id {
+                        "left" => ("left", "Left Channel"),
+                        "right" => ("right", "Right Channel"),
+                        _ => ("both", "Both Channels"),
+                    };
+                    let mut test = action_node(
+                        format!("test_{channel}"),
+                        caption,
+                        TEST,
+                        Some(json!({"channel":channel})),
+                    )?;
+                    test.required = Some(vec![PREVIEW_FEATURE.into()]);
+                    test.extensions
+                        .insert(PREVIEW_EXTENSION.into(), json!(true));
+                    test.extensions
+                        .insert(INLINE_ACTION_EXTENSION.into(), json!(true));
+                    if playing == Some(test_recording(&json!({"channel":channel}))?) {
+                        test.extensions
+                            .insert(BUSY_CAPTION_EXTENSION.into(), json!("Playing..."));
+                    }
+                    node.children.push(test);
+                }
+                node.required = Some(features);
+                controls.push(node);
             }
-            node.required = Some(features);
-            controls.push(node);
         }
         controls.push(apply_node("save", "Apply")?);
         let view = View {
@@ -714,7 +941,9 @@ impl<M: Master> SetupModule for Sound<M> {
                 }
                 let next = changed(p.levels.get(p.selected), args)?;
                 p.levels.set(p.selected, next).ok_or_else(invalid)?;
-                self.master.preview(next)?;
+                let eq = edit_eq(p.levels.equaliser(p.selected), args)?;
+                p.levels.set_equaliser(p.selected, eq).ok_or_else(invalid)?;
+                self.master.preview(next, eq)?;
                 self.preview = Some(p);
             }
             _ => return Err(invalid()),
@@ -734,6 +963,14 @@ impl<M: Master> SetupModule for Sound<M> {
                 "Stereo test requires a live preview",
             ));
         }
+        if let Some(tab) = args.get("tab") {
+            if !TABS.iter().any(|&v| tab == v) {
+                return Err(invalid());
+            }
+            draft["tab"] = tab.clone();
+            return Ok(InvokeResult::mutation(""));
+        }
+        let tab = draft.get("tab").cloned();
         let mut s = settings(draft)?;
         let switching = args.get("destination").is_some();
         let id = if switching {
@@ -742,10 +979,15 @@ impl<M: Master> SetupModule for Sound<M> {
             selection(draft)?
         };
         s.set(id, changed(s.get(id), args)?).ok_or_else(invalid)?;
+        s.set_equaliser(id, edit_eq(s.equaliser(id), args)?)
+            .ok_or_else(invalid)?;
         if args["set_default"] == true {
             s.default_id = id;
         }
         *draft = model(&s, id, switching || draft.get("profiles").is_some())?;
+        if let Some(tab) = tab {
+            draft["tab"] = tab;
+        }
         Ok(InvokeResult::mutation(""))
     }
 
@@ -761,6 +1003,9 @@ impl<M: Master> SetupModule for Sound<M> {
 
     fn plan(&self, base: &ProbeResult, draft: &Value) -> Result<ModulePlan> {
         record(draft)?;
+        let mut content = draft.clone();
+        content.as_object_mut().ok_or_else(invalid)?.remove("tab");
+        let draft = &content;
         let mut plan = ModulePlan {
             diff: vec![],
             steps: vec![],
@@ -770,8 +1015,8 @@ impl<M: Master> SetupModule for Sound<M> {
             confirmation: None,
         };
         if draft != &base.persistent || draft != &base.running || self.saved()?.is_none() {
-            let before = Some(base.persistent.clone());
-            let after = Some(draft.clone());
+            let before = Some(self.review(&base.persistent)?);
+            let after = Some(self.review(draft)?);
             plan.diff.push(PlanDiffEntry {
                 target: "master".into(),
                 action: "set".into(),
