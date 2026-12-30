@@ -24,9 +24,32 @@ use model::{Cpu, Process, Snapshot};
 #[path = "monitor_ut.rs"]
 mod tests;
 
+fn sample_delay(seconds: Option<String>) -> io::Result<Duration> {
+    seconds
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|s| *s > 0)
+        .map(|s| Duration::from_secs(u64::from(s)))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "-d needs positive whole seconds",
+            )
+        })
+}
+
+fn sample_interval(delay: Duration, tracing: bool) -> Duration {
+    // Keep sampling the traced workload even during a short capture.
+    if tracing {
+        Duration::from_secs(1)
+    } else {
+        delay
+    }
+}
+
 fn main() -> io::Result<()> {
     let mut ascii = std::env::var("TERM").is_ok_and(|term| term == "dumb");
     let mut once = false;
+    let mut delay = Duration::from_secs(2);
     let mut trace_log = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -34,6 +57,7 @@ fn main() -> io::Result<()> {
             "--ascii" => ascii = true,
             "--unicode" => ascii = false,
             "--once" => once = true,
+            "-d" => delay = sample_delay(args.next())?,
             "--trace-log" => {
                 let path = args.next().ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidInput, "--trace-log needs a file")
@@ -41,14 +65,17 @@ fn main() -> io::Result<()> {
                 trace_log = Some(path);
             }
             "-h" | "--help" => {
-                println!("Usage: rtop [--ascii | --unicode] [--once] [--trace-log FILE]");
+                println!(
+                    "Usage: rtop [--ascii | --unicode] [--once] [-d SECONDS] [--trace-log FILE]"
+                );
+                println!("Refresh every 2 seconds by default, every second during live capture.");
                 println!("Select a process and press t for DTrace. Live capture requires root.");
                 return Ok(());
             }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "expected --ascii, --unicode, --once or --trace-log",
+                    "expected --ascii, --unicode, --once, -d or --trace-log",
                 ));
             }
         }
@@ -67,7 +94,7 @@ fn main() -> io::Result<()> {
     view.trace.report = trace;
     let mut terminal = ratatui::try_init()?;
     let result = (|| {
-        let interval = Duration::from_secs(1);
+        let theme_interval = Duration::from_secs(5);
         let mut buffer = String::new();
         view.apply(
             model::sample(Path::new("/proc"), &mut buffer)?,
@@ -86,6 +113,7 @@ fn main() -> io::Result<()> {
                 flush?;
                 dirty = false;
             }
+            let interval = sample_interval(delay, view.trace.running());
             let mut timeout = interval.saturating_sub(refreshed.elapsed());
             if view.trace.running() {
                 timeout = timeout.min(Duration::from_millis(100));
@@ -109,7 +137,7 @@ fn main() -> io::Result<()> {
                 Err(error) if terminal_hangup(&error) => return Ok(()),
                 Err(error) => return Err(error),
             }
-            if last_theme_poll.elapsed() >= Duration::from_secs(1) {
+            if last_theme_poll.elapsed() >= theme_interval {
                 last_theme_poll = Instant::now();
                 let stamp = theme::source_stamp();
                 if stamp != theme_stamp {
@@ -121,7 +149,7 @@ fn main() -> io::Result<()> {
             dirty |= view.trace.update();
             // Do not suspend the measured workload while a capture is active.
             // The recording worker already holds the original PID/start pair.
-            if refreshed.elapsed() >= interval {
+            if refreshed.elapsed() >= sample_interval(delay, view.trace.running()) {
                 let snapshot = model::sample(Path::new("/proc"), &mut buffer)?;
                 let now = Instant::now();
                 view.apply(snapshot, now.duration_since(refreshed));
