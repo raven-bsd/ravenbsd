@@ -89,6 +89,11 @@ on this reconnect. Replugging the keyboard restored input but also
 reopened USB audio. Repeat both directions with the new controller,
 checking port status, keyboard input and audio continuity independently.
 
+On `c83778996` the listener repeated EMEET removal and reconnect with
+no keyboard light restart or loss of input. The Pi log shows the audio
+leaf removed twice (296.952 and 309.810 s) and rediscovered at 300.945
+and 315.868 s, with no keyboard rebind between those events.
+
 During concurrent tracing, playback and SSH the console temporarily
 stalled. `dmesg` reported repeated CPU 1 TLB shootdown acknowledgement
 delays and releases. After recovery and disabling probes, a ten-second
