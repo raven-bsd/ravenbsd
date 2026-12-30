@@ -1157,22 +1157,39 @@ impl App {
         let Screen::Page(page) = &mut self.screen else {
             return false;
         };
+        fn meters(nodes: &[raven_setup::session::ViewNode], ids: &mut Vec<String>) {
+            for n in nodes {
+                if n.kind == ViewNodeKind::Progress
+                    && n.extensions.get(LIVE) == Some(&Value::Bool(true))
+                {
+                    ids.push(n.id.clone());
+                }
+                meters(&n.children, ids);
+            }
+        }
         if !force
             && (page
                 .last_caption_poll
-                .is_some_and(|t| t.elapsed().as_millis() < 250)
-                || !(page.fields.keys().any(|id| {
-                    find_node(&page.view, id).is_some_and(|n| {
-                        n.extensions.contains_key(LIVE)
-                            || n.extensions.get(OPTIONS) == Some(&Value::Bool(true))
-                    })
-                }) || page
-                    .fields
-                    .values()
-                    .filter_map(|f| f.slider_action.as_ref())
-                    .any(|(id, _)| {
-                        find_node(&page.view, id).is_some_and(|n| n.extensions.contains_key(BUSY))
-                    })))
+                .is_some_and(|t| t.elapsed().as_millis() < 250))
+        {
+            return false;
+        }
+        let mut live_meters = Vec::new();
+        meters(&page.view.nodes, &mut live_meters);
+        if !force
+            && live_meters.is_empty()
+            && !(page.fields.keys().any(|id| {
+                find_node(&page.view, id).is_some_and(|n| {
+                    n.extensions.contains_key(LIVE)
+                        || n.extensions.get(OPTIONS) == Some(&Value::Bool(true))
+                })
+            }) || page
+                .fields
+                .values()
+                .filter_map(|f| f.slider_action.as_ref())
+                .any(|(id, _)| {
+                    find_node(&page.view, id).is_some_and(|n| n.extensions.contains_key(BUSY))
+                }))
         {
             return false;
         }
@@ -1180,6 +1197,16 @@ impl App {
         let result = self.plane.view(&self.caller, &page.session, &page.page);
         let mut changed = false;
         if let Ok(result) = &result {
+            for id in live_meters {
+                if let Some(old) = find_node_mut(&mut page.view.nodes, &id)
+                    && let Some(new) = find_node(&result.view, &id)
+                    && new.kind == ViewNodeKind::Progress
+                    && old.value != new.value
+                {
+                    old.value = new.value.clone();
+                    changed = true;
+                }
+            }
             let lists: Vec<_> = page
                 .fields
                 .keys()
