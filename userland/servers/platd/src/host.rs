@@ -4,8 +4,12 @@
 use crate::control::{HOST, IDLE, OFFLINE};
 use alloc::{collections::VecDeque, vec::Vec};
 use core::sync::atomic::{AtomicU32, Ordering};
-use pi4_radio::hci::MAX_FRAME;
+use pi4_radio::hci::{Link, MAX_FRAME};
 use raven_abi::errno::Errno;
+use raven_pi4::{
+    bluetooth::{AuxInterrupt, AuxRx, Error},
+    radio::H4,
+};
 
 /// Called under the channel lock. Exclude new opens before dropping the
 /// old file and keep them excluded through firmware and ROM verification.
@@ -19,6 +23,61 @@ pub(super) fn admission<const N: usize>(
     h4: &raven_pi4::radio::H4<N>,
 ) -> Option<core::num::NonZeroU8> {
     link.command_allowance().filter(|_| h4.at_boundary())
+}
+
+/// Standalone RX owns the FIFO until commit observes it empty. Never wait
+/// for an interrupt merely to discover input that is already buffered.
+pub(super) fn wait_admission<const N: usize, F: FnMut(usize, Option<u32>) -> Result<u32, Error>>(
+    uart: &mut AuxRx<F>,
+    irq: &mut impl AuxInterrupt,
+    h4: &mut H4<N>,
+    link: &mut Link,
+    mut now: impl FnMut() -> Result<u64, Error>,
+    mut closed: impl FnMut() -> bool,
+    devices: &mut pi4_radio::discovery::Devices,
+    mut commit: impl FnMut(&mut AuxRx<F>, &mut Link, core::num::NonZeroU8) -> Result<bool, Error>,
+) -> Result<bool, Error> {
+    let deadline = now()?.saturating_add(2000);
+    let mut fifo = [0; 128];
+    let mut delivered = false;
+    loop {
+        if closed() {
+            return Ok(false);
+        }
+        let n = uart.drain_fifo(&mut fifo)?;
+        if delivered {
+            irq.ack()?;
+            delivered = false;
+        }
+        for &byte in &fifo[..n] {
+            if let Some(packet) = h4.push(byte).map_err(|_| Error::Completion)? {
+                link.receive(packet, |p| match p {
+                    [4, 16, ..] => Err(Error::Completion),
+                    [4, ..] => devices.event(p),
+                    _ => Ok(()),
+                })?;
+            }
+        }
+        let left = deadline.saturating_sub(now()?);
+        if left == 0 {
+            return Err(Error::Timeout);
+        }
+        if n == fifo.len() {
+            continue;
+        }
+        if let Some(grant) = admission(link, h4) {
+            if commit(uart, link, grant)? {
+                return Ok(true);
+            }
+            // More input arrived between decoding and the final LSR read.
+            continue;
+        }
+        match irq.wait(left.min(100) as u32) {
+            Ok(()) => delivered = true,
+            Err(Error::Timeout) => (),
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 struct Packets {
@@ -106,7 +165,21 @@ impl Lease {
     // Open reserves exclusivity, but can race the last standalone IRQ.
     // A positive grant authorizes the initial Reset only; subsequent
     // accounting belongs entirely to the host.
-    pub fn admit(&mut self, _grant: core::num::NonZeroU8) {
+    pub fn try_admit<F: FnMut(usize, Option<u32>) -> Result<u32, Error>>(
+        &mut self,
+        uart: &mut AuxRx<F>,
+        link: &mut Link,
+        grant: core::num::NonZeroU8,
+    ) -> Result<bool, Error> {
+        // Under the channel lock this empty LSR sample is the handoff point.
+        if self.closed || uart.rx_pending()? {
+            return Ok(false);
+        }
+        link.cancel();
+        self.admit(grant);
+        Ok(true)
+    }
+    fn admit(&mut self, _grant: core::num::NonZeroU8) {
         self.admitted = true;
     }
     pub fn check(&self, file: u64) -> Result<(), Errno> {

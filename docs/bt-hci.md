@@ -62,8 +62,11 @@ platform-owned. Use a single ordered writer and a single receive consumer.
 
 Firmware, baud, flow control and IRQ handling belong to `platd`. On claim,
 the open reserves exclusive access. It can race the last standalone IRQ.
-The worker finishes any partial event and waits up to two seconds for a
-positive controller allowance. Opcode-zero credit updates are not replies.
+The worker drains the UART FIFO under standalone accounting, even before
+IRQ delivery, and waits up to two seconds for a complete frame boundary
+and a positive controller allowance. The final empty FIFO status read
+under the channel lock marks the transfer; input arriving after that point
+belongs to the host. Opcode-zero credit updates are not replies.
 Until handoff Reset returns `EAGAIN`; subscribe, retry on notification,
 and reopen after `EPIPE` if the deadline expires. No credit is spent on
 `EAGAIN`. At handoff there are no outstanding platform commands or ACL

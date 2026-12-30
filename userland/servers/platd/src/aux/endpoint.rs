@@ -78,7 +78,7 @@ pub fn write(file: u64, p: &[u8]) -> Result<usize, Errno> {
     Ok(n)
 }
 
-pub(super) fn closed() -> bool {
+fn closed() -> bool {
     CHANNEL.lock().as_ref().is_none_or(|ch| ch.lease.closed)
 }
 
@@ -98,7 +98,8 @@ pub(super) fn serve<F: FnMut(usize, Option<u32>) -> Result<u32, Error>>(
     uart: &mut AuxRx<F>,
     irq: &mut LevelIrq,
     h4: &mut H4<MAX_FRAME>,
-    grant: core::num::NonZeroU8,
+    link: &mut pi4_radio::hci::Link,
+    devices: &mut pi4_radio::discovery::Devices,
 ) -> Result<(), Error> {
     let wake = CHANNEL.lock().as_ref().ok_or(Error::Transport)?.wake;
     let queue = EventQueue::create().map_err(|_| Error::Transport)?;
@@ -107,15 +108,24 @@ pub(super) fn serve<F: FnMut(usize, Option<u32>) -> Result<u32, Error>>(
             .add(irq.0.handle(), SIGNALED, 1)
             .map_err(|_| Error::Transport)?;
         queue.add(wake, SIGNALED, 2).map_err(|_| Error::Transport)?;
-        {
-            let mut slot = CHANNEL.lock();
-            let lease = &mut slot.as_mut().ok_or(Error::Transport)?.lease;
-            if lease.closed {
-                return Ok(());
-            }
-            lease.admit(grant);
+        if !crate::host::wait_admission(
+            uart,
+            irq,
+            h4,
+            link,
+            now,
+            closed,
+            devices,
+            |uart, link, grant| {
+                let mut slot = CHANNEL.lock();
+                let lease = &mut slot.as_mut().ok_or(Error::Transport)?.lease;
+                lease.try_admit(uart, link, grant)
+            },
+        )? {
+            return Ok(());
         }
         NOTIFY.notify();
+        raven_rt::console_println!("platd: BT external HCI owner acquired");
         let mut stalled = None;
         let mut fifo = [0; 128];
         let mut events = [EvqEvent::default(); 2];

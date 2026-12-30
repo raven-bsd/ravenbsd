@@ -385,6 +385,29 @@ pub struct AuxRx<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> {
 }
 
 impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> AuxRx<F> {
+    /// Sample the FIFO itself at an ownership boundary. IRQ delivery can
+    /// lag the data-ready bit, including while the level source is masked.
+    pub fn rx_pending(&mut self) -> Result<bool, Error> {
+        if !self.active {
+            return Err(Error::Transport);
+        }
+        Ok(self.uart.status()? & 1 != 0)
+    }
+
+    /// Drain using LSR even before the shared AUX IRQ has been delivered.
+    pub fn drain_fifo(&mut self, bytes: &mut [u8]) -> Result<usize, Error> {
+        if !self.active || bytes.is_empty() {
+            return Err(Error::Transport);
+        }
+        for (i, slot) in bytes.iter_mut().enumerate() {
+            let Some(byte) = self.uart.try_read()? else {
+                return Ok(i);
+            };
+            *slot = byte;
+        }
+        Ok(bytes.len())
+    }
+
     /// True when another complete host packet can be queued.
     pub fn tx_idle(&self) -> bool {
         self.active && self.end == 0
@@ -518,13 +541,7 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> AuxRx<F> {
         if (self.uart.0)(0, None)? & 1 == 0 {
             return Ok(0);
         }
-        for (i, slot) in bytes.iter_mut().enumerate() {
-            let Some(byte) = self.uart.try_read()? else {
-                return Ok(i);
-            };
-            *slot = byte;
-        }
-        Ok(bytes.len())
+        self.drain_fifo(bytes)
     }
 
     /// Mask only the mini-UART. A failed mask requires platform recovery.
