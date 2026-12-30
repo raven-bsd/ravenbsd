@@ -61,8 +61,14 @@ platform-owned. Use a single ordered writer and a single receive consumer.
 ## Credits and state
 
 Firmware, baud, flow control and IRQ handling belong to `platd`. On claim,
-there are no outstanding platform commands or ACL packets. Start with one
-command credit, zero ACL credits. The first write must be HCI Reset
+the open reserves exclusive access. It can race the last standalone IRQ.
+The worker finishes any partial event and waits up to two seconds for a
+positive controller allowance. Opcode-zero credit updates are not replies.
+Until handoff Reset returns `EAGAIN`; subscribe, retry on notification,
+and reopen after `EPIPE` if the deadline expires. No credit is spent on
+`EAGAIN`. At handoff there are no outstanding platform commands or ACL
+packets. Use exactly one of the granted command credits for the first
+write, with zero ACL credits. The first write must be HCI Reset
 (`01 03 0c 00`); await its successful Command Complete before proceeding.
 The host reads capabilities, sets event masks and initializes its own pools.
 **The external host alone accounts for all command and ACL credits.**
@@ -81,7 +87,7 @@ on successful write, never on a failed submission.
   discovery or recovery. `ENODEV`: offline. Back off between open attempts.
 * `EINVAL`: malformed packet or open flags. `EOPNOTSUPP`: unsupported type
   or vendor command. `EPROTO`: reset required. `EMSGSIZE`: short read
-  buffer; the packet remains queued. `EAGAIN`: empty RX or full TX; retry
+  buffer; the packet remains queued. `EAGAIN`: pending handoff, empty RX or full TX; retry
   after notification. Eight TX slots and sixteen RX slots are independent
   of credits. There are no partial writes.
 * Close on timeout, hardware error, uncertain delivery or transport failure.

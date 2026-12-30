@@ -95,6 +95,15 @@ impl Link {
             stats: Counters::default(),
         })
     }
+    /// Admission for a direct command outside the standalone scheduler.
+    /// Only the worker may transfer this allowance, after its last RX pump.
+    pub fn command_allowance(&self) -> Option<core::num::NonZeroU8> {
+        if self.retired || self.active.is_some() || self.queues.iter().any(|q| q.len != 0) {
+            return None;
+        }
+        core::num::NonZeroU8::new(self.commands)
+    }
+
     /// False means retry later. Invalid frames never reserve credits.
     pub fn submit(&mut self, packet: &[u8]) -> Result<bool, Error> {
         if self.retired {
@@ -200,7 +209,12 @@ impl Link {
         }
         self.stats.rx += p.len() as u64;
         self.stats.received += 1;
-        deliver(p)
+        // Opcode zero only updates Num_HCI_Command_Packets. It cannot
+        // complete a pending standalone command or replace its reply.
+        match p {
+            [4, 14, _, _, 0, 0, ..] | [4, 15, 4, _, _, 0, 0] => Ok(()),
+            _ => deliver(p),
+        }
     }
     /// Retire the epoch. A partly sent frame requires a transport reset.
     pub fn cancel(&mut self) {

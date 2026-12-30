@@ -239,9 +239,12 @@ impl OwnedAux {
         let result = (|| loop {
             let next = pipe.run(mailbox, hz, timing, mtu, count, install, health)?;
             if next == HOST {
+                let Some(grant) = pipe.wait_admission(true)? else {
+                    return Ok(HOST);
+                };
                 pipe.link.cancel();
                 console_println!("platd: BT external HCI owner acquired");
-                let result = endpoint::serve(&mut pipe.uart, pipe.irq, &mut pipe.h4);
+                let result = endpoint::serve(&mut pipe.uart, pipe.irq, &mut pipe.h4, grant);
                 console_println!("platd: BT external HCI owner retired: {result:?}");
                 result?;
                 return Ok(HOST);
@@ -252,6 +255,8 @@ impl OwnedAux {
             if next == *rate {
                 continue;
             }
+            // FC18 bypasses Link::transmit, just like the host's first Reset.
+            pipe.wait_admission(false)?.ok_or(Error::Transport)?;
             if clock(mailbox)? != hz {
                 return Err(Error::Transport);
             }
@@ -285,6 +290,25 @@ struct Pipe<'a, F: FnMut(usize, Option<u32>) -> Result<u32, Error>, I> {
     total_ms: u64,
 }
 impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>, I: AuxInterrupt> Pipe<'_, F, I> {
+    // JOB may change during the idle pump. Inspect the final allowance
+    // here, never a snapshot taken by the dispatcher before that pump.
+    fn wait_admission(&mut self, host: bool) -> Result<Option<core::num::NonZeroU8>, Error> {
+        let deadline = now()? + 2000;
+        loop {
+            if host && endpoint::closed() {
+                return Ok(None);
+            }
+            if let Some(grant) = crate::host::admission(&self.link, &self.h4) {
+                return Ok(Some(grant));
+            }
+            let left = deadline.saturating_sub(now()?);
+            if left == 0 {
+                return Err(Error::Timeout);
+            }
+            self.pump(left.min(100) as u32)?;
+        }
+    }
+
     fn pump(&mut self, wait: u32) -> Result<(), Error> {
         self.link.transmit(|p| self.uart.send_fragment(p))?;
         match self.irq.wait(wait.max(1)) {

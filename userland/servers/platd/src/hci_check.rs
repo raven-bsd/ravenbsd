@@ -30,8 +30,13 @@ fn check(client: &Client, fd: Handle) -> Result<(), Errno> {
     client.close(control)?;
     let wait = InputWait::subscribe(fd);
     let mut packet = [0; 258];
-    if client.write(fd, 0, &[1, 3, 12, 0])? != 4 {
-        return Err(Errno::EIO);
+    for attempt in 0..10 {
+        match client.write(fd, 0, &[1, 3, 12, 0]) {
+            Err(Errno::EAGAIN) if attempt < 9 => wait.wait(),
+            Ok(4) => break,
+            Ok(_) => return Err(Errno::EIO),
+            Err(e) => return Err(e),
+        }
     }
     if receive(client, fd, &wait, &mut packet[..3]) != Err(Errno::EMSGSIZE) {
         return Err(Errno::EPROTO);

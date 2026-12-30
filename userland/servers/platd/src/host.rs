@@ -7,6 +7,13 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use pi4_radio::hci::MAX_FRAME;
 use raven_abi::errno::Errno;
 
+pub(super) fn admission<const N: usize>(
+    link: &pi4_radio::hci::Link,
+    h4: &raven_pi4::radio::H4<N>,
+) -> Option<core::num::NonZeroU8> {
+    link.command_allowance().filter(|_| h4.at_boundary())
+}
+
 struct Packets {
     slots: VecDeque<Vec<u8>>,
     len: usize,
@@ -54,6 +61,7 @@ pub(super) struct Lease {
     tx: Packets,
     rx: Packets,
     mtu: usize,
+    admitted: bool,
     reset_required: bool,
     offset: usize,
 }
@@ -83,9 +91,16 @@ impl Lease {
             tx,
             rx,
             mtu,
+            admitted: false,
             reset_required: true,
             offset: 0,
         })
+    }
+    // Open reserves exclusivity, but can race the last standalone IRQ.
+    // A positive grant authorizes the initial Reset only; subsequent
+    // accounting belongs entirely to the host.
+    pub fn admit(&mut self, _grant: core::num::NonZeroU8) {
+        self.admitted = true;
     }
     pub fn check(&self, file: u64) -> Result<(), Errno> {
         if self.closed || self.file != file {
@@ -114,6 +129,9 @@ impl Lease {
         }
         if self.reset_required && p != [1, 3, 12, 0] {
             return Err(Errno::EPROTO);
+        }
+        if !self.admitted {
+            return Err(Errno::EAGAIN);
         }
         self.tx.push(p)?;
         self.reset_required = false;
@@ -164,12 +182,69 @@ impl Lease {
 mod tests {
     use super::*;
     #[test]
+    fn claim_racing_last_pump_waits_for_real_credit() {
+        use pi4_radio::hci::Link;
+        let state = AtomicU32::new(IDLE);
+        let reset = [1, 3, 12, 0];
+        for update in [[4, 15, 4, 0, 2, 0, 0].as_slice(), &[4, 14, 3, 2, 0, 0]] {
+            let mut link = Link::new(1021, 8).unwrap();
+            let mut reply = None;
+            link.receive(&[4, 14, 4, 0, 0x45, 12, 0], |p| {
+                reply = Some(p.to_vec());
+                Ok(())
+            })
+            .unwrap();
+            let mut h4 = raven_pi4::radio::H4::<258>::default();
+            assert!(admission(&link, &h4).is_none());
+            // Idle credit can change in either direction during a claim.
+            if update[1] == 15 {
+                link.receive(update, |_| panic!("credit-only reply"))
+                    .unwrap();
+                h4.push(4).unwrap();
+                assert!(admission(&link, &h4).is_none());
+            }
+            let mut lease = std::thread::scope(|s| {
+                let claim = s.spawn(|| Lease::claim(&state, 17, 1021).unwrap());
+                if update[1] == 15 {
+                    for byte in [15, 4, 0, 0, 0, 0] {
+                        if let Some(p) = h4.push(byte).unwrap() {
+                            link.receive(p, |_| panic!("credit-only reply")).unwrap();
+                        }
+                    }
+                }
+                claim.join().unwrap()
+            });
+            assert!(matches!(Lease::claim(&state, 18, 1021), Err(Errno::EBUSY)));
+            assert!(admission(&link, &h4).is_none());
+            assert_eq!(lease.write(17, &reset), Err(Errno::EAGAIN));
+            assert_eq!(lease.write(17, &[1, 1, 16, 0]), Err(Errno::EPROTO));
+            lease.transmit::<()>(|_| panic!("early TX")).unwrap();
+            link.receive(update, |_| panic!("overwrote completion"))
+                .unwrap();
+            assert_eq!(reply.unwrap(), [4, 14, 4, 0, 0x45, 12, 0]);
+            let grant = admission(&link, &h4).unwrap();
+            assert_eq!(grant.get(), 2);
+            link.cancel();
+            lease.admit(grant);
+            assert_eq!(lease.write(17, &reset), Ok(4));
+            lease
+                .transmit::<()>(|p| {
+                    assert_eq!(p, reset);
+                    Ok(p.len())
+                })
+                .unwrap();
+            assert!(!lease.pending());
+            state.store(IDLE, Ordering::Release);
+        }
+    }
+    #[test]
     fn exclusive_handoff_and_restart() {
         let state = AtomicU32::new(IDLE);
         let mut h = Lease::claim(&state, 17, 1021).unwrap();
         assert!(matches!(Lease::claim(&state, 18, 1021), Err(Errno::EBUSY)));
         assert_eq!(h.write(17, &[1, 1, 16, 0]), Err(Errno::EPROTO));
         assert_eq!(h.write(17, &[1, 24, 252, 0]), Err(Errno::EOPNOTSUPP));
+        h.admit(core::num::NonZeroU8::MIN);
         h.write(17, &[1, 3, 12, 0]).unwrap();
         h.receive(&[4, 14, 4, 1, 3, 12, 0]).unwrap();
         h.closed = true;
@@ -185,6 +260,7 @@ mod tests {
     #[test]
     fn packets_survive_short_reads_partial_writes_and_pressure() {
         let mut h = Lease::claim(&AtomicU32::new(IDLE), 1, 1021).unwrap();
+        h.admit(core::num::NonZeroU8::MIN);
         let reset = [1, 3, 12, 0];
         h.write(1, &reset).unwrap();
         let mut acl = alloc::vec![0;1026];
