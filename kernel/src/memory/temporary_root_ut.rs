@@ -418,6 +418,9 @@ fn production_paths_use_deferred_reclamation_data_pins_and_borrowed_protocol() {
     assert!(robust.contains("futex_identity_snapshot("));
     assert!(robust.contains("wake_resolved("));
     assert!(robust.contains("has_process_entries("));
+    assert!(robust.contains("backing_lifecycle()"));
+    assert!(robust.contains("pin_current_key("));
+    assert!(robust.contains("FutexKeyPin"));
     assert!(!robust.contains("mov cr3"));
     assert!(!robust.contains("ttbr0_el1"));
     let aspace = include_str!("aspace.rs");
@@ -430,11 +433,16 @@ fn production_paths_use_deferred_reclamation_data_pins_and_borrowed_protocol() {
     assert!(uspace.contains("aspace.retire_with("));
     assert!(uspace.contains("claim_mapping_pin("));
     assert!(uspace.contains("release_mapping_pin("));
+    assert!(uspace.contains("fn drop_empty_storage("));
+    assert!(uspace.contains("if switch_to_kernel && !try_activate_kernel_space()"));
+    assert!(!uspace.contains("core::mem::forget(self)"));
+    assert!(!uspace.contains("BORROWED_SPACE_RETENTIONS"));
     assert!(uspace.contains("has_borrowed_mapping()"));
     assert!(uspace.contains("futex_identity_snapshot"));
+    assert!(uspace.contains("pin_futex_key"));
+    assert!(uspace.contains("FutexKeyPin"));
     assert!(uspace.contains("activate_borrowed_user_root"));
     assert!(uspace.contains("begin_borrowed_activation"));
-    assert!(!uspace.contains("BORROWED_SPACE_RETENTIONS"));
     assert!(!uspace.contains("core::mem::forget(vmas)"));
     let sched = include_str!("../sched/mod.rs");
     assert!(sched.contains("pub(crate) fn spawn_selftest_kernel_on_root("));
@@ -462,7 +470,8 @@ fn production_paths_use_deferred_reclamation_data_pins_and_borrowed_protocol() {
     assert!(temporary.contains("fatal()"));
     assert!(temporary.contains("RestoreFailed"));
     let handle = include_str!("../process/handle.rs");
-    assert!(handle.contains("borrowed_mappings: AtomicU32"));
+    assert!(handle.contains("borrowed_mappings: MappingPin"));
+    assert!(handle.contains("borrowed_mapping_pin"));
     assert!(handle.contains("has_borrowed_mapping"));
     assert!(robust.contains("register_for_selftest"));
 }

@@ -1107,3 +1107,74 @@ fn mapping_pin_claim_and_release_are_serialized_exactly_once() {
     }
     host_lock::set_irq_enabled(true);
 }
+
+#[test]
+fn supplied_borrow_witness_must_match_issuer_root_and_incarnation_even_when_active() {
+    let first = RootLifecycle::new();
+    let a = first.register_root(ROOT_A).expect("first A");
+    let b = first.register_root(ROOT_B).expect("first B");
+    assert!(first.initialize_current(0, ROOT_A, a));
+    let second = RootLifecycle::new();
+    let fa = second.register_root(ROOT_A).expect("foreign A");
+    let fb = second.register_root(ROOT_B).expect("foreign B");
+    assert_eq!(fa, a, "matching numeric identity from a foreign registry");
+    assert_eq!(fb, b, "matching numeric identity from a foreign registry");
+    let foreign_a = second.borrow_root(ROOT_A, fa).expect("foreign A borrow");
+    let foreign_b = second.borrow_root(ROOT_B, fb).expect("foreign B borrow");
+    let own_b = first.borrow_root(ROOT_B, b).expect("own B borrow");
+
+    assert_eq!(
+        first
+            .begin_borrowed_activation(0, ROOT_A, a, &foreign_a)
+            .err(),
+        Some(ActivationError::Stale),
+        "active same-root activation must validate the supplied witness"
+    );
+    assert_eq!(
+        first
+            .begin_borrowed_activation(1, ROOT_B, b, &foreign_b)
+            .err(),
+        Some(ActivationError::Stale),
+        "active changed-root activation must validate the supplied witness"
+    );
+    assert_eq!(
+        first.begin_borrowed_activation(0, ROOT_A, a, &own_b).err(),
+        Some(ActivationError::Stale),
+        "a witness for another root must not activate the active same root"
+    );
+    assert_eq!(first.current_binding(0), Some((ROOT_A, a)));
+    assert_eq!(first.current_binding(1), None);
+    drop(own_b);
+    drop(foreign_a);
+    drop(foreign_b);
+
+    let ordinary = first
+        .begin_activation(0, ROOT_A, a)
+        .expect("ordinary unborrowed active entry remains permitted");
+    first.complete_activation(ordinary);
+    let ordinary = first
+        .begin_activation(1, ROOT_B, b)
+        .expect("ordinary changed-root entry remains permitted");
+    first.complete_activation(ordinary);
+
+    let retirement = first
+        .begin_retirement(ROOT_B, b)
+        .expect("retirement marker");
+    let foreign_b = second.borrow_root(ROOT_B, fb).expect("foreign B borrow");
+    let own_a = first.borrow_root(ROOT_A, a).expect("own A borrow");
+    assert_eq!(
+        first
+            .begin_borrowed_activation(2, ROOT_B, b, &foreign_b)
+            .err(),
+        Some(ActivationError::Stale),
+        "retiring admission must reject a foreign witness"
+    );
+    assert_eq!(
+        first.begin_borrowed_activation(2, ROOT_B, b, &own_a).err(),
+        Some(ActivationError::Stale),
+        "retiring admission must reject a mismatched root witness"
+    );
+    drop(own_a);
+    drop(foreign_b);
+    first.finish_retirement(retirement);
+}

@@ -496,16 +496,24 @@ impl RootLifecycle {
             drop(guard);
             return Err(ActivationError::Stale);
         }
-        let borrow_ok = borrower.is_some_and(|borrow| {
-            borrow.issued_by_locked(self)
-                && borrow.slot == index
-                && borrow.root == new_root
-                && borrow.incarnation == new_incarnation
-                && self
-                    .roots
-                    .get(index)
-                    .is_some_and(|slot| slot.borrows.load(Ordering::SeqCst) != 0)
-        });
+        let borrow_ok = match borrower {
+            Some(borrow) => {
+                let valid = borrow.issued_by_locked(self)
+                    && borrow.slot == index
+                    && borrow.root == new_root
+                    && borrow.incarnation == new_incarnation
+                    && self
+                        .roots
+                        .get(index)
+                        .is_some_and(|slot| slot.borrows.load(Ordering::SeqCst) != 0);
+                if !valid {
+                    drop(guard);
+                    return Err(ActivationError::Stale);
+                }
+                true
+            }
+            None => false,
+        };
         if state == ENTRY_STATE_RETIRING && !borrow_ok {
             drop(guard);
             return Err(ActivationError::Retiring);

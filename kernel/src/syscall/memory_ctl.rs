@@ -366,9 +366,9 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         .get(status::RLIMIT_AS)
         .map_or(status::RLIM_INFINITY, |limit| limit.cur);
 
-    let _lifecycle =
-        (file_replace || authority.is_some() || matches!(&object, MappedObject::Grant(_)))
-            .then(crate::memory::uspace::backing_lifecycle);
+    // Mapping replacement and new shared aliases must serialize with backing revocation and
+    // shrink so a writer cannot check pins and then miss an alias installed under this lock.
+    let _lifecycle = crate::memory::uspace::backing_lifecycle();
     let mut guard = target.address_space.lock();
     let probe = AddressSpaceLockProbe::held();
     let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;

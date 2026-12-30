@@ -11,7 +11,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use raven_kmem::{Shared as Arc, WeakShared as Weak};
 
-use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 #[cfg(target_arch = "aarch64")]
@@ -29,6 +29,7 @@ use crate::kdebug;
 use crate::memory::aslr;
 use crate::memory::aspace::{AddressSpace, AddressSpaceMapper};
 use crate::memory::frame;
+use crate::memory::mapping_pin;
 use crate::memory::paging;
 use crate::memory::program_break::{BreakAction, BreakChange};
 use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootBorrow, RootIncarnation, RootLease};
@@ -188,6 +189,46 @@ static BACKING_LIFECYCLE: spin::RwLock<()> = spin::RwLock::new(());
 
 pub(crate) fn backing_lifecycle() -> spin::RwLockReadGuard<'static, ()> {
     BACKING_LIFECYCLE.read()
+}
+
+static REVOKE_PAUSE_ARMED: AtomicBool = AtomicBool::new(false);
+static REVOKE_PAUSE_REACHED: AtomicBool = AtomicBool::new(false);
+static REVOKE_PAUSE_RELEASE: AtomicBool = AtomicBool::new(false);
+
+/// Selftest hook: pause the next backing revocation after its pin check while holding the
+/// backing writer lock.
+#[allow(dead_code)]
+pub(crate) fn arm_revoke_pause() {
+    REVOKE_PAUSE_REACHED.store(false, Ordering::SeqCst);
+    REVOKE_PAUSE_RELEASE.store(false, Ordering::SeqCst);
+    REVOKE_PAUSE_ARMED.store(true, Ordering::SeqCst);
+}
+
+#[allow(dead_code)]
+pub(crate) fn revoke_pause_reached() -> bool {
+    REVOKE_PAUSE_REACHED.load(Ordering::Acquire)
+}
+
+#[allow(dead_code)]
+pub(crate) fn release_revoke_pause() {
+    REVOKE_PAUSE_RELEASE.store(true, Ordering::SeqCst);
+}
+
+#[allow(dead_code)]
+pub(crate) fn disarm_revoke_pause() {
+    REVOKE_PAUSE_ARMED.store(false, Ordering::SeqCst);
+    REVOKE_PAUSE_RELEASE.store(true, Ordering::SeqCst);
+    REVOKE_PAUSE_REACHED.store(false, Ordering::SeqCst);
+}
+
+fn revoke_pause_point() {
+    if !REVOKE_PAUSE_ARMED.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    REVOKE_PAUSE_REACHED.store(true, Ordering::Release);
+    while !REVOKE_PAUSE_RELEASE.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
 }
 
 /// Record one managed-file mapping for a process.
@@ -487,19 +528,35 @@ pub struct UserAddressSpace {
 /// waiter on a shared object.
 pub(crate) struct FutexIdentitySnapshot {
     process_id: u64,
+    root: u64,
+    incarnation: RootIncarnation,
     vmas: Vec<Vma>,
     objects: Vec<ObjectMapping>,
 }
 
 impl Drop for FutexIdentitySnapshot {
     fn drop(&mut self) {
-        for mapping in &self.objects {
-            mapping.object.remove_borrowed_mapping();
-        }
+        mapping_pin::release_all(
+            self.objects
+                .iter()
+                .map(|mapping| mapping.object.borrowed_mapping_pin()),
+        );
     }
 }
 
 impl FutexIdentitySnapshot {
+    pub(crate) fn process_id(&self) -> u64 {
+        self.process_id
+    }
+
+    pub(crate) fn root(&self) -> u64 {
+        self.root
+    }
+
+    pub(crate) fn incarnation(&self) -> RootIncarnation {
+        self.incarnation
+    }
+
     pub(crate) fn shared_futex_key(&self, address: u64) -> Result<Option<(u64, u64)>, Errno> {
         if !self.vmas.iter().any(|vma| vma.contains(address)) {
             return Err(Errno::EINVAL);
@@ -525,6 +582,31 @@ impl FutexIdentitySnapshot {
         match self.shared_futex_key(address)? {
             Some((object, offset)) => Ok(crate::syscall::futex::shared_futex_key(object, offset)),
             None => Ok((self.process_id, address)),
+        }
+    }
+}
+
+/// Mapping-identity pin held through a robust word write and its waiter wake.
+pub(crate) struct FutexKeyPin {
+    key: Option<(u64, u64)>,
+    object: Option<Arc<MemObject>>,
+    pinned: bool,
+}
+
+impl FutexKeyPin {
+    /// Resolved wait-queue key, or `None` when the address is not a current VMA (the actual
+    /// usercopy still reports the fault).
+    pub(crate) fn key(&self) -> Option<(u64, u64)> {
+        self.key
+    }
+}
+
+impl Drop for FutexKeyPin {
+    fn drop(&mut self) {
+        if let Some(object) = self.object.take()
+            && self.pinned
+        {
+            object.remove_borrowed_mapping();
         }
     }
 }
@@ -787,13 +869,56 @@ impl UserAddressSpace {
         for mapping in &self.objects {
             objects.push(mapping.clone());
         }
-        for mapping in &objects {
-            mapping.object.add_borrowed_mapping();
+        if !mapping_pin::try_acquire_all(
+            objects
+                .iter()
+                .map(|mapping| mapping.object.borrowed_mapping_pin()),
+        ) {
+            return None;
         }
         Some(FutexIdentitySnapshot {
             process_id,
+            root: self.root().0,
+            incarnation: self.root_incarnation(),
             vmas,
             objects,
+        })
+    }
+
+    /// Resolve the current wait-queue key for `address` and pin any owning object mapping.
+    ///
+    /// A non-VMA address leaves the key unresolved so the subsequent usercopy returns its
+    /// normal fault; saturation refuses the operation before any access or wake.
+    pub(crate) fn pin_futex_key(
+        &self,
+        address: u64,
+        process_id: u64,
+    ) -> Result<FutexKeyPin, Errno> {
+        let key = match self.shared_futex_key(address) {
+            Ok(Some((object, offset))) => {
+                Some(crate::syscall::futex::shared_futex_key(object, offset))
+            }
+            Ok(None) => Some((process_id, address)),
+            Err(_) => None,
+        };
+        let Some(mapping) = self
+            .objects
+            .iter()
+            .find(|mapping| mapping.contains(address))
+        else {
+            return Ok(FutexKeyPin {
+                key,
+                object: None,
+                pinned: false,
+            });
+        };
+        if !mapping.object.try_add_borrowed_mapping() {
+            return Err(Errno::ENOMEM);
+        }
+        Ok(FutexKeyPin {
+            key,
+            object: Some(Arc::clone(&mapping.object)),
+            pinned: true,
         })
     }
 
@@ -3420,36 +3545,56 @@ impl UserAddressSpace {
     /// Pin live object mappings so backing shrink/reclamation cannot free them while deferred
     /// destruction waits for admitted borrowers to finish and restore.
     fn pin_object_mappings(&mut self) -> bool {
-        if !ROOT_LIFECYCLE.claim_mapping_pin(self.root_incarnation()) {
+        let incarnation = self.root_incarnation();
+        // Serialize pin admission with an in-flight backing revocation before taking pins;
+        // a writer that already passed its pin check cannot interleave and truncate after us.
+        let _lifecycle = backing_lifecycle();
+        if !ROOT_LIFECYCLE.claim_mapping_pin(incarnation) {
             return false;
         }
-        for mapping in &self.objects {
-            mapping.object.add_borrowed_mapping();
+        if !mapping_pin::try_acquire_all(
+            self.objects
+                .iter()
+                .map(|mapping| mapping.object.borrowed_mapping_pin()),
+        ) {
+            let _ = ROOT_LIFECYCLE.release_mapping_pin(incarnation);
+            return false;
         }
         true
     }
 
     fn unpin_object_mappings(&mut self) {
-        if !ROOT_LIFECYCLE.release_mapping_pin(self.root_incarnation()) {
+        let incarnation = self.root_incarnation();
+        if !ROOT_LIFECYCLE.release_mapping_pin(incarnation) {
             return;
         }
-        for mapping in &self.objects {
-            mapping.object.remove_borrowed_mapping();
-        }
+        mapping_pin::release_all(
+            self.objects
+                .iter()
+                .map(|mapping| mapping.object.borrowed_mapping_pin()),
+        );
     }
 
     /// Complete destruction of this address space exactly once: publish intent before any data
-    /// release, wait outside all process/address-space locks for admitted borrowers and CPU
-    /// departure, free data, optionally switch away from an active root, then retire the root.
-    fn reclaim(&mut self, switch_to_kernel: bool) {
+    /// release, switch an actively releasing CPU away before waiting for its departure, wait
+    /// outside all process/address-space locks for admitted borrowers and CPU departure, free data,
+    /// then retire the root. Returns false without freeing ownership if pin or switch fails closed.
+    fn reclaim(&mut self, switch_to_kernel: bool) -> bool {
         let root = self.aspace.root().0;
         let incarnation = self.aspace.root_incarnation();
         // Pin mappings before publishing intent: backing revocation can never free a mapped
         // frame while deferred destruction is still being set up. Borrow admission is then
         // serialized by the lifecycle marker below; an admitted borrower is waited for.
-        self.pin_object_mappings();
+        if !self.pin_object_mappings() {
+            return false;
+        }
         let retirement: Option<crate::memory::root_lifecycle::Retirement<'static>> =
             ROOT_LIFECYCLE.begin_retirement(root, incarnation).ok();
+        if switch_to_kernel && !try_activate_kernel_space() {
+            // Keep the owner, data, pins and any published marker retained fail-stop. The
+            // caller must not release protection while this address space may still be installed.
+            return false;
+        }
         if let Some(retirement) = retirement.as_ref() {
             if retirement.had_borrows() {
                 retirement.wait_for_deferred_reclamation();
@@ -3458,13 +3603,20 @@ impl UserAddressSpace {
             ROOT_LIFECYCLE.wait_for_deferred_reclamation(incarnation);
         }
         self.free_user_frames();
-        if switch_to_kernel {
-            activate_kernel_space();
-        }
         // SAFETY: `reclaim` is called exactly once from `Drop` or `release`; the field is a
         // `ManuallyDrop` so the consumed owner is retired here rather than by a second Drop.
         let aspace = unsafe { core::mem::ManuallyDrop::take(&mut self.aspace) };
         aspace.retire_with(retirement);
+        true
+    }
+
+    /// Drop empty vector/VMA storage after active release consumed the inner root owner.
+    fn drop_empty_storage(&mut self) {
+        self.vmas = Vmas::new(USER_MIN..USER_END);
+        drop(core::mem::take(&mut self.objects));
+        drop(core::mem::take(&mut self.mmio));
+        drop(core::mem::take(&mut self.dma));
+        drop(core::mem::take(&mut self.inherit));
     }
 
     /// Free every data frame owned by this address space and clear the VMA tree.
@@ -3550,9 +3702,12 @@ impl UserAddressSpace {
 
     /// Release an address space that is currently active: free its data frames, switch back to the
     /// kernel address space and then free its page tables while running on the kernel stack.
-    pub fn release(mut self) {
-        self.reclaim(true);
-        core::mem::forget(self);
+    pub fn release(self) {
+        let mut this = core::mem::ManuallyDrop::new(self);
+        if !this.reclaim(true) {
+            crate::arch::halt();
+        }
+        this.drop_empty_storage();
     }
 
     fn rollback_anonymous(&mut self, vaddr: u64, pages: u64) -> u64 {
@@ -3963,7 +4118,7 @@ impl UserAddressSpace {
 
 impl Drop for UserAddressSpace {
     fn drop(&mut self) {
-        self.reclaim(false);
+        let _ = self.reclaim(false);
     }
 }
 
@@ -4014,6 +4169,7 @@ pub fn revoke_backing_pages(object: &Arc<MemObject>, new_size: u64) -> Result<()
     if table_retire::has_quarantined_mapping(object) || object.has_borrowed_mapping() {
         return Err(Errno::EIO);
     }
+    revoke_pause_point();
     // Close fault admission first. The object still owns all physical pages
     // until the final acknowledgement, even if an address space disappears.
     object.set_content_size(new_size);
@@ -4572,11 +4728,4 @@ fn try_activate_kernel_space() -> bool {
         return false;
     };
     crate::arch::mmu::switch_ttbr0(root.0, incarnation, 0)
-}
-
-/// Switch to the kernel address space, halting if the known-safe root cannot be installed.
-fn activate_kernel_space() {
-    if !try_activate_kernel_space() {
-        crate::arch::halt();
-    }
 }

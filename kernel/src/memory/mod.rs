@@ -18,6 +18,7 @@ pub mod km01_a02_selftest;
 pub mod km01_a03_selftest;
 pub mod km01_a05_selftest;
 pub mod km01_selftest;
+pub(crate) mod mapping_pin;
 pub mod mmio;
 pub mod pager;
 pub mod paging;

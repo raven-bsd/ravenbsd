@@ -44,6 +44,15 @@ regex = 'km01-a05 +shared-waiter-processing ok$'
 regex = 'km01-a05 +restore-recovery ok$'
 
 [[expect]]
+regex = 'km01-a05 +active-release ok$'
+
+[[expect]]
+regex = 'km01-a05 +writer-first-shrink ok$'
+
+[[expect]]
+regex = 'km01-a05 +same-va-replacement ok$'
+
+[[expect]]
 regex = 'km01-a05 +reader-guard ok$'
 
 [[expect]]

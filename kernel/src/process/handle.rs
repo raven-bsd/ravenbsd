@@ -23,6 +23,7 @@ use crate::event::{EventQueue, Timer, UserEvent};
 #[cfg(target_arch = "x86_64")]
 use crate::ipc::{PendingRequest, SchemeFile, SchemeServer};
 use crate::memory::frame;
+use crate::memory::mapping_pin::MappingPin;
 
 use super::Process;
 use super::thread::Thread;
@@ -245,7 +246,7 @@ pub struct MemObject {
     client_refs: AtomicU32,
     /// Mappings retained by a deferred address-space destruction while a temporary root borrow
     /// still depends on them; non-zero blocks backing shrink/reclamation.
-    borrowed_mappings: AtomicU32,
+    borrowed_mappings: MappingPin,
 }
 
 /// Exact provider identity of one managed backing.
@@ -291,7 +292,7 @@ impl MemObject {
                     .saturating_mul(frame::PAGE_SIZE),
             ),
             client_refs: AtomicU32::new(0),
-            borrowed_mappings: AtomicU32::new(0),
+            borrowed_mappings: MappingPin::new(),
         })
         .map_err(|_| Errno::ENOMEM)
     }
@@ -321,7 +322,7 @@ impl MemObject {
                     .saturating_mul(frame::PAGE_SIZE),
             ),
             client_refs: AtomicU32::new(0),
-            borrowed_mappings: AtomicU32::new(0),
+            borrowed_mappings: MappingPin::new(),
         })
         .map_err(|_| Errno::ENOMEM)
     }
@@ -336,27 +337,24 @@ impl MemObject {
         self.managed.lock().clone()
     }
 
-    /// Record one mapping retained by deferred destruction.
-    pub(crate) fn add_borrowed_mapping(&self) {
-        let _ = self
-            .borrowed_mappings
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                count.checked_add(1)
-            });
+    /// Borrowed-mapping counter cell used for all-or-nothing pin sets.
+    pub(crate) fn borrowed_mapping_pin(&self) -> &MappingPin {
+        &self.borrowed_mappings
     }
 
-    /// Release one deferred-destruction mapping retention.
+    /// Try to retain one deferred-destruction mapping pin (fails closed at saturation).
+    pub(crate) fn try_add_borrowed_mapping(&self) -> bool {
+        self.borrowed_mappings.try_acquire()
+    }
+
+    /// Release one pin previously acquired with [`Self::try_add_borrowed_mapping`].
     pub(crate) fn remove_borrowed_mapping(&self) {
-        let _ = self
-            .borrowed_mappings
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                Some(count.saturating_sub(1))
-            });
+        self.borrowed_mappings.release();
     }
 
     /// True while deferred destruction retains a borrowed mapping of this object.
     pub(crate) fn has_borrowed_mapping(&self) -> bool {
-        self.borrowed_mappings.load(Ordering::Acquire) != 0
+        self.borrowed_mappings.is_pinned()
     }
 
     /// Only the backing index's lease may remain. File mapping drops run
@@ -364,7 +362,7 @@ impl MemObject {
     pub fn inactive_clean(&self) -> bool {
         let state = self.state.lock();
         self.client_refs.load(Ordering::Acquire) == 1
-            && self.borrowed_mappings.load(Ordering::Acquire) == 0
+            && !self.borrowed_mappings.is_pinned()
             && state
                 .pages
                 .as_ref()
@@ -374,9 +372,7 @@ impl MemObject {
     /// Only the index may own the object while starting last-use writeback.
     pub fn next_writeback(&self, cursor: usize) -> Option<usize> {
         let state = self.state.lock();
-        if self.client_refs.load(Ordering::Acquire) != 1
-            || self.borrowed_mappings.load(Ordering::Acquire) != 0
-        {
+        if self.client_refs.load(Ordering::Acquire) != 1 || self.borrowed_mappings.is_pinned() {
             return None;
         }
         state.pages.as_ref()?.next_writeback(cursor)
@@ -387,9 +383,7 @@ impl MemObject {
     /// allocator after leaving both locks, respecting outstanding usercopy pins.
     pub fn reclaim_inactive(&self, out: &mut [frame::PhysAddr]) -> usize {
         let mut state = self.state.lock();
-        if self.client_refs.load(Ordering::Acquire) != 1
-            || self.borrowed_mappings.load(Ordering::Acquire) != 0
-        {
+        if self.client_refs.load(Ordering::Acquire) != 1 || self.borrowed_mappings.is_pinned() {
             return 0;
         }
         let MemState {
