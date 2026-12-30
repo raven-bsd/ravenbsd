@@ -15,6 +15,11 @@ use raven_proto_fs::{S_IFCHR, Stat};
 use raven_rt::console_println;
 use raven_scheme::{Ctx, Handler, HandlerResult, Opened};
 
+// RECV dequeues from the whole process. Keep a single dispatcher, including
+// during PCI startup. Regular platform cookies start at one.
+#[cfg(feature = "bluetooth-service")]
+const BT_CONTROL: u64 = 0;
+
 struct OpenFile {
     resource: Resource,
 }
@@ -66,6 +71,13 @@ impl<P: Platform> PlatHandler<P> {
 
 impl<P: Platform> Handler for PlatHandler<P> {
     fn open(&mut self, path: &str, _flags: u32, _mode: u32, _ctx: &Ctx) -> HandlerResult<Opened> {
+        #[cfg(feature = "bluetooth-service")]
+        if path == "bluetooth" {
+            if _ctx.credentials.euid != 0 {
+                return Err(Errno::EACCES.into());
+            }
+            return Ok(Opened::File(BT_CONTROL));
+        }
         let file = self.next_file;
         self.next_file = self.next_file.saturating_add(1);
         let resource = parse_resource(path)?;
@@ -88,6 +100,10 @@ impl<P: Platform> Handler for PlatHandler<P> {
     }
 
     fn read(&mut self, file: u64, _offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
+        #[cfg(feature = "bluetooth-service")]
+        if file == BT_CONTROL {
+            return Ok(raven_platd::aux::service::read(buffer));
+        }
         let resource = self
             .files
             .get(&file)
@@ -123,6 +139,15 @@ impl<P: Platform> Handler for PlatHandler<P> {
                 copy_u32(address, buffer)
             }
         }
+    }
+
+    #[cfg(feature = "bluetooth-service")]
+    fn write(&mut self, file: u64, _: u64, data: &[u8]) -> HandlerResult<usize> {
+        if file != BT_CONTROL {
+            return Err(Errno::EBADF.into());
+        }
+        raven_platd::aux::service::request(data)?;
+        Ok(data.len())
     }
 
     fn call(&mut self, file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
@@ -173,6 +198,14 @@ impl<P: Platform> Handler for PlatHandler<P> {
     }
 
     fn fstat(&mut self, _file: u64) -> HandlerResult<Stat> {
+        #[cfg(feature = "bluetooth-service")]
+        if _file == BT_CONTROL {
+            return Ok(Stat {
+                mode: S_IFCHR | 0o600,
+                nlink: 1,
+                ..Stat::default()
+            });
+        }
         Ok(Stat {
             mode: S_IFCHR | 0o666,
             nlink: 1,

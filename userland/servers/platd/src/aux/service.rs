@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Private AUX worker. `plat-bt:control` exposes only bounded diagnostics;
+//! Private AUX worker. `plat:bluetooth` exposes only bounded diagnostics;
 //! the single scheme dispatcher never waits for a controller or firmware.
 use super::{AuxInterrupt, Errno, Error, Mailbox, OwnedAux, ShutdownGpio, now, uart};
+use crate::control::{CANCEL, IDLE, JOB, OFFLINE, STARTING};
 use alloc::{format, string::String, vec};
 use core::{fmt::Write, sync::atomic::Ordering};
 use pi4_radio::{
@@ -12,48 +13,12 @@ use raven_pi4::{
     bluetooth::{AuxRx, PATCH, Timing, acl_buffers},
     radio::{H4, PI4_B},
 };
-use raven_proto_fs::{S_IFCHR, Stat};
 use raven_rt::console_println;
 use raven_scheme::{Client, SpinLock};
-use raven_scheme::{Ctx, Handler, HandlerResult, Opened, Server};
-
-struct Diagnostics;
-impl Handler for Diagnostics {
-    fn open(&mut self, path: &str, _: u32, _: u32, ctx: &Ctx) -> HandlerResult<Opened> {
-        if ctx.credentials.euid != 0 {
-            return Err(Errno::EACCES.into());
-        }
-        if path != "control" {
-            return Err(Errno::ENOENT.into());
-        }
-        Ok(Opened::File(1))
-    }
-    fn close(&mut self, _: u64) -> HandlerResult<()> {
-        Ok(())
-    }
-    fn fstat(&mut self, _: u64) -> HandlerResult<Stat> {
-        Ok(Stat {
-            mode: S_IFCHR | 0o600,
-            nlink: 1,
-            ..Stat::default()
-        })
-    }
-    fn read(&mut self, _: u64, _: u64, out: &mut [u8]) -> HandlerResult<usize> {
-        Ok(read(out))
-    }
-    fn write(&mut self, _: u64, _: u64, data: &[u8]) -> HandlerResult<usize> {
-        request(data)?;
-        Ok(data.len())
-    }
+/// Submit a bounded operation from the platform dispatcher.
+pub fn request(data: &[u8]) -> Result<(), Errno> {
+    crate::control::request(data)
 }
-fn serve(_: usize) {
-    match Server::register("plat-bt") {
-        Ok(mut server) => server.run(&mut Diagnostics),
-        Err(e) => console_println!("platd: BT diagnostics unavailable: {e:?}"),
-    }
-}
-
-use crate::control::{CANCEL, IDLE, JOB, OFFLINE, STARTING, request};
 static SNAPSHOT: SpinLock<String> = SpinLock::new(String::new());
 
 /// Each read is an atomic snapshot, including the operation state.
@@ -101,11 +66,6 @@ impl OwnedAux {
     /// Called only on devd's DT-verified Pi 4 B grant after the ROM probe.
     pub fn run_radio(&mut self, mailbox: &mut impl Mailbox, gpio: ShutdownGpio, hz: u32) {
         JOB.store(STARTING, Ordering::Release);
-        // The diagnostics endpoint lives for the lifetime of platd, including
-        // after any radio failure. No MMIO or IRQ handles leave the worker.
-        if let Err(e) = raven_rt::thread::spawn(serve, 0, 128 * 1024) {
-            console_println!("platd: BT diagnostics thread: {e:?}");
-        }
         if let Err(e) = self.worker(mailbox, gpio, hz) {
             let _ = uart(&mut self.registers).quiesce();
             *SNAPSHOT.lock() = format!("Bluetooth unavailable: {e:?}\n");

@@ -1971,6 +1971,7 @@ fn aux_rx_irq_is_bounded_and_leaves_spi_alone() {
     use crate::bluetooth::{Aux, Error};
     use core::cell::Cell;
     let pending = Cell::new(6);
+    let msr = Cell::new(0);
     let ier = Cell::new(0);
     let reads = Cell::new(0);
     let mut rx = Aux::new(|offset, value| match (offset, value) {
@@ -1979,6 +1980,7 @@ fn aux_rx_irq_is_bounded_and_leaves_spi_alone() {
             Ok(0)
         }
         (0, None) => Ok(pending.get()),
+        (0x58, None) => Ok(msr.get()),
         (0x54, None) => Ok(if reads.get() == 3 { 2 } else { 1 }),
         (0x40, None) => {
             reads.set(reads.get() + 1);
@@ -1989,6 +1991,9 @@ fn aux_rx_irq_is_bounded_and_leaves_spi_alone() {
     .receive_irq()
     .unwrap();
     assert_eq!(ier.get(), 1);
+    assert_eq!(rx.clear_to_send(), Ok(false));
+    msr.set(1 << 4);
+    assert_eq!(rx.clear_to_send(), Ok(true));
     let mut b = [0; 2];
     assert_eq!(rx.drain(&mut b), Ok(0));
     pending.set(7);

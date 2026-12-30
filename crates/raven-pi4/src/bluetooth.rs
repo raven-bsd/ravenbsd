@@ -417,7 +417,8 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> AuxRx<F> {
 
     /// Whether CTS is currently asserted (active low).
     pub fn clear_to_send(&mut self) -> Result<bool, Error> {
-        Ok((self.uart.0)(0x64, None)? & (1 << 7) != 0)
+        // AUX_MU_MSR bit 4 is the inverse of the physical CTS_N input.
+        Ok((self.uart.0)(0x58, None)? & (1 << 4) != 0)
     }
 
     /// Accept a complete HCI command or ACL packet into the single pending
