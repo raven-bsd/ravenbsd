@@ -134,6 +134,15 @@ impl<R: TransferRing> KeyboardService<R> {
     ///
     /// [`Error::NotInitialized`] before [`Self::init`], or a transport/report error.
     pub fn poll_at(&mut self, now_ns: u64) -> Result<usize, Error> {
+        let modes = self.modes;
+        self.poll_with_modes(now_ns, || modes)
+    }
+
+    fn poll_with_modes(
+        &mut self,
+        now_ns: u64,
+        read_modes: impl FnOnce() -> TerminalModes,
+    ) -> Result<usize, Error> {
         if !self.attached {
             return Err(Error::NotInitialized);
         }
@@ -142,6 +151,9 @@ impl<R: TransferRing> KeyboardService<R> {
         let Some(events) = self.keyboard.poll()? else {
             return Ok(0);
         };
+        if events.iter().any(|event| event.pressed) {
+            self.modes = read_modes();
+        }
         let mut queued = 0usize;
         for event in events.iter() {
             self.track(event);
@@ -171,18 +183,42 @@ impl<R: TransferRing> KeyboardService<R> {
     ///
     /// [`Error::NotInitialized`] before [`Self::init`], or a transport/report error.
     pub fn poll_and_tick(&mut self, now_ns: u64) -> Result<usize, Error> {
-        let queued = self.poll_at(now_ns)?;
-        Ok(queued.saturating_add(self.tick(now_ns)))
+        let modes = self.modes;
+        self.poll_and_tick_with_modes(now_ns, || modes)
+    }
+
+    /// Fetch console modes only for a key press or a due repeat. A held key
+    /// can outlive a terminal mode change without generating another report.
+    ///
+    /// # Errors
+    /// Propagates the same transport and initialization errors as [`Self::poll_at`].
+    pub fn poll_and_tick_with_modes(
+        &mut self,
+        now_ns: u64,
+        mut read_modes: impl FnMut() -> TerminalModes,
+    ) -> Result<usize, Error> {
+        let queued = self.poll_with_modes(now_ns, &mut read_modes)?;
+        Ok(queued.saturating_add(self.tick_with_modes(now_ns, read_modes)))
     }
 
     /// Emit one auto-repeat sequence when the deadline has passed.
     pub fn tick(&mut self, now_ns: u64) -> usize {
+        let modes = self.modes;
+        self.tick_with_modes(now_ns, || modes)
+    }
+
+    fn tick_with_modes(
+        &mut self,
+        now_ns: u64,
+        read_modes: impl FnOnce() -> TerminalModes,
+    ) -> usize {
         if !self.attached {
             return 0;
         }
         let Some(usage) = self.repeat.tick(now_ns) else {
             return 0;
         };
+        self.modes = read_modes();
         let keyboard = self.keyboard.keyboard();
         let Some(encoded) = encode_usage(
             usage,

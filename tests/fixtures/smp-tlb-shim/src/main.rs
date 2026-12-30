@@ -47,6 +47,12 @@ static WORKER_DONE: AtomicU32 = AtomicU32::new(0);
 static FAILED: AtomicU32 = AtomicU32::new(0);
 /// Stale reads observed during the remap rounds.
 static TLB_STALE: AtomicU32 = AtomicU32::new(0);
+/// A sibling thread writes this page continuously while the controller forks.
+static FORK_WRITES: AtomicU32 = AtomicU32::new(0);
+/// Controller finished the fork; the writing sibling exits.
+static FORK_STOP: AtomicU32 = AtomicU32::new(0);
+/// The writing sibling has exited.
+static FORK_DONE: AtomicU32 = AtomicU32::new(0);
 
 fn fail(message: &str) -> i32 {
     println!("smp-tlb-shim: fail {message}");
@@ -126,6 +132,50 @@ extern "C" fn worker(_arg: usize) -> ! {
     }
     WORKER_DONE.store(1, Ordering::Release);
     sys::thread_exit(0)
+}
+
+extern "C" fn cow_writer(_arg: usize) -> ! {
+    while FORK_STOP.load(Ordering::Acquire) == 0 {
+        FORK_WRITES.fetch_add(1, Ordering::Relaxed);
+    }
+    FORK_DONE.store(1, Ordering::Release);
+    sys::thread_exit(0)
+}
+
+/// Fork while a sibling continuously writes a private page. The fork write-protects the parent
+/// page and must publish that invalidation without holding the address-space lock across the
+/// shootdown: the sibling takes a COW fault and would otherwise spin for the lock with IRQs
+/// masked, unable to acknowledge the SGI.
+fn fork_cow_round() -> Result<(), Errno> {
+    let stack = sys::map_anonymous(MAP_PAGES.saturating_mul(PAGE))?;
+    let stack_top = stack.saturating_add(MAP_PAGES.saturating_mul(PAGE));
+    let _handle = sys::thread_create(
+        Handle::SELF_PROC,
+        cow_writer as *const () as usize,
+        stack_top,
+        0,
+    )?;
+    let mut waits = 0u32;
+    while FORK_WRITES.load(Ordering::Acquire) == 0 {
+        sys::yield_now();
+        waits = waits.saturating_add(1);
+        if waits > POLL_LIMIT {
+            return Err(Errno::ETIMEDOUT);
+        }
+    }
+    sys::nanosleep(20_000_000)?;
+    let child = sys::proc_fork(Handle::SELF_PROC)?;
+    FORK_STOP.store(1, Ordering::Release);
+    waits = 0;
+    while FORK_DONE.load(Ordering::Acquire) == 0 {
+        sys::yield_now();
+        waits = waits.saturating_add(1);
+        if waits > POLL_LIMIT {
+            return Err(Errno::ETIMEDOUT);
+        }
+    }
+    sys::handle_close(child)?;
+    Ok(())
 }
 
 fn start_worker() -> Result<(), Errno> {
@@ -219,6 +269,15 @@ fn main(_args: raven_rt::Args) -> i32 {
     let _ = sys::unmap(Handle::SELF_PROC, sampled, PAGE);
     let _ = sys::unmap(Handle::SELF_PROC, keep, 2usize.saturating_mul(PAGE));
     let _ = sys::handle_close(object);
+
+    if let Err(error) = fork_cow_round() {
+        println!("smp-tlb-shim: fork cow failed errno={}", error.0);
+        return 1;
+    }
+    println!(
+        "smp-tlb-shim: fork-cow writes={}",
+        FORK_WRITES.load(Ordering::Acquire)
+    );
 
     let stale = TLB_STALE.load(Ordering::Acquire);
     println!("smp-tlb-shim: summary waiters=2 tlb_rounds={TLB_ROUNDS} tlb_stale={stale}");
