@@ -23,6 +23,13 @@ after both firmware reloads. Replace that manifest with the engine's unit;
 do not enable both. See `userland/servers/platd/src/hci_check.rs` for
 an executable example of the client ABI.
 
+`svcctl start` polls for about two seconds. The check waits through an
+entire firmware installation, so the CLI can report a timeout while the
+probe is still running. Do not start it again during recovery. Confirm
+two successful command checks and two retirements in `dmesg`, `stopped 0`
+in `svcctl status bthost`, then `ready` in `raven bluetooth status` after
+the second reload (about 24 seconds total on the tested Pi).
+
 ## Open and packet I/O
 
 1. `open_flags("plat:hci/0", OpenFlags::READ_WRITE)` claims controller 0.
