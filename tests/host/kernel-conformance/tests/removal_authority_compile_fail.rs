@@ -145,7 +145,7 @@ mod memory {{
             pub const fn from_raw(raw: u64) -> Self {{ Self(raw) }}
             pub const fn is_none(self) -> bool {{ self.0 == 0 }}
         }}
-        pub struct Retirement;
+        pub struct Retirement<'a>(core::marker::PhantomData<&'a ()>);
         pub struct RootLease<'a> {{
             root: u64,
             incarnation: RootIncarnation,
@@ -163,7 +163,7 @@ mod memory {{
             }}
             pub fn validate_active_binding(&self, _root: u64, _incarnation: RootIncarnation) -> bool {{ true }}
             pub fn register_root(&self, root: u64) -> Result<RootIncarnation, ()> {{ Ok(RootIncarnation(root)) }}
-            pub fn begin_retirement(&self, _root: u64, _incarnation: RootIncarnation) -> Result<Retirement, ()> {{ Ok(Retirement) }}
+            pub fn begin_retirement(&self, _root: u64, _incarnation: RootIncarnation) -> Result<Retirement<'static>, ()> {{ Ok(Retirement(core::marker::PhantomData)) }}
             pub fn finish_retirement(&self, _retirement: Retirement) {{}}
         }}
         pub static ROOT_LIFECYCLE: RootLifecycle = RootLifecycle;
@@ -211,6 +211,10 @@ mod memory {{
         pub struct PendingTableRetirement;
         pub struct QuarantinedTables;
         pub fn retire_address_space(_teardown: RootTeardown) {{}}
+        pub fn retire_address_space_pending(
+            _teardown: RootTeardown,
+            _retirement: crate::memory::root_lifecycle::Retirement<'static>,
+        ) {{}}
         pub fn pending_from_sealed(_sealed: SealedRemoval) -> Result<PendingTableRetirement, QuarantinedTables> {{ Ok(PendingTableRetirement) }}
         pub fn abandon_owner(_tables: Option<DetachedTables>, _lease: Option<RootLease<'static>>) -> QuarantinedTables {{ QuarantinedTables }}
     }}

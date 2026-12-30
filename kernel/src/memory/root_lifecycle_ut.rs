@@ -830,6 +830,9 @@ fn all_lifecycle_acquisition_paths_restore_irq_state() {
         let _ = assert_irq_state_preserved(enabled, || lifecycle.has_borrows(a));
         let _ = assert_irq_state_preserved(enabled, || lifecycle.borrow_count(a));
         assert_irq_state_preserved(enabled, || drop(borrow));
+        assert_irq_state_preserved(enabled, || lifecycle.wait_for_borrow_drain(a));
+        assert_irq_state_preserved(enabled, || lifecycle.claim_mapping_pin(a));
+        assert_irq_state_preserved(enabled, || lifecycle.release_mapping_pin(a));
 
         let retirement = assert_irq_state_preserved(enabled, || {
             lifecycle.begin_retirement(ROOT_A, a).expect("retirement A")
@@ -901,58 +904,138 @@ fn borrow_root_requires_a_live_active_aligned_incarnation() {
 }
 
 #[test]
-fn borrow_blocks_retirement_until_the_last_borrow_drops() {
-    let (lifecycle, a, _b) = setup_ab();
-    let first = lifecycle.borrow_root(ROOT_A, a).expect("first borrow");
-    let second = lifecycle.borrow_root(ROOT_A, a).expect("second borrow");
-    assert!(lifecycle.has_borrows(a));
-    assert_eq!(lifecycle.borrow_count(a), 2);
-    assert_eq!(
-        lifecycle.begin_retirement(ROOT_A, a).err(),
-        Some(RetirementError::Borrowed)
-    );
-    assert!(lifecycle.validate_active_binding(ROOT_A, a));
-    assert!(!lifecycle.is_retiring(a));
-    assert_eq!(lifecycle.borrow_count(a), 2);
-
-    drop(first);
-    assert_eq!(lifecycle.borrow_count(a), 1);
-    assert_eq!(
-        lifecycle.begin_retirement(ROOT_A, a).err(),
-        Some(RetirementError::Borrowed)
-    );
-    drop(second);
-    assert!(!lifecycle.has_borrows(a));
-    assert_eq!(lifecycle.borrow_count(a), 0);
+fn retirement_with_borrows_becomes_pending_and_waits_for_drain() {
+    let lifecycle = RootLifecycle::new();
+    let b = register(&lifecycle, ROOT_B);
+    let first = lifecycle.borrow_root(ROOT_B, b).expect("first borrow");
+    let second = lifecycle.borrow_root(ROOT_B, b).expect("second borrow");
+    assert!(lifecycle.has_borrows(b));
+    assert_eq!(lifecycle.borrow_count(b), 2);
 
     let retirement = lifecycle
-        .begin_retirement(ROOT_A, a)
-        .expect("retirement admitted after last borrow drop");
-    assert!(lifecycle.is_retiring(a));
-    assert!(lifecycle.borrow_root(ROOT_A, a).is_none());
+        .begin_retirement(ROOT_B, b)
+        .expect("retirement intent is admitted while borrowed");
+    assert!(retirement.had_borrows());
+    assert!(lifecycle.is_retiring(b));
+    assert!(lifecycle.borrow_root(ROOT_B, b).is_none());
+    assert!(lifecycle.lease_root(ROOT_B, b).is_none());
+    assert!(!lifecycle.root_inactive(b));
+    assert_eq!(lifecycle.borrow_count(b), 2);
+
+    drop(first);
+    assert_eq!(lifecycle.borrow_count(b), 1);
+    assert!(!lifecycle.root_inactive(b));
+    drop(second);
+    assert_eq!(lifecycle.borrow_count(b), 0);
+    retirement.wait_for_deferred_reclamation();
+    assert!(lifecycle.root_inactive(b));
+    lifecycle.finish_retirement(retirement);
+    assert!(!lifecycle.validate_binding(ROOT_B, b));
+    assert_eq!(
+        lifecycle.begin_retirement(ROOT_B, b).err(),
+        Some(RetirementError::Stale)
+    );
+}
+
+#[test]
+fn deferred_reclamation_waits_for_borrows_and_cpu_departure() {
+    let lifecycle = RootLifecycle::new();
+    let a = register(&lifecycle, ROOT_A);
+    let b = register(&lifecycle, ROOT_B);
+    assert!(lifecycle.initialize_current(0, ROOT_B, b));
+    let lifecycle = Arc::new(lifecycle);
+    let borrow = lifecycle.borrow_root(ROOT_B, b).expect("borrow");
+    let retirement = lifecycle
+        .begin_retirement(ROOT_B, b)
+        .expect("pending retirement");
+    assert!(retirement.had_borrows());
+    let entered = Arc::new(AtomicBool::new(false));
+    let returned = Arc::new(AtomicBool::new(false));
+    let waiter_lifecycle = Arc::clone(&lifecycle);
+    let waiter_entered = Arc::clone(&entered);
+    let waiter_returned = Arc::clone(&returned);
+    let waiter = thread::spawn(move || {
+        let mut first = true;
+        waiter_lifecycle.wait_for_deferred_reclamation_with(b, || {
+            if first {
+                waiter_entered.store(true, StdOrdering::Release);
+                first = false;
+            }
+        });
+        waiter_returned.store(true, StdOrdering::Release);
+    });
+    while !entered.load(StdOrdering::Acquire) {
+        core::hint::spin_loop();
+    }
+    assert!(!returned.load(StdOrdering::Acquire));
+    drop(borrow);
+    thread::sleep(std::time::Duration::from_millis(10));
+    assert!(
+        !returned.load(StdOrdering::Acquire),
+        "a still-current CPU must retain the deferred root until departure"
+    );
+    let activation = lifecycle
+        .begin_activation(0, ROOT_A, a)
+        .expect("switch away from retiring root");
+    lifecycle.complete_activation(activation);
+    waiter.join().expect("waiter");
+    assert!(returned.load(StdOrdering::Acquire));
+    assert!(lifecycle.root_inactive(b));
+    lifecycle.finish_retirement(retirement);
+    assert!(!lifecycle.validate_binding(ROOT_B, b));
+}
+
+#[test]
+fn borrowed_activation_admitted_only_with_matching_borrow_witness() {
+    let lifecycle = RootLifecycle::new();
+    let a = register(&lifecycle, ROOT_A);
+    let b = register(&lifecycle, ROOT_B);
+    assert!(lifecycle.initialize_current(0, ROOT_A, a));
+    let borrow = lifecycle.borrow_root(ROOT_B, b).expect("target borrow");
+    let retirement = lifecycle
+        .begin_retirement(ROOT_B, b)
+        .expect("pending retirement");
+    assert!(retirement.had_borrows());
+    assert_eq!(
+        lifecycle.begin_activation(1, ROOT_B, b).err(),
+        Some(ActivationError::Retiring),
+        "an unrelated activation must still refuse the retiring root"
+    );
+    let activation = lifecycle
+        .begin_borrowed_activation(1, ROOT_B, b, &borrow)
+        .expect("already-admitted borrower may install and restore its root");
+    lifecycle.complete_activation(activation);
+    assert_eq!(lifecycle.current_binding(1), Some((ROOT_B, b)));
+    drop(borrow);
+    assert_eq!(lifecycle.borrow_count(b), 0);
+    let activation = lifecycle
+        .begin_activation(1, ROOT_A, a)
+        .expect("departure from retiring root");
+    lifecycle.complete_activation(activation);
+    retirement.wait_for_deferred_reclamation();
+    assert!(lifecycle.root_inactive(b));
     lifecycle.finish_retirement(retirement);
 }
 
 #[test]
-fn borrowed_root_lifetime_is_preserved_against_retirement_and_reuse() {
+fn borrowed_root_lifetime_is_preserved_until_exactly_once_retirement() {
     let lifecycle = RootLifecycle::new();
     let old = register(&lifecycle, ROOT_A);
     let borrow = lifecycle.borrow_root(ROOT_A, old).expect("borrow");
-    assert_eq!(
-        lifecycle.begin_retirement(ROOT_A, old).err(),
-        Some(RetirementError::Borrowed)
-    );
+    let retirement = lifecycle
+        .begin_retirement(ROOT_A, old)
+        .expect("retirement intent while borrowed");
+    assert!(retirement.had_borrows());
     assert_eq!(lifecycle.registered_root(old), Some(ROOT_A));
-    assert!(lifecycle.validate_active_binding(ROOT_A, old));
+    assert!(lifecycle.is_retiring(old));
+    assert!(lifecycle.borrow_root(ROOT_A, old).is_none());
     assert_eq!(
         lifecycle.register_root(ROOT_A).err(),
         Some(RegistrationError::AlreadyRegistered)
     );
     drop(borrow);
-
-    let retirement = lifecycle
-        .begin_retirement(ROOT_A, old)
-        .expect("retirement after borrow");
+    retirement.wait_for_deferred_reclamation();
+    assert!(lifecycle.root_inactive(old));
     lifecycle.finish_retirement(retirement);
     assert!(lifecycle.borrow_root(ROOT_A, old).is_none());
     assert_eq!(
@@ -964,27 +1047,30 @@ fn borrowed_root_lifetime_is_preserved_against_retirement_and_reuse() {
     assert!(lifecycle.borrow_root(ROOT_A, old).is_none());
     assert!(
         lifecycle.begin_retirement(ROOT_A, fresh).is_ok(),
-        "fresh incarnation is independently retirable after a refused borrowed reuse"
+        "fresh incarnation is independently retirable after exact retirement"
     );
 }
 
 #[test]
-fn retirement_refusal_for_borrow_does_not_publish_a_marker() {
-    let (lifecycle, _a, b) = setup_ab();
-    let borrow = lifecycle.borrow_root(ROOT_B, b).expect("borrow B");
-    assert!(!lifecycle.root_referenced(b));
-    assert_eq!(
-        lifecycle.begin_retirement(ROOT_B, b).err(),
-        Some(RetirementError::Borrowed)
+fn saturated_borrow_counter_does_not_decrement_an_existing_borrow() {
+    let (lifecycle, a, _b) = setup_ab();
+    let index = a.slot().expect("registered slot");
+    let slot = lifecycle.roots.get(index).expect("root slot");
+    slot.borrows.store(u32::MAX, StdOrdering::SeqCst);
+    assert!(
+        lifecycle.borrow_root(ROOT_A, a).is_none(),
+        "borrow admission fails closed at counter exhaustion"
     );
-    assert!(!lifecycle.is_retiring(b));
-    assert_eq!(lifecycle.root_target_mask(ROOT_B), 0);
-    assert!(lifecycle.validate_active_binding(ROOT_B, b));
+    assert_eq!(
+        slot.borrows.load(StdOrdering::SeqCst),
+        u32::MAX,
+        "a refused borrow must not drop and decrement an existing reference count"
+    );
+    slot.borrows.store(0, StdOrdering::SeqCst);
+    let borrow = lifecycle.borrow_root(ROOT_A, a).expect("fresh borrow");
+    assert_eq!(lifecycle.borrow_count(a), 1);
     drop(borrow);
-    let retirement = lifecycle
-        .begin_retirement(ROOT_B, b)
-        .expect("marker admitted after borrow drop");
-    lifecycle.finish_retirement(retirement);
+    assert_eq!(lifecycle.borrow_count(a), 0);
 }
 
 #[test]
@@ -1001,6 +1087,23 @@ fn retired_borrow_drop_restores_prior_irq_state() {
             enabled,
             "RootBorrow::drop must release its acquisition and restore prior IRQ state"
         );
+    }
+    host_lock::set_irq_enabled(true);
+}
+
+#[test]
+fn mapping_pin_claim_and_release_are_serialized_exactly_once() {
+    for enabled in [true, false] {
+        let lifecycle = RootLifecycle::new();
+        let token = lifecycle.register_root(ROOT_A).expect("root");
+        host_lock::set_irq_enabled(enabled);
+        assert!(lifecycle.claim_mapping_pin(token));
+        assert!(!lifecycle.claim_mapping_pin(token));
+        assert!(lifecycle.release_mapping_pin(token));
+        assert!(!lifecycle.release_mapping_pin(token));
+        assert!(lifecycle.claim_mapping_pin(token));
+        assert!(lifecycle.release_mapping_pin(token));
+        assert_eq!(host_lock::irq_enabled(), enabled);
     }
     host_lock::set_irq_enabled(true);
 }

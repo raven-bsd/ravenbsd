@@ -29,7 +29,19 @@ regex = 'km01-a05 +external-unmap ok$'
 regex = 'km01-a05 +capture-teardown ok$'
 
 [[expect]]
-regex = 'km01-a05 +process-destruction ok retained=1 refused=1$'
+regex = 'km01-a05 +deferred-reclamation ok$'
+
+[[expect]]
+regex = 'km01-a05 +saved-root-reclamation ok$'
+
+[[expect]]
+regex = 'km01-a05 +shared-backing-shrink ok$'
+
+[[expect]]
+regex = 'km01-a05 +shared-waiter-processing ok$'
+
+[[expect]]
+regex = 'km01-a05 +restore-recovery ok$'
 
 [[expect]]
 regex = 'km01-a05 +reader-guard ok$'

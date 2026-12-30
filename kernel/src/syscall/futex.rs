@@ -212,9 +212,27 @@ fn futex_key(
     let space = process.address_space.lock();
     let space = space.as_ref().ok_or(Errno::EINVAL)?;
     match space.shared_futex_key(address)? {
-        Some((object, offset)) => Ok((SHARED_KEY_TAG | object, offset)),
+        Some((object, offset)) => Ok(shared_futex_key(object, offset)),
         None => Ok((process.id, address)),
     }
+}
+
+/// Shared `(object id, byte offset)` wait-queue key.
+pub(crate) fn shared_futex_key(object: u64, offset: u64) -> (u64, u64) {
+    (SHARED_KEY_TAG | object, offset)
+}
+
+/// Selftest support: wait on `address` using the current process mapping identity.
+#[allow(dead_code)]
+pub(crate) fn selftest_wait_address(
+    address: u64,
+    expected: u32,
+    timeout_ns: u64,
+) -> Result<usize, Errno> {
+    let process = process::current().ok_or(Errno::ESRCH)?;
+    let slice = UserSlice::new(address, 4)?;
+    let (space, key) = futex_key(&process, address, false)?;
+    wait(slice, space, key, expected, timeout_ns)
 }
 
 fn wait(
@@ -453,10 +471,16 @@ fn unregister(thread_id: u64) {
 }
 
 /// Wake up to `max` waiters on `address` in `process` (robust-list walk).
+#[allow(dead_code)]
 pub fn wake_process_address(process: &Arc<process::Process>, address: u64, max: usize) -> usize {
     let Ok((space, key)) = futex_key(process, address, false) else {
         return 0;
     };
+    wake_resolved(space, key, max)
+}
+
+/// Wake waiters for an already-resolved shared/private queue key.
+pub(crate) fn wake_resolved(space: u64, key: u64, max: usize) -> usize {
     bucket(space, key).wake(space, key, max)
 }
 

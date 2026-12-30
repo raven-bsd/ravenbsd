@@ -12,10 +12,9 @@
 //! stay allocator-unavailable until the reader leaves its guard.
 
 use alloc::sync::Arc;
-#[cfg(target_arch = "x86_64")]
-use core::sync::atomic::AtomicU64;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
+use raven_abi::errno::Errno;
 use raven_abi::types::{futex, prot};
 #[cfg(target_arch = "x86_64")]
 use raven_rmm::PhysAddr;
@@ -38,6 +37,7 @@ use crate::memory::temporary_root::{
     release_temporary_root_pause, temporary_root_pause_hardware_root, temporary_root_pause_reached,
 };
 use crate::memory::uspace::{self, UserAddressSpace};
+use crate::process::handle::{FillFrame, MemObject};
 use crate::process::{self, Process, robust};
 use crate::sched;
 use crate::sched::sleep;
@@ -52,6 +52,16 @@ const PHASE_STRIDE: u64 = 0x0000_0001_0000_0000;
 
 static WORKER_DONE: AtomicBool = AtomicBool::new(false);
 static DESTROY_TARGET: spin::Mutex<Option<Arc<Process>>> = spin::Mutex::new(None);
+static DESTROY_SPACE: spin::Mutex<Option<UserAddressSpace>> = spin::Mutex::new(None);
+static DESTROY_READY: AtomicBool = AtomicBool::new(false);
+static DESTROY_GO: AtomicBool = AtomicBool::new(false);
+static DESTROY_STARTED: AtomicBool = AtomicBool::new(false);
+static DESTROY_DONE: AtomicBool = AtomicBool::new(false);
+static WAITER_READY: AtomicBool = AtomicBool::new(false);
+static WAITER_DONE: AtomicBool = AtomicBool::new(false);
+static WAITER_STATUS: AtomicI32 = AtomicI32::new(i32::MIN);
+static WAIT_ADDRESS: AtomicU64 = AtomicU64::new(0);
+static WAIT_EXPECTED: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(target_arch = "x86_64")]
 static FROZEN_FREE: AtomicU64 = AtomicU64::new(0);
@@ -160,7 +170,7 @@ fn target_binding(process: &Arc<Process>, step: u32) -> (u64, RootIncarnation) {
 fn register_entry(process: &Arc<Process>, address: u64, step: u32) {
     if robust::register_for_selftest(
         process.id,
-        10_000u64.saturating_add(address & 0xffff),
+        10_000u64.saturating_add((address >> 24) & 0xffff),
         address,
         ROBUST_HEAD_SIZE,
     )
@@ -184,6 +194,75 @@ fn worker_walk_target() {
     }
     WORKER_DONE.store(true, Ordering::Release);
     sched::exit_thread(0);
+}
+
+fn destroyer_entry() {
+    DESTROY_READY.store(true, Ordering::Release);
+    while !DESTROY_GO.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    let space = DESTROY_SPACE.lock().take();
+    DESTROY_STARTED.store(true, Ordering::Release);
+    drop(space);
+    DESTROY_DONE.store(true, Ordering::Release);
+    sched::exit_thread(0);
+}
+
+fn start_destroyer(step: u32) -> Arc<Thread> {
+    DESTROY_READY.store(false, Ordering::Release);
+    DESTROY_GO.store(false, Ordering::Release);
+    DESTROY_STARTED.store(false, Ordering::Release);
+    DESTROY_DONE.store(false, Ordering::Release);
+    let thread = match sched::spawn_kernel_on(2, "km01-a05-destroy", destroyer_entry) {
+        Ok(thread) => thread,
+        Err(_) => fail(step),
+    };
+    wait_until(step.saturating_add(1), || {
+        DESTROY_READY.load(Ordering::Acquire)
+    });
+    thread
+}
+
+fn queue_space_destruction(space: UserAddressSpace, step: u32) {
+    {
+        let mut slot = DESTROY_SPACE.lock();
+        if slot.is_some() {
+            fail(step);
+        }
+        *slot = Some(space);
+    }
+    DESTROY_GO.store(true, Ordering::Release);
+}
+
+fn wait_destroyer_started(step: u32) {
+    wait_until(step, || DESTROY_STARTED.load(Ordering::Acquire));
+}
+
+fn wait_destroyer_done(destroyer: &Arc<Thread>, step: u32) {
+    wait_until(step, || {
+        DESTROY_DONE.load(Ordering::Acquire) && destroyer.state() == ThreadState::Dead
+    });
+}
+
+fn waiter_entry() {
+    WAITER_READY.store(true, Ordering::Release);
+    let status = match crate::syscall::futex::selftest_wait_address(
+        WAIT_ADDRESS.load(Ordering::Acquire),
+        WAIT_EXPECTED.load(Ordering::Acquire),
+        WAIT_NS,
+    ) {
+        Ok(0) => 0,
+        Ok(_) => i32::MAX,
+        Err(error) => i32::from(error.0),
+    };
+    WAITER_STATUS.store(status, Ordering::Release);
+    WAITER_DONE.store(true, Ordering::Release);
+    sched::exit_thread(0);
+}
+
+fn word_after_owner_died(address: u64) -> u32 {
+    let original = address as u32;
+    (original & !futex::OWNER_TID) | futex::OWNER_DIED
 }
 
 fn spawn_worker(
@@ -515,6 +594,24 @@ fn run_capture_teardown(
     kprintln!("km01-a05: capture-teardown ok");
 }
 
+fn translate_process(process: &Arc<Process>, address: u64, step: u32) -> raven_rmm::PhysAddr {
+    let mut guard = process.address_space.lock();
+    let Some(space) = guard.as_mut() else {
+        fail(step);
+    };
+    let mut mapper = match space.mapper() {
+        Ok(mapper) => mapper,
+        Err(_) => fail(step.saturating_add(1)),
+    };
+    let Some(virt) = VirtAddr::new(address) else {
+        fail(step.saturating_add(2));
+    };
+    match mapper.translate(virt) {
+        Some((physical, _, _)) => physical,
+        None => fail(step.saturating_add(3)),
+    }
+}
+
 fn run_process_destruction(
     saved_root: u64,
     saved_incarnation: RootIncarnation,
@@ -529,34 +626,16 @@ fn run_process_destruction(
     map_robust_head(&target, head, step.saturating_add(1));
     register_entry(&target, head, step.saturating_add(2));
     let (target_root, target_incarnation) = target_binding(&target, step.saturating_add(3));
-    let head_physical = {
-        let mut guard = target.address_space.lock();
-        let Some(space) = guard.as_mut() else {
-            fail(step.saturating_add(4));
-        };
-        let mut mapper = match space.mapper() {
-            Ok(mapper) => mapper,
-            Err(_) => fail(step.saturating_add(5)),
-        };
-        let Some(virt) = VirtAddr::new(head) else {
-            fail(step.saturating_add(6));
-        };
-        match mapper.translate(virt) {
-            Some((physical, _, _)) => physical,
-            None => fail(step.saturating_add(7)),
-        }
-    };
-    let original_word = physical_u32(frame::PhysAddr(head_physical.0), 16, step.saturating_add(7));
-    let expected_word = (original_word & !futex::OWNER_TID) | futex::OWNER_DIED;
     *DESTROY_TARGET.lock() = Some(Arc::clone(&target));
+    let destroyer = start_destroyer(step.saturating_add(4));
     arm_temporary_root_pause(1, TemporaryRootStage::AfterActivation);
     let worker = spawn_worker(
         saved_root,
         saved_incarnation,
         worker_walk_target,
-        step.saturating_add(8),
+        step.saturating_add(5),
     );
-    wait_until(step.saturating_add(9), temporary_root_pause_reached);
+    wait_until(step.saturating_add(6), temporary_root_pause_reached);
     if !hardware_matches(target_root)
         || ROOT_LIFECYCLE.current_root(1) != target_root
         || ROOT_LIFECYCLE.current_incarnation(1) != target_incarnation
@@ -564,41 +643,411 @@ fn run_process_destruction(
         || ROOT_LIFECYCLE.borrow_count(target_incarnation) != 1
         || ROOT_LIFECYCLE.borrow_count(saved_incarnation) != 1
     {
-        fail(step.saturating_add(10));
+        fail(step.saturating_add(7));
     }
     let refused_before = crate::memory::table_retire::refused_root_teardowns();
     let quarantined_before = uspace::quarantined_roots();
-    let retained_before = uspace::retained_borrowed_spaces();
     let free_before = frame::stats().free_bytes;
     let space = target.address_space.lock().take();
-    drop(space);
-    if crate::memory::table_retire::refused_root_teardowns().saturating_sub(refused_before) != 1
-        || uspace::quarantined_roots().saturating_sub(quarantined_before) != 1
-        || uspace::retained_borrowed_spaces().saturating_sub(retained_before) != 1
+    let Some(space) = space else {
+        fail(step.saturating_add(8));
+    };
+    queue_space_destruction(space, step.saturating_add(9));
+    wait_destroyer_started(step.saturating_add(10));
+    wait_until(step.saturating_add(11), || {
+        ROOT_LIFECYCLE.is_retiring(target_incarnation)
+    });
+    if ROOT_LIFECYCLE.borrow_count(target_incarnation) != 1
         || frame::stats().free_bytes != free_before
         || !frame::is_table_frame(frame::PhysAddr(target_root))
-        || !ROOT_LIFECYCLE.validate_active_binding(target_root, target_incarnation)
-        || !ROOT_LIFECYCLE.has_borrows(target_incarnation)
     {
-        fail(step.saturating_add(11));
+        fail(step.saturating_add(12));
     }
-    finish_paused_worker(&worker, step.saturating_add(12));
-    let observed_word = physical_u32(
-        frame::PhysAddr(head_physical.0),
-        16,
-        step.saturating_add(13),
-    );
-    if observed_word != expected_word
+    release_temporary_root_pause();
+    disarm_temporary_root_pause();
+    wait_worker_done(&worker, step.saturating_add(13));
+    wait_destroyer_done(&destroyer, step.saturating_add(14));
+    if ROOT_LIFECYCLE.validate_binding(target_root, target_incarnation)
+        || ROOT_LIFECYCLE.is_retiring(target_incarnation)
         || ROOT_LIFECYCLE.has_borrows(target_incarnation)
+        || frame::is_table_frame(frame::PhysAddr(target_root))
+        || frame::stats().free_bytes <= free_before
+        || crate::memory::table_retire::refused_root_teardowns().saturating_sub(refused_before) != 0
+        || uspace::quarantined_roots().saturating_sub(quarantined_before) != 0
+    {
+        fail(step.saturating_add(15));
+    }
+    drop(destroyer);
+    drop(worker);
+    *DESTROY_TARGET.lock() = None;
+    process::unregister_pid(target.id);
+    drop(target);
+
+    // Repeated allocation past MAX_ROOTS proves the registration slot and frame were reclaimed
+    // exactly once with no manual retry and no permanent registration leak.
+    let mut cycle = 0usize;
+    while cycle < 1030 {
+        let space = match AddressSpace::new() {
+            Ok(space) => space,
+            Err(_) => fail(step.saturating_add(16)),
+        };
+        let root = space.root().0;
+        let incarnation = space.root_incarnation();
+        drop(space);
+        if ROOT_LIFECYCLE.validate_binding(root, incarnation)
+            || ROOT_LIFECYCLE.is_retiring(incarnation)
+        {
+            fail(step.saturating_add(17));
+        }
+        cycle = cycle.saturating_add(1);
+    }
+    kprintln!("km01-a05: deferred-reclamation ok");
+}
+
+fn run_saved_root_destruction(
+    target: &Arc<Process>,
+    target_root: u64,
+    target_incarnation: RootIncarnation,
+    phase: u64,
+    step: u32,
+) {
+    let head = phase_address(phase);
+    map_robust_head(target, head, step);
+    register_entry(target, head, step.saturating_add(1));
+    let saved = new_space(step.saturating_add(2));
+    let saved_root = saved.root().0;
+    let saved_incarnation = saved.root_incarnation();
+    let destroyer = start_destroyer(step.saturating_add(3));
+    arm_temporary_root_pause(1, TemporaryRootStage::AfterActivation);
+    let worker = spawn_worker(
+        saved_root,
+        saved_incarnation,
+        worker_walk_kernel,
+        step.saturating_add(4),
+    );
+    wait_until(step.saturating_add(5), temporary_root_pause_reached);
+    if !hardware_matches(target_root)
+        || ROOT_LIFECYCLE.current_root(1) != target_root
+        || ROOT_LIFECYCLE.current_incarnation(1) != target_incarnation
+        || ROOT_LIFECYCLE.borrow_count(target_incarnation) != 1
+        || ROOT_LIFECYCLE.borrow_count(saved_incarnation) != 1
+    {
+        fail(step.saturating_add(6));
+    }
+    let free_before = frame::stats().free_bytes;
+    queue_space_destruction(saved, step.saturating_add(7));
+    wait_destroyer_started(step.saturating_add(8));
+    wait_until(step.saturating_add(9), || {
+        ROOT_LIFECYCLE.is_retiring(saved_incarnation)
+    });
+    if ROOT_LIFECYCLE.borrow_count(saved_incarnation) != 1
+        || frame::stats().free_bytes != free_before
+        || !frame::is_table_frame(frame::PhysAddr(saved_root))
+    {
+        fail(step.saturating_add(10));
+    }
+    release_temporary_root_pause();
+    disarm_temporary_root_pause();
+    wait_worker_done(&worker, step.saturating_add(11));
+    wait_destroyer_done(&destroyer, step.saturating_add(12));
+    if ROOT_LIFECYCLE.validate_binding(saved_root, saved_incarnation)
+        || ROOT_LIFECYCLE.is_retiring(saved_incarnation)
+        || frame::is_table_frame(frame::PhysAddr(saved_root))
+        || frame::stats().free_bytes <= free_before
         || !ROOT_LIFECYCLE.validate_active_binding(target_root, target_incarnation)
     {
         fail(step.saturating_add(13));
     }
+    drop(destroyer);
+    drop(worker);
+    kprintln!("km01-a05: saved-root-reclamation ok");
+}
+
+fn run_shared_backing_shrink(
+    saved_root: u64,
+    saved_incarnation: RootIncarnation,
+    phase: u64,
+    step: u32,
+) {
+    let target = match process::new_empty_process() {
+        Ok(process) => process,
+        Err(_) => fail(step),
+    };
+    let head = phase_address(phase);
+    let object = match MemObject::new_paged(1, &kernel_process()) {
+        Ok(object) => object,
+        Err(_) => fail(step.saturating_add(1)),
+    };
+    let fill = match FillFrame::new() {
+        Ok(fill) => fill,
+        Err(_) => fail(step.saturating_add(2)),
+    };
+    if object.supply_frame(0, fill, None).is_err() {
+        fail(step.saturating_add(3));
+    }
+    let Some(physical) = object.frame_at(0) else {
+        fail(step.saturating_add(4));
+    };
+    let rw = (prot::READ | prot::WRITE) as u8;
+    {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(step.saturating_add(5));
+        };
+        if space
+            .map_memobj(head, PAGE, 0, rw, rw, object.clone(), true, None)
+            .is_err()
+        {
+            fail(step.saturating_add(6));
+        }
+        write_robust_head(space, head, step.saturating_add(7));
+    }
+    register_entry(&target, head, step.saturating_add(8));
+    let (target_root, target_incarnation) = target_binding(&target, step.saturating_add(9));
+    *DESTROY_TARGET.lock() = Some(Arc::clone(&target));
+    let destroyer = start_destroyer(step.saturating_add(10));
+    arm_temporary_root_pause(1, TemporaryRootStage::AfterActivation);
+    let worker = spawn_worker(
+        saved_root,
+        saved_incarnation,
+        worker_walk_target,
+        step.saturating_add(11),
+    );
+    wait_until(step.saturating_add(12), temporary_root_pause_reached);
+    if !hardware_matches(target_root)
+        || ROOT_LIFECYCLE.current_root(1) != target_root
+        || ROOT_LIFECYCLE.current_incarnation(1) != target_incarnation
+        || ROOT_LIFECYCLE.borrow_count(target_incarnation) != 1
+    {
+        fail(step.saturating_add(13));
+    }
+    let free_before = frame::stats().free_bytes;
+    let space = target.address_space.lock().take();
+    let Some(space) = space else {
+        fail(step.saturating_add(14));
+    };
+    queue_space_destruction(space, step.saturating_add(15));
+    wait_destroyer_started(step.saturating_add(16));
+    wait_until(step.saturating_add(17), || {
+        ROOT_LIFECYCLE.is_retiring(target_incarnation)
+    });
+    if uspace::revoke_backing_pages(&object, 0) != Err(Errno::EIO)
+        || object.frame_at(0) != Some(physical)
+        || frame::stats().free_bytes != free_before
+    {
+        fail(step.saturating_add(18));
+    }
+    release_temporary_root_pause();
+    disarm_temporary_root_pause();
+    wait_worker_done(&worker, step.saturating_add(19));
+    wait_destroyer_done(&destroyer, step.saturating_add(20));
+    if ROOT_LIFECYCLE.validate_binding(target_root, target_incarnation)
+        || ROOT_LIFECYCLE.has_borrows(target_incarnation)
+        || uspace::revoke_backing_pages(&object, 0) != Ok(())
+        || object.frame_at(0).is_some()
+        || frame::stats().free_bytes <= free_before
+    {
+        fail(step.saturating_add(21));
+    }
+    drop(destroyer);
+    drop(worker);
     *DESTROY_TARGET.lock() = None;
     process::unregister_pid(target.id);
     drop(target);
+    kprintln!("km01-a05: shared-backing-shrink ok");
+}
+
+fn run_shared_waiter_processing(
+    saved_root: u64,
+    saved_incarnation: RootIncarnation,
+    phase: u64,
+    step: u32,
+) {
+    let target = match process::new_empty_process() {
+        Ok(process) => process,
+        Err(_) => fail(step),
+    };
+    let head1 = phase_address(phase);
+    let head2 = phase_address(phase.saturating_add(1));
+    let wait_va = phase_address(phase.saturating_add(2));
+    let object1 = match MemObject::new(1) {
+        Ok(object) => object,
+        Err(_) => fail(step.saturating_add(1)),
+    };
+    let object2 = match MemObject::new(1) {
+        Ok(object) => object,
+        Err(_) => fail(step.saturating_add(2)),
+    };
+    let rw = (prot::READ | prot::WRITE) as u8;
+    {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(step.saturating_add(3));
+        };
+        if space
+            .map_memobj(head1, PAGE, 0, rw, rw, object1.clone(), true, None)
+            .is_err()
+            || space
+                .map_memobj(head2, PAGE, 0, rw, rw, object2.clone(), true, None)
+                .is_err()
+        {
+            fail(step.saturating_add(4));
+        }
+        write_robust_head(space, head1, step.saturating_add(5));
+        write_robust_head(space, head2, step.saturating_add(6));
+    }
+    if robust::register_for_selftest(target.id, 20_001, head1, ROBUST_HEAD_SIZE).is_err()
+        || robust::register_for_selftest(target.id, 20_002, head2, ROBUST_HEAD_SIZE).is_err()
+    {
+        fail(step.saturating_add(7));
+    }
+    let main = kernel_process();
+    {
+        let mut guard = main.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(step.saturating_add(8));
+        };
+        if space
+            .map_memobj(wait_va, PAGE, 0, rw, rw, object1.clone(), true, None)
+            .is_err()
+        {
+            fail(step.saturating_add(9));
+        }
+    }
+    let mut waiter_space = new_space(step.saturating_add(10));
+    if waiter_space
+        .map_memobj(wait_va, PAGE, 0, rw, rw, object1.clone(), true, None)
+        .is_err()
+    {
+        fail(step.saturating_add(11));
+    }
+    let waiter_root = waiter_space.root().0;
+    let waiter_incarnation = waiter_space.root_incarnation();
+    let expected1 = word_after_owner_died(head1);
+    let expected2 = word_after_owner_died(head2);
+    WAIT_ADDRESS.store(wait_va.saturating_add(16), Ordering::Release);
+    WAIT_EXPECTED.store(head1 as u32, Ordering::Release);
+    WAITER_READY.store(false, Ordering::Release);
+    WAITER_DONE.store(false, Ordering::Release);
+    WAITER_STATUS.store(i32::MIN, Ordering::Release);
+    let waiter = match super::selftest_roots::spawn_on_root(
+        2,
+        "km01-a05-waiter",
+        waiter_entry,
+        waiter_root,
+        waiter_incarnation,
+    ) {
+        Ok(thread) => thread,
+        Err(_) => fail(step.saturating_add(12)),
+    };
+    wait_until(step.saturating_add(13), || {
+        WAITER_READY.load(Ordering::Acquire)
+            && waiter.state() == ThreadState::Blocked
+            && crate::syscall::futex::waiters_len() != 0
+    });
+    let (target_root, target_incarnation) = target_binding(&target, step.saturating_add(14));
+    *DESTROY_TARGET.lock() = Some(Arc::clone(&target));
+    let destroyer = start_destroyer(step.saturating_add(15));
+    arm_temporary_root_pause(1, TemporaryRootStage::AfterActivation);
+    let worker = spawn_worker(
+        saved_root,
+        saved_incarnation,
+        worker_walk_target,
+        step.saturating_add(16),
+    );
+    wait_until(step.saturating_add(17), temporary_root_pause_reached);
+    if !hardware_matches(target_root)
+        || ROOT_LIFECYCLE.current_root(1) != target_root
+        || ROOT_LIFECYCLE.current_incarnation(1) != target_incarnation
+        || ROOT_LIFECYCLE.borrow_count(target_incarnation) != 1
+        || WAITER_DONE.load(Ordering::Acquire)
+    {
+        fail(step.saturating_add(18));
+    }
+    let free_before = frame::stats().free_bytes;
+    let space = target.address_space.lock().take();
+    let Some(space) = space else {
+        fail(step.saturating_add(19));
+    };
+    queue_space_destruction(space, step.saturating_add(20));
+    wait_destroyer_started(step.saturating_add(21));
+    wait_until(step.saturating_add(22), || {
+        ROOT_LIFECYCLE.is_retiring(target_incarnation)
+    });
+    if frame::stats().free_bytes != free_before || WAITER_DONE.load(Ordering::Acquire) {
+        fail(step.saturating_add(23));
+    }
+    release_temporary_root_pause();
+    disarm_temporary_root_pause();
+    wait_worker_done(&worker, step.saturating_add(24));
+    wait_destroyer_done(&destroyer, step.saturating_add(25));
+    wait_until(step.saturating_add(26), || {
+        WAITER_DONE.load(Ordering::Acquire) && waiter.state() == ThreadState::Dead
+    });
+    if WAITER_STATUS.load(Ordering::Acquire) != 0 {
+        fail(step.saturating_add(27));
+    }
+    let Some(physical1) = object1.frame_at(0) else {
+        fail(step.saturating_add(28));
+    };
+    let Some(physical2) = object2.frame_at(0) else {
+        fail(step.saturating_add(29));
+    };
+    if physical_u32(frame::PhysAddr(physical1), 16, step.saturating_add(30)) != expected1
+        || physical_u32(frame::PhysAddr(physical2), 16, step.saturating_add(31)) != expected2
+        || ROOT_LIFECYCLE.validate_binding(target_root, target_incarnation)
+        || ROOT_LIFECYCLE.is_retiring(target_incarnation)
+        || ROOT_LIFECYCLE.has_borrows(target_incarnation)
+        || frame::stats().free_bytes <= free_before
+    {
+        fail(step.saturating_add(32));
+    }
+    drop(destroyer);
     drop(worker);
-    kprintln!("km01-a05: process-destruction ok retained=1 refused=1");
+    drop(waiter);
+    *DESTROY_TARGET.lock() = None;
+    process::unregister_pid(target.id);
+    drop(target);
+    drop(waiter_space);
+    kprintln!("km01-a05: shared-waiter-processing ok");
+}
+
+fn run_restore_recovery(
+    target: &Arc<Process>,
+    target_root: u64,
+    target_incarnation: RootIncarnation,
+    saved_root: u64,
+    saved_incarnation: RootIncarnation,
+    phase: u64,
+    step: u32,
+) {
+    let head = phase_address(phase);
+    map_robust_head(target, head, step);
+    register_entry(target, head, step.saturating_add(1));
+    let physical = translate_process(target, head, step.saturating_add(2));
+    let expected = word_after_owner_died(head);
+    uspace::arm_restore_failure();
+    let worker = spawn_worker(
+        saved_root,
+        saved_incarnation,
+        worker_walk_kernel,
+        step.saturating_add(3),
+    );
+    wait_worker_done(&worker, step.saturating_add(4));
+    drop(worker);
+    if physical_u32(frame::PhysAddr(physical.0), 16, step.saturating_add(5)) != expected
+        || !ROOT_LIFECYCLE.validate_active_binding(target_root, target_incarnation)
+        || !ROOT_LIFECYCLE.validate_active_binding(saved_root, saved_incarnation)
+    {
+        fail(step.saturating_add(6));
+    }
+    check_borrows(
+        target_incarnation,
+        saved_incarnation,
+        0,
+        step.saturating_add(7),
+    );
+    kprintln!("km01-a05: restore-recovery ok");
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -808,6 +1257,18 @@ fn monitor() {
         110,
     );
     run_process_destruction(saved_root, saved_incarnation, 7, 130);
+    run_saved_root_destruction(&target, target_root, target_incarnation, 8, 170);
+    run_shared_backing_shrink(saved_root, saved_incarnation, 9, 200);
+    run_shared_waiter_processing(saved_root, saved_incarnation, 10, 230);
+    run_restore_recovery(
+        &target,
+        target_root,
+        target_incarnation,
+        saved_root,
+        saved_incarnation,
+        13,
+        270,
+    );
     #[cfg(target_arch = "x86_64")]
     run_reader_guard(
         &target,
@@ -816,7 +1277,7 @@ fn monitor() {
         saved_root,
         saved_incarnation,
         6,
-        150,
+        300,
     );
 
     let taken = target.address_space.lock().take();

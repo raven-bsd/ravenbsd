@@ -200,8 +200,6 @@ pub enum RetirementError {
     Stale,
     /// The root already has a retirement marker.
     AlreadyRetiring,
-    /// One or more temporary kernel borrows still require the root's live mapping.
-    Borrowed,
 }
 
 struct RootSlot {
@@ -210,6 +208,8 @@ struct RootSlot {
     entry: AtomicU64,
     /// Temporary activation borrows that refuse retirement while live.
     borrows: AtomicU32,
+    /// Object mappings pinned by deferred destruction to block backing reuse.
+    mappings_pinned: AtomicBool,
 }
 
 impl RootSlot {
@@ -218,6 +218,7 @@ impl RootSlot {
             generation: AtomicU64::new(0),
             entry: AtomicU64::new(0),
             borrows: AtomicU32::new(0),
+            mappings_pinned: AtomicBool::new(false),
         }
     }
 }
@@ -319,7 +320,11 @@ impl RootLifecycle {
                     drop(guard);
                     return Err(RegistrationError::AlreadyRegistered);
                 }
-                if entry == 0 && slot.borrows.load(Ordering::SeqCst) == 0 && free.is_none() {
+                if entry == 0
+                    && slot.borrows.load(Ordering::SeqCst) == 0
+                    && !slot.mappings_pinned.load(Ordering::SeqCst)
+                    && free.is_none()
+                {
                     free = Some(index);
                 }
             }
@@ -448,6 +453,32 @@ impl RootLifecycle {
         new_root: u64,
         new_incarnation: RootIncarnation,
     ) -> Result<Activation<'_>, ActivationError> {
+        self.begin_activation_with_borrow(cpu, new_root, new_incarnation, None)
+    }
+
+    /// Begin an activation for an already-admitted temporary root borrower.
+    ///
+    /// Destruction intent marks a root retiring but must allow already-admitted borrowers to
+    /// finish installing and restoring their roots before the owner is reclaimed. New unrelated
+    /// activations remain refused; only a witness from the same lifecycle and root slot admits
+    /// the transition while the retirement marker is pending.
+    pub fn begin_borrowed_activation(
+        &self,
+        cpu: usize,
+        new_root: u64,
+        new_incarnation: RootIncarnation,
+        borrower: &RootBorrow<'_>,
+    ) -> Result<Activation<'_>, ActivationError> {
+        self.begin_activation_with_borrow(cpu, new_root, new_incarnation, Some(borrower))
+    }
+
+    fn begin_activation_with_borrow(
+        &self,
+        cpu: usize,
+        new_root: u64,
+        new_incarnation: RootIncarnation,
+        borrower: Option<&RootBorrow<'_>>,
+    ) -> Result<Activation<'_>, ActivationError> {
         let new_root = Self::align(new_root);
         let Some(slot) = self.cpus.get(cpu) else {
             return Err(ActivationError::InvalidCpu);
@@ -457,7 +488,7 @@ impl RootLifecycle {
             drop(guard);
             return Err(ActivationError::Busy);
         }
-        let Some((_, registered_root, state)) = self.slot_live_locked(new_incarnation) else {
+        let Some((index, registered_root, state)) = self.slot_live_locked(new_incarnation) else {
             drop(guard);
             return Err(ActivationError::Stale);
         };
@@ -465,7 +496,17 @@ impl RootLifecycle {
             drop(guard);
             return Err(ActivationError::Stale);
         }
-        if state == ENTRY_STATE_RETIRING {
+        let borrow_ok = borrower.is_some_and(|borrow| {
+            borrow.issued_by_locked(self)
+                && borrow.slot == index
+                && borrow.root == new_root
+                && borrow.incarnation == new_incarnation
+                && self
+                    .roots
+                    .get(index)
+                    .is_some_and(|slot| slot.borrows.load(Ordering::SeqCst) != 0)
+        });
+        if state == ENTRY_STATE_RETIRING && !borrow_ok {
             drop(guard);
             return Err(ActivationError::Retiring);
         }
@@ -659,6 +700,116 @@ impl RootLifecycle {
         }
     }
 
+    /// Wait until every temporary borrow on `incarnation` has been released.
+    ///
+    /// New borrows are refused once retirement intent is published, so the count is monotonic
+    /// downward. The scan uses atomic state without taking the lifecycle interlock so the last
+    /// borrower can always acquire it to release its guard.
+    pub fn wait_for_borrow_drain(&self, incarnation: RootIncarnation) {
+        self.wait_for_borrow_drain_with(incarnation, || {});
+    }
+
+    /// Wait for borrow drain while invoking `on_spin` once per observed live borrow scan.
+    pub fn wait_for_borrow_drain_with(
+        &self,
+        incarnation: RootIncarnation,
+        mut on_spin: impl FnMut(),
+    ) {
+        if incarnation.is_none() {
+            return;
+        }
+        loop {
+            if self.borrow_count_scan(incarnation) != 0 {
+                on_spin();
+                core::hint::spin_loop();
+                continue;
+            }
+            let guard = self.lock_guard();
+            let drained = self.slot_live_locked(incarnation).is_none()
+                || !self.has_borrows_locked(incarnation);
+            drop(guard);
+            if drained {
+                return;
+            }
+        }
+    }
+
+    fn borrow_count_scan(&self, incarnation: RootIncarnation) -> u32 {
+        let Some(index) = incarnation.slot() else {
+            return 0;
+        };
+        let Some(slot) = self.roots.get(index) else {
+            return 0;
+        };
+        if slot.generation.load(Ordering::SeqCst) != incarnation.generation() {
+            return 0;
+        }
+        slot.borrows.load(Ordering::SeqCst)
+    }
+
+    fn root_referenced_scan(&self, incarnation: RootIncarnation) -> bool {
+        let raw = incarnation.raw();
+        if raw == 0 {
+            return false;
+        }
+        let mut cpu = 0usize;
+        while cpu < MAX_CPUS {
+            if let Some(slot) = self.cpus.get(cpu) {
+                let switching = slot.transitioning.load(Ordering::SeqCst)
+                    || slot.handoff.load(Ordering::SeqCst);
+                if slot.current_incarnation.load(Ordering::SeqCst) == raw
+                    || (switching && slot.incoming_incarnation.load(Ordering::SeqCst) == raw)
+                {
+                    return true;
+                }
+            }
+            cpu = cpu.saturating_add(1);
+        }
+        false
+    }
+
+    /// Wait for deferred reclamation of a retiring root that encountered active borrows.
+    ///
+    /// Borrowers that were admitted before destruction intent finish and restore their roots;
+    /// no fresh borrower or unrelated activation can enter while the marker is retiring. Once
+    /// the last borrow drops, this also waits for every CPU current/incoming reference and
+    /// in-progress switch away from the root so reclamation never races an installed root.
+    pub fn wait_for_deferred_reclamation(&self, incarnation: RootIncarnation) {
+        self.wait_for_deferred_reclamation_with(incarnation, || {});
+    }
+
+    /// Deterministic-observer variant of [`Self::wait_for_deferred_reclamation`].
+    pub fn wait_for_deferred_reclamation_with(
+        &self,
+        incarnation: RootIncarnation,
+        mut on_spin: impl FnMut(),
+    ) {
+        if incarnation.is_none() {
+            return;
+        }
+        self.wait_for_borrow_drain_with(incarnation, &mut on_spin);
+        self.wait_for_switch_departure_with(incarnation, &mut on_spin);
+        loop {
+            if self.root_referenced_scan(incarnation)
+                || self.switch_in_progress_scan(incarnation)
+                || self.borrow_count_scan(incarnation) != 0
+            {
+                on_spin();
+                core::hint::spin_loop();
+                continue;
+            }
+            let guard = self.lock_guard();
+            let clear = self.slot_live_locked(incarnation).is_none()
+                || (!self.root_referenced_locked(incarnation)
+                    && !self.switch_in_progress_locked(incarnation)
+                    && !self.has_borrows_locked(incarnation));
+            drop(guard);
+            if clear {
+                return;
+            }
+        }
+    }
+
     fn switch_in_progress_scan(&self, incarnation: RootIncarnation) -> bool {
         let raw = incarnation.raw();
         if raw == 0 {
@@ -802,14 +953,10 @@ impl RootLifecycle {
             drop(guard);
             return Err(RetirementError::AlreadyRetiring);
         }
-        if self
+        let had_borrows = self
             .roots
             .get(index)
-            .is_some_and(|slot| slot.borrows.load(Ordering::SeqCst) != 0)
-        {
-            drop(guard);
-            return Err(RetirementError::Borrowed);
-        }
+            .is_some_and(|slot| slot.borrows.load(Ordering::SeqCst) != 0);
         if let Some(slot) = self.roots.get(index) {
             slot.entry
                 .store(root | ENTRY_STATE_RETIRING, Ordering::SeqCst);
@@ -819,6 +966,7 @@ impl RootLifecycle {
             _lifecycle: self,
             incarnation,
             root,
+            had_borrows,
         })
     }
 
@@ -834,6 +982,7 @@ impl RootLifecycle {
             && state == ENTRY_STATE_RETIRING
             && let Some(slot) = self.roots.get(index)
             && slot.borrows.load(Ordering::SeqCst) == 0
+            && !slot.mappings_pinned.load(Ordering::SeqCst)
         {
             slot.entry.store(0, Ordering::SeqCst);
         }
@@ -848,12 +997,12 @@ impl RootLifecycle {
 
     /// Retain a temporary borrow on a live, active `(root, incarnation)` binding.
     ///
-    /// The borrow refuses retirement until dropped, so a temporary root installation can keep
-    /// both its target and saved roots alive without transferring address-space ownership. A
-    /// retirement attempt while any borrow is held fails with [`RetirementError::Borrowed`] and
-    /// leaves the registered incarnation active (fail-stop retention). Returns `None` when the
-    /// request is unaligned, stale, physically mismatched, retiring, or the borrow counter is
-    /// exhausted.
+    /// The borrow keeps a temporary root installation's target and saved roots live without
+    /// transferring address-space ownership. Retirement intent may be published while a borrow
+    /// is held; it becomes a pending marker that refuses new borrows and admits only this
+    /// borrower's witness-bound activation/restoration until the borrow drains. Returns `None`
+    /// when the request is unaligned, stale, physically mismatched, retiring, or the borrow
+    /// counter is exhausted.
     pub fn borrow_root<'a>(
         &'a self,
         root: u64,
@@ -889,7 +1038,10 @@ impl RootLifecycle {
             })
             .is_ok();
         drop(guard);
-        incremented.then_some(RootBorrow {
+        if !incremented {
+            return None;
+        }
+        Some(RootBorrow {
             lifecycle: self,
             slot: index,
             root,
@@ -901,7 +1053,10 @@ impl RootLifecycle {
         let guard = self.lock_guard();
         if let Some(entry) = self.roots.get(slot)
             && entry.generation.load(Ordering::SeqCst) == incarnation.generation()
-            && entry.entry.load(Ordering::SeqCst) & ENTRY_STATE_MASK == ENTRY_STATE_ACTIVE
+            && matches!(
+                entry.entry.load(Ordering::SeqCst) & ENTRY_STATE_MASK,
+                ENTRY_STATE_ACTIVE | ENTRY_STATE_RETIRING
+            )
         {
             let old = entry.borrows.load(Ordering::SeqCst);
             debug_assert!(old > 0, "root borrow count underflow");
@@ -932,6 +1087,44 @@ impl RootLifecycle {
         let held = self.has_borrows_locked(incarnation);
         drop(guard);
         held
+    }
+
+    /// Claim the per-space object-pinning marker for deferred destruction.
+    ///
+    /// Returns true only to the caller that transitions the marker from clear to set, so the
+    /// mapping pins are added and released exactly once even across deferred wait and teardown.
+    #[allow(dead_code)]
+    pub fn claim_mapping_pin(&self, incarnation: RootIncarnation) -> bool {
+        let guard = self.lock_guard();
+        let Some((index, _, _)) = self.slot_live_locked(incarnation) else {
+            drop(guard);
+            return false;
+        };
+        let Some(slot) = self.roots.get(index) else {
+            drop(guard);
+            return false;
+        };
+        let claimed = !slot.mappings_pinned.swap(true, Ordering::SeqCst);
+        drop(guard);
+        claimed
+    }
+
+    /// Release the per-space object-pinning marker; true when the caller owned the claim.
+    #[allow(dead_code)]
+    pub fn release_mapping_pin(&self, incarnation: RootIncarnation) -> bool {
+        let guard = self.lock_guard();
+        let Some(index) = incarnation.slot() else {
+            drop(guard);
+            return false;
+        };
+        let Some(slot) = self.roots.get(index) else {
+            drop(guard);
+            return false;
+        };
+        let released = slot.generation.load(Ordering::SeqCst) == incarnation.generation()
+            && slot.mappings_pinned.swap(false, Ordering::SeqCst);
+        drop(guard);
+        released
     }
 
     /// Retain a lease on the registered incarnation while a deferred operation uses its root.
@@ -1088,10 +1281,10 @@ impl Drop for Activation<'_> {
 
 /// A temporary kernel borrow of a live root incarnation.
 ///
-/// Retirement cannot publish its marker while this borrow is live. Physical address-space
-/// destruction observes [`RetirementError::Borrowed`] and retains the address-space ownership
-/// fail-stop rather than invalidating the borrowed mappings. Dropping the borrow releases the
-/// exclusion and restores the caller's prior interrupt state.
+/// Destruction intent may publish a pending retirement marker while this borrow is live; the
+/// marker refuses fresh borrowers and unrelated activations, allows this borrower to restore
+/// with its witness, and defers reclamation until the final borrow and CPU departure. Dropping
+/// the borrow releases the exclusion and restores the caller's prior interrupt state.
 #[allow(dead_code)]
 pub struct RootBorrow<'a> {
     lifecycle: &'a RootLifecycle,
@@ -1111,6 +1304,15 @@ impl RootBorrow<'_> {
     pub fn incarnation(&self) -> RootIncarnation {
         self.incarnation
     }
+
+    /// True when this borrow was issued by `lifecycle`.
+    pub(crate) fn issued_by(&self, lifecycle: &RootLifecycle) -> bool {
+        self.issued_by_locked(lifecycle)
+    }
+
+    fn issued_by_locked(&self, lifecycle: &RootLifecycle) -> bool {
+        core::ptr::eq(self.lifecycle, lifecycle)
+    }
 }
 
 impl Drop for RootBorrow<'_> {
@@ -1125,6 +1327,7 @@ pub struct Retirement<'a> {
     _lifecycle: &'a RootLifecycle,
     incarnation: RootIncarnation,
     root: u64,
+    had_borrows: bool,
 }
 
 #[allow(dead_code)]
@@ -1147,6 +1350,22 @@ impl Retirement<'_> {
     /// Inactive proof under this exclusive retirement marker (no CPU/switch/lease reference).
     pub fn root_inactive(&self) -> bool {
         self._lifecycle.root_inactive(self.incarnation)
+    }
+
+    /// True when retirement intent was published while temporary borrows were still live.
+    pub fn had_borrows(&self) -> bool {
+        self.had_borrows
+    }
+
+    /// Wait until every already-admitted borrow has been released.
+    pub fn wait_for_borrow_drain(&self) {
+        self._lifecycle.wait_for_borrow_drain(self.incarnation);
+    }
+
+    /// Wait for borrow drain and CPU departure before deferred reclamation.
+    pub fn wait_for_deferred_reclamation(&self) {
+        self._lifecycle
+            .wait_for_deferred_reclamation(self.incarnation);
     }
 }
 

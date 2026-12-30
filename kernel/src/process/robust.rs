@@ -76,7 +76,7 @@ pub(crate) fn register_for_selftest(
     }
     UserSlice::new(head, len).map_err(|_| Errno::EINVAL)?;
     let mut lists = LISTS.lock();
-    lists.retain(|entry| entry.process_id != process_id);
+    lists.retain(|entry| entry.thread_id != thread_id);
     lists.push(Entry {
         process_id,
         thread_id,
@@ -106,10 +106,22 @@ fn take_process(process_id: u64) -> Option<Entry> {
         .map(|index| lists.remove(index))
 }
 
+fn has_process_entries(process_id: u64) -> bool {
+    LISTS
+        .lock()
+        .iter()
+        .any(|entry| entry.process_id == process_id)
+}
+
+fn clear_process_entries(process_id: u64) {
+    LISTS.lock().retain(|entry| entry.process_id != process_id);
+}
+
 /// Walk the calling thread's robust list, then drop its registration.
 ///
-/// The current root is borrowed before the first user access so an external destroyer cannot
-/// retire the mappings underneath this walk even if the thread is concurrently leaving.
+/// The current root is borrowed and the mapping identity is captured under the address-space
+/// lock before the first user access so an external destroyer cannot retire the mappings or make
+/// shared futex keys unresolvable underneath this walk.
 pub fn walk_thread() -> Result<(), Errno> {
     let Some(thread) = sched::current_thread() else {
         return Ok(());
@@ -119,41 +131,75 @@ pub fn walk_thread() -> Result<(), Errno> {
     };
     let process = process::current().ok_or(Errno::ESRCH)?;
     let cpu = crate::sched::smp::percpu::this_cpu();
-    let Some((root, incarnation)) = ROOT_LIFECYCLE.current_binding(cpu) else {
+    let prepared = {
+        let guard = process.address_space.lock();
+        let Some(space) = guard.as_ref() else {
+            return Ok(());
+        };
+        let Some((root, incarnation)) = ROOT_LIFECYCLE.current_binding(cpu) else {
+            return Ok(());
+        };
+        let Some(borrow) = ROOT_LIFECYCLE.borrow_root(root, incarnation) else {
+            return Ok(());
+        };
+        let Some(identity) = space.futex_identity_snapshot(process.id) else {
+            return Ok(());
+        };
+        Some((borrow, identity))
+    };
+    let Some((_borrow, identity)) = prepared else {
         return Ok(());
     };
-    let Some(_borrow) = ROOT_LIFECYCLE.borrow_root(root, incarnation) else {
-        return Ok(());
-    };
-    walk_entry(entry.head, entry.len, &process)
+    walk_entry(entry.head, entry.len, &identity)
 }
 
 /// Walk every registered robust list of `process` (process termination).
 ///
-/// The target root is borrowed under the address-space lock before the lock is released. The
-/// temporary installation then routes through the full root activation, publication and
-/// restoration protocol, holding both the borrowed target and the saved caller root until the
-/// temporary switch is fully restored. Faults stop the walk and are ignored because the process
-/// is already terminal.
+/// One target borrow and one stable mapping-identity snapshot span all registered lists and
+/// waiter wakes. Owner destruction may publish retirement intent concurrently, but the admitted
+/// borrower remains protected until every list has been processed and the temporary root has
+/// been restored. Shared futex keys are resolved from the retained snapshot, not by relocking the
+/// process address-space slot that destruction may already have removed.
 pub fn walk_process(process: &Arc<Process>) {
-    while let Some(entry) = take_process(process.id) {
-        let target_borrow = {
-            let guard = process.address_space.lock();
-            let Some(space) = guard.as_ref() else {
-                continue;
-            };
-            ROOT_LIFECYCLE.borrow_root(space.root().0, space.root_incarnation())
+    if !has_process_entries(process.id) {
+        return;
+    }
+    let prepared = {
+        let guard = process.address_space.lock();
+        let Some(space) = guard.as_ref() else {
+            clear_process_entries(process.id);
+            return;
         };
-        let Some(target_borrow) = target_borrow else {
-            continue;
+        let Some(borrow) = ROOT_LIFECYCLE.borrow_root(space.root().0, space.root_incarnation())
+        else {
+            clear_process_entries(process.id);
+            return;
         };
-        let _ = crate::memory::uspace::with_borrowed_user_root(target_borrow, || {
-            let _ = walk_entry(entry.head, entry.len, process);
-        });
+        let Some(identity) = space.futex_identity_snapshot(process.id) else {
+            clear_process_entries(process.id);
+            return;
+        };
+        Some((borrow, identity))
+    };
+    let Some((target_borrow, identity)) = prepared else {
+        return;
+    };
+    let process_id = process.id;
+    let ran = crate::memory::uspace::with_borrowed_user_root(target_borrow, || {
+        while let Some(entry) = take_process(process_id) {
+            let _ = walk_entry(entry.head, entry.len, &identity);
+        }
+    });
+    if ran.is_none() {
+        clear_process_entries(process_id);
     }
 }
 
-fn walk_entry(head: u64, _len: u64, process: &Arc<Process>) -> Result<(), Errno> {
+fn walk_entry(
+    head: u64,
+    _len: u64,
+    identity: &crate::memory::uspace::FutexIdentitySnapshot,
+) -> Result<(), Errno> {
     let offset = read_i64(head.checked_add(8).ok_or(Errno::EFAULT)?)?;
     let mut next = read_u64(head)?;
     let mut count = 0usize;
@@ -169,7 +215,9 @@ fn walk_entry(head: u64, _len: u64, process: &Arc<Process>) -> Result<(), Errno>
         let word = read_u32(address)?;
         let word = (word & !futex::OWNER_TID) | futex::OWNER_DIED;
         write_u32(address, word)?;
-        let _ = crate::syscall::futex::wake_process_address(process, address, 1);
+        if let Ok((space, key)) = identity.futex_key(address) {
+            let _ = crate::syscall::futex::wake_resolved(space, key, 1);
+        }
         next = following;
         count = count.saturating_add(1);
     }

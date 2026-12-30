@@ -20,6 +20,7 @@ use raven_rmm::arch::aarch64::{MAIR_EL1, tcr_el1};
 
 use crate::memory::frame::PAGE_SIZE;
 use crate::memory::protect_complete::AsidTable;
+use crate::memory::root_lifecycle::RootBorrow;
 
 /// Maximum CPUs whose current user root is tracked.
 const MAX_CPUS: usize = 64;
@@ -401,11 +402,40 @@ pub fn switch_ttbr0(
     incarnation: crate::memory::root_lifecycle::RootIncarnation,
     _requested_asid: u16,
 ) -> bool {
+    switch_ttbr0_with_borrow(root, incarnation, None)
+}
+
+/// Switch TTBR0 for an already-admitted temporary root borrower.
+///
+/// The borrow witness permits installation/restoration while a deferred retirement marker is
+/// pending; unrelated activations remain refused by the normal admission path.
+pub(crate) fn switch_ttbr0_borrowed(
+    root: u64,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+    _requested_asid: u16,
+    borrow: &RootBorrow<'_>,
+) -> bool {
+    switch_ttbr0_with_borrow(root, incarnation, Some(borrow))
+}
+
+fn switch_ttbr0_with_borrow(
+    root: u64,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+    borrow: Option<&RootBorrow<'_>>,
+) -> bool {
     let root = root & 0x0000_FFFF_FFFF_F000;
     let cpu = crate::arch::percpu::this_cpu();
-    let Ok(activation) =
-        crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(cpu, root, incarnation)
-    else {
+    let admitted =
+        match borrow {
+            Some(borrow) => crate::memory::root_lifecycle::ROOT_LIFECYCLE
+                .begin_borrowed_activation(cpu, root, incarnation, borrow),
+            None => crate::memory::root_lifecycle::ROOT_LIFECYCLE.begin_activation(
+                cpu,
+                root,
+                incarnation,
+            ),
+        };
+    let Ok(activation) = admitted else {
         return false;
     };
     if !activation.is_transition() {

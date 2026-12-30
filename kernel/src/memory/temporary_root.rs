@@ -45,21 +45,28 @@ pub enum TemporaryRootOutcome<R> {
 
 /// Run `function` with `target` temporarily installed under the root lifetime protocol.
 ///
-/// The caller supplies the target [`RootBorrow`] acquired under the address-space lifetime
-/// interlock. This function snapshots the saved `(root, incarnation)` pair, borrows it when it
-/// differs from the target, switches through `switch` using the same lifecycle admission and
-/// publication path as scheduler switches, invokes the boundary hook at each transition edge,
-/// then restores the saved root before releasing either borrow. Same-root temporary use executes
-/// directly because the caller already runs on that root and no hardware transition is required.
+/// The target borrow must have been issued by `lifecycle`; a foreign registry binding is refused
+/// before the same-root shortcut or any switch. The caller supplies activation callbacks that
+/// receive the matching borrow witness so already-admitted borrowers can install and restore
+/// roots after destruction intent has published a retirement marker. If restoration fails, the
+/// protocol attempts `recover` to publish a known safe root before releasing either borrow; when
+/// recovery also fails it invokes `fatal` while both borrows remain live for terminal containment.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_temporary_root<'a, R>(
     lifecycle: &'a RootLifecycle,
     cpu: usize,
     target: RootBorrow<'a>,
     asid: u16,
-    mut switch: impl FnMut(u64, RootIncarnation, u16) -> bool,
+    mut activate: impl FnMut(u64, RootIncarnation, u16, &RootBorrow<'a>) -> bool,
+    mut restore: impl FnMut(u64, RootIncarnation, u16, &RootBorrow<'a>) -> bool,
+    mut recover: impl FnMut() -> bool,
     pause: impl Fn(TemporaryRootStage, usize),
+    fatal: impl FnOnce(),
     function: impl FnOnce() -> R,
 ) -> TemporaryRootOutcome<R> {
+    if !target.issued_by(lifecycle) {
+        return TemporaryRootOutcome::Refused;
+    }
     let Some((saved_root, saved_incarnation)) = lifecycle.current_binding(cpu) else {
         return TemporaryRootOutcome::Refused;
     };
@@ -74,14 +81,22 @@ pub(crate) fn run_temporary_root<'a, R>(
         return TemporaryRootOutcome::Refused;
     };
     pause(TemporaryRootStage::BeforeActivation, cpu);
-    if !switch(target.root(), target.incarnation(), asid) {
+    if !activate(target.root(), target.incarnation(), asid, &target) {
         return TemporaryRootOutcome::Refused;
     }
     pause(TemporaryRootStage::AfterActivation, cpu);
     let result = function();
     pause(TemporaryRootStage::BeforeRestore, cpu);
-    if !switch(saved_root, saved_incarnation, 0) {
-        return TemporaryRootOutcome::RestoreFailed;
+    if !restore(saved_root, saved_incarnation, 0, &saved) {
+        if recover() {
+            drop(saved);
+            drop(target);
+            return TemporaryRootOutcome::RestoreFailed;
+        }
+        fatal();
+        loop {
+            core::hint::spin_loop();
+        }
     }
     pause(TemporaryRootStage::AfterRestore, cpu);
     drop(saved);

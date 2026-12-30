@@ -4625,13 +4625,13 @@ fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
     let lifecycle = crate::memory::uspace::backing_lifecycle();
     let address_space = process.address_space.lock().take();
     crate::memory::uspace::forget_mem_aliases(process.id);
-    if let Some(mut address_space) = address_space {
+    if let Some(address_space) = address_space {
         if own_context {
             address_space.release();
         } else {
-            // SAFETY: not unsafe, but context-dependent - see the function comment.  The target
-            // root is inactive; free its frames and tables without switching the caller's CR3.
-            address_space.free_user_frames();
+            // The foreign caller keeps its own CR3; the address-space destructor publishes
+            // destruction intent, waits for any deferred borrower/CPU departure, frees the data
+            // mappings and retires the root exactly once.
             drop(address_space);
         }
     }

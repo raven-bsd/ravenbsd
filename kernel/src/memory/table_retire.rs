@@ -848,7 +848,11 @@ fn retire_root_translations(root: PhysAddr) {
     }
 }
 
-fn free_user_tables_generic<E: Encoding>(root: PhysAddr, incarnation: RootIncarnation) {
+fn free_user_tables_generic<E: Encoding>(
+    root: PhysAddr,
+    incarnation: RootIncarnation,
+    pending: Option<Retirement<'_>>,
+) {
     let root_bits = root.0;
     let canonical = root_bits != 0
         && root_bits.is_multiple_of(frame::PAGE_SIZE)
@@ -858,13 +862,22 @@ fn free_user_tables_generic<E: Encoding>(root: PhysAddr, incarnation: RootIncarn
         record_refused_root(root, incarnation);
         return;
     }
-    let Ok(retirement) = ROOT_LIFECYCLE.begin_retirement(root_bits, incarnation) else {
-        record_refused_root(root, incarnation);
-        return;
+    let retirement = match pending {
+        Some(retirement) => retirement,
+        None => match ROOT_LIFECYCLE.begin_retirement(root_bits, incarnation) {
+            Ok(retirement) => retirement,
+            Err(_) => {
+                record_refused_root(root, incarnation);
+                return;
+            }
+        },
     };
     if retirement.root() != root_bits || retirement.incarnation() != incarnation {
         record_refused_root(root, incarnation);
         return;
+    }
+    if retirement.had_borrows() {
+        retirement.wait_for_deferred_reclamation();
     }
     let mut context = RootRetirementContext::new(&retirement);
     let validated = context.root();
@@ -910,7 +923,20 @@ fn free_user_tables_generic<E: Encoding>(root: PhysAddr, incarnation: RootIncarn
 pub(crate) fn retire_address_space(teardown: RootTeardown) {
     let (root, incarnation) = teardown.into_parts();
     #[cfg(target_arch = "x86_64")]
-    free_user_tables_generic::<raven_rmm::X86_64Encoding>(root, incarnation);
+    free_user_tables_generic::<raven_rmm::X86_64Encoding>(root, incarnation, None);
     #[cfg(target_arch = "aarch64")]
-    free_user_tables_generic::<raven_rmm::Aarch64Encoding>(root, incarnation);
+    free_user_tables_generic::<raven_rmm::Aarch64Encoding>(root, incarnation, None);
+}
+
+/// Tear down one consumed root whose destruction marker was already published before data
+/// ownership was released. The stored marker preserves exactly-once retirement ownership.
+pub(crate) fn retire_address_space_pending(
+    teardown: RootTeardown,
+    retirement: Retirement<'static>,
+) {
+    let (root, incarnation) = teardown.into_parts();
+    #[cfg(target_arch = "x86_64")]
+    free_user_tables_generic::<raven_rmm::X86_64Encoding>(root, incarnation, Some(retirement));
+    #[cfg(target_arch = "aarch64")]
+    free_user_tables_generic::<raven_rmm::Aarch64Encoding>(root, incarnation, Some(retirement));
 }

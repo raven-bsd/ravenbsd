@@ -243,6 +243,9 @@ pub struct MemObject {
     content_size: AtomicU64,
     /// Live client handles plus mappings; the pager's own handle is not counted.
     client_refs: AtomicU32,
+    /// Mappings retained by a deferred address-space destruction while a temporary root borrow
+    /// still depends on them; non-zero blocks backing shrink/reclamation.
+    borrowed_mappings: AtomicU32,
 }
 
 /// Exact provider identity of one managed backing.
@@ -288,6 +291,7 @@ impl MemObject {
                     .saturating_mul(frame::PAGE_SIZE),
             ),
             client_refs: AtomicU32::new(0),
+            borrowed_mappings: AtomicU32::new(0),
         })
         .map_err(|_| Errno::ENOMEM)
     }
@@ -317,6 +321,7 @@ impl MemObject {
                     .saturating_mul(frame::PAGE_SIZE),
             ),
             client_refs: AtomicU32::new(0),
+            borrowed_mappings: AtomicU32::new(0),
         })
         .map_err(|_| Errno::ENOMEM)
     }
@@ -331,11 +336,35 @@ impl MemObject {
         self.managed.lock().clone()
     }
 
+    /// Record one mapping retained by deferred destruction.
+    pub(crate) fn add_borrowed_mapping(&self) {
+        let _ = self
+            .borrowed_mappings
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                count.checked_add(1)
+            });
+    }
+
+    /// Release one deferred-destruction mapping retention.
+    pub(crate) fn remove_borrowed_mapping(&self) {
+        let _ = self
+            .borrowed_mappings
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                Some(count.saturating_sub(1))
+            });
+    }
+
+    /// True while deferred destruction retains a borrowed mapping of this object.
+    pub(crate) fn has_borrowed_mapping(&self) -> bool {
+        self.borrowed_mappings.load(Ordering::Acquire) != 0
+    }
+
     /// Only the backing index's lease may remain. File mapping drops run
     /// after TLB acknowledgement. A PageIn/Out or failed write is ineligible.
     pub fn inactive_clean(&self) -> bool {
         let state = self.state.lock();
         self.client_refs.load(Ordering::Acquire) == 1
+            && self.borrowed_mappings.load(Ordering::Acquire) == 0
             && state
                 .pages
                 .as_ref()
@@ -345,7 +374,9 @@ impl MemObject {
     /// Only the index may own the object while starting last-use writeback.
     pub fn next_writeback(&self, cursor: usize) -> Option<usize> {
         let state = self.state.lock();
-        if self.client_refs.load(Ordering::Acquire) != 1 {
+        if self.client_refs.load(Ordering::Acquire) != 1
+            || self.borrowed_mappings.load(Ordering::Acquire) != 0
+        {
             return None;
         }
         state.pages.as_ref()?.next_writeback(cursor)
@@ -356,7 +387,9 @@ impl MemObject {
     /// allocator after leaving both locks, respecting outstanding usercopy pins.
     pub fn reclaim_inactive(&self, out: &mut [frame::PhysAddr]) -> usize {
         let mut state = self.state.lock();
-        if self.client_refs.load(Ordering::Acquire) != 1 {
+        if self.client_refs.load(Ordering::Acquire) != 1
+            || self.borrowed_mappings.load(Ordering::Acquire) != 0
+        {
             return 0;
         }
         let MemState {

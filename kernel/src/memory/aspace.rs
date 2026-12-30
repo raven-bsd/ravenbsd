@@ -18,7 +18,7 @@ use raven_rmm::{
 #[cfg(target_arch = "x86_64")]
 use crate::memory::paging;
 use crate::memory::paging::{KernelMapperBackend, OwnerKernelMapper};
-use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootIncarnation, RootLease};
+use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, Retirement, RootIncarnation, RootLease};
 use crate::memory::table_retire::{self, PendingTableRetirement};
 
 /// Owner-issued authority required to construct an identity-bound raw address-space mapper and
@@ -222,6 +222,21 @@ pub(crate) struct RootTeardown {
 impl RootTeardown {
     pub(crate) fn into_parts(self) -> (PhysAddr, RootIncarnation) {
         (self.root, self.incarnation)
+    }
+}
+
+impl AddressSpace {
+    /// Consume the address space and retire its root with an optional pre-published marker.
+    pub(crate) fn retire_with(self, retirement: Option<Retirement<'static>>) {
+        let this = core::mem::ManuallyDrop::new(self);
+        let teardown = RootTeardown {
+            root: this.root,
+            incarnation: this.incarnation,
+        };
+        match retirement {
+            Some(retirement) => table_retire::retire_address_space_pending(teardown, retirement),
+            None => table_retire::retire_address_space(teardown),
+        }
     }
 }
 

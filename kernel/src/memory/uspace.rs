@@ -463,7 +463,7 @@ pub mod capture_window {
 
 /// A user address space: page tables, VMAs and memory-object ownership.
 pub struct UserAddressSpace {
-    aspace: AddressSpace,
+    aspace: core::mem::ManuallyDrop<AddressSpace>,
     /// Identity of this address space (never reused while any token may exist).
     space_id: u32,
     vmas: Vmas,
@@ -478,6 +478,55 @@ pub struct UserAddressSpace {
     mmap_base: u64,
     /// Randomized initial stack VMA base for this process image.
     stack_base: u64,
+}
+
+/// Stable mapping identity captured from an address space for shared-futex key resolution.
+///
+/// A robust-list walk keeps this snapshot together with a root borrow so owner destruction can
+/// remove the process's address-space slot without losing the mapping identity needed to wake a
+/// waiter on a shared object.
+pub(crate) struct FutexIdentitySnapshot {
+    process_id: u64,
+    vmas: Vec<Vma>,
+    objects: Vec<ObjectMapping>,
+}
+
+impl Drop for FutexIdentitySnapshot {
+    fn drop(&mut self) {
+        for mapping in &self.objects {
+            mapping.object.remove_borrowed_mapping();
+        }
+    }
+}
+
+impl FutexIdentitySnapshot {
+    pub(crate) fn shared_futex_key(&self, address: u64) -> Result<Option<(u64, u64)>, Errno> {
+        if !self.vmas.iter().any(|vma| vma.contains(address)) {
+            return Err(Errno::EINVAL);
+        }
+        let Some(mapping) = self
+            .objects
+            .iter()
+            .find(|mapping| mapping.contains(address))
+        else {
+            return Ok(None);
+        };
+        if !mapping.shared {
+            return Ok(None);
+        }
+        let offset = address
+            .checked_sub(mapping.start)
+            .and_then(|delta| mapping.offset.checked_add(delta))
+            .ok_or(Errno::EINVAL)?;
+        Ok(Some((mapping.object.id(), offset)))
+    }
+
+    pub(crate) fn futex_key(&self, address: u64) -> Result<(u64, u64), Errno> {
+        match self.shared_futex_key(address)? {
+            Some((object, offset)) => Ok(crate::syscall::futex::shared_futex_key(object, offset)),
+            None => Ok((self.process_id, address)),
+        }
+    }
 }
 
 /// Deferred TLB shootdown and frame recycling after an `unmap`.
@@ -574,14 +623,6 @@ pub fn quarantined_ranges() -> u64 {
 /// Number of address-space roots retained because no quiescence proof existed.
 pub fn quarantined_roots() -> u64 {
     table_retire::quarantined_roots()
-}
-
-static BORROWED_SPACE_RETENTIONS: AtomicU64 = AtomicU64::new(0);
-
-/// Number of user address spaces whose data ownership was retained fail-stop because a temporary
-/// activation borrow still required its mappings at destruction time.
-pub fn retained_borrowed_spaces() -> u64 {
-    BORROWED_SPACE_RETENTIONS.load(Ordering::Acquire)
 }
 
 impl UnmapDeferred {
@@ -735,6 +776,27 @@ const INITFS_BATCH_PAGES: usize = 64;
 const ANON_BATCH_PAGES: usize = 64;
 
 impl UserAddressSpace {
+    /// Capture the mapping identity needed to resolve shared futex keys during a robust walk.
+    pub(crate) fn futex_identity_snapshot(&self, process_id: u64) -> Option<FutexIdentitySnapshot> {
+        let count = self.vmas.iter().count();
+        let mut vmas = Vec::new();
+        vmas.try_reserve_exact(count).ok()?;
+        vmas.extend(self.vmas.iter());
+        let mut objects = Vec::new();
+        objects.try_reserve_exact(self.objects.len()).ok()?;
+        for mapping in &self.objects {
+            objects.push(mapping.clone());
+        }
+        for mapping in &objects {
+            mapping.object.add_borrowed_mapping();
+        }
+        Some(FutexIdentitySnapshot {
+            process_id,
+            vmas,
+            objects,
+        })
+    }
+
     /// Alias ranges represented by this address space's live object mappings.
     pub(crate) fn alias_snapshot(&self) -> Result<MemAliases, Errno> {
         let mut aliases = Vec::new();
@@ -768,7 +830,7 @@ impl UserAddressSpace {
             Backing::Anonymous,
         );
         Ok(Self {
-            aspace,
+            aspace: core::mem::ManuallyDrop::new(aspace),
             space_id: next_space_id(),
             vmas,
             objects: Vec::new(),
@@ -3355,26 +3417,58 @@ impl UserAddressSpace {
         ));
     }
 
-    /// Free every data frame owned by this address space and clear the VMA tree.
-    pub fn free_user_frames(&mut self) {
-        if ROOT_LIFECYCLE.has_borrows(self.root_incarnation()) {
-            // A temporary activation borrows the root and may still walk its mappings. Retain
-            // all data/mapping ownership fail-stop instead of freeing frames underneath it; the
-            // subsequent AddressSpace destruction also observes RetirementError::Borrowed and
-            // retains the page-table tree.
-            BORROWED_SPACE_RETENTIONS.fetch_add(1, Ordering::AcqRel);
-            let vmas = core::mem::replace(&mut self.vmas, Vmas::new(USER_MIN..USER_END));
-            core::mem::forget(vmas);
-            let objects = core::mem::take(&mut self.objects);
-            core::mem::forget(objects);
-            let mmio = core::mem::take(&mut self.mmio);
-            core::mem::forget(mmio);
-            let dma = core::mem::take(&mut self.dma);
-            core::mem::forget(dma);
-            let inherit = core::mem::take(&mut self.inherit);
-            core::mem::forget(inherit);
+    /// Pin live object mappings so backing shrink/reclamation cannot free them while deferred
+    /// destruction waits for admitted borrowers to finish and restore.
+    fn pin_object_mappings(&mut self) -> bool {
+        if !ROOT_LIFECYCLE.claim_mapping_pin(self.root_incarnation()) {
+            return false;
+        }
+        for mapping in &self.objects {
+            mapping.object.add_borrowed_mapping();
+        }
+        true
+    }
+
+    fn unpin_object_mappings(&mut self) {
+        if !ROOT_LIFECYCLE.release_mapping_pin(self.root_incarnation()) {
             return;
         }
+        for mapping in &self.objects {
+            mapping.object.remove_borrowed_mapping();
+        }
+    }
+
+    /// Complete destruction of this address space exactly once: publish intent before any data
+    /// release, wait outside all process/address-space locks for admitted borrowers and CPU
+    /// departure, free data, optionally switch away from an active root, then retire the root.
+    fn reclaim(&mut self, switch_to_kernel: bool) {
+        let root = self.aspace.root().0;
+        let incarnation = self.aspace.root_incarnation();
+        // Pin mappings before publishing intent: backing revocation can never free a mapped
+        // frame while deferred destruction is still being set up. Borrow admission is then
+        // serialized by the lifecycle marker below; an admitted borrower is waited for.
+        self.pin_object_mappings();
+        let retirement: Option<crate::memory::root_lifecycle::Retirement<'static>> =
+            ROOT_LIFECYCLE.begin_retirement(root, incarnation).ok();
+        if let Some(retirement) = retirement.as_ref() {
+            if retirement.had_borrows() {
+                retirement.wait_for_deferred_reclamation();
+            }
+        } else if ROOT_LIFECYCLE.borrow_count(incarnation) != 0 {
+            ROOT_LIFECYCLE.wait_for_deferred_reclamation(incarnation);
+        }
+        self.free_user_frames();
+        if switch_to_kernel {
+            activate_kernel_space();
+        }
+        // SAFETY: `reclaim` is called exactly once from `Drop` or `release`; the field is a
+        // `ManuallyDrop` so the consumed owner is retired here rather than by a second Drop.
+        let aspace = unsafe { core::mem::ManuallyDrop::take(&mut self.aspace) };
+        aspace.retire_with(retirement);
+    }
+
+    /// Free every data frame owned by this address space and clear the VMA tree.
+    pub fn free_user_frames(&mut self) {
         let trace = trace_s928();
         let mut share_releases = 0u64;
         let objects = &self.objects;
@@ -3446,6 +3540,7 @@ impl UserAddressSpace {
                 entry.object.writable_alias_unmapped(entry.page);
             }
         }
+        self.unpin_object_mappings();
         self.vmas = Vmas::new(USER_MIN..USER_END);
         self.objects.clear();
         self.mmio.clear();
@@ -3456,9 +3551,8 @@ impl UserAddressSpace {
     /// Release an address space that is currently active: free its data frames, switch back to the
     /// kernel address space and then free its page tables while running on the kernel stack.
     pub fn release(mut self) {
-        self.free_user_frames();
-        activate_kernel_space();
-        drop(self);
+        self.reclaim(true);
+        core::mem::forget(self);
     }
 
     fn rollback_anonymous(&mut self, vaddr: u64, pages: u64) -> u64 {
@@ -3869,7 +3963,7 @@ impl UserAddressSpace {
 
 impl Drop for UserAddressSpace {
     fn drop(&mut self) {
-        self.free_user_frames();
+        self.reclaim(false);
     }
 }
 
@@ -3917,7 +4011,7 @@ impl Drop for ObjectMapping {
 /// address space is edited at a time; the lock is dropped before the root-scoped shootdown.
 pub fn revoke_backing_pages(object: &Arc<MemObject>, new_size: u64) -> Result<(), Errno> {
     let _lifecycle = BACKING_LIFECYCLE.write();
-    if table_retire::has_quarantined_mapping(object) {
+    if table_retire::has_quarantined_mapping(object) || object.has_borrowed_mapping() {
         return Err(Errno::EIO);
     }
     // Close fault admission first. The object still owns all physical pages
@@ -4313,12 +4407,23 @@ fn map_errno(error: MapError) -> Errno {
     }
 }
 
+static FORCE_RESTORE_FAILURE: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Selftest hook: fail the next temporary-root restoration once.
+#[allow(dead_code)]
+pub(crate) fn arm_restore_failure() {
+    FORCE_RESTORE_FAILURE.store(true, Ordering::SeqCst);
+}
+
 /// Run `function` with a borrowed target user root temporarily installed on this CPU.
 ///
 /// The target borrow was acquired under the address-space lifetime interlock. This helper holds
 /// the scheduler critical section, borrows the saved root, switches through the lifecycle
-/// activation/publication path, runs the boundary hooks, restores the saved root and releases
-/// both borrows. Refusal leaves the saved root installed; a failed restoration fails closed.
+/// activation/publication path with the matching borrow witness, runs the boundary hooks,
+/// restores the saved root and releases both borrows. Refusal leaves the saved root installed;
+/// a failed restoration recovers the kernel root before releasing protection, or halts while
+/// both borrows remain live if recovery itself fails.
 pub(crate) fn with_borrowed_user_root<R>(
     target: RootBorrow<'static>,
     function: impl FnOnce() -> R,
@@ -4330,18 +4435,27 @@ pub(crate) fn with_borrowed_user_root<R>(
         cpu,
         target,
         0,
-        |root, incarnation, asid| {
-            // SAFETY: both the target and saved roots are borrowed and active, and the kernel
-            // stack/code are mapped in the shared kernel half of both roots.
-            unsafe { activate_user_root(root, incarnation, asid) }
+        |root, incarnation, asid, borrow| {
+            // SAFETY: the target root is borrowed and active, and the kernel stack/code are
+            // mapped in the shared kernel half of both roots.
+            unsafe { activate_borrowed_user_root(root, incarnation, asid, borrow) }
         },
+        |root, incarnation, asid, borrow| {
+            if FORCE_RESTORE_FAILURE.swap(false, Ordering::SeqCst) {
+                return false;
+            }
+            // SAFETY: the saved root is borrowed and active, and the kernel stack/code are
+            // mapped in the shared kernel half of both roots.
+            unsafe { activate_borrowed_user_root(root, incarnation, asid, borrow) }
+        },
+        try_activate_kernel_space,
         temporary_root::temporary_root_pause,
+        || crate::arch::halt(),
         function,
     );
     match outcome {
         TemporaryRootOutcome::Completed { result, .. } => Some(result),
-        TemporaryRootOutcome::Refused => None,
-        TemporaryRootOutcome::RestoreFailed => crate::arch::halt(),
+        TemporaryRootOutcome::Refused | TemporaryRootOutcome::RestoreFailed => None,
     }
 }
 
@@ -4364,14 +4478,48 @@ pub unsafe fn activate_user_root(root: u64, incarnation: RootIncarnation, asid: 
     }
 }
 
+/// Activate a borrowed user root with its matching lifetime witness.
+///
+/// Destruction intent may already have marked the root retiring; the witness admits the
+/// already-admitted borrower's installation or restoration without permitting fresh users.
+pub(crate) unsafe fn activate_borrowed_user_root(
+    root: u64,
+    incarnation: RootIncarnation,
+    asid: u16,
+    borrow: &RootBorrow<'_>,
+) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let _ = asid;
+        install_x86_root_with_borrow(root, incarnation, Some(borrow))
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::arch::mmu::switch_ttbr0_borrowed(root, incarnation, asid, borrow)
+    }
+}
+
 /// Install an x86-64 root through the full lifecycle publication boundary.
 ///
 /// The activation transition is published before the CR3 write and completed only after the
 /// hardware installation, matching the scheduler switch and AArch64 TTBR0 paths.
 #[cfg(target_arch = "x86_64")]
 fn install_x86_root(root: u64, incarnation: RootIncarnation) -> bool {
+    install_x86_root_with_borrow(root, incarnation, None)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn install_x86_root_with_borrow(
+    root: u64,
+    incarnation: RootIncarnation,
+    borrow: Option<&RootBorrow<'_>>,
+) -> bool {
     let cpu = crate::sched::smp::percpu::this_cpu();
-    let Ok(activation) = ROOT_LIFECYCLE.begin_activation(cpu, root, incarnation) else {
+    let admitted = match borrow {
+        Some(borrow) => ROOT_LIFECYCLE.begin_borrowed_activation(cpu, root, incarnation, borrow),
+        None => ROOT_LIFECYCLE.begin_activation(cpu, root, incarnation),
+    };
+    let Ok(activation) = admitted else {
         return false;
     };
     if activation.is_transition() {
@@ -4402,39 +4550,33 @@ fn install_x86_root(root: u64, incarnation: RootIncarnation) -> bool {
     true
 }
 
-/// Switch to the kernel address space (x86-64: the kernel CR3).
+/// Try to install the known-safe kernel address-space root (x86-64 kernel CR3).
 #[cfg(target_arch = "x86_64")]
-fn activate_kernel_space() {
+fn try_activate_kernel_space() -> bool {
     let Some(root) = paging::kernel_root() else {
-        crate::arch::halt();
+        return false;
     };
     let Some(incarnation) = paging::kernel_root_incarnation() else {
-        crate::arch::halt();
+        return false;
     };
-    // SAFETY: `root` is the kernel page-table root; the current kernel stack and code are mapped
-    // in the kernel half of every address space.
-    if !unsafe { activate_root(root.0, incarnation) } {
-        crate::arch::halt();
-    }
+    install_x86_root(root.0, incarnation)
 }
 
-/// Switch to the kernel address space (aarch64: the empty TTBR0 root; TTBR1 is always kernel).
+/// Try to install the known-safe kernel address-space root (aarch64 empty TTBR0 root).
 #[cfg(target_arch = "aarch64")]
-fn activate_kernel_space() {
+fn try_activate_kernel_space() -> bool {
     let Some(root) = paging::empty_user_root() else {
-        crate::arch::halt();
+        return false;
     };
     let Some(incarnation) = paging::empty_user_root_incarnation() else {
-        crate::arch::halt();
+        return false;
     };
-    if !crate::arch::mmu::switch_ttbr0(root.0, incarnation, 0) {
-        crate::arch::halt();
-    }
+    crate::arch::mmu::switch_ttbr0(root.0, incarnation, 0)
 }
 
-#[cfg(target_arch = "x86_64")]
-unsafe fn activate_root(root: u64, incarnation: RootIncarnation) -> bool {
-    // SAFETY: `root` is the kernel page-table root; the current kernel stack and code are mapped
-    // in the kernel half of every address space.
-    install_x86_root(root, incarnation)
+/// Switch to the kernel address space, halting if the known-safe root cannot be installed.
+fn activate_kernel_space() {
+    if !try_activate_kernel_space() {
+        crate::arch::halt();
+    }
 }
