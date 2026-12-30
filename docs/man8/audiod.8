@@ -56,13 +56,27 @@ Disabling the equaliser bypasses the preamp and limiter as well.
 Editing a band copies the current preset to Custom before changing it.
 Reset to 0 clears the active curve and preamp while keeping Custom available.
 Apply saves the profiles for all outputs. Discard cancels live edits.
+.Pp
+The Compressor tab controls a stereo peak compressor after equalisation
+and before the peak limiter. It is off by default. Choose Gentle, Music,
+Voice, Night Mode or Custom, then switch on Enabled.
+Use up and down to select a control and left and right to adjust it.
+Threshold sets the level in dBFS where compression starts.
+At a ratio of 4:1, a 4 dB rise above threshold produces a 1 dB rise
+after the attack settles. Soft knee spreads the transition over the
+specified width in dB; zero selects a hard knee.
+Attack and release are time constants in milliseconds.
+The meter reports gain reduction before make-up gain.
+Start with low make-up gain to avoid sudden increases in volume.
+Bypassing either effect leaves the other available.
 .Sh FILES
 .Bl -tag -width /etc/services.d/audiod.toml -compact
 .It Pa /etc/services.d/audiod.toml
 Service manifest.
 .It Pa /etc/audio.master
 Output profiles and boot default saved by Raven Setup.
-RAV2 profiles include equaliser settings. RAV1 and older settings
+RAV3 profiles add compression to the equaliser settings in RAV2.
+Older profiles start with compression off. RAV1 and older settings
 start with a flat equaliser. Older two-byte settings start
 both channels at 100 percent.
 Without saved settings the master starts at 85 percent, both channels at

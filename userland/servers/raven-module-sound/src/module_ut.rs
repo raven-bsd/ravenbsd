@@ -60,7 +60,7 @@ impl Master for Fake {
     fn read(&self) -> Result<Record> {
         Ok(self.live.get())
     }
-    fn preview(&mut self, value: Record, _: Equaliser) -> Result<()> {
+    fn preview(&mut self, value: Record, _: Equaliser, _: Compressor) -> Result<()> {
         self.original.get_or_insert(self.live.get());
         self.live.set(value);
         Ok(())
@@ -82,6 +82,77 @@ impl Master for Fake {
         self.tones.set(self.tones.get() + 1);
         Ok(())
     }
+}
+
+#[test]
+fn compressor_presets_keep_custom_and_other_output_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Sound {
+        path: dir.path().join("audio.master"),
+        preview: None,
+        master: Fake {
+            preview_id: None,
+            routes: (33, 0),
+            live: Rc::new(Cell::new([85, 0, 100, 100])),
+            original: None,
+            tones: Rc::new(Cell::new(0)),
+        },
+    };
+    let mut draft = m.probe().unwrap().running;
+    m.invoke(&mut draft, SET, &json!({"tab":"Compressor"}))
+        .unwrap();
+    let view = m.view(&draft, "mixer").unwrap();
+    let fields = &view.nodes[0].children;
+    assert_eq!(
+        fields
+            .iter()
+            .filter(|n| n.kind == ViewNodeKind::Numeric)
+            .count(),
+        6
+    );
+    assert_eq!(
+        fields.iter().find(|f| f.id == "compress").unwrap().value,
+        Some(json!(false))
+    );
+    assert_eq!(
+        fields
+            .iter()
+            .find(|f| f.id == "reduction")
+            .unwrap()
+            .value
+            .as_ref()
+            .unwrap()["done"],
+        0
+    );
+    let snapshot = m.prepare(&draft, &[]).unwrap();
+    for args in [
+        json!({"compression":"Music","compress":true}),
+        json!({"threshold":-27,"attack":3}),
+        json!({"compression":"Night Mode"}),
+        json!({"compression":"Custom"}),
+        json!({"destination":"Studio speakers"}),
+        json!({"compression":"Voice"}),
+    ] {
+        m.invoke(&mut draft, SET, &args).unwrap();
+    }
+    m.apply(&draft, &[], &snapshot).unwrap();
+    let s = settings(&m.probe().unwrap().persistent).unwrap();
+    assert_eq!(s.compressor(0).parameters(), [-27, 3, 3, 180, 3, 8]);
+    assert!(s.compressor(0).enabled);
+    assert!(!s.compressor(33).enabled);
+    assert_eq!(s.compressor(33).preset, 2);
+    for bad in [
+        json!({"threshold":-61}),
+        json!({"release":2001}),
+        json!({"ratio":0}),
+        json!({"attack":256}),
+        json!({"knee":-1}),
+        json!({"makeup":25}),
+    ] {
+        assert!(m.invoke(&mut draft, SET, &bad).is_err());
+    }
+    m.compensate(&snapshot).unwrap();
+    assert_eq!(m.saved().unwrap(), None);
 }
 
 #[test]

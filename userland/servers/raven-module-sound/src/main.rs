@@ -2,7 +2,8 @@
 //! System → Sound. The module owns all mixer I/O and saved settings.
 
 use raven_proto_audio::settings::{
-    CENTRES, CUSTOM, EQ_BYTES, Equaliser, MAX_SETTINGS, PRESETS, Settings,
+    CENTRES, COMP_BYTES, COMP_CUSTOM, COMP_PRESETS, COMP_RANGES, CUSTOM, Compressor, EQ_BYTES,
+    Equaliser, MAX_SETTINGS, PRESETS, Settings,
 };
 use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
@@ -25,7 +26,40 @@ type Record = [u8; 4];
 const SET: &str = "sound.configure";
 const TEST: &str = "sound.test";
 const ANALOGUE: &str = "Raspberry Pi 4 analogue (3.5 mm)";
-const TABS: [&str; 2] = ["Volume", "Equaliser"];
+const TABS: [&str; 3] = ["Volume", "Equaliser", "Compressor"];
+const PARAMETERS: [(&str, &str, &str, i16); 6] = [
+    ("threshold", "Threshold", " dBFS", 1),
+    ("ratio", "Ratio", ":1", 1),
+    ("attack", "Attack", " ms", 1),
+    ("release", "Release", " ms", 10),
+    ("makeup", "Make-up gain", " dB", 1),
+    ("knee", "Soft knee", " dB", 1),
+];
+
+fn edit_compressor(mut c: Compressor, args: &Value) -> Result<Compressor> {
+    if let Some(v) = args.get("compress") {
+        c.enabled = v.as_bool().ok_or_else(invalid)?;
+    }
+    if let Some(v) = args.get("compression") {
+        c.preset = COMP_PRESETS
+            .iter()
+            .position(|&s| v == s)
+            .ok_or_else(invalid)? as u8;
+    }
+    for (i, (key, ..)) in PARAMETERS.iter().enumerate() {
+        if let Some(v) = args.get(*key) {
+            if c.preset != COMP_CUSTOM {
+                c.custom = c.parameters();
+                c.preset = COMP_CUSTOM;
+            }
+            c.custom[i] = v
+                .as_i64()
+                .and_then(|n| i16::try_from(n).ok())
+                .ok_or_else(invalid)?;
+        }
+    }
+    c.valid().then_some(c).ok_or_else(invalid)
+}
 
 fn edit_eq(mut eq: Equaliser, args: &Value) -> Result<Equaliser> {
     if let Some(value) = args.get("enabled") {
@@ -67,20 +101,27 @@ fn selection(value: &Value) -> Result<u64> {
         .map_or(Ok(0), |v| v.as_u64().ok_or_else(invalid))
 }
 
-fn equaliser_controls(controls: &mut Vec<ViewNode>, eq: Equaliser) -> Result<()> {
-    let mut preset = view_node("preset", ViewNodeKind::Choice)?;
+fn effect_header(
+    controls: &mut Vec<ViewNode>,
+    choice: &str,
+    toggle: &str,
+    options: &[&str],
+    index: u8,
+    on: bool,
+) -> Result<()> {
+    let mut preset = view_node(choice, ViewNodeKind::Choice)?;
     preset.label = Some("Preset".into());
-    preset.value = Some(json!(PRESETS[eq.preset as usize]));
+    preset.value = Some(json!(options[index as usize]));
     preset.required = Some(vec![DROPDOWN_FEATURE.into(), PREVIEW_FEATURE.into()]);
     preset
         .extensions
         .insert(DROPDOWN_EXTENSION.into(), json!(true));
     preset
         .extensions
-        .insert(OPTIONS_EXTENSION.into(), json!(PRESETS));
+        .insert(OPTIONS_EXTENSION.into(), json!(options));
     preset.extensions.insert(
         BINDING_EXTENSION.into(),
-        json!({"capability":SET,"argument":"preset"}),
+        json!({"capability":SET,"argument":choice}),
     );
     preset
         .extensions
@@ -89,18 +130,75 @@ fn equaliser_controls(controls: &mut Vec<ViewNode>, eq: Equaliser) -> Result<()>
         .extensions
         .insert(DRAFT_ACTION_EXTENSION.into(), json!(true));
     controls.push(preset);
-    let mut enabled = view_node("enabled", ViewNodeKind::Boolean)?;
+    let mut enabled = view_node(toggle, ViewNodeKind::Boolean)?;
     enabled.label = Some("Enabled".into());
-    enabled.value = Some(json!(eq.enabled));
+    enabled.value = Some(json!(on));
     enabled.required = Some(vec![PREVIEW_FEATURE.into()]);
     enabled.extensions.insert(
         BINDING_EXTENSION.into(),
-        json!({"capability":SET,"argument":"enabled"}),
+        json!({"capability":SET,"argument":toggle}),
     );
     enabled
         .extensions
         .insert(PREVIEW_EXTENSION.into(), json!(true));
     controls.push(enabled);
+    Ok(())
+}
+
+fn compressor_controls(controls: &mut Vec<ViewNode>, c: Compressor, reduction: u8) -> Result<()> {
+    effect_header(
+        controls,
+        "compression",
+        "compress",
+        &COMP_PRESETS,
+        c.preset,
+        c.enabled,
+    )?;
+    for (((id, label, suffix, step), (min, max)), value) in
+        PARAMETERS.into_iter().zip(COMP_RANGES).zip(c.parameters())
+    {
+        let mut slider = view_node(id, ViewNodeKind::Numeric)?;
+        slider.label = Some(label.into());
+        slider.value = Some(json!(value));
+        slider.required = Some(vec![SLIDER_FEATURE.into(), PREVIEW_FEATURE.into()]);
+        slider.extensions.insert(
+            SLIDER_EXTENSION.into(),
+            json!({"min":min,"max":max,"step":step,"suffix":suffix}),
+        );
+        slider.extensions.insert(
+            BINDING_EXTENSION.into(),
+            json!({"capability":SET,"argument":id}),
+        );
+        slider
+            .extensions
+            .insert(PREVIEW_EXTENSION.into(), json!(true));
+        slider
+            .extensions
+            .insert(SPACING_EXTENSION.into(), json!("compact"));
+        if c.preset != COMP_CUSTOM {
+            slider
+                .extensions
+                .insert(DRAFT_ACTION_EXTENSION.into(), json!(true));
+        }
+        controls.push(slider);
+    }
+    let mut meter = view_node("reduction", ViewNodeKind::Progress)?;
+    meter.label = Some("Gain reduction".into());
+    meter
+        .extensions
+        .insert(LIVE_READING_EXTENSION.into(), json!(true));
+    meter
+        .extensions
+        .insert(SPACING_EXTENSION.into(), json!("compact"));
+    meter.value = Some(json!({"done":reduction,"total":60,"message":format!("{reduction} dB")}));
+    controls.push(meter);
+    Ok(())
+}
+
+fn equaliser_controls(controls: &mut Vec<ViewNode>, eq: Equaliser) -> Result<()> {
+    effect_header(
+        controls, "preset", "enabled", &PRESETS, eq.preset, eq.enabled,
+    )?;
     let mut bank = view_node("bands", ViewNodeKind::Form)?;
     bank.extensions.insert(
         VERTICAL_SLIDERS_EXTENSION.into(),
@@ -175,6 +273,14 @@ fn settings(draft: &Value) -> Result<Settings> {
                 .ok_or_else(invalid)?;
         }
     }
+    if let Some(profiles) = draft.get("compressors") {
+        for item in profiles.as_array().ok_or_else(invalid)? {
+            let (id, bytes): (u64, [u8; COMP_BYTES]) =
+                serde_json::from_value(item.clone()).map_err(|_| invalid())?;
+            s.set_compressor(id, Compressor::decode(&bytes).ok_or_else(invalid)?)
+                .ok_or_else(invalid)?;
+        }
+    }
     Ok(s)
 }
 
@@ -190,6 +296,17 @@ fn model(s: &Settings, id: u64, selectable: bool) -> Result<Value> {
         .collect();
     if !eq.is_empty() {
         v["equalisers"] = json!(eq);
+    }
+    let comp: Vec<_> = s
+        .entries()
+        .iter()
+        .filter_map(|&(id, _)| {
+            let c = s.compressor(id);
+            (c != Compressor::OFF).then(|| (id, c.encode()))
+        })
+        .collect();
+    if !comp.is_empty() {
+        v["compressors"] = json!(comp);
     }
     if selectable {
         v["destination"] = json!(id);
@@ -282,7 +399,10 @@ trait Master {
     fn install(&mut self, settings: &Settings, id: u64) -> Result<()>;
     fn read(&self) -> Result<Record>;
     fn output(&self) -> Result<&'static str>;
-    fn preview(&mut self, value: Record, eq: Equaliser) -> Result<()>;
+    fn preview(&mut self, value: Record, eq: Equaliser, c: Compressor) -> Result<()>;
+    fn reduction(&self) -> Result<u8> {
+        Ok(0)
+    }
     fn release(&mut self);
     fn tone(&self, path: &'static str) -> Result<()>;
     fn playing(&self) -> Result<Option<&'static str>> {
@@ -423,7 +543,14 @@ impl Master for Live {
             _ => return Err(invalid()),
         })
     }
-    fn preview(&mut self, value: Record, eq: Equaliser) -> Result<()> {
+    fn reduction(&self) -> Result<u8> {
+        let mut bytes = [0; 118];
+        File::open("/dev/mixer")
+            .and_then(|mut f| f.read(&mut bytes))
+            .map_err(device)?;
+        Ok(bytes[117])
+    }
+    fn preview(&mut self, value: Record, eq: Equaliser, c: Compressor) -> Result<()> {
         // audiod holds the original gain for the lifetime of this file.
         if self.mixer.is_none() {
             self.mixer = Some(
@@ -433,9 +560,10 @@ impl Master for Live {
                     .map_err(device)?,
             );
         }
-        let mut packet = [b'P'; 5 + EQ_BYTES];
+        let mut packet = [b'P'; 5 + EQ_BYTES + COMP_BYTES];
         packet[1..5].copy_from_slice(&value);
-        packet[5..].copy_from_slice(&eq.encode());
+        packet[5..5 + EQ_BYTES].copy_from_slice(&eq.encode());
+        packet[5 + EQ_BYTES..].copy_from_slice(&c.encode());
         self.mixer
             .as_mut()
             .unwrap()
@@ -501,13 +629,13 @@ struct Sound<M> {
 }
 
 impl<M: Master> Sound<M> {
-    // The Equaliser tab has no volume widgets to collect button events.
+    // Effects tabs have no volume widgets to collect button events.
     // Keep the preview's USB levels across a switch, and sample the active
     // device again at review and commit for presses after the last edit.
     fn with_button_levels(&self, draft: &Value) -> Result<Settings> {
         let mut s = settings(draft)?;
         let id = selection(draft)?;
-        if draft["tab"] == TABS[1]
+        if (draft["tab"] == TABS[1] || draft["tab"] == TABS[2])
             && id != 0
             && let Some(p) = &self.preview
         {
@@ -558,6 +686,18 @@ impl<M: Master> Sound<M> {
             item["equaliser"] = json!({"enabled":eq.enabled,"preset":PRESETS[eq.preset as usize],"preamp (dB)":eq.preamp,"bands (dB)":curve(eq.bands())});
             if eq.preset != CUSTOM && eq.custom != [0; 10] {
                 item["equaliser"]["custom (dB)"] = json!(curve(eq.custom));
+            }
+            let c = s.compressor(id);
+            let display = |params: [i16; 6]| {
+                PARAMETERS
+                    .into_iter()
+                    .zip(params)
+                    .map(|((_, label, unit, _), v)| format!("{label}: {v}{unit}"))
+                    .collect::<Vec<_>>()
+            };
+            item["compressor"] = json!({"enabled":c.enabled,"preset":COMP_PRESETS[c.preset as usize],"controls":display(c.parameters())});
+            if c.preset != COMP_CUSTOM && c.custom != Compressor::OFF.custom {
+                item["compressor"]["custom"] = json!(display(c.custom));
             }
             outputs.push(item);
         }
@@ -623,10 +763,12 @@ impl<M: Master> SetupModule for Sound<M> {
         for (id, summary, mut schema) in [
             (
                 SET,
-                "Set channel volumes, master volume, mute and equaliser",
+                "Set channel volumes, master volume, mute, equaliser and compressor",
                 json!({"type":"object","properties":{
                 "destination":{"type":"string"},
                 "tab":{"type":"string","enum":TABS},
+                "compress":{"type":"boolean"},
+                "compression":{"type":"string","enum":COMP_PRESETS},
                 "enabled":{"type":"boolean"},
                 "preset":{"type":"string","enum":PRESETS},
                 "reset":{"type":"boolean"},
@@ -643,6 +785,10 @@ impl<M: Master> SetupModule for Sound<M> {
             ),
         ] {
             if id == SET {
+                for ((key, ..), (min, max)) in PARAMETERS.into_iter().zip(COMP_RANGES) {
+                    schema["properties"][key] =
+                        json!({"type":"integer","minimum":min,"maximum":max});
+                }
                 for key in std::iter::once("preamp".to_string())
                     .chain((0..CENTRES.len()).map(|i| format!("band{i}")))
                 {
@@ -689,9 +835,12 @@ impl<M: Master> SetupModule for Sound<M> {
             // events and fallback routes change the observed mixer state.
             revision: format!(
                 "{:?}",
-                saved
-                    .as_ref()
-                    .map(|s| (s.default_id, s.entries(), &persistent["equalisers"]))
+                saved.as_ref().map(|s| (
+                    s.default_id,
+                    s.entries(),
+                    &persistent["equalisers"],
+                    &persistent["compressors"]
+                ))
             ),
             state_model: categories(),
             observed: state(&live)?,
@@ -815,6 +964,21 @@ impl<M: Master> SetupModule for Sound<M> {
         controls.push(tabs);
         if draft["tab"] == TABS[1] {
             equaliser_controls(&mut controls, settings(draft)?.equaliser(id))?;
+        } else if draft["tab"] == TABS[2] {
+            let active = if self.master.active_usb()? {
+                available
+            } else {
+                0
+            };
+            compressor_controls(
+                &mut controls,
+                settings(draft)?.compressor(id),
+                if id == active {
+                    self.master.reduction()?
+                } else {
+                    0
+                },
+            )?;
         } else {
             let reading = if selectable && id != 0 && available == id && self.master.active_usb()? {
                 Some(state(&self.master.read()?)?)
@@ -967,7 +1131,9 @@ impl<M: Master> SetupModule for Sound<M> {
                 p.levels.set(p.selected, next).ok_or_else(invalid)?;
                 let eq = edit_eq(p.levels.equaliser(p.selected), args)?;
                 p.levels.set_equaliser(p.selected, eq).ok_or_else(invalid)?;
-                self.master.preview(next, eq)?;
+                let c = edit_compressor(p.levels.compressor(p.selected), args)?;
+                p.levels.set_compressor(p.selected, c).ok_or_else(invalid)?;
+                self.master.preview(next, eq, c)?;
                 self.preview = Some(p);
             }
             _ => return Err(invalid()),
@@ -1004,6 +1170,8 @@ impl<M: Master> SetupModule for Sound<M> {
         };
         s.set(id, changed(s.get(id), args)?).ok_or_else(invalid)?;
         s.set_equaliser(id, edit_eq(s.equaliser(id), args)?)
+            .ok_or_else(invalid)?;
+        s.set_compressor(id, edit_compressor(s.compressor(id), args)?)
             .ok_or_else(invalid)?;
         if args["set_default"] == true {
             s.default_id = id;
