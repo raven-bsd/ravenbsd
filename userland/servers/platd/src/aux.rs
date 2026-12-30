@@ -8,13 +8,14 @@ use raven_abi::{
     types::{Handle, clock},
 };
 use raven_driver::{Irq, MmioRegion, PAGE};
-use raven_pi4::bluetooth::{Aux, AuxInterrupt, Error, Identity, ShutdownGpio, probe_identity};
-use raven_plat::Mailbox;
+use raven_pi4::bluetooth::{Aux, AuxInterrupt, Error, Identity, probe_identity};
 
-use crate::{
-    recovery::{RecoveryError, recover_bluetooth},
-    resources::AuxResources,
-};
+#[cfg(feature = "bluetooth-service")]
+pub mod endpoint;
+#[cfg(feature = "bluetooth-service")]
+pub mod service;
+
+use crate::resources::AuxResources;
 
 struct LevelIrq(Irq);
 
@@ -82,30 +83,6 @@ impl OwnedAux {
             aux.quiesce()?;
         }
         result
-    }
-
-    /// Power-cycle the same exclusive controller and verify its ROM before
-    /// handing control back to the platform's startup code.
-    pub fn recover(
-        &mut self,
-        mailbox: &mut impl Mailbox,
-        shutdown: ShutdownGpio,
-        core_hz: u32,
-        budget_ms: u32,
-    ) -> Result<(), RecoveryError> {
-        let deadline = now()
-            .map_err(RecoveryError::Controller)?
-            .saturating_add(u64::from(budget_ms));
-        recover_bluetooth(
-            shutdown,
-            mailbox,
-            uart(&mut self.registers),
-            core_hz,
-            deadline,
-            now,
-            |ms| raven_rt::nanosleep(ms * 1_000_000).map_err(|_| Error::Transport),
-        )?;
-        Ok(())
     }
 
     /// Attach the private post-mount service without transferring either

@@ -15,6 +15,16 @@ use raven_proto_fs::{S_IFCHR, Stat};
 use raven_rt::console_println;
 use raven_scheme::{Ctx, Handler, HandlerResult, Opened};
 
+// RECV dequeues from the whole process. Keep a single dispatcher, including
+// during PCI startup.
+#[cfg(feature = "bluetooth-service")]
+use raven_platd::BT_CONTROL;
+#[cfg(feature = "bluetooth-service")]
+use raven_platd::aux::endpoint;
+#[cfg(feature = "bluetooth-service")]
+use raven_scheme::{CallReply, namespace::require_exact};
+const HOST_BIT: u64 = 1 << 63;
+
 struct OpenFile {
     resource: Resource,
 }
@@ -36,7 +46,7 @@ impl<P: Platform> PlatHandler<P> {
             board: None,
             arbiter: GpioArbiter::new(),
             files: BTreeMap::new(),
-            next_file: 1,
+            next_file: raven_platd::FIRST_RESOURCE,
         }
     }
 
@@ -66,8 +76,28 @@ impl<P: Platform> PlatHandler<P> {
 
 impl<P: Platform> Handler for PlatHandler<P> {
     fn open(&mut self, path: &str, _flags: u32, _mode: u32, _ctx: &Ctx) -> HandlerResult<Opened> {
+        #[cfg(feature = "bluetooth-service")]
+        if path == "bluetooth" {
+            if _ctx.credentials.euid != 0 {
+                return Err(Errno::EACCES.into());
+            }
+            return Ok(Opened::File(BT_CONTROL));
+        }
         let file = self.next_file;
-        self.next_file = self.next_file.saturating_add(1);
+        if file >= HOST_BIT {
+            return Err(Errno::EMFILE.into());
+        }
+        self.next_file += 1;
+        #[cfg(feature = "bluetooth-service")]
+        if path == "hci/0" {
+            require_exact(_ctx.request, "plat")?;
+            if _flags != u32::from(raven_proto_fs::OpenFlags::READ_WRITE.to_wire()) {
+                return Err(Errno::EINVAL.into());
+            }
+            let cookie = file | HOST_BIT;
+            endpoint::open(cookie)?;
+            return Ok(Opened::File(cookie));
+        }
         let resource = parse_resource(path)?;
         if let Resource::Gpio(pin) = resource {
             match self.arbiter.claim(pin, file) {
@@ -87,7 +117,59 @@ impl<P: Platform> Handler for PlatHandler<P> {
         Ok(Opened::File(file))
     }
 
+    #[cfg(feature = "bluetooth-service")]
+    fn read_with(
+        &mut self,
+        file: u64,
+        offset: u64,
+        out: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<usize> {
+        if file & HOST_BIT == 0 {
+            return self.read(file, offset, out);
+        }
+        require_exact(ctx.request, "plat")?;
+        Ok(endpoint::read(file, out)?)
+    }
+
+    #[cfg(feature = "bluetooth-service")]
+    fn write_with(
+        &mut self,
+        file: u64,
+        offset: u64,
+        data: &[u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<usize> {
+        if file & HOST_BIT == 0 {
+            return self.write(file, offset, data);
+        }
+        require_exact(ctx.request, "plat")?;
+        Ok(endpoint::write(file, data)?)
+    }
+
+    #[cfg(feature = "bluetooth-service")]
+    fn call_with(
+        &mut self,
+        file: u64,
+        req: &[u8],
+        reply: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<CallReply> {
+        if file & HOST_BIT == 0 {
+            return self.call_attach(file, req, reply);
+        }
+        require_exact(ctx.request, "plat")?;
+        if req != raven_rt::input::INPUT_EVENT {
+            return Err(Errno::ENOSYS.into());
+        }
+        endpoint::subscribe(file, reply.len())
+    }
+
     fn read(&mut self, file: u64, _offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
+        #[cfg(feature = "bluetooth-service")]
+        if file == BT_CONTROL {
+            return Ok(raven_platd::aux::service::read(buffer));
+        }
         let resource = self
             .files
             .get(&file)
@@ -123,6 +205,15 @@ impl<P: Platform> Handler for PlatHandler<P> {
                 copy_u32(address, buffer)
             }
         }
+    }
+
+    #[cfg(feature = "bluetooth-service")]
+    fn write(&mut self, file: u64, _: u64, data: &[u8]) -> HandlerResult<usize> {
+        if file != BT_CONTROL {
+            return Err(Errno::EBADF.into());
+        }
+        raven_platd::aux::service::request(data)?;
+        Ok(data.len())
     }
 
     fn call(&mut self, file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
@@ -163,6 +254,11 @@ impl<P: Platform> Handler for PlatHandler<P> {
     }
 
     fn close(&mut self, file: u64) -> HandlerResult<()> {
+        #[cfg(feature = "bluetooth-service")]
+        if file & HOST_BIT != 0 {
+            endpoint::close(file);
+            return Ok(());
+        }
         if let Some(open) = self.files.remove(&file)
             && let Resource::Gpio(pin) = open.resource
         {
@@ -173,6 +269,14 @@ impl<P: Platform> Handler for PlatHandler<P> {
     }
 
     fn fstat(&mut self, _file: u64) -> HandlerResult<Stat> {
+        #[cfg(feature = "bluetooth-service")]
+        if _file == BT_CONTROL || _file & HOST_BIT != 0 {
+            return Ok(Stat {
+                mode: S_IFCHR | 0o600,
+                nlink: 1,
+                ..Stat::default()
+            });
+        }
         Ok(Stat {
             mode: S_IFCHR | 0o666,
             nlink: 1,

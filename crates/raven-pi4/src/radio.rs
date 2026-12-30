@@ -96,6 +96,11 @@ impl<const N: usize> Default for H4<N> {
 }
 
 impl<const N: usize> H4<N> {
+    /// True between frames, when no partial credit event needs finishing.
+    pub fn at_boundary(&self) -> bool {
+        self.used == 0
+    }
+
     /// Feed one byte, preserving partial packets across reads. Reset the UART
     /// on framing errors: payload bytes are not safe packet boundaries.
     pub fn push(&mut self, byte: u8) -> Result<Option<&[u8]>, H4Error> {

@@ -26,6 +26,15 @@ fn chown_family_uses_the_root_handle() {
 }
 
 #[test]
+fn bluetooth_control_uses_the_platform_dispatcher() {
+    let fake = FakeSys::new();
+    fake.scheme_node(b"plat:bluetooth".to_vec(), b"");
+    let platform = Platform::new(fake);
+    let fd = platform.open(b"/dev/bluetooth", 2, 0).unwrap();
+    platform.close(fd).unwrap();
+}
+
+#[test]
 fn oss_paths_open_audio_endpoints() {
     let fake = FakeSys::new();
     fake.scheme_node(b"audio:dsp".to_vec(), b"");

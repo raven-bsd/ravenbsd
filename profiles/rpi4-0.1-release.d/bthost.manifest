@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Disabled transport probe. Replace this unit when installing an engine.
+name = "bthost"
+description = "Exclusive HCI transport check. Resets Bluetooth and exits."
+exec = "/usr/libexec/platd"
+args = ["bthost", "hci-check"]
+namespace_exact = ["plat"]
+enable = false
+readiness = "exit"
+ready_timeout_ms = 90000
+restart = "never"
+required = false

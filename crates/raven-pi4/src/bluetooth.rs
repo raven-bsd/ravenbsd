@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Broadcom bootstrap over H4. Sequence and settling delays follow NetBSD
-//! usr.sbin/btattach/init_bcm43xx.c. Keep the bootstrap baud rate throughout.
+//! usr.sbin/btattach/init_bcm43xx.c. Install the patch at bootstrap speed.
 use crate::radio::H4;
 #[cfg(any(test, feature = "bwfm", feature = "simulated-radio"))]
 use crate::radio::Hcd;
@@ -332,6 +332,41 @@ const AUX_RX: u32 = 1;
 const AUX_TX: u32 = 2;
 const H4_COMMAND_CAPACITY: usize = 4 + u8::MAX as usize;
 
+/// AUX timing for the board's fixed clock. Reject drift and divider errors
+/// over 1% to leave margin for the remote oscillator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    /// Requested bits per second.
+    pub baud: u32,
+    /// Programmed 16-bit AUX divisor.
+    pub divisor: u16,
+    /// Calculated rate at the measured clock.
+    pub actual: u32,
+    /// Signed error in parts per million.
+    pub ppm: i32,
+}
+
+impl Timing {
+    /// Calculate the nearest 8x mini-UART divider without truncating the clock.
+    pub fn calculate(core: u32, baud: u32) -> Result<Self, Error> {
+        if core != 250_000_000 || !(115_200..=3_000_000).contains(&baud) {
+            return Err(Error::Transport);
+        }
+        let n = (core + 4 * baud) / (8 * baud);
+        let target = i64::from(n) * 8 * i64::from(baud);
+        let ppm = ((i64::from(core) - target) * 1_000_000 / target) as i32;
+        if ppm.abs() > 10_000 {
+            return Err(Error::Transport);
+        }
+        Ok(Self {
+            baud,
+            divisor: (n - 1) as u16,
+            actual: (core + 4 * n) / (8 * n),
+            ppm,
+        })
+    }
+}
+
 /// One exclusive claim on the level interrupt of the AUX block.
 pub trait AuxInterrupt {
     /// Wait for delivery within the remaining command budget.
@@ -350,9 +385,82 @@ pub struct AuxRx<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> {
 }
 
 impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> AuxRx<F> {
+    /// Sample the FIFO itself at an ownership boundary. IRQ delivery can
+    /// lag the data-ready bit, including while the level source is masked.
+    pub fn rx_pending(&mut self) -> Result<bool, Error> {
+        if !self.active {
+            return Err(Error::Transport);
+        }
+        Ok(self.uart.status()? & 1 != 0)
+    }
+
+    /// Drain using LSR even before the shared AUX IRQ has been delivered.
+    pub fn drain_fifo(&mut self, bytes: &mut [u8]) -> Result<usize, Error> {
+        if !self.active || bytes.is_empty() {
+            return Err(Error::Transport);
+        }
+        for (i, slot) in bytes.iter_mut().enumerate() {
+            let Some(byte) = self.uart.try_read()? else {
+                return Ok(i);
+            };
+            *slot = byte;
+        }
+        Ok(bytes.len())
+    }
+
     /// True when another complete host packet can be queued.
     pub fn tx_idle(&self) -> bool {
         self.active && self.end == 0
+    }
+
+    /// Feed a caller-owned H4 packet across TX interrupts. This path is
+    /// independent of the small keyboard command slot and admits full ACLs.
+    /// The caller retains the suffix and the controller credit until complete.
+    pub fn send_fragment(&mut self, bytes: &[u8]) -> Result<usize, Error> {
+        if !self.tx_idle() {
+            return Err(Error::Transport);
+        }
+        let mut n = 0;
+        for &b in bytes {
+            if !self.uart.try_write(b)? {
+                break;
+            }
+            n += 1;
+        }
+        (self.uart.0)(
+            AUX_IER,
+            Some(if n == bytes.len() {
+                AUX_RX
+            } else {
+                AUX_RX | AUX_TX
+            }),
+        )?;
+        Ok(n)
+    }
+
+    /// Whether CTS is currently asserted (active low).
+    pub fn clear_to_send(&mut self) -> Result<bool, Error> {
+        // AUX_MU_MSR bit 4 is the inverse of the physical CTS_N input.
+        Ok((self.uart.0)(0x58, None)? & (1 << 4) != 0)
+    }
+
+    /// Switch an idle, patched controller without dropping BT_ON. The owner
+    /// must stop discovery and finish all outstanding transfers first.
+    pub fn retime(
+        &mut self,
+        core: u32,
+        baud: u32,
+        irq: &mut impl AuxInterrupt,
+        remaining: impl FnMut() -> Result<u32, Error>,
+    ) -> Result<Timing, Error> {
+        if !self.active || !self.tx_idle() || self.uart.status()? & 0x41 != 0x40 {
+            return Err(Error::Transport);
+        }
+        self.stop()?;
+        let timing = self.uart.change_speed(core, baud, irq, remaining)?;
+        (self.uart.0)(AUX_IER, Some(AUX_RX))?;
+        self.active = true;
+        Ok(timing)
     }
 
     /// Accept a complete HCI command or ACL packet into the single pending
@@ -433,13 +541,7 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> AuxRx<F> {
         if (self.uart.0)(0, None)? & 1 == 0 {
             return Ok(0);
         }
-        for (i, slot) in bytes.iter_mut().enumerate() {
-            let Some(byte) = self.uart.try_read()? else {
-                return Ok(i);
-            };
-            *slot = byte;
-        }
-        Ok(bytes.len())
+        self.drain_fifo(bytes)
     }
 
     /// Mask only the mini-UART. A failed mask requires platform recovery.
@@ -502,10 +604,13 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
     /// Configure 8N1 with hardware RTS/CTS after the owner has reserved
     /// GPIO 30..33 and confirmed the overlay and fixed core clock.
     pub fn configure(&mut self, core_hz: u32, baud: u32) -> Result<(), Error> {
-        if core_hz != 250_000_000 || !matches!(baud, 115_200 | 230_400) {
+        if !matches!(
+            baud,
+            115_200 | 230_400 | 460_800 | 921_600 | 1_500_000 | 2_000_000 | 3_000_000
+        ) {
             return Err(Error::Transport);
         }
-        let divisor = (core_hz + 4 * baud) / (8 * baud) - 1;
+        let divisor = u32::from(Timing::calculate(core_hz, baud)?.divisor);
         let enabled = self.0(4, None)?;
         self.0(4, Some(enabled | 1))?;
         self.quiesce()?;
@@ -521,6 +626,47 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
         const CTS_LOW: u32 = 1 << 7;
         self.0(0x60, Some(RX_TX_AUTO_FLOW | RTS_LOW | CTS_LOW))?;
         Ok(())
+    }
+
+    /// After authenticated patching only. An error after FC18 requires a
+    /// hardware reset, never a speculative command at a different speed.
+    pub fn change_speed(
+        &mut self,
+        core: u32,
+        baud: u32,
+        irq: &mut impl AuxInterrupt,
+        mut remaining: impl FnMut() -> Result<u32, Error>,
+    ) -> Result<Timing, Error> {
+        let timing = Timing::calculate(core, baud)?;
+        if !matches!(baud, 115_200 | 230_400 | 460_800 | 921_600 | 1_500_000) {
+            return Err(Error::Transport);
+        }
+        let mut event = [0; 258];
+        let mut cmd = [0x18, 0xfc, 6, 0, 0, 0, 0, 0, 0];
+        cmd[5..].copy_from_slice(&baud.to_le_bytes());
+        let ack = command(
+            &mut |c, e, _| self.exchange_irq(c, e, &mut remaining, irq),
+            &cmd,
+            &mut event,
+        )?;
+        // A complete response implies the peer consumed every command byte.
+        // Check transmitter empty (including shift register), no stale RX.
+        if !ack.is_empty() || self.status()? & 0x41 != 0x40 {
+            return Err(Error::Completion);
+        }
+        self.configure(core, baud)?;
+        if self.0(0x68, None)? != u32::from(timing.divisor) || self.0(0x60, None)? & 0xcf != 0xcf {
+            return Err(Error::Transport);
+        }
+        let version = command(
+            &mut |c, e, _| self.exchange_irq(c, e, &mut remaining, irq),
+            &[1, 16, 0],
+            &mut event,
+        )?;
+        if version.len() != 8 {
+            return Err(Error::Completion);
+        }
+        Ok(timing)
     }
 
     fn status(&mut self) -> Result<u32, Error> {
@@ -577,7 +723,24 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
             0 => Err(Error::Timeout),
             time => Ok(time),
         };
-        self.send_command(command, || budget().map(|_| ()))?;
+        if !matches!(command,[1,_,_,n,payload @ ..] if usize::from(*n)==payload.len()) {
+            return Err(Error::Transport);
+        }
+        // A patch record can be 259 bytes. Sleep on TX space instead of
+        // polling the LSR while an eight-byte FIFO empties or CTS stalls.
+        let mut sent = 0;
+        while sent < command.len() {
+            let left = budget()?;
+            if self.try_write(command[sent])? {
+                sent += 1;
+                continue;
+            }
+            self.0(AUX_IER, Some(AUX_TX))?;
+            let wake = irq.wait(left);
+            self.0(AUX_IER, Some(0))?;
+            irq.ack()?;
+            wake?;
+        }
         self.0(AUX_IER, Some(AUX_RX))?;
         let mut need_irq = true;
         let result = self.read_event(event, &mut budget, |aux, budget| {

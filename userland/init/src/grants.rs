@@ -30,6 +30,7 @@ pub fn validate_consumers(service: &str, exact: &[String]) -> Result<(), String>
         let consumer = match scheme.as_str() {
             "wlan" => "netd",
             "btkbd" => "consd",
+            "plat" => "bthost",
             "air" => "wlan",
             _ => continue,
         };

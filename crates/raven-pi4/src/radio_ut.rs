@@ -1779,6 +1779,85 @@ fn read_acl_buffers_rejects_empty_or_malformed_capacity() {
 }
 
 #[test]
+fn aux_transition_checks_divider_ack_and_version() {
+    use crate::bluetooth::{Aux, AuxInterrupt, Error, Timing};
+    use std::collections::VecDeque;
+    const CLOCK: u32 = 250_000_000;
+    for (baud, divisor) in [(115200, 270), (230400, 135), (921600, 33), (1500000, 20)] {
+        assert_eq!(Timing::calculate(CLOCK, baud).unwrap().divisor, divisor);
+    }
+    for (clock, baud) in [
+        (CLOCK, 0),
+        (CLOCK, 2_000_000),
+        (CLOCK, 3_000_000),
+        (400_000_000, 921600),
+    ] {
+        assert!(Timing::calculate(clock, baud).is_err());
+    }
+    struct Irq;
+    impl AuxInterrupt for Irq {
+        fn wait(&mut self, _: u32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn ack(&mut self) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+    for failure in 0..=2 {
+        let mut regs = [0u32; 32];
+        let mut tx = Vec::new();
+        let mut rx = VecDeque::new();
+        let aux = Aux::new(|offset: usize, v| {
+            if let Some(word) = v {
+                regs[offset / 4] = word;
+                if offset == 0x40 {
+                    tx.push(word as u8);
+                    if tx.len() == 10 {
+                        assert_eq!(tx, [1, 0x18, 0xfc, 6, 0, 0, 0, 16, 14, 0]);
+                        assert_eq!(regs[26], 0);
+                        rx.extend([4, 14, 4, 1, 24, 252, u8::from(failure == 1)]);
+                    } else if tx.len() == 14 {
+                        assert_eq!(regs[26], 33);
+                        assert_eq!(&tx[10..], &[1, 1, 16, 0]);
+                        rx.extend([
+                            4,
+                            14,
+                            12,
+                            1,
+                            1,
+                            16,
+                            u8::from(failure == 2),
+                            1,
+                            2,
+                            3,
+                            4,
+                            5,
+                            6,
+                            7,
+                            8,
+                        ]);
+                    }
+                }
+                return Ok(0);
+            }
+            match offset {
+                0x54 => Ok(0x60 | u32::from(!rx.is_empty())),
+                0x40 => Ok(u32::from(rx.pop_front().unwrap())),
+                _ => Ok(regs[offset / 4]),
+            }
+        });
+        let mut stream = aux.receive_irq().unwrap();
+        assert_eq!(
+            stream.retime(CLOCK, 921600, &mut Irq, || Ok(100)).is_ok(),
+            failure == 0
+        );
+        drop(stream);
+        assert_eq!(regs[0x44 / 4], 0);
+        assert_eq!(tx.len(), if failure == 1 { 10 } else { 14 });
+    }
+}
+
+#[test]
 fn aux_irq_exchange_acks_only_drained_or_masked_uart() {
     use crate::bluetooth::{Aux, AuxInterrupt, Error};
     use core::cell::RefCell;
@@ -1894,6 +1973,7 @@ fn aux_rx_irq_is_bounded_and_leaves_spi_alone() {
     use crate::bluetooth::{Aux, Error};
     use core::cell::Cell;
     let pending = Cell::new(6);
+    let msr = Cell::new(0);
     let ier = Cell::new(0);
     let reads = Cell::new(0);
     let mut rx = Aux::new(|offset, value| match (offset, value) {
@@ -1902,6 +1982,7 @@ fn aux_rx_irq_is_bounded_and_leaves_spi_alone() {
             Ok(0)
         }
         (0, None) => Ok(pending.get()),
+        (0x58, None) => Ok(msr.get()),
         (0x54, None) => Ok(if reads.get() == 3 { 2 } else { 1 }),
         (0x40, None) => {
             reads.set(reads.get() + 1);
@@ -1912,6 +1993,9 @@ fn aux_rx_irq_is_bounded_and_leaves_spi_alone() {
     .receive_irq()
     .unwrap();
     assert_eq!(ier.get(), 1);
+    assert_eq!(rx.clear_to_send(), Ok(false));
+    msr.set(1 << 4);
+    assert_eq!(rx.clear_to_send(), Ok(true));
     let mut b = [0; 2];
     assert_eq!(rx.drain(&mut b), Ok(0));
     pending.set(7);

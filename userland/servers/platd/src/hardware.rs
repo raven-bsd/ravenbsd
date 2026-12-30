@@ -6,7 +6,9 @@
 //! Nothing here hard-codes a physical address: the program maps `MmioRegion` and `DmaBuffer`
 //! handles passed by the supervisor and constructs this backend from those mappings.
 
+use alloc::sync::Arc;
 use core::hint::spin_loop;
+use raven_scheme::SpinLock;
 
 use raven_abi::errno::Errno;
 use raven_abi::syscall::{DMA_SYNC_FROM_DEVICE, DMA_SYNC_TO_DEVICE};
@@ -220,17 +222,28 @@ fn delay() {
 
 /// The Pi 4 platform backend.
 pub struct PiPlatform {
-    mailbox: HardwareMailbox,
+    pub(crate) mailbox: SharedMailbox,
     gpio: HardwareGpio,
     radio_ready: [bool; 2],
     shutdown: Option<ShutdownGpio>,
 }
 
+// Only serialize individual property requests. Never hold the mailbox
+// across a radio IRQ wait, firmware I/O or a power sequencing delay.
+#[derive(Clone)]
+pub(crate) struct SharedMailbox(Arc<SpinLock<HardwareMailbox>>);
+impl Mailbox for SharedMailbox {
+    fn query(&mut self, tag: u32, req: &[u32], reply: &mut [u32]) -> Result<usize, Errno> {
+        self.0.lock().query(tag, req, reply)
+    }
+}
+
 impl PiPlatform {
     pub(crate) fn publish_vchiq(&mut self, word: u32) -> Result<(), Errno> {
-        self.mailbox.wait_for_space()?;
-        self.mailbox.buffer.publish();
-        self.mailbox
+        let mut mailbox = self.mailbox.0.lock();
+        mailbox.wait_for_space()?;
+        mailbox.buffer.publish();
+        mailbox
             .registers
             .write_u32(MBOX_WRITE, word)
             .map_err(|_| Errno::EIO)
@@ -245,7 +258,11 @@ impl PiPlatform {
         shutdown: Option<ShutdownGpio>,
     ) -> Self {
         Self {
-            mailbox: HardwareMailbox::new(mailbox, mailbox_buffer, mailbox_handle),
+            mailbox: SharedMailbox(Arc::new(SpinLock::new(HardwareMailbox::new(
+                mailbox,
+                mailbox_buffer,
+                mailbox_handle,
+            )))),
             gpio: HardwareGpio::new(gpio),
             radio_ready: [false; 2],
             shutdown,
