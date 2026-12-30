@@ -22,6 +22,8 @@ extern crate alloc;
 mod handler;
 #[cfg(target_os = "none")]
 mod hardware;
+#[cfg(all(target_os = "none", feature = "bluetooth-service"))]
+mod hci_check;
 #[cfg(target_os = "none")]
 mod program;
 

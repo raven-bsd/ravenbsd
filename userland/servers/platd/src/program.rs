@@ -25,6 +25,16 @@ entry!(main);
 static AUX: SpinLock<Option<(OwnedAux, SharedMailbox, ShutdownGpio)>> = SpinLock::new(None);
 
 fn main(args: raven_rt::Args) -> i32 {
+    #[cfg(feature = "bluetooth-service")]
+    if args.get(1) == Some("hci-check") {
+        return match crate::hci_check::run() {
+            Ok(()) => 0,
+            Err(error) => {
+                console_println!("bthost: transport check failed: {error:?}");
+                1
+            }
+        };
+    }
     if args.get(1) == Some("sdio-probe") {
         let Some(board) = args.get(2) else {
             return 1;
