@@ -22,8 +22,7 @@ pub(crate) fn serve_console<R: TransferRing>(
             return Ok(());
         }
         ticks = ticks.wrapping_add(1);
-        service.set_terminal_modes(read_modes());
-        if let Err(error) = service.poll_and_tick(now) {
+        if let Err(error) = service.poll_and_tick_with_modes(now, &mut read_modes) {
             if matches!(error, HidError::NoDevice | HidError::NotInitialized) {
                 return Ok(());
             }

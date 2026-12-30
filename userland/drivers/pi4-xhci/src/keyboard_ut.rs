@@ -32,6 +32,41 @@ impl TransferRing for Transport {
 }
 
 #[test]
+fn idle_polls_skip_mode_reads_and_repeats_pick_up_mode_changes() {
+    let mut service = KeyboardService::new(Transport::default());
+    service.init(&BOOT_KEYBOARD_DESCRIPTOR).unwrap();
+    service.set_repeat(RepeatSettings {
+        delay_ns: 20_000_000,
+        period_ns: 1_000_000_000,
+    });
+    let now = Cell::new(0);
+    let mut reads = Vec::new();
+    let mut output = Vec::new();
+    serve_console(
+        &mut service,
+        |ring| {
+            if now.get() == 250_000_000 {
+                ring.report = Some([0, 0, 0x52, 0, 0, 0, 0, 0]);
+            }
+            Ok(now.get() < 500_000_000)
+        },
+        |bytes| output.push(bytes.to_vec()),
+        || {
+            reads.push(now.get());
+            TerminalModes {
+                application_cursor: now.get() >= 270_000_000,
+                application_keypad: false,
+            }
+        },
+        || now.get(),
+        |ns| now.set(now.get() + ns),
+    )
+    .unwrap();
+    assert_eq!(reads, [250_000_000, 270_000_000]);
+    assert_eq!(output, [b"\x1b[A".to_vec(), b"\x1bOA".to_vec()]);
+}
+
+#[test]
 fn disconnect_during_held_key_clears_state() {
     let mut service = KeyboardService::new(Transport::default());
     let mut output = Vec::new();
