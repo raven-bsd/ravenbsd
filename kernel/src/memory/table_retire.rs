@@ -837,6 +837,41 @@ fn root_unreferenced(retirement: &Retirement<'_>) -> bool {
     retirement.root_inactive()
 }
 
+/// True only when the retirement root has no CPU, switch, borrow or lease reference and is a
+/// canonical non-kernel root safe for table and payload teardown.
+pub(crate) fn retirement_root_unreferenced(retirement: &Retirement<'_>) -> bool {
+    root_unreferenced(retirement)
+}
+
+fn quarantine_active_root_for_encoding<E: Encoding>(retirement: &Retirement<'_>) {
+    let root = PhysAddr(retirement.root());
+    let root_bits = root.0;
+    let canonical = root_bits != 0
+        && root_bits.is_multiple_of(frame::PAGE_SIZE)
+        && root_bits <= E::PHYS_ADDR_MASK;
+    let kernel_conflict = paging::kernel_root().is_some_and(|kernel| kernel.0 == root_bits);
+    if !canonical || kernel_conflict {
+        record_refused_root(root, retirement.incarnation());
+        return;
+    }
+    let context = RootRetirementContext::new(retirement);
+    let tables = paging::count_user_table_tree::<E>(&context);
+    quarantine_root(root, tables);
+}
+
+/// Account an active retirement root whose mapped payload and tree are retained with the owner.
+pub(crate) fn quarantine_address_space_root(retirement: &Retirement<'_>) {
+    #[cfg(target_arch = "x86_64")]
+    quarantine_active_root_for_encoding::<raven_rmm::X86_64Encoding>(retirement);
+    #[cfg(target_arch = "aarch64")]
+    quarantine_active_root_for_encoding::<raven_rmm::Aarch64Encoding>(retirement);
+}
+
+/// Account a root destruction that cannot present an owned retirement token.
+pub(crate) fn quarantine_refused_root(root: u64, incarnation: RootIncarnation) {
+    record_refused_root(PhysAddr(root), incarnation);
+}
+
 fn retire_root_translations(root: PhysAddr) {
     #[cfg(target_arch = "aarch64")]
     {

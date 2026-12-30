@@ -3986,6 +3986,27 @@ impl UserAddressSpace {
         } else if ROOT_LIFECYCLE.borrow_count(incarnation) != 0 {
             ROOT_LIFECYCLE.wait_for_deferred_reclamation(incarnation);
         }
+        // Wait for any in-progress architectural switch before deciding whether the root is
+        // quiescent. A retired root can still be current on a CPU or leased; never release its
+        // mapped data, backing owners or table tree while any such reference remains.
+        if let Some(retirement) = retirement.as_ref() {
+            retirement.wait_for_departure();
+        }
+        let quiescent = if let Some(retirement) = retirement.as_ref() {
+            table_retire::retirement_root_unreferenced(retirement)
+        } else {
+            ROOT_LIFECYCLE.root_inactive(incarnation)
+        };
+        if !quiescent {
+            if let Some(retirement) = retirement.as_ref() {
+                table_retire::quarantine_address_space_root(retirement);
+            } else {
+                table_retire::quarantine_refused_root(root, incarnation);
+            }
+            remove_detached_futex_identity(incarnation);
+            self.park_quarantine(root, incarnation, retirement, false);
+            return true;
+        }
         self.free_user_frames();
         // SAFETY: `reclaim` is called exactly once from `Drop` or `release`; the field is a
         // `ManuallyDrop` so the consumed owner is retired here rather than by a second Drop.
@@ -4506,6 +4527,7 @@ struct QuarantinedSpace {
     root: u64,
     incarnation: RootIncarnation,
     retirement: Option<crate::memory::root_lifecycle::Retirement<'static>>,
+    retryable: bool,
     owner: UserAddressSpace,
 }
 
@@ -4537,6 +4559,29 @@ impl UserAddressSpace {
         }
     }
 
+    /// Move the complete owner into containment; storage is reserved before any field moves.
+    fn park_quarantine(
+        &mut self,
+        root: u64,
+        incarnation: RootIncarnation,
+        retirement: Option<crate::memory::root_lifecycle::Retirement<'static>>,
+        retryable: bool,
+    ) {
+        let mut table = QUARANTINED_SPACES.lock();
+        if table.try_reserve(1).is_err() {
+            drop(table);
+            crate::arch::halt();
+        }
+        let owner = self.take_owner_for_quarantine();
+        table.push(QuarantinedSpace {
+            root,
+            incarnation,
+            retirement,
+            retryable,
+            owner,
+        });
+    }
+
     /// Close admission and preserve the complete owner when ordinary destruction cannot pin.
     fn contain_failed_reclaim(&mut self) {
         let root = self.aspace.root().0;
@@ -4548,18 +4593,7 @@ impl UserAddressSpace {
         // Retain the original retirement token (including its original had_borrows departure
         // obligation) for the full containment and retry lifetime.
         let retirement = ROOT_LIFECYCLE.begin_retirement(root, incarnation).ok();
-        let mut table = QUARANTINED_SPACES.lock();
-        if table.try_reserve(1).is_err() {
-            drop(table);
-            crate::arch::halt();
-        }
-        let owner = self.take_owner_for_quarantine();
-        table.push(QuarantinedSpace {
-            root,
-            incarnation,
-            retirement,
-            owner,
-        });
+        self.park_quarantine(root, incarnation, retirement, true);
     }
 }
 
@@ -4579,6 +4613,7 @@ fn requarantine_space(
         root,
         incarnation,
         retirement,
+        retryable: true,
         owner,
     });
 }
@@ -4600,6 +4635,9 @@ pub(crate) fn retry_quarantined_destruction(incarnation: RootIncarnation) -> boo
         else {
             return false;
         };
+        if !table.get(index).is_some_and(|entry| entry.retryable) {
+            return false;
+        }
         table.remove(index)
     };
     retry_transfer_pause_point();
@@ -4608,6 +4646,7 @@ pub(crate) fn retry_quarantined_destruction(incarnation: RootIncarnation) -> boo
         incarnation: entry_incarnation,
         mut retirement,
         owner,
+        ..
     } = entry;
     let mut owner = core::mem::ManuallyDrop::new(owner);
     if owner.reclaim_with_retirement(false, &mut retirement) {

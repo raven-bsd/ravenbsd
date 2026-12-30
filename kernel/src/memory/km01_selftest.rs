@@ -10,9 +10,10 @@
 //! frames; a root that is still published must quarantine its whole tree.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use raven_abi::types::prot;
+use raven_kmem::Shared as MemShared;
 #[cfg(target_arch = "aarch64")]
 use raven_rmm::Aarch64Encoding as TestEncoding;
 #[cfg(target_arch = "x86_64")]
@@ -20,6 +21,7 @@ use raven_rmm::X86_64Encoding as TestEncoding;
 use raven_rmm::{
     DETACHED_TABLES_CAPACITY, MapError, PageFlags, PageList, PageSize, PhysAddr, VirtAddr,
 };
+use raven_usercopy::UserSlice;
 
 use crate::boot;
 use crate::kprintln;
@@ -29,10 +31,12 @@ use crate::memory::paging;
 use crate::memory::root_lifecycle::ROOT_LIFECYCLE;
 use crate::memory::table_retire;
 use crate::memory::uspace::{self, UserAddressSpace};
+use crate::process::handle::MemObject;
 use crate::sched::sleep;
 use crate::sched::thread::ThreadState;
 use crate::sched::{self, smp};
 use crate::time;
+use crate::usercopy::copy_from_user;
 
 const PAGE: u64 = 4096;
 const LOCAL_BASE: u64 = 0x0000_0040_0000_0000;
@@ -43,6 +47,13 @@ const WAIT_NS: u64 = 2_000_000_000;
 static TARGET_READY: AtomicBool = AtomicBool::new(false);
 static TARGET_STOP: AtomicBool = AtomicBool::new(false);
 static TARGET_DONE: AtomicBool = AtomicBool::new(false);
+static TARGET_ACCESS_ARMED: AtomicBool = AtomicBool::new(false);
+static TARGET_ACCESS_FAILED: AtomicBool = AtomicBool::new(false);
+static TARGET_ACCESS_COUNT: AtomicU64 = AtomicU64::new(0);
+static TARGET_ACCESS_VA_A: AtomicU64 = AtomicU64::new(0);
+static TARGET_ACCESS_VALUE_A: AtomicU32 = AtomicU32::new(0);
+static TARGET_ACCESS_VA_B: AtomicU64 = AtomicU64::new(0);
+static TARGET_ACCESS_VALUE_B: AtomicU32 = AtomicU32::new(0);
 static TARGET_CPU: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static RACE_READY: AtomicBool = AtomicBool::new(false);
 static RACE_DONE: AtomicBool = AtomicBool::new(false);
@@ -1320,7 +1331,37 @@ fn root_target() {
     TARGET_CPU.store(smp::percpu::this_cpu(), Ordering::Release);
     TARGET_READY.store(true, Ordering::Release);
     while !TARGET_STOP.load(Ordering::Acquire) {
-        core::hint::spin_loop();
+        if !TARGET_ACCESS_ARMED.load(Ordering::Acquire) {
+            core::hint::spin_loop();
+            continue;
+        }
+        let mut ok = true;
+        let checks = [
+            (
+                TARGET_ACCESS_VA_A.load(Ordering::Acquire),
+                TARGET_ACCESS_VALUE_A.load(Ordering::Acquire),
+            ),
+            (
+                TARGET_ACCESS_VA_B.load(Ordering::Acquire),
+                TARGET_ACCESS_VALUE_B.load(Ordering::Acquire),
+            ),
+        ];
+        for (address, expected) in checks {
+            let Ok(slice) = UserSlice::new(address, 4) else {
+                ok = false;
+                break;
+            };
+            let mut bytes = [0u8; 4];
+            if copy_from_user(&mut bytes, slice).is_err() || u32::from_ne_bytes(bytes) != expected {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            TARGET_ACCESS_COUNT.fetch_add(1, Ordering::AcqRel);
+        } else {
+            TARGET_ACCESS_FAILED.store(true, Ordering::Release);
+        }
     }
     #[cfg(target_arch = "x86_64")]
     // SAFETY: balances the `cli` above before the kernel thread returns to the scheduler.
@@ -1338,6 +1379,9 @@ fn start_root_target(
     TARGET_READY.store(false, Ordering::Release);
     TARGET_STOP.store(false, Ordering::Release);
     TARGET_DONE.store(false, Ordering::Release);
+    TARGET_ACCESS_ARMED.store(false, Ordering::Release);
+    TARGET_ACCESS_FAILED.store(false, Ordering::Release);
+    TARGET_ACCESS_COUNT.store(0, Ordering::Release);
     let thread = match super::selftest_roots::spawn_on_root(
         1,
         "km01-root",
@@ -1446,37 +1490,119 @@ fn test_remote_completion() {
         table_delta
     );
 
-    // A destroyed root that is still published on an application processor must retain its whole
-    // tree in quarantine instead of clearing or freeing any table frame.
-    if space
-        .map_anonymous(
-            USER_BASE.saturating_add(PageSize::Size2M.bytes().saturating_mul(2)),
-            PAGE,
-            rw,
-        )
-        .is_err()
+    // A destroyed root that is still published on an application processor must retain its
+    // mapped data, backing object, pins and whole table tree. The remote CPU continuously
+    // validates both mappings through destruction and after the failed destruction attempt.
+    let active_va = USER_BASE.saturating_add(PageSize::Size2M.bytes().saturating_mul(2));
+    let backing_va = USER_BASE.saturating_add(PageSize::Size2M.bytes().saturating_mul(3));
+    let active_word = 0x1357_9BDFu32;
+    let backing_word = 0x2468_ACE0u32;
+    if space.map_anonymous(active_va, PAGE, rw).is_err()
+        || space
+            .write_user(active_va, &active_word.to_le_bytes())
+            .is_err()
     {
-        fail(101);
+        fail(201);
+    }
+    let backing = match MemObject::new(1) {
+        Ok(object) => object,
+        Err(_) => fail(202),
+    };
+    let Some(backing_physical) = backing.frame_at(0) else {
+        fail(203);
+    };
+    if space
+        .map_memobj(backing_va, PAGE, 0, rw, rw, backing.clone(), true, None)
+        .is_err()
+        || space
+            .write_user(backing_va, &backing_word.to_le_bytes())
+            .is_err()
+    {
+        fail(204);
+    }
+    let weak_backing = MemShared::downgrade(&backing);
+    drop(backing);
+    let table_frames = table_path(PhysAddr(root), active_va);
+    if table_frames.len() != 3 {
+        fail(205);
+    }
+    TARGET_ACCESS_VA_A.store(active_va, Ordering::Release);
+    TARGET_ACCESS_VALUE_A.store(active_word, Ordering::Release);
+    TARGET_ACCESS_VA_B.store(backing_va, Ordering::Release);
+    TARGET_ACCESS_VALUE_B.store(backing_word, Ordering::Release);
+    TARGET_ACCESS_FAILED.store(false, Ordering::Release);
+    TARGET_ACCESS_COUNT.store(0, Ordering::Release);
+    TARGET_ACCESS_ARMED.store(true, Ordering::Release);
+    wait_until(206, || {
+        TARGET_ACCESS_COUNT.load(Ordering::Acquire) >= 4
+            || TARGET_ACCESS_FAILED.load(Ordering::Acquire)
+    });
+    let accesses_before = TARGET_ACCESS_COUNT.load(Ordering::Acquire);
+    if accesses_before < 4 || TARGET_ACCESS_FAILED.load(Ordering::Acquire) {
+        fail(207);
     }
     let roots_before = uspace::quarantined_roots();
     let tables_before = uspace::quarantined_tables();
+    let spaces_before = uspace::quarantined_spaces();
     let free_before_drop = frame::stats().free_bytes;
     drop(space);
+    wait_until(208, || {
+        TARGET_ACCESS_COUNT.load(Ordering::Acquire) >= accesses_before.saturating_add(4)
+            || TARGET_ACCESS_FAILED.load(Ordering::Acquire)
+    });
+    if TARGET_ACCESS_FAILED.load(Ordering::Acquire) {
+        fail(209);
+    }
     let root_delta = uspace::quarantined_roots().saturating_sub(roots_before);
     let table_delta = uspace::quarantined_tables().saturating_sub(tables_before);
-    if root_delta != 1 || table_delta < 4 {
-        fail(102);
+    let space_delta = uspace::quarantined_spaces().saturating_sub(spaces_before);
+    if root_delta != 1 || table_delta < 4 || space_delta != 1 {
+        fail(210);
     }
-    // Only the mapped data frame could be freed by data teardown; the root tree stays owned.
-    if frame::stats().free_bytes > free_before_drop.saturating_add(PAGE) {
-        fail(103);
+    if frame::stats().free_bytes != free_before_drop {
+        fail(211);
     }
+    let backing_survived = weak_backing.upgrade().is_some_and(|object| {
+        object.frame_at(0) == Some(backing_physical) && object.has_borrowed_mapping()
+    });
+    if !backing_survived
+        || !ROOT_LIFECYCLE.is_retiring(incarnation)
+        || !ROOT_LIFECYCLE.validate_binding(root, incarnation)
+        || ROOT_LIFECYCLE.validate_active_binding(root, incarnation)
+    {
+        fail(212);
+    }
+    if !frame::is_table_frame(frame::PhysAddr(root))
+        || table_frames
+            .iter()
+            .any(|table| !frame::is_table_frame(frame::PhysAddr(table.0)))
+    {
+        fail(213);
+    }
+    let accesses_after = TARGET_ACCESS_COUNT.load(Ordering::Acquire);
+    TARGET_ACCESS_ARMED.store(false, Ordering::Release);
     kprintln!(
         "km01: root-quarantine ok roots={} tables={}",
         root_delta,
         table_delta
     );
+    kprintln!(
+        "km01: active-root-retention ok spaces={} accesses={}",
+        space_delta,
+        accesses_after
+    );
     stop_root_target(root, &target);
+    let backing_retained = weak_backing
+        .upgrade()
+        .is_some_and(|object| object.frame_at(0) == Some(backing_physical));
+    if uspace::retry_quarantined_destruction(incarnation)
+        || !backing_retained
+        || !ROOT_LIFECYCLE.is_retiring(incarnation)
+        || ROOT_LIFECYCLE.validate_active_binding(root, incarnation)
+        || !frame::is_table_frame(frame::PhysAddr(root))
+    {
+        fail(214);
+    }
     drop(target);
 }
 

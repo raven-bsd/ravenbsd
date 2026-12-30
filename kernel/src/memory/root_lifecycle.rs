@@ -1505,3 +1505,7 @@ pub static ROOT_LIFECYCLE: RootLifecycle = RootLifecycle::new();
 #[cfg(test)]
 #[path = "root_lifecycle_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "root_quarantine_ut.rs"]
+mod root_quarantine_tests;

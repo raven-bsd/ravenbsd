@@ -37,6 +37,9 @@ regex = 'km01 +failed-quarantine data=1 tables=[1-9][0-9]*$'
 regex = 'km01 +root-quarantine ok roots=1 tables=[0-9]+$'
 
 [[expect]]
+regex = 'km01 +active-root-retention ok spaces=1 accesses=[0-9]+$'
+
+[[expect]]
 regex = 'km01 +partial-root-quarantine ok tables=4$'
 
 [[expect]]
