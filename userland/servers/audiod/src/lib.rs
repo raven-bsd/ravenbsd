@@ -13,6 +13,7 @@
 
 extern crate alloc;
 
+mod equaliser;
 pub mod mixer;
 
 /// Only an intentionally absent device selects the null sink.

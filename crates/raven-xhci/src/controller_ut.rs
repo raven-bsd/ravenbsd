@@ -6,6 +6,87 @@
 use super::*;
 use core::cell::Cell;
 
+#[test]
+fn periodic_duplex_uses_disjoint_banks_and_short_input_lengths() {
+    use raven_usb_core::{Configuration, claims::Claims};
+    let mut c = Controller::new(FakeSeam::new()).unwrap();
+    c.init().unwrap();
+    let slot = c.enable_slot().unwrap();
+    c.address_device(slot, 1, 3, 64).unwrap();
+    let mut claims = Claims::default();
+    let bytes = include_bytes!("../../raven-usb-audio/tests/data/m0.usb");
+    assert!(claims.attach(slot, Configuration::parse(&bytes[18..]).unwrap()));
+    let play = claims.claim(slot, 1).unwrap();
+    let mic = claims.claim(slot, 2).unwrap();
+    assert!(c.open_iso(&claims, &mic, 1, 2).is_err());
+    let a = c.open_iso(&claims, &play, 1, 2).unwrap();
+    let out = c.periodic_floor();
+    let b = c.open_iso(&claims, &mic, 1, 0x82).unwrap();
+    let input = c.periodic_floor();
+    let hid = claims.claim(slot, 3).unwrap();
+    assert!(c.open_iso(&claims, &hid, 0, 0x81).is_err());
+    let buttons = c.open_interrupt_in(&claims, &hid, 0, 0x81).unwrap();
+    let interrupt = c.periodic_floor();
+    assert!(interrupt < input);
+    c.submit_iso(&buttons, None).unwrap();
+    let normal = crate::read_trb(&c.seam, interrupt).unwrap();
+    assert_eq!((normal.control >> 10) & 63, 1);
+    assert_eq!(normal.control >> 31, 0);
+    c.seam.dma_write_bytes(interrupt + 1024, &[1, 2]).unwrap();
+    let mut button = Trb::transfer_event(slot, 3, 13, c.dma(interrupt)).unwrap();
+    button.status |= normal.status - 2;
+    c.seam.complete(button);
+    c.no_op().unwrap();
+    let mut report = [0; 64];
+    assert_eq!(
+        c.reap_iso(&buttons, &mut report).unwrap().unwrap().actual,
+        2
+    );
+    assert_eq!(&report[..2], &[1, 2]);
+    c.close_iso(buttons).unwrap();
+    assert!(input + 4096 <= out);
+    assert_eq!(periodic::interval(3, 4), Ok(8));
+    assert_eq!(periodic::interval(1, 1), Ok(8));
+    assert_eq!(periodic::interval(1, 4), Ok(64));
+    assert!(periodic::interval(2, 1).is_err());
+    assert!(c.submit_iso(&a, Some(&[1; 193])).is_err());
+    for _ in 0..32 {
+        c.submit_iso(&a, Some(&[5; 192])).unwrap();
+    }
+    assert_eq!(c.submit_iso(&a, Some(&[5; 192])), Err(XhciError::RingFull));
+    c.submit_iso(&b, None).unwrap();
+    assert_eq!(
+        (crate::read_trb(&c.seam, out).unwrap().control >> 10) & 63,
+        5
+    );
+    c.seam.dma_write_bytes(input + 1024, &[7; 60]).unwrap();
+    let mut short = Trb::transfer_event(slot, 5, 13, c.dma(input)).unwrap();
+    short.status |= 4;
+    c.seam.complete(short);
+    c.seam
+        .complete(Trb::transfer_event(slot, 4, 1, c.dma(out)).unwrap());
+    c.no_op().unwrap();
+    let mut bytes = [0; 64];
+    assert_eq!(c.reap_iso(&b, &mut bytes).unwrap().unwrap().actual, 60);
+    assert_eq!(bytes[59..], [7, 0, 0, 0, 0]);
+    assert_eq!(c.reap_iso(&a, &mut []).unwrap().unwrap().actual, 192);
+    c.submit_iso(&a, Some(&[6; 192])).unwrap();
+    assert!(!crate::read_trb(&c.seam, out).unwrap().cycle());
+    // Completion queued immediately before cancellation must not migrate
+    // into the new generation when the DMA bank is reused.
+    c.submit_iso(&b, None).unwrap();
+    c.seam
+        .complete(Trb::transfer_event(slot, 5, 1, c.dma(input + 16)).unwrap());
+    c.close_iso(b).unwrap();
+    assert_eq!(c.periodic_floor(), out);
+    let b = c.open_iso(&claims, &mic, 1, 0x82).unwrap();
+    c.submit_iso(&b, None).unwrap();
+    assert_eq!(c.reap_iso(&b, &mut bytes).unwrap(), None);
+    c.disable_slot(slot).unwrap();
+    assert_eq!(c.periodic_floor(), c.seam.dma_len());
+    assert!(c.submit_iso(&a, Some(&[6; 192])).is_err());
+}
+
 struct FakeSeam {
     regs: std::boxed::Box<[u32]>,
     dma: std::boxed::Box<[u8]>,
@@ -642,7 +723,17 @@ fn hub_and_child_keep_private_contexts_rings_and_descriptor_selected_endpoint() 
             .writes
             .contains(&(0x2000 + usize::from(child) * 4, 7))
     );
+    assert_eq!(controller.ep1.enqueue(), 1);
+    let sibling = controller.enable_slot().unwrap();
+    controller.disable_slot(sibling).unwrap();
+    assert_eq!(controller.interrupt_slot, child);
+    assert_eq!(controller.ep1.enqueue(), 1);
     controller.disable_slot(child).unwrap();
+    assert_eq!(controller.ep1.enqueue(), 0);
+    assert_eq!(
+        controller.seam.dma_read_u32(EP1_RING_OFFSET + 12).unwrap(),
+        0
+    );
     assert_eq!(
         controller
             .seam

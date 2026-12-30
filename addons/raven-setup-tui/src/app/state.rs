@@ -1150,27 +1150,127 @@ impl App {
 
     // Merge transient captions only: a full reload would overwrite local edits.
     fn refresh_action_captions(&mut self, force: bool) -> bool {
-        use raven_setup::sdk::view::BUSY_CAPTION_EXTENSION as BUSY;
+        use raven_setup::sdk::view::{
+            BUSY_CAPTION_EXTENSION as BUSY, LIVE_OPTIONS_EXTENSION as OPTIONS,
+            LIVE_READING_EXTENSION as LIVE,
+        };
         let Screen::Page(page) = &mut self.screen else {
             return false;
         };
+        fn meters(nodes: &[raven_setup::session::ViewNode], ids: &mut Vec<String>) {
+            for n in nodes {
+                if n.kind == ViewNodeKind::Progress
+                    && n.extensions.get(LIVE) == Some(&Value::Bool(true))
+                {
+                    ids.push(n.id.clone());
+                }
+                meters(&n.children, ids);
+            }
+        }
         if !force
             && (page
                 .last_caption_poll
-                .is_some_and(|t| t.elapsed().as_millis() < 250)
-                || !page
-                    .fields
-                    .values()
-                    .filter_map(|f| f.slider_action.as_ref())
-                    .any(|(id, _)| {
-                        find_node(&page.view, id).is_some_and(|n| n.extensions.contains_key(BUSY))
-                    }))
+                .is_some_and(|t| t.elapsed().as_millis() < 250))
+        {
+            return false;
+        }
+        let mut live_meters = Vec::new();
+        meters(&page.view.nodes, &mut live_meters);
+        if !force
+            && live_meters.is_empty()
+            && !(page.fields.keys().any(|id| {
+                find_node(&page.view, id).is_some_and(|n| {
+                    n.extensions.contains_key(LIVE)
+                        || n.extensions.get(OPTIONS) == Some(&Value::Bool(true))
+                })
+            }) || page
+                .fields
+                .values()
+                .filter_map(|f| f.slider_action.as_ref())
+                .any(|(id, _)| {
+                    find_node(&page.view, id).is_some_and(|n| n.extensions.contains_key(BUSY))
+                }))
         {
             return false;
         }
         page.last_caption_poll = Some(std::time::Instant::now());
         let result = self.plane.view(&self.caller, &page.session, &page.page);
         let mut changed = false;
+        if let Ok(result) = &result {
+            for id in live_meters {
+                if let Some(old) = find_node_mut(&mut page.view.nodes, &id)
+                    && let Some(new) = find_node(&result.view, &id)
+                    && new.kind == ViewNodeKind::Progress
+                    && old.value != new.value
+                {
+                    old.value = new.value.clone();
+                    changed = true;
+                }
+            }
+            let lists: Vec<_> = page
+                .fields
+                .keys()
+                .filter(|id| {
+                    let Some(old) = find_node(&page.view, id) else {
+                        return false;
+                    };
+                    old.extensions.get(OPTIONS) == Some(&Value::Bool(true))
+                        && find_node(&result.view, id).is_some_and(|new| {
+                            old.extensions.get(OPTIONS_EXTENSION)
+                                != new.extensions.get(OPTIONS_EXTENSION)
+                                || old.value != new.value
+                        })
+                })
+                .cloned()
+                .collect();
+            if !lists.is_empty() {
+                // Rebuild bindings, actions and headings from the same observation.
+                // Preserve local edits which have not yet reached the draft.
+                let edits: Vec<_> = page
+                    .fields
+                    .iter()
+                    .filter_map(|(id, field)| {
+                        let value = field.control.text();
+                        (page.synced_fields.get(id) != Some(&value)).then(|| (id.clone(), value))
+                    })
+                    .collect();
+                let old_synced = page.synced_fields.clone();
+                if let Err(error) = install_view(
+                    &mut self.plane,
+                    &self.caller,
+                    &self.capabilities,
+                    page,
+                    true,
+                    result.clone(),
+                ) {
+                    self.show_error(&error);
+                    return true;
+                }
+                for id in lists {
+                    if page.baseline_fields.get(&id) == old_synced.get(&id)
+                        && let Some(value) = page.synced_fields.get(&id)
+                    {
+                        page.baseline_fields.insert(id, value.clone());
+                    }
+                }
+                for (id, value) in edits {
+                    if let Some(field) = page.fields.get_mut(&id) {
+                        field.control.set_text(&value);
+                    }
+                }
+                changed = true;
+            }
+            for (id, field) in &mut page.fields {
+                if let Some(value) =
+                    find_node(&result.view, id).and_then(|n| n.extensions.get(LIVE))
+                    && (value.is_boolean() || value.is_number())
+                    && field.control.text() != value.to_string()
+                {
+                    field.control.set_text(&value.to_string());
+                    changed = true;
+                }
+            }
+        }
         for (id, _) in page
             .fields
             .values()
@@ -1404,6 +1504,16 @@ impl App {
             }
             KeyCode::Tab => self.move_focus(1),
             KeyCode::BackTab => self.move_focus(-1),
+            KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right
+                if matches!((&self.screen,self.current_focus()),(Screen::Page(page),Some(FocusItem::Field(id)))
+                    if matches!(page.fields.get(&id).map(|f|&f.control),Some(FieldControl::Slider{slider}) if slider.vertical)) =>
+            {
+                match key.code {
+                    KeyCode::Left => self.move_focus(-1),
+                    KeyCode::Right => self.move_focus(1),
+                    _ => self.forward_focus_key(&key),
+                }
+            }
             KeyCode::Up => self.handle_up_down(-1),
             KeyCode::Down => self.handle_up_down(1),
             KeyCode::Enter => match self.current_focus() {
@@ -2108,6 +2218,35 @@ impl App {
             _ => None,
         };
         if let Some(delta) = delta {
+            if find_node(&page.view, &id).is_some_and(|node| {
+                node.extensions
+                    .get(raven_setup::sdk::view::PREVIEW_EXTENSION)
+                    == Some(&Value::Bool(true))
+            }) {
+                let next = (*selected as isize + delta).rem_euclid(options.len() as isize) as usize;
+                if next == *selected {
+                    return true;
+                }
+                let Some(binding) = field.binding.clone() else {
+                    return true;
+                };
+                let args = binding.arguments(Value::String(options[next].clone()));
+                let session = page.session.clone();
+                // Flush the old selection's dependent fields before changing
+                // the list. Reload them from the new draft after preview.
+                let update = (|| {
+                    self.flush_active_page_edits(false)?;
+                    self.plane
+                        .preview(&self.caller, &session, &binding.capability, &args)?;
+                    self.plane
+                        .invoke(&self.caller, &session, &binding.capability, &args)?;
+                    self.reload_page(true)
+                })();
+                if let Err(error) = update {
+                    self.show_error(&error);
+                }
+                return true;
+            }
             if let Screen::Page(page) = &mut self.screen
                 && let Some(field) = page.fields.get_mut(&id)
                 && let FieldControl::ChoiceList { options, selected } = &mut field.control
@@ -2190,13 +2329,46 @@ impl App {
                 true
             }
             Action::Confirm => {
+                let refresh = matches!(&self.screen,Screen::Page(page) if find_node(&page.view,&id)
+                    .is_some_and(|node|node.extensions.get(raven_setup::sdk::view::DRAFT_ACTION_EXTENSION)==Some(&Value::Bool(true))));
+                if refresh && let Err(error) = self.flush_active_page_edits(false) {
+                    self.show_error(&error);
+                    return true;
+                }
                 if let Screen::Page(page) = &mut self.screen
                     && let Some(field) = page.fields.get_mut(&id)
                 {
+                    let previous = field.control.text();
                     field.control.confirm_dropdown();
                     field.error = None;
+                    if previous != field.control.text()
+                        && find_node(&page.view, &id).is_some_and(|node| {
+                            node.extensions
+                                .get(raven_setup::sdk::view::PREVIEW_EXTENSION)
+                                == Some(&Value::Bool(true))
+                        })
+                    {
+                        let Ok(Some((capability, args))) = field.commit_arguments() else {
+                            field.control.set_text(&previous);
+                            return true;
+                        };
+                        if let Err(error) =
+                            self.plane
+                                .preview(&self.caller, &page.session, &capability, &args)
+                        {
+                            field.control.set_text(&previous);
+                            self.show_error(&error);
+                            return true;
+                        }
+                    }
                 }
-                self.commit_field(&id);
+                if refresh {
+                    if let Err(error) = self.flush_active_page_edits(true) {
+                        self.show_error(&error);
+                    }
+                } else {
+                    self.commit_field(&id);
+                }
                 true
             }
             Action::CloseAndMove(delta) => {
@@ -2242,6 +2414,13 @@ impl App {
                 {
                     field.control.set_text(&previous);
                     self.show_error(&error);
+                } else if find_node(&page.view, &id).is_some_and(|node| {
+                    node.extensions
+                        .get(raven_setup::sdk::view::DRAFT_ACTION_EXTENSION)
+                        == Some(&Value::Bool(true))
+                }) && let Err(error) = self.flush_active_page_edits(true)
+                {
+                    self.show_error(&error);
                 }
             }
         }
@@ -2265,6 +2444,8 @@ impl App {
         }
         if let Err(error) = self.reload_page(true) {
             self.show_error(&error);
+        } else {
+            self.reset_active_baseline();
         }
     }
 
@@ -2283,7 +2464,7 @@ impl App {
         }
     }
 
-    fn page_has_tabs(&self) -> bool {
+    pub(crate) fn page_has_tabs(&self) -> bool {
         let Screen::Page(page) = &self.screen else {
             return false;
         };
@@ -2329,6 +2510,11 @@ impl App {
         let capability = binding.capability;
         let session = page.session.clone();
         let caller = self.caller.clone();
+        // Establish the edited draft before absorbing the tab-only change.
+        if let Err(error) = self.flush_active_page_edits(true) {
+            self.show_error(&error);
+            return false;
+        }
         match self
             .plane
             .invoke(&caller, &session, &capability, &arguments)
@@ -2839,6 +3025,8 @@ impl App {
             ));
             return;
         };
+        let draft_action = matches!(&self.screen,Screen::Page(page) if find_node(&page.view,id)
+            .is_some_and(|node|node.extensions.get(raven_setup::sdk::view::DRAFT_ACTION_EXTENSION)==Some(&Value::Bool(true))));
         if let Screen::Page(page) = &self.screen
             && find_node(&page.view, id).is_some_and(|node| {
                 node.extensions
@@ -2851,6 +3039,7 @@ impl App {
                     .preview(&self.caller, &page.session, &capability, &arguments)
             {
                 self.show_error(&error);
+                return;
             } else if page
                 .fields
                 .values()
@@ -2858,7 +3047,9 @@ impl App {
             {
                 self.refresh_action_captions(true);
             }
-            return;
+            if !draft_action {
+                return;
+            }
         }
         let kind = match &self.screen {
             Screen::Page(page) => capability_kind(&page.capabilities, &capability),
@@ -2908,7 +3099,7 @@ impl App {
             return;
         }
         if !immediate {
-            self.handle_mutation_reload(true);
+            self.handle_mutation_reload(!draft_action);
             return;
         }
         self.apply_immediate_action(&caller, &session);
@@ -3292,6 +3483,18 @@ fn refresh_page_state(
     page: &mut PageState,
     preserve_focus: bool,
 ) -> Result<(), ProtocolError> {
+    let result = plane.view(caller, &page.session, &page.page)?;
+    install_view(plane, caller, capabilities, page, preserve_focus, result)
+}
+
+fn install_view(
+    plane: &mut ControlPlane,
+    caller: &Caller,
+    capabilities: &ClientCapabilities,
+    page: &mut PageState,
+    preserve_focus: bool,
+    result: ViewResult,
+) -> Result<(), ProtocolError> {
     let old_focus = if preserve_focus {
         page.focusables.get(page.focus).cloned()
     } else {
@@ -3303,7 +3506,6 @@ fn refresh_page_state(
     let mut local_selection = BTreeMap::new();
     local_selection_overrides(&page.view.nodes, &mut local_selection);
     let mut schemas = page.schemas.clone();
-    let result = plane.view(caller, &page.session, &page.page)?;
     let mut view = capabilities.negotiate(&result.view)?;
     apply_local_selection_overrides(&mut view.nodes, &local_selection);
     let baseline_view = view.clone();

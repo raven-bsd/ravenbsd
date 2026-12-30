@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: BSD-3-Clause
+name = "usb-pcm"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/usb-audio/build.sh"]
+initfs = "build/fixtures/usb-pcm/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 log_destination=console"
+qemu_extra = [
+    "-cpu","max",
+    "-audiodev","wav,id=snd0,path=build/qtest/usb-pcm.wav,out.frequency=48000",
+    "-device","qemu-xhci",
+    "-device","usb-audio,audiodev=snd0",
+]
+expect_exit = "success"
+[[expect]]
+regex = '^audiod: ready \(USB sink, 480 frames/period\)$'
+[[expect]]
+regex = '^hw-sound: write ok frames=24000 position=[0-9]+ underruns=0$'
+[[expect]]
+regex = '^hw-sound: ring ok frames=144000 position=[0-9]+ underruns=0$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|hw-sound-client: |underrun at'
+[[oracle]]
+kind = "wav"
+path = "build/qtest/usb-pcm.wav"
+min_duration_ms = 3400
+min_rms = 0.01
+tone_hz = 440.0
+tolerance_percent = 2.0
+max_gap_ms = 300

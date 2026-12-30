@@ -27,6 +27,7 @@
 extern crate alloc;
 
 pub mod address;
+pub mod claims;
 pub mod control;
 pub mod descriptor;
 pub mod enumerate;

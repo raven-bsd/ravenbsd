@@ -20,3 +20,11 @@ path = "/usr/bin/beep"
 [[initfs.files]]
 src = "profiles/pi4-rootfs.d/audiod.manifest"
 path = "/etc/services.d/audiod.toml"
+
+[[initfs.files]]
+src = "profiles/pi4-rootfs.d/startup-sound.manifest"
+path = "/etc/services.d/startup-sound.toml"
+
+[[initfs.files]]
+src = "userland/servers/raven-module-sound/raven-startup.wav"
+path = "/usr/share/sounds/raven-startup.wav"

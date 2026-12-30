@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-3-Clause
+name = "usb-audio-hub"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/usb-keyboard/build.sh usb-audio", "rm -f build/qtest/usb-audio-hub.qmp"]
+initfs = "build/fixtures/usb-audio/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 log_destination=console"
+qemu_extra = [
+    "-cpu","max",
+    "-audiodev","wav,id=snd0,path=build/qtest/usb-audio-hub.wav,out.frequency=48000",
+    "-device","qemu-xhci,id=xhci",
+    "-device","usb-hub,bus=xhci.0,port=1",
+    "-device","usb-kbd,bus=xhci.0,port=1.1",
+    "-device","usb-audio,audiodev=snd0,bus=xhci.0,port=1.3",
+    "-qmp","unix:build/qtest/usb-audio-hub.qmp,server=on,wait=off",
+]
+expect_exit = "success"
+[[step]]
+wait = '^usb-pcm: HID and PCM queued$'
+send = '@qmp:build/qtest/usb-audio-hub.qmp:h,i,b,ret'
+delay_ms = 0
+[[expect]]
+regex = '^usb-pcm: completed=2000 frames=96000 missed=0$'
+[[expect]]
+regex = '^usb-pcm: keyboard presses=4$'
+[[expect]]
+regex = '^devd: driver xhci cycle 1 exit=0$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|usb-pcm: failed'
+[[oracle]]
+kind = "wav"
+path = "build/qtest/usb-audio-hub.wav"
+min_duration_ms = 1800
+min_rms = 0.01
+tone_hz = 440.0
+tolerance_percent = 2.0
+max_gap_ms = 20

@@ -27,6 +27,7 @@ use raven_rp1_xhci::regs::{
     USBSTS_HSE,
 };
 use raven_rp1_xhci::trb::{Trb, TrbType};
+pub mod periodic;
 
 /// QEMU xHCI PCI vendor ID.
 pub const QEMU_XHCI_VENDOR: u16 = 0x1b36;
@@ -52,7 +53,7 @@ pub const EP1_RING_OFFSET: usize = 0x5000;
 /// DMA offset of the control-transfer buffer.
 pub const CONTROL_BUFFER_OFFSET: usize = 0x6000;
 /// DMA offset of the interrupt-IN buffer.
-pub const INTERRUPT_BUFFER_OFFSET: usize = 0x6100;
+pub const INTERRUPT_BUFFER_OFFSET: usize = 0x6c00;
 /// Smallest DMA buffer this layout accepts.
 pub const MIN_DMA_LEN: usize = 0x8000;
 /// Scratchpad pointer array starts after the fixed keyboard layout.
@@ -172,6 +173,8 @@ pub struct Controller<S: Seam> {
     interrupt_dci: u8,
     interrupt_slot: u8,
     deferred_interrupt: Option<Trb>,
+    periodic: alloc::vec::Vec<periodic::Pipe>,
+    next_pipe: u64,
 }
 
 impl<S: Seam> Controller<S> {
@@ -238,6 +241,8 @@ impl<S: Seam> Controller<S> {
             interrupt_dci: EP1_DCI,
             interrupt_slot: 0,
             deferred_interrupt: None,
+            periodic: alloc::vec::Vec::new(),
+            next_pipe: 0,
         })
     }
 
@@ -350,6 +355,7 @@ impl<S: Seam> Controller<S> {
         self.last_command_slot = 0;
         self.ep0_max_packet = 0;
         self.devices = [None; MAX_DEVICES];
+        self.periodic.clear();
         self.topology = SlotTopology::default();
         self.output = DEVICE_CONTEXT_OFFSET;
         self.interrupt_dci = EP1_DCI;
@@ -560,7 +566,7 @@ impl<S: Seam> Controller<S> {
             (DEVICE_CONTEXT_OFFSET, EP0_RING_OFFSET)
         } else {
             let base = self.required_dma_len() + (bank - 1) * DEVICE_PAGE;
-            if base + DEVICE_PAGE > self.seam.dma_len() {
+            if base + DEVICE_PAGE > self.periodic_floor() {
                 return Err(XhciError::Length);
             }
             (base, base + 0x800)
@@ -659,6 +665,8 @@ impl<S: Seam> Controller<S> {
             control: (10 << 10) | (u32::from(slot) << 24),
         })?;
         self.seam.dma_write_u64(usize::from(slot) * 8, 0)?;
+        // Disable Slot completion is the fence for every endpoint in this slot.
+        self.periodic.retain(|p| p.slot != slot);
         if let Some(device) = self
             .devices
             .iter_mut()
@@ -672,6 +680,15 @@ impl<S: Seam> Controller<S> {
         if self.interrupt_slot == slot {
             self.interrupt_slot = 0;
             self.deferred_interrupt = None;
+            // A new keyboard starts at TRB zero with DCS=1. Clear stale
+            // cycle bits only after Disable Slot fenced the previous owner.
+            for offset in
+                (EP1_RING_OFFSET..EP1_RING_OFFSET + usize::from(RING_TRBS) * 16).step_by(8)
+            {
+                self.seam.dma_write_u64(offset, 0)?;
+            }
+            self.ep1 = ProducerRing::new(EP1_RING_OFFSET, RING_TRBS)?;
+            self.ep1.init(&mut self.seam)?;
         }
         Ok(())
     }
@@ -806,7 +823,8 @@ impl<S: Seam> Controller<S> {
         }
         // Add only slot + selected endpoint. Do not reset a live EP0 context.
         context[4..8].copy_from_slice(&(1u32 | (1u32 << dci)).to_le_bytes());
-        context[stride..stride + 4].copy_from_slice(&(u32::from(dci) << 27).to_le_bytes());
+        let last = self.last_endpoint(self.slot).max(dci);
+        context[stride..stride + 4].copy_from_slice(&(u32::from(last) << 27).to_le_bytes());
         encode_topology(stride, self.topology, &mut context[..size])?;
         self.seam
             .dma_write_bytes(INPUT_CONTEXT_OFFSET, &context[..size])?;
@@ -831,7 +849,10 @@ impl<S: Seam> Controller<S> {
         direction: ControlDirection,
     ) -> Result<usize, XhciError> {
         let length = u16::try_from(data.len()).map_err(|_| XhciError::Length)?;
-        if data.len() > SCRATCHPAD_OFFSET - CONTROL_BUFFER_OFFSET {
+        if data.len() > SCRATCHPAD_OFFSET - CONTROL_BUFFER_OFFSET
+            || (self.interrupt_slot != 0
+                && data.len() > INTERRUPT_BUFFER_OFFSET - CONTROL_BUFFER_OFFSET)
+        {
             return Err(XhciError::Length);
         }
         if direction == ControlDirection::NoData && length != 0 {
@@ -862,6 +883,22 @@ impl<S: Seam> Controller<S> {
         self.ring_doorbell(self.slot, u32::from(EP0_DCI))?;
         let event = self.wait_transfer(EP0_DCI)?;
         let code = event.completion_code();
+        if code == 6 {
+            // A stalled optional control request halts EP0. Skip any
+            // unexecuted stages of this TD before the next request.
+            let target = (u32::from(self.slot) << 24) | (u32::from(EP0_DCI) << 16);
+            self.command(Trb {
+                parameter: 0,
+                status: 0,
+                control: target | (14 << 10),
+            })?;
+            let next = self.dma(self.ep0.offset() + usize::from(self.ep0.enqueue()) * 16);
+            self.command(Trb {
+                parameter: next | u64::from(self.ep0.cycle()),
+                status: 0,
+                control: target | (16 << 10),
+            })?;
+        }
         if code != 1 && code != 13 {
             return Err(XhciError::Completion(code));
         }
@@ -917,7 +954,12 @@ impl<S: Seam> Controller<S> {
         if let Some(event) = self.deferred_interrupt.take() {
             return Ok(Some(event));
         }
-        self.poll_hardware_event()
+        while let Some(event) = self.poll_hardware_event()? {
+            if !self.route_periodic(event)? {
+                return Ok(Some(event));
+            }
+        }
+        Ok(None)
     }
 
     fn poll_hardware_event(&mut self) -> Result<Option<Trb>, XhciError> {
@@ -1028,6 +1070,9 @@ impl<S: Seam> Controller<S> {
     }
 
     fn defer_interrupt(&mut self, event: Trb) -> Result<(), XhciError> {
+        if self.route_periodic(event)? {
+            return Ok(());
+        }
         if event.kind() == TrbType::TransferEvent
             && event.slot() == self.interrupt_slot
             && event.endpoint() == self.interrupt_dci

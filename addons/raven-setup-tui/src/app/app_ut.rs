@@ -3176,6 +3176,93 @@ fn table_selection_enter_commits_select_capability_without_info_query() {
 }
 
 #[test]
+fn vertical_sliders_resize_and_keep_edits_across_tabs() {
+    use raven_setup::sdk::view::{SLIDER_EXTENSION, SLIDER_FEATURE, VERTICAL_SLIDERS_EXTENSION};
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities(
+            "fixture",
+            false,
+            json!({"type":"object","properties":{
+            "tab":{"type":"string"},"first":{"type":"integer"},"second":{"type":"integer"}}}),
+        ),
+        json!({"tab":"Levels","first":0,"second":0}),
+        |draft, _| {
+            let mut tabs = node("tabs", ViewNodeKind::Choice, "Tabs", draft["tab"].clone());
+            tabs.extensions.insert(TABS_EXTENSION.into(), json!(true));
+            tabs.extensions
+                .insert(OPTIONS_EXTENSION.into(), json!(["Levels", "Other"]));
+            tabs.extensions.insert(
+                BINDING_EXTENSION.into(),
+                json!({"capability":"fixture.set","argument":"tab"}),
+            );
+            let mut nodes = vec![tabs];
+            if draft["tab"] == "Levels" {
+                let mut bank =
+                    raven_setup::sdk::view::view_node("bank", ViewNodeKind::Form).unwrap();
+                bank.extensions.insert(
+                    VERTICAL_SLIDERS_EXTENSION.into(),
+                    json!({"unit":"dB","bottom_margin":1}),
+                );
+                for id in ["first", "second"] {
+                    let mut field = node(id, ViewNodeKind::Numeric, id, draft[id].clone());
+                    field.required = Some(vec![SLIDER_FEATURE.into()]);
+                    field.extensions.insert(
+                        SLIDER_EXTENSION.into(),
+                        json!({"min":-12,"max":12,"step":1,"vertical":true}),
+                    );
+                    field.extensions.insert(
+                        BINDING_EXTENSION.into(),
+                        json!({"capability":"fixture.set","argument":id}),
+                    );
+                    bank.children.push(field);
+                }
+                nodes.push(bank);
+            }
+            nodes.push(raven_setup::sdk::view::apply_node("save", "Apply").unwrap());
+            simple_view("Main", nodes)
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("vertical-sliders");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").unwrap();
+    for (width, height) in [(80, 24), (102, 30), (132, 44)] {
+        let buf = crate::render::render_buffer(&mut app, width, height);
+        let rows = buffer_rows(&buf, buf.area);
+        for text in ["+12", "-12", "dB", "first", "second", "Apply", "Discard"] {
+            assert!(
+                rows.iter().any(|r| r.contains(text)),
+                "missing {text}: {rows:?}"
+            );
+        }
+        let bottom = rows.iter().position(|r| r.contains("second")).unwrap();
+        assert!(bottom >= height as usize - 7);
+    }
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Char(']'));
+    assert!(app.active_page_dirty());
+    press(&mut app, KeyCode::Char('['));
+    assert_eq!(page(&app).fields["first"].control.text(), "-1");
+    assert_eq!(page(&app).fields["second"].control.text(), "1");
+    app.discard_active_page();
+    assert_eq!(page(&app).fields["first"].control.text(), "0");
+    assert!(!app.active_page_dirty());
+}
+
+#[test]
 fn tabs_widget_switches_tab_ephemerally_and_table_fills_page() {
     let fixture = FixtureModule::new(
         "fixture",
@@ -3432,6 +3519,205 @@ fn modal_dialog_traps_focus_and_escape_cancels_without_flushing() {
             .any(|item| matches!(item, FocusItem::Selection(id) if id == "table")),
         "dialog cancel returns to the table"
     );
+}
+
+#[test]
+fn live_options_update_the_selected_label_without_committing_local_edits() {
+    use raven_setup::sdk::view::{
+        CHOICE_LIST_EXTENSION, CHOICE_LIST_FEATURE, LIVE_OPTIONS_EXTENSION,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let online = Arc::new(AtomicBool::new(true));
+    let source = online.clone();
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities(
+            "fixture",
+            false,
+            json!({"type":"object","properties":{"preset":{"type":"string"}}}),
+        ),
+        json!({"preset":"A"}),
+        move |_, _| {
+            let label = if source.load(Ordering::Relaxed) {
+                "A"
+            } else {
+                "Offline"
+            };
+            let mut list = node("preset", ViewNodeKind::Choice, "Preset", json!(label));
+            list.required = Some(vec![CHOICE_LIST_FEATURE.into()]);
+            list.extensions
+                .insert(OPTIONS_EXTENSION.into(), json!(["Other", label]));
+            list.extensions
+                .insert(CHOICE_LIST_EXTENSION.into(), json!(true));
+            list.extensions
+                .insert(LIVE_OPTIONS_EXTENSION.into(), json!(true));
+            list.extensions.insert(
+                BINDING_EXTENSION.into(),
+                json!({"capability":"fixture.set","argument":"preset"}),
+            );
+            simple_view(
+                "Main",
+                vec![list, node("size", ViewNodeKind::Numeric, "Size", json!(10))],
+            )
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("live-options");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").unwrap();
+    online.store(false, Ordering::Relaxed);
+    assert!(app.tick());
+    assert_eq!(page(&app).fields["preset"].control.text(), "Offline");
+    assert!(!app.active_page_dirty());
+    page_mut(&mut app)
+        .fields
+        .get_mut("size")
+        .unwrap()
+        .control
+        .set_text("42");
+    online.store(true, Ordering::Relaxed);
+    page_mut(&mut app).last_caption_poll = None;
+    assert!(app.tick());
+    assert_eq!(page(&app).fields["preset"].control.text(), "A");
+    assert_eq!(page(&app).fields["size"].control.text(), "42");
+    assert!(app.active_page_dirty());
+    assert_eq!(fixture.call_count("invoke"), 0);
+    assert_eq!(fixture.call_count("apply"), 0);
+}
+
+#[test]
+fn live_list_refreshes_dependent_fields_without_applying() {
+    use raven_setup::sdk::view::{
+        CHOICE_LIST_EXTENSION, CHOICE_LIST_FEATURE, PREVIEW_EXTENSION, PREVIEW_FEATURE,
+    };
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities(
+            "fixture",
+            false,
+            json!({"type":"object","properties":{"preset":{"type":"string"}}}),
+        ),
+        json!({"preset":"Small"}),
+        |draft, _| {
+            let mut list = node(
+                "preset",
+                ViewNodeKind::Choice,
+                "Preset",
+                draft["preset"].clone(),
+            );
+            list.required = Some(vec![CHOICE_LIST_FEATURE.into(), PREVIEW_FEATURE.into()]);
+            list.extensions
+                .insert(OPTIONS_EXTENSION.into(), json!(["Small", "Large"]));
+            list.extensions
+                .insert(CHOICE_LIST_EXTENSION.into(), json!(true));
+            list.extensions
+                .insert(PREVIEW_EXTENSION.into(), json!(true));
+            list.extensions.insert(
+                BINDING_EXTENSION.into(),
+                json!({"capability":"fixture.set","argument":"preset"}),
+            );
+            let size = if draft["preset"] == "Small" { 10 } else { 20 };
+            simple_view(
+                "Main",
+                vec![
+                    list,
+                    node("size", ViewNodeKind::Numeric, "Size", json!(size)),
+                ],
+            )
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("preview-list");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").unwrap();
+    press(&mut app, KeyCode::Down);
+    assert_eq!(fixture.call_count("preview"), 1);
+    assert_eq!(fixture.call_count("apply"), 0);
+    assert_eq!(page(&app).fields["size"].control.text(), "20");
+    assert!(app.active_page_dirty());
+    app.discard_active_page();
+    assert_eq!(page(&app).fields["size"].control.text(), "10");
+    assert_eq!(fixture.call_count("release"), 1);
+}
+
+#[test]
+fn dropdown_previews_only_confirmed_changes_until_discard() {
+    use raven_setup::sdk::view::{PREVIEW_EXTENSION, PREVIEW_FEATURE};
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities(
+            "fixture",
+            false,
+            json!({"type":"object","properties":{"size":{"type":"string"}}}),
+        ),
+        json!({"size":"Small"}),
+        |draft, _| {
+            let mut field = node("size", ViewNodeKind::Choice, "Size", draft["size"].clone());
+            field.required = Some(vec![PREVIEW_FEATURE.into()]);
+            field
+                .extensions
+                .insert(OPTIONS_EXTENSION.into(), json!(["Small", "Large"]));
+            field
+                .extensions
+                .insert(DROPDOWN_EXTENSION.into(), json!(true));
+            field
+                .extensions
+                .insert(PREVIEW_EXTENSION.into(), json!(true));
+            field.extensions.insert(
+                BINDING_EXTENSION.into(),
+                json!({"capability":"fixture.set","argument":"size"}),
+            );
+            simple_view("Main", vec![field])
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("preview-dropdown");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").unwrap();
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(fixture.call_count("preview"), 0);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(fixture.call_count("preview"), 1);
+    assert_eq!(fixture.call_count("apply"), 0);
+    assert_eq!(page(&app).fields["size"].control.text(), "Large");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(fixture.call_count("release"), 1);
+    assert_eq!(page(&app).fields["size"].control.text(), "Small");
 }
 
 #[test]

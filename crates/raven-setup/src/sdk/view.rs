@@ -62,6 +62,9 @@ pub const DROPDOWN_EXTENSION: &str = "x-setup-dropdown";
 pub const DROPDOWN_FEATURE: &str = "view.choice.dropdown";
 /// Render an integer Numeric node as a bounded slider.
 pub const SLIDER_EXTENSION: &str = "x-setup-slider";
+/// A form containing a row of vertical sliders with a shared signed scale.
+/// Optional `unit`, `height`, and `bottom_margin` configure its layout.
+pub const VERTICAL_SLIDERS_EXTENSION: &str = "x-setup-vertical-sliders";
 /// Presentation feature required by slider nodes.
 pub const SLIDER_FEATURE: &str = "view.numeric.slider";
 /// Request a temporary preview for this bound field or action, never a draft mutation.
@@ -121,6 +124,12 @@ impl Slider {
 pub const CHOICE_LIST_EXTENSION: &str = "x-setup-choice-list";
 /// Presentation feature required by list Choice nodes.
 pub const CHOICE_LIST_FEATURE: &str = "view.choice.list";
+/// A mutation button edits the current draft and preserves its Discard baseline.
+pub const DRAFT_ACTION_EXTENSION: &str = "x-setup-draft-action";
+/// A previewable control supplies a current numeric or boolean reading.
+pub const LIVE_READING_EXTENSION: &str = "x-setup-live-reading";
+/// Rebuild the form when this choice list's available options change.
+pub const LIVE_OPTIONS_EXTENSION: &str = "x-setup-live-options";
 /// Expand a table node to fill the remaining page height.
 pub const TABLE_FILL_EXTENSION: &str = "x-setup-table-fill";
 /// Mark a dialog action as the modal cancel action (discard edits without flushing).

@@ -254,10 +254,23 @@ pub trait DeviceSink {
     fn idle(&mut self) {}
 }
 
+use crate::equaliser::Processor;
+use raven_proto_audio::settings::{Compressor, Equaliser, Settings};
+
+#[derive(Clone, Copy)]
+struct Controls {
+    levels: [u8; 4],
+    eq: Equaliser,
+    compressor: Compressor,
+}
+
 /// The `audio:out0` device state.
 pub struct Mixer {
     master: [u8; 4],
-    preview: Option<(u64, [u8; 4])>,
+    hardware_gain: Option<u8>,
+    eq: Processor,
+    preview: Option<(u64, Controls)>,
+    suspended_preview: Option<(u64, u64, Controls)>,
     streams: BTreeMap<u64, Stream>,
     next_id: u64,
     auto_pump: bool,
@@ -276,7 +289,10 @@ impl Mixer {
         Self {
             streams: BTreeMap::new(),
             master: [100, 0, 100, 100],
+            hardware_gain: None,
+            eq: Processor::new(),
             preview: None,
+            suspended_preview: None,
             next_id: 1,
             auto_pump: true,
         }
@@ -290,6 +306,67 @@ impl Mixer {
     /// Master percentage, mute flag, left and right channel percentages.
     pub fn levels(&self) -> [u8; 4] {
         self.master
+    }
+
+    /// A temporary Setup preview must never overwrite a device's runtime profile.
+    pub fn committed_levels(&self) -> [u8; 4] {
+        self.preview
+            .map_or(self.master, |(_, original)| original.levels)
+    }
+
+    fn controls(&self) -> Controls {
+        Controls {
+            levels: self.master,
+            eq: self.eq.profile,
+            compressor: self.eq.compressor,
+        }
+    }
+
+    /// Current stereo gain reduction in dB, excluding the peak limiter.
+    pub fn reduction_db(&self) -> u8 {
+        if self
+            .streams
+            .values()
+            .any(|s| matches!(s.state, StreamState::Running | StreamState::Draining))
+        {
+            self.eq.reduction_db()
+        } else {
+            0
+        }
+    }
+
+    /// Activate a committed profile for the current sink.
+    pub fn install(&mut self, settings: &Settings, id: u64) -> Result<(), Errno> {
+        self.set_master(&settings.get(id))?;
+        self.eq.set(settings.equaliser(id));
+        self.eq.set_compressor(settings.compressor(id));
+        Ok(())
+    }
+
+    /// Keep a live preview with its device while using the fallback sink.
+    /// Closing its file cancels it even while the device is absent.
+    pub fn switch_output(&mut self, from: u64, to: u64, settings: &Settings) -> Result<(), Errno> {
+        let pending = self
+            .preview
+            .map(|(owner, _)| (from, owner, self.controls()))
+            .or(self.suspended_preview);
+        self.install(settings, to)?;
+        self.eq.reset_history();
+        if let Some((id, owner, edits)) = pending {
+            if id == to {
+                self.preview_effects(owner, &edits.levels, edits.eq, edits.compressor)?;
+            } else {
+                self.suspended_preview = pending;
+            }
+        }
+        Ok(())
+    }
+
+    /// Consumer Control buttons adjust runtime gain in five percentage
+    /// point steps. Leave channel trims and any preview lease intact.
+    pub fn volume_buttons(&mut self, steps: i8, toggle: bool) {
+        self.master[0] = (i16::from(self.master[0]) + 5 * i16::from(steps)).clamp(0, 100) as u8;
+        self.master[1] ^= u8::from(toggle);
     }
 
     /// Reject malformed records without changing the last valid settings.
@@ -308,36 +385,78 @@ impl Mixer {
             _ => return Err(Errno::EINVAL),
         };
         self.preview = None;
+        self.suspended_preview = None;
         Ok(())
     }
 
     /// Keep the original gain until this controller closes or a normal write commits.
     pub fn preview_master(&mut self, owner: u64, data: &[u8]) -> Result<(), Errno> {
-        let (current, original) = self.preview.unwrap_or((owner, self.master));
+        self.preview_profile(owner, data, self.eq.profile)
+    }
+
+    /// Preview both stages under the same mixer-file lease.
+    pub fn preview_profile(&mut self, owner: u64, data: &[u8], eq: Equaliser) -> Result<(), Errno> {
+        self.preview_effects(owner, data, eq, self.eq.compressor)
+    }
+
+    /// Validate the complete preview before changing any mixer control.
+    pub fn preview_effects(
+        &mut self,
+        owner: u64,
+        data: &[u8],
+        eq: Equaliser,
+        c: Compressor,
+    ) -> Result<(), Errno> {
+        let (current, original) = self.preview.unwrap_or((owner, self.controls()));
         if current != owner {
             return Err(Errno::EBUSY);
         }
+        let eq = Equaliser::decode(&eq.encode()).ok_or(Errno::EINVAL)?;
+        if !c.valid() {
+            return Err(Errno::EINVAL);
+        }
         self.set_master(data)?;
+        self.eq.set(eq);
+        self.eq.set_compressor(c);
         self.preview = Some((owner, original));
         Ok(())
     }
 
     /// A disconnected controller cannot leave a preview active.
     pub fn release_preview(&mut self, owner: u64) {
+        if self
+            .suspended_preview
+            .is_some_and(|(_, file, _)| file == owner)
+        {
+            self.suspended_preview = None;
+        }
         if let Some((current, original)) = self.preview
             && current == owner
         {
-            self.master = original;
+            self.master = original.levels;
+            self.eq.set(original.eq);
+            self.eq.set_compressor(original.compressor);
             self.preview = None;
         }
     }
 
-    fn apply_master(&self, out: &mut [i16]) {
+    /// Keep software attenuation until the active sink confirms the level.
+    pub fn confirmed_gain(&mut self, level: Option<u8>) {
+        self.hardware_gain = level;
+    }
+
+    fn apply_master(&mut self, out: &mut [i16]) {
+        self.eq.process(out);
         let [level, mute, left, right] = self.master;
         if mute != 0 || level == 0 {
             out.fill(0);
             return;
         }
+        let level = if self.hardware_gain == Some(level) {
+            100
+        } else {
+            level
+        };
         let gain = [left, right].map(|v| i32::from(v) * i32::from(level));
         if gain == [10000, 10000] {
             return;
@@ -440,6 +559,9 @@ impl Mixer {
     /// Close a stream.
     pub fn close(&mut self, id: u64) -> Result<(), Errno> {
         if self.streams.remove(&id).is_some() {
+            if self.streams.is_empty() {
+                self.eq.reset_history();
+            }
             Ok(())
         } else {
             Err(Errno::EBADF)
@@ -814,4 +936,24 @@ impl Mixer {
     pub fn pump_if_null(&mut self) -> u32 {
         if self.auto_pump { self.pump() } else { 0 }
     }
+}
+
+#[test]
+fn confirmed_hardware_gain_keeps_channel_balance_and_mute() {
+    let mut m = Mixer::new();
+    m.set_master(&[50, 0, 100, 50]).unwrap();
+    for (ack, expected) in [
+        (None, [500, 250]),
+        (Some(49), [500, 250]),
+        (Some(50), [1000, 500]),
+    ] {
+        m.confirmed_gain(ack);
+        let mut frame = [1000; 2];
+        m.apply_master(&mut frame);
+        assert_eq!(frame, expected);
+    }
+    m.set_master(&[50, 1, 100, 50]).unwrap();
+    let mut frame = [1000; 2];
+    m.apply_master(&mut frame);
+    assert_eq!(frame, [0; 2]);
 }
