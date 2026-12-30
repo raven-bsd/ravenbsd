@@ -15,13 +15,14 @@ use raven_rt::entry;
 use raven_scheme::{Server, SpinLock};
 
 use crate::handler::PlatHandler;
-use crate::hardware::PiPlatform;
+use crate::hardware::{PiPlatform, SharedMailbox};
+use raven_pi4::bluetooth::ShutdownGpio;
 
 entry!(main);
 
 // Keep the successful probe's exclusive pair with the mailbox owner.
 // The identification thread never holds the mailbox while waiting for HCI.
-static AUX: SpinLock<Option<OwnedAux>> = SpinLock::new(None);
+static AUX: SpinLock<Option<(OwnedAux, SharedMailbox, ShutdownGpio)>> = SpinLock::new(None);
 
 fn main(args: raven_rt::Args) -> i32 {
     if args.get(1) == Some("sdio-probe") {
@@ -135,8 +136,9 @@ fn hardware_backend(
         let mut start = || {
             let aux = OwnedAux::from_grants(grant)?;
             let hz = platform.radio_clock(false)?;
-            *AUX.lock() = Some(aux);
-            raven_rt::thread::spawn(identify_aux, hz as usize, 32 * 1024).inspect_err(|_| {
+            let shutdown = resources.shutdown.ok_or(Errno::ENODEV)?;
+            *AUX.lock() = Some((aux, platform.mailbox.clone(), shutdown));
+            raven_rt::thread::spawn(identify_aux, hz as usize, 512 * 1024).inspect_err(|_| {
                 drop(AUX.lock().take());
             })
         };
@@ -152,7 +154,7 @@ fn hardware_backend(
 }
 
 fn identify_aux(hz: usize) {
-    let Some(mut aux) = AUX.lock().take() else {
+    let Some((mut aux, mut mailbox, shutdown)) = AUX.lock().take() else {
         return;
     };
     match aux.identify(hz as u32, 6_000) {
@@ -165,7 +167,11 @@ fn identify_aux(hz: usize) {
                 }
                 None => console_println!("platd: BT no patch matches version and Local Name"),
             }
-            *AUX.lock() = Some(aux);
+            #[cfg(feature = "bluetooth-service")]
+            if identity.patch.is_some() {
+                aux.run_radio(&mut mailbox, shutdown, hz as u32);
+            }
+            *AUX.lock() = Some((aux, mailbox, shutdown));
         }
         Err(error) => console_println!("platd: AUX identification deferred: {error:?}"),
     }

@@ -1091,7 +1091,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         let is_pty = pty.is_some();
         let master = pty.as_deref().is_some_and(is_pty_master_wire);
         let wire_path = match resolved.abs.as_slice() {
-            b"/dev/dsp" | b"/dev/mixer" if resolved.must_be_dir => return Err(Errno::ENOTDIR),
+            b"/dev/dsp" | b"/dev/mixer" | b"/dev/bluetooth" if resolved.must_be_dir => return Err(Errno::ENOTDIR),
+            b"/dev/bluetooth" => b"plat-bt:control".to_vec(),
             b"/dev/dsp" => b"audio:dsp".to_vec(),
             b"/dev/mixer" => b"audio:master".to_vec(),
             _ => pty.unwrap_or_else(|| file_path(&resolved.abs)),

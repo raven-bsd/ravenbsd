@@ -11,6 +11,9 @@ use raven_driver::{Irq, MmioRegion, PAGE};
 use raven_pi4::bluetooth::{Aux, AuxInterrupt, Error, Identity, ShutdownGpio, probe_identity};
 use raven_plat::Mailbox;
 
+#[cfg(feature = "bluetooth-service")]
+pub mod service;
+
 use crate::{
     recovery::{RecoveryError, recover_bluetooth},
     resources::AuxResources,

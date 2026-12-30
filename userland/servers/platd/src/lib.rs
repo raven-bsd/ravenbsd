@@ -13,6 +13,8 @@ extern crate alloc;
 
 #[cfg(target_os = "none")]
 pub mod aux;
+#[cfg(all(feature = "bluetooth-service", any(test, target_os = "none")))]
+mod control;
 pub mod pins;
 pub mod recovery;
 pub mod resources;

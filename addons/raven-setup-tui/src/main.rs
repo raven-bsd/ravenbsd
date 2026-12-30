@@ -3,6 +3,7 @@
 
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
+mod bluetooth;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -20,6 +21,13 @@ use raven_setup_tui::view::ClientCapabilities;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match dispatch::parse(args) {
+        Ok(Command::Bluetooth(args)) => match bluetooth::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("raven bluetooth: {error}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(Command::Help) => {
             print!("{}", dispatch::usage());
             ExitCode::SUCCESS

@@ -6,6 +6,8 @@
 /// Top-level command selected from argv.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// Pi controller diagnostics.
+    Bluetooth(Vec<String>),
     /// Launch the existing interactive administration centre.
     Setup(Vec<String>),
     /// Run the deterministic service administration commands.
@@ -22,6 +24,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     };
     let rest: Vec<String> = args.collect();
     match first.as_str() {
+        "bluetooth" => Ok(Command::Bluetooth(rest)),
         "setup" => Ok(Command::Setup(rest)),
         "service" => Ok(Command::Service(rest)),
         "help" | "-h" | "--help" => Ok(Command::Help),
@@ -35,6 +38,8 @@ pub fn usage() -> &'static str {
 raven — RavenBSD administration utility
 
 usage:
+  raven bluetooth status|stats|devices|scan [--classic|--ble [--active]]|cancel
+  raven bluetooth bench|baud <115200|230400|460800|921600|1500000>
   raven setup [OPTIONS]
   raven service <command> [ARGS] [--json] [--dry-run] [--yes]
 
