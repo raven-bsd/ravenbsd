@@ -28,7 +28,7 @@ use crate::kprintln;
 use crate::memory::aspace::AddressSpace;
 use crate::memory::frame;
 use crate::memory::paging;
-use crate::memory::root_lifecycle::ROOT_LIFECYCLE;
+use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootIncarnation};
 use crate::memory::table_retire;
 use crate::memory::uspace::{self, UserAddressSpace};
 use crate::process::handle::MemObject;
@@ -47,13 +47,21 @@ const WAIT_NS: u64 = 2_000_000_000;
 static TARGET_READY: AtomicBool = AtomicBool::new(false);
 static TARGET_STOP: AtomicBool = AtomicBool::new(false);
 static TARGET_DONE: AtomicBool = AtomicBool::new(false);
-static TARGET_ACCESS_ARMED: AtomicBool = AtomicBool::new(false);
+static TARGET_ACTIVE_ARM: AtomicBool = AtomicBool::new(false);
+static TARGET_READER_READY: AtomicBool = AtomicBool::new(false);
 static TARGET_ACCESS_FAILED: AtomicBool = AtomicBool::new(false);
-static TARGET_ACCESS_COUNT: AtomicU64 = AtomicU64::new(0);
+static TARGET_PHASE1_ACK: AtomicBool = AtomicBool::new(false);
+static TARGET_PHASE2_ACK: AtomicBool = AtomicBool::new(false);
+static TARGET_ACCESS_PHASE: AtomicU64 = AtomicU64::new(0);
+static TARGET_INCARNATION: AtomicU64 = AtomicU64::new(0);
 static TARGET_ACCESS_VA_A: AtomicU64 = AtomicU64::new(0);
 static TARGET_ACCESS_VALUE_A: AtomicU32 = AtomicU32::new(0);
 static TARGET_ACCESS_VA_B: AtomicU64 = AtomicU64::new(0);
 static TARGET_ACCESS_VALUE_B: AtomicU32 = AtomicU32::new(0);
+
+const TARGET_PHASE_IDLE: u64 = 0;
+const TARGET_PHASE_RETIRE: u64 = 1;
+const TARGET_PHASE_POST_DROP: u64 = 2;
 static TARGET_CPU: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static RACE_READY: AtomicBool = AtomicBool::new(false);
 static RACE_DONE: AtomicBool = AtomicBool::new(false);
@@ -1319,6 +1327,29 @@ fn wait_until(step: u32, mut condition: impl FnMut() -> bool) {
     }
 }
 
+fn target_read_pair() -> bool {
+    let checks = [
+        (
+            TARGET_ACCESS_VA_A.load(Ordering::Acquire),
+            TARGET_ACCESS_VALUE_A.load(Ordering::Acquire),
+        ),
+        (
+            TARGET_ACCESS_VA_B.load(Ordering::Acquire),
+            TARGET_ACCESS_VALUE_B.load(Ordering::Acquire),
+        ),
+    ];
+    for (address, expected) in checks {
+        let Ok(slice) = UserSlice::new(address, 4) else {
+            return false;
+        };
+        let mut bytes = [0u8; 4];
+        if copy_from_user(&mut bytes, slice).is_err() || u32::from_ne_bytes(bytes) != expected {
+            return false;
+        }
+    }
+    true
+}
+
 fn root_target() {
     // On x86-64 keep maskable interrupts disabled while parked: the NMI shootdown path is then
     // the only delivered handler, so a delayed acknowledgement cannot be raced by the pending
@@ -1330,38 +1361,49 @@ fn root_target() {
     }
     TARGET_CPU.store(smp::percpu::this_cpu(), Ordering::Release);
     TARGET_READY.store(true, Ordering::Release);
+    #[cfg(target_arch = "aarch64")]
+    let mut active_irq_flags: Option<u64> = None;
+    let mut served_phase = TARGET_PHASE_IDLE;
     while !TARGET_STOP.load(Ordering::Acquire) {
-        if !TARGET_ACCESS_ARMED.load(Ordering::Acquire) {
+        if !TARGET_ACTIVE_ARM.load(Ordering::Acquire) {
             core::hint::spin_loop();
             continue;
         }
-        let mut ok = true;
-        let checks = [
-            (
-                TARGET_ACCESS_VA_A.load(Ordering::Acquire),
-                TARGET_ACCESS_VALUE_A.load(Ordering::Acquire),
-            ),
-            (
-                TARGET_ACCESS_VA_B.load(Ordering::Acquire),
-                TARGET_ACCESS_VALUE_B.load(Ordering::Acquire),
-            ),
-        ];
-        for (address, expected) in checks {
-            let Ok(slice) = UserSlice::new(address, 4) else {
-                ok = false;
-                break;
-            };
-            let mut bytes = [0u8; 4];
-            if copy_from_user(&mut bytes, slice).is_err() || u32::from_ne_bytes(bytes) != expected {
-                ok = false;
-                break;
+        #[cfg(target_arch = "aarch64")]
+        if active_irq_flags.is_none() {
+            // Keep the fixture reader on this CPU across both coordinated phases so a timer
+            // preemption cannot clear the test handoff gate before the retirement read ack.
+            active_irq_flags = Some(crate::sync::disable_interrupts());
+            TARGET_READER_READY.store(true, Ordering::Release);
+        }
+        #[cfg(target_arch = "x86_64")]
+        TARGET_READER_READY.store(true, Ordering::Release);
+        let phase = TARGET_ACCESS_PHASE.load(Ordering::Acquire);
+        if phase == TARGET_PHASE_RETIRE && served_phase != phase {
+            let incarnation = RootIncarnation::from_raw(TARGET_INCARNATION.load(Ordering::Acquire));
+            if ROOT_LIFECYCLE.is_retiring(incarnation) {
+                if !target_read_pair() {
+                    TARGET_ACCESS_FAILED.store(true, Ordering::Release);
+                }
+                TARGET_PHASE1_ACK.store(true, Ordering::Release);
+                // Release the destruction gate only after the fresh retirement-phase read pair
+                // has completed while the root is still current on this CPU.
+                ROOT_LIFECYCLE.end_handoff(smp::percpu::this_cpu());
+                served_phase = phase;
             }
-        }
-        if ok {
-            TARGET_ACCESS_COUNT.fetch_add(1, Ordering::AcqRel);
+        } else if phase == TARGET_PHASE_POST_DROP && served_phase != phase {
+            if !target_read_pair() {
+                TARGET_ACCESS_FAILED.store(true, Ordering::Release);
+            }
+            TARGET_PHASE2_ACK.store(true, Ordering::Release);
+            served_phase = phase;
         } else {
-            TARGET_ACCESS_FAILED.store(true, Ordering::Release);
+            core::hint::spin_loop();
         }
+    }
+    #[cfg(target_arch = "aarch64")]
+    if let Some(flags) = active_irq_flags {
+        crate::sync::restore_interrupts(flags);
     }
     #[cfg(target_arch = "x86_64")]
     // SAFETY: balances the `cli` above before the kernel thread returns to the scheduler.
@@ -1379,9 +1421,13 @@ fn start_root_target(
     TARGET_READY.store(false, Ordering::Release);
     TARGET_STOP.store(false, Ordering::Release);
     TARGET_DONE.store(false, Ordering::Release);
-    TARGET_ACCESS_ARMED.store(false, Ordering::Release);
+    TARGET_ACTIVE_ARM.store(false, Ordering::Release);
+    TARGET_READER_READY.store(false, Ordering::Release);
     TARGET_ACCESS_FAILED.store(false, Ordering::Release);
-    TARGET_ACCESS_COUNT.store(0, Ordering::Release);
+    TARGET_PHASE1_ACK.store(false, Ordering::Release);
+    TARGET_PHASE2_ACK.store(false, Ordering::Release);
+    TARGET_ACCESS_PHASE.store(TARGET_PHASE_IDLE, Ordering::Release);
+    TARGET_INCARNATION.store(incarnation.raw(), Ordering::Release);
     let thread = match super::selftest_roots::spawn_on_root(
         1,
         "km01-root",
@@ -1531,28 +1577,29 @@ fn test_remote_completion() {
     TARGET_ACCESS_VA_B.store(backing_va, Ordering::Release);
     TARGET_ACCESS_VALUE_B.store(backing_word, Ordering::Release);
     TARGET_ACCESS_FAILED.store(false, Ordering::Release);
-    TARGET_ACCESS_COUNT.store(0, Ordering::Release);
-    TARGET_ACCESS_ARMED.store(true, Ordering::Release);
-    wait_until(206, || {
-        TARGET_ACCESS_COUNT.load(Ordering::Acquire) >= 4
-            || TARGET_ACCESS_FAILED.load(Ordering::Acquire)
-    });
-    let accesses_before = TARGET_ACCESS_COUNT.load(Ordering::Acquire);
-    if accesses_before < 4 || TARGET_ACCESS_FAILED.load(Ordering::Acquire) {
-        fail(207);
-    }
+    TARGET_PHASE1_ACK.store(false, Ordering::Release);
+    TARGET_PHASE2_ACK.store(false, Ordering::Release);
+    TARGET_READER_READY.store(false, Ordering::Release);
+    TARGET_ACCESS_PHASE.store(TARGET_PHASE_IDLE, Ordering::Release);
+    TARGET_ACTIVE_ARM.store(true, Ordering::Release);
+    wait_until(206, || TARGET_READER_READY.load(Ordering::Acquire));
+    let target_cpu = TARGET_CPU.load(Ordering::Acquire);
     let roots_before = uspace::quarantined_roots();
     let tables_before = uspace::quarantined_tables();
     let spaces_before = uspace::quarantined_spaces();
     let free_before_drop = frame::stats().free_bytes;
+    // Hold destruction in the production post-publication departure wait. CPU 1 observes the
+    // retirement marker, performs a fresh acknowledged pair of reads, then releases the gate.
+    ROOT_LIFECYCLE.begin_handoff(target_cpu, root, incarnation);
+    TARGET_ACCESS_PHASE.store(TARGET_PHASE_RETIRE, Ordering::Release);
     drop(space);
-    wait_until(208, || {
-        TARGET_ACCESS_COUNT.load(Ordering::Acquire) >= accesses_before.saturating_add(4)
-            || TARGET_ACCESS_FAILED.load(Ordering::Acquire)
-    });
-    if TARGET_ACCESS_FAILED.load(Ordering::Acquire) {
-        fail(209);
+    if !TARGET_PHASE1_ACK.load(Ordering::Acquire) {
+        fail(207);
     }
+    // Require a distinct fresh pair after drop has returned; the retirement-phase pair cannot
+    // satisfy this phase because the phase is only published here.
+    TARGET_ACCESS_PHASE.store(TARGET_PHASE_POST_DROP, Ordering::Release);
+    wait_until(208, || TARGET_PHASE2_ACK.load(Ordering::Acquire));
     let root_delta = uspace::quarantined_roots().saturating_sub(roots_before);
     let table_delta = uspace::quarantined_tables().saturating_sub(tables_before);
     let space_delta = uspace::quarantined_spaces().saturating_sub(spaces_before);
@@ -1579,23 +1626,21 @@ fn test_remote_completion() {
     {
         fail(213);
     }
-    let accesses_after = TARGET_ACCESS_COUNT.load(Ordering::Acquire);
-    TARGET_ACCESS_ARMED.store(false, Ordering::Release);
-    kprintln!(
-        "km01: root-quarantine ok roots={} tables={}",
-        root_delta,
-        table_delta
-    );
-    kprintln!(
-        "km01: active-root-retention ok spaces={} accesses={}",
-        space_delta,
-        accesses_after
-    );
+    // Disarm only after the post-drop acknowledgement, then join the reader before inspecting
+    // its sticky failure flag and reporting success.
     stop_root_target(root, &target);
+    TARGET_ACTIVE_ARM.store(false, Ordering::Release);
+    TARGET_ACCESS_PHASE.store(TARGET_PHASE_IDLE, Ordering::Release);
+    let retire_ack = TARGET_PHASE1_ACK.load(Ordering::Acquire);
+    let post_ack = TARGET_PHASE2_ACK.load(Ordering::Acquire);
+    let reader_failed = TARGET_ACCESS_FAILED.load(Ordering::Acquire);
     let backing_retained = weak_backing
         .upgrade()
         .is_some_and(|object| object.frame_at(0) == Some(backing_physical));
-    if uspace::retry_quarantined_destruction(incarnation)
+    if reader_failed
+        || !retire_ack
+        || !post_ack
+        || uspace::retry_quarantined_destruction(incarnation)
         || !backing_retained
         || !ROOT_LIFECYCLE.is_retiring(incarnation)
         || ROOT_LIFECYCLE.validate_active_binding(root, incarnation)
@@ -1603,6 +1648,15 @@ fn test_remote_completion() {
     {
         fail(214);
     }
+    kprintln!(
+        "km01: root-quarantine ok roots={} tables={}",
+        root_delta,
+        table_delta
+    );
+    kprintln!(
+        "km01: active-root-retention ok spaces={} retire_ack=1 post_ack=1",
+        space_delta
+    );
     drop(target);
 }
 
