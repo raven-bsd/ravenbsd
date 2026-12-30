@@ -421,6 +421,8 @@ fn production_paths_use_deferred_reclamation_data_pins_and_borrowed_protocol() {
     assert!(robust.contains("backing_lifecycle()"));
     assert!(robust.contains("pin_current_key("));
     assert!(robust.contains("FutexKeyPin"));
+    assert_eq!(robust.matches("bind_detached_futex_word(").count(), 2);
+    assert!(robust.contains("Publication precedes the retirement marker"));
     assert!(robust.contains("fn bind_word("));
     assert!(robust.contains("fn commit_word("));
     assert!(robust.contains("fn owner_died_and_wake("));
@@ -450,6 +452,10 @@ fn production_paths_use_deferred_reclamation_data_pins_and_borrowed_protocol() {
     assert!(uspace.contains("bind_detached_futex_word"));
     assert!(uspace.contains("commit_detached_futex_word"));
     assert!(uspace.contains("FutexWordBinding"));
+    assert!(uspace.contains("CONTAINED_BACKINGS"));
+    assert!(uspace.contains("is_contained_backing_id"));
+    assert!(uspace.contains("ensure_containment_protection"));
+    assert!(uspace.contains("reclaim_with_retirement"));
     assert!(uspace.contains("fn contain_failed_reclaim"));
     assert!(uspace.contains("retry_quarantined_destruction"));
     assert!(uspace.contains("if self.reclaim(false)"));
@@ -475,7 +481,7 @@ fn production_paths_use_deferred_reclamation_data_pins_and_borrowed_protocol() {
     assert!(lifecycle.contains("begin_borrowed_activation"));
     assert!(lifecycle.contains("wait_for_borrow_drain"));
     assert!(lifecycle.contains("borrows: AtomicU32"));
-    assert!(lifecycle.contains("resume_retirement"));
+    assert!(!lifecycle.contains("fn resume_retirement"));
     assert!(!lifecycle.contains("RetirementError::Borrowed"));
     let temporary = include_str!("temporary_root.rs");
     assert!(temporary.contains("issued_by("));

@@ -1180,24 +1180,23 @@ fn supplied_borrow_witness_must_match_issuer_root_and_incarnation_even_when_acti
 }
 
 #[test]
-fn contained_destruction_marker_resumes_once_and_rejects_non_retiring_roots() {
+fn retained_retirement_token_keeps_original_borrow_departure_obligation() {
     let lifecycle = RootLifecycle::new();
     let a = lifecycle.register_root(ROOT_A).expect("register A");
-    assert!(lifecycle.initialize_current(0, ROOT_A, a));
-    assert!(lifecycle.resume_retirement(ROOT_A, a).is_none());
-    let _retained_marker = lifecycle
+    let borrow = lifecycle.borrow_root(ROOT_A, a).expect("active borrow");
+    let retirement = lifecycle
         .begin_retirement(ROOT_A, a)
         .expect("publish retirement marker");
-    assert!(lifecycle.is_retiring(a));
-    assert!(!lifecycle.validate_active_binding(ROOT_A, a));
-    assert!(lifecycle.validate_binding(ROOT_A, a));
-    let resumed = lifecycle
-        .resume_retirement(ROOT_A, a)
-        .expect("resume retained marker");
-    assert_eq!(resumed.root(), ROOT_A);
-    assert_eq!(resumed.incarnation(), a);
-    lifecycle.finish_retirement(resumed);
+    assert!(retirement.had_borrows());
+    drop(borrow);
+    assert_eq!(lifecycle.borrow_count(a), 0);
+    assert!(
+        retirement.had_borrows(),
+        "the original token retains its departure obligation after the last borrow drops"
+    );
+    retirement.wait_for_deferred_reclamation();
+    assert!(retirement.root_inactive());
+    lifecycle.finish_retirement(retirement);
     assert!(!lifecycle.validate_binding(ROOT_A, a));
     assert!(!lifecycle.is_retiring(a));
-    assert!(lifecycle.resume_retirement(ROOT_A, a).is_none());
 }

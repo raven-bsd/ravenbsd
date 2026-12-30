@@ -37,6 +37,48 @@ struct Entry {
 
 static LISTS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
+static BIND_MISS_PAUSE_ARMED: AtomicBool = AtomicBool::new(false);
+static BIND_MISS_PAUSE_REACHED: AtomicBool = AtomicBool::new(false);
+static BIND_MISS_PAUSE_RELEASE: AtomicBool = AtomicBool::new(false);
+
+/// Selftest hook: pause the next detached lookup miss before its retirement-state decision.
+#[allow(dead_code)]
+pub(crate) fn arm_bind_miss_pause() {
+    BIND_MISS_PAUSE_REACHED.store(false, Ordering::SeqCst);
+    BIND_MISS_PAUSE_RELEASE.store(false, Ordering::SeqCst);
+    BIND_MISS_PAUSE_ARMED.store(true, Ordering::SeqCst);
+}
+
+/// True once the armed detached lookup-miss boundary was reached.
+#[allow(dead_code)]
+pub(crate) fn bind_miss_pause_reached() -> bool {
+    BIND_MISS_PAUSE_REACHED.load(Ordering::Acquire)
+}
+
+/// Release a paused detached lookup-miss boundary.
+#[allow(dead_code)]
+pub(crate) fn release_bind_miss_pause() {
+    BIND_MISS_PAUSE_RELEASE.store(true, Ordering::SeqCst);
+}
+
+/// Clear the detached lookup-miss pause after a fixture completes or aborts.
+#[allow(dead_code)]
+pub(crate) fn disarm_bind_miss_pause() {
+    BIND_MISS_PAUSE_ARMED.store(false, Ordering::SeqCst);
+    BIND_MISS_PAUSE_RELEASE.store(true, Ordering::SeqCst);
+    BIND_MISS_PAUSE_REACHED.store(false, Ordering::SeqCst);
+}
+
+fn bind_miss_pause_point() {
+    if !BIND_MISS_PAUSE_ARMED.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    BIND_MISS_PAUSE_REACHED.store(true, Ordering::Release);
+    while !BIND_MISS_PAUSE_RELEASE.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+}
+
 static WORD_PAUSE_ARMED: AtomicBool = AtomicBool::new(false);
 static WORD_PAUSE_REACHED: AtomicBool = AtomicBool::new(false);
 static WORD_PAUSE_RELEASE: AtomicBool = AtomicBool::new(false);
@@ -332,9 +374,25 @@ impl RobustWalker<'_> {
             if let Some(binding) = detached {
                 return Ok(binding);
             }
+            bind_miss_pause_point();
             if !ROOT_LIFECYCLE.validate_binding(self.snapshot.root(), self.snapshot.incarnation())
                 || ROOT_LIFECYCLE.is_retiring(self.snapshot.incarnation())
             {
+                // Publication precedes the retirement marker. A lookup that missed just before
+                // publication releases the table lock before this decision, so repeat the lookup
+                // after observing retirement before treating absence as final.
+                let detached = {
+                    let _backing = crate::memory::uspace::backing_lifecycle();
+                    crate::memory::uspace::bind_detached_futex_word(
+                        self.snapshot.root(),
+                        self.snapshot.incarnation(),
+                        address,
+                        self.snapshot.process_id(),
+                    )?
+                };
+                if let Some(binding) = detached {
+                    return Ok(binding);
+                }
                 return Err(Errno::EFAULT);
             }
             core::hint::spin_loop();

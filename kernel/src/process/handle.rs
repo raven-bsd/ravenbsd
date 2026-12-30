@@ -360,6 +360,9 @@ impl MemObject {
     /// Only the backing index's lease may remain. File mapping drops run
     /// after TLB acknowledgement. A PageIn/Out or failed write is ineligible.
     pub fn inactive_clean(&self) -> bool {
+        if crate::memory::uspace::is_contained_backing_id(self.id) {
+            return false;
+        }
         let state = self.state.lock();
         self.client_refs.load(Ordering::Acquire) == 1
             && !self.borrowed_mappings.is_pinned()
@@ -371,6 +374,9 @@ impl MemObject {
 
     /// Only the index may own the object while starting last-use writeback.
     pub fn next_writeback(&self, cursor: usize) -> Option<usize> {
+        if crate::memory::uspace::is_contained_backing_id(self.id) {
+            return None;
+        }
         let state = self.state.lock();
         if self.client_refs.load(Ordering::Acquire) != 1 || self.borrowed_mappings.is_pinned() {
             return None;
@@ -382,6 +388,9 @@ impl MemObject {
     /// Remove only paired sparse records. Return detached frames to the
     /// allocator after leaving both locks, respecting outstanding usercopy pins.
     pub fn reclaim_inactive(&self, out: &mut [frame::PhysAddr]) -> usize {
+        if crate::memory::uspace::is_contained_backing_id(self.id) {
+            return 0;
+        }
         let mut state = self.state.lock();
         if self.client_refs.load(Ordering::Acquire) != 1 || self.borrowed_mappings.is_pinned() {
             return 0;
@@ -617,6 +626,9 @@ impl MemObject {
     /// beyond the boundary lose their frames and page records. The object's maximum page count
     /// is unchanged so a later grow can fault fresh zero-backed pages.
     pub fn truncate_from(&self, new_size: u64) -> Result<(), Errno> {
+        if crate::memory::uspace::is_contained_backing_id(self.id) {
+            return Err(Errno::EIO);
+        }
         self.set_content_size(new_size);
         self.clear_eof_padding(new_size)?;
         let first = new_size.div_ceil(frame::PAGE_SIZE);

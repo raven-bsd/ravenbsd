@@ -62,6 +62,15 @@ regex = 'km01-a05 +word-boundary-replacement ok$'
 regex = 'km01-a05 +drop-saturation ok$'
 
 [[expect]]
+regex = 'km01-a05 +publication-race ok$'
+
+[[expect]]
+regex = 'km01-a05 +quarantine-backing ok$'
+
+[[expect]]
+regex = 'km01-a05 +quarantine-departure ok$'
+
+[[expect]]
 regex = 'km01-a05 +reader-guard ok$'
 
 [[expect]]

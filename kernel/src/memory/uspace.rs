@@ -191,6 +191,48 @@ pub(crate) fn backing_lifecycle() -> spin::RwLockReadGuard<'static, ()> {
     BACKING_LIFECYCLE.read()
 }
 
+static RETRY_TRANSFER_PAUSE_ARMED: AtomicBool = AtomicBool::new(false);
+static RETRY_TRANSFER_PAUSE_REACHED: AtomicBool = AtomicBool::new(false);
+static RETRY_TRANSFER_PAUSE_RELEASE: AtomicBool = AtomicBool::new(false);
+
+/// Selftest hook: pause the next contained-owner retry after removal from the queue.
+#[allow(dead_code)]
+pub(crate) fn arm_retry_transfer_pause() {
+    RETRY_TRANSFER_PAUSE_REACHED.store(false, Ordering::SeqCst);
+    RETRY_TRANSFER_PAUSE_RELEASE.store(false, Ordering::SeqCst);
+    RETRY_TRANSFER_PAUSE_ARMED.store(true, Ordering::SeqCst);
+}
+
+/// True once the armed retry-transfer boundary was reached.
+#[allow(dead_code)]
+pub(crate) fn retry_transfer_pause_reached() -> bool {
+    RETRY_TRANSFER_PAUSE_REACHED.load(Ordering::Acquire)
+}
+
+/// Release a paused retry-transfer boundary.
+#[allow(dead_code)]
+pub(crate) fn release_retry_transfer_pause() {
+    RETRY_TRANSFER_PAUSE_RELEASE.store(true, Ordering::SeqCst);
+}
+
+/// Clear the retry-transfer pause after a fixture completes or aborts.
+#[allow(dead_code)]
+pub(crate) fn disarm_retry_transfer_pause() {
+    RETRY_TRANSFER_PAUSE_ARMED.store(false, Ordering::SeqCst);
+    RETRY_TRANSFER_PAUSE_RELEASE.store(true, Ordering::SeqCst);
+    RETRY_TRANSFER_PAUSE_REACHED.store(false, Ordering::SeqCst);
+}
+
+fn retry_transfer_pause_point() {
+    if !RETRY_TRANSFER_PAUSE_ARMED.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    RETRY_TRANSFER_PAUSE_REACHED.store(true, Ordering::Release);
+    while !RETRY_TRANSFER_PAUSE_RELEASE.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+}
+
 static REVOKE_PAUSE_ARMED: AtomicBool = AtomicBool::new(false);
 static REVOKE_PAUSE_REACHED: AtomicBool = AtomicBool::new(false);
 static REVOKE_PAUSE_RELEASE: AtomicBool = AtomicBool::new(false);
@@ -613,6 +655,30 @@ static DETACHED_FUTEX_IDENTITIES: Mutex<Vec<DetachedFutexIdentity>> = Mutex::new
 
 fn remove_detached_futex_identity(incarnation: RootIncarnation) {
     DETACHED_FUTEX_IDENTITIES
+        .lock()
+        .retain(|entry| entry.incarnation != incarnation);
+}
+
+/// Backing object ids retained by a failed ordinary destruction owner.
+struct ContainedBackingEntry {
+    root: u64,
+    incarnation: RootIncarnation,
+    object_ids: Vec<u64>,
+}
+
+/// Independent of the quarantine queue so protection survives owner removal for retry.
+static CONTAINED_BACKINGS: Mutex<Vec<ContainedBackingEntry>> = Mutex::new(Vec::new());
+
+/// True while a contained destruction owner still retains `object_id`.
+pub(crate) fn is_contained_backing_id(object_id: u64) -> bool {
+    CONTAINED_BACKINGS
+        .lock()
+        .iter()
+        .any(|entry| entry.object_ids.contains(&object_id))
+}
+
+fn clear_containment_protection(incarnation: RootIncarnation) {
+    CONTAINED_BACKINGS
         .lock()
         .retain(|entry| entry.incarnation != incarnation);
 }
@@ -1178,6 +1244,47 @@ impl UserAddressSpace {
         }
         table.push(identity);
         true
+    }
+
+    /// Continuously protect every retained object mapping from backing revocation/truncation.
+    /// Caller holds backing read exclusion so a concurrent revoke sees either the ledger entry
+    /// or the acquired mapping pins with no gap during ownership transfer.
+    fn ensure_containment_protection(&self) {
+        let root = self.aspace.root().0;
+        let incarnation = self.aspace.root_incarnation();
+        if CONTAINED_BACKINGS
+            .lock()
+            .iter()
+            .any(|entry| entry.root == root && entry.incarnation == incarnation)
+        {
+            return;
+        }
+        let mut object_ids = Vec::new();
+        if object_ids.try_reserve_exact(self.objects.len()).is_err() {
+            crate::arch::halt();
+        }
+        for mapping in &self.objects {
+            let id = mapping.object.id();
+            if !object_ids.contains(&id) {
+                object_ids.push(id);
+            }
+        }
+        let mut table = CONTAINED_BACKINGS.lock();
+        if table
+            .iter()
+            .any(|entry| entry.root == root && entry.incarnation == incarnation)
+        {
+            return;
+        }
+        if table.try_reserve(1).is_err() {
+            drop(table);
+            crate::arch::halt();
+        }
+        table.push(ContainedBackingEntry {
+            root,
+            incarnation,
+            object_ids,
+        });
     }
 
     /// Alias ranges represented by this address space's live object mappings.
@@ -3801,12 +3908,10 @@ impl UserAddressSpace {
     }
 
     /// Pin live object mappings so backing shrink/reclamation cannot free them while deferred
-    /// destruction waits for admitted borrowers to finish and restore.
+    /// destruction waits for admitted borrowers to finish and restore. Caller holds backing read
+    /// exclusion so pin acquisition and containment-ledger transfer are one protected step.
     fn pin_object_mappings(&mut self) -> bool {
         let incarnation = self.root_incarnation();
-        // Serialize pin admission with an in-flight backing revocation before taking pins;
-        // a writer that already passed its pin check cannot interleave and truncate after us.
-        let _lifecycle = backing_lifecycle();
         if !ROOT_LIFECYCLE.claim_mapping_pin(incarnation) {
             return false;
         }
@@ -3838,32 +3943,40 @@ impl UserAddressSpace {
     /// outside all process/address-space locks for admitted borrowers and CPU departure, free data,
     /// then retire the root. Returns false without freeing ownership if pin or switch fails closed.
     fn reclaim(&mut self, switch_to_kernel: bool) -> bool {
-        self.reclaim_internal(switch_to_kernel, false)
+        let mut pending_retirement = None;
+        self.reclaim_with_retirement(switch_to_kernel, &mut pending_retirement)
     }
 
-    fn reclaim_internal(&mut self, switch_to_kernel: bool, resume_owned_marker: bool) -> bool {
+    fn reclaim_with_retirement(
+        &mut self,
+        switch_to_kernel: bool,
+        pending_retirement: &mut Option<crate::memory::root_lifecycle::Retirement<'static>>,
+    ) -> bool {
         let root = self.aspace.root().0;
         let incarnation = self.aspace.root_incarnation();
-        // Publish the actual mapping tree before retirement intent so a borrower resolving a
-        // detached root can bind B rather than its stale initial snapshot. Pin mappings before
-        // publishing intent so backing revocation cannot free a mapped frame while destruction
-        // waits for admitted borrowers.
-        if !self.publish_detached_futex_identity() || !self.pin_object_mappings() {
-            return false;
+        // Publish the actual mapping tree and acquire mapping pins under one backing read.
+        // If either fails, register containment protection before the read is released so
+        // revocation cannot observe an unpinned gap during ownership transfer.
+        {
+            let _lifecycle = backing_lifecycle();
+            if !self.publish_detached_futex_identity() || !self.pin_object_mappings() {
+                self.ensure_containment_protection();
+                return false;
+            }
+            // Pins now cover every retained mapping and remain held through destruction, so the
+            // containment ledger can be removed without opening a revoke window.
+            clear_containment_protection(incarnation);
         }
         let retirement: Option<crate::memory::root_lifecycle::Retirement<'static>> =
-            match ROOT_LIFECYCLE.begin_retirement(root, incarnation) {
-                Ok(retirement) => Some(retirement),
-                Err(crate::memory::root_lifecycle::RetirementError::AlreadyRetiring)
-                    if resume_owned_marker =>
-                {
-                    ROOT_LIFECYCLE.resume_retirement(root, incarnation)
-                }
-                Err(_) => None,
+            if let Some(retirement) = pending_retirement.take() {
+                Some(retirement)
+            } else {
+                ROOT_LIFECYCLE.begin_retirement(root, incarnation).ok()
             };
         if switch_to_kernel && !try_activate_kernel_space() {
             // Keep the owner, data, pins and any published marker retained fail-stop. The
             // caller must not release protection while this address space may still be installed.
+            *pending_retirement = retirement;
             return false;
         }
         if let Some(retirement) = retirement.as_ref() {
@@ -4392,7 +4505,7 @@ impl UserAddressSpace {
 struct QuarantinedSpace {
     root: u64,
     incarnation: RootIncarnation,
-    marker_owned: bool,
+    retirement: Option<crate::memory::root_lifecycle::Retirement<'static>>,
     owner: UserAddressSpace,
 }
 
@@ -4428,8 +4541,13 @@ impl UserAddressSpace {
     fn contain_failed_reclaim(&mut self) {
         let root = self.aspace.root().0;
         let incarnation = self.aspace.root_incarnation();
-        // Abandoning the marker intentionally leaves the incarnation retiring/inaccessible.
-        let marker_owned = ROOT_LIFECYCLE.begin_retirement(root, incarnation).is_ok();
+        {
+            let _lifecycle = backing_lifecycle();
+            self.ensure_containment_protection();
+        }
+        // Retain the original retirement token (including its original had_borrows departure
+        // obligation) for the full containment and retry lifetime.
+        let retirement = ROOT_LIFECYCLE.begin_retirement(root, incarnation).ok();
         let mut table = QUARANTINED_SPACES.lock();
         if table.try_reserve(1).is_err() {
             drop(table);
@@ -4439,7 +4557,7 @@ impl UserAddressSpace {
         table.push(QuarantinedSpace {
             root,
             incarnation,
-            marker_owned,
+            retirement,
             owner,
         });
     }
@@ -4448,10 +4566,9 @@ impl UserAddressSpace {
 fn requarantine_space(
     root: u64,
     incarnation: RootIncarnation,
-    marker_owned: bool,
+    retirement: Option<crate::memory::root_lifecycle::Retirement<'static>>,
     owner: UserAddressSpace,
 ) {
-    let _ = ROOT_LIFECYCLE.begin_retirement(root, incarnation);
     let mut table = QUARANTINED_SPACES.lock();
     if table.try_reserve(1).is_err() {
         drop(table);
@@ -4461,7 +4578,7 @@ fn requarantine_space(
     table.push(QuarantinedSpace {
         root,
         incarnation,
-        marker_owned,
+        retirement,
         owner,
     });
 }
@@ -4485,21 +4602,22 @@ pub(crate) fn retry_quarantined_destruction(incarnation: RootIncarnation) -> boo
         };
         table.remove(index)
     };
+    retry_transfer_pause_point();
     let QuarantinedSpace {
         root,
         incarnation: entry_incarnation,
-        marker_owned,
+        mut retirement,
         owner,
     } = entry;
     let mut owner = core::mem::ManuallyDrop::new(owner);
-    if owner.reclaim_internal(false, marker_owned) {
+    if owner.reclaim_with_retirement(false, &mut retirement) {
         owner.drop_empty_storage();
         true
     } else {
         // SAFETY: reclaim failed before consuming the inner root owner; restore the complete
-        // owner to containment without running its destructor twice.
+        // owner and original retirement token without running its destructor twice.
         let owner = unsafe { core::mem::ManuallyDrop::take(&mut owner) };
-        requarantine_space(root, entry_incarnation, marker_owned, owner);
+        requarantine_space(root, entry_incarnation, retirement, owner);
         false
     }
 }
@@ -4557,7 +4675,10 @@ impl Drop for ObjectMapping {
 /// address space is edited at a time; the lock is dropped before the root-scoped shootdown.
 pub fn revoke_backing_pages(object: &Arc<MemObject>, new_size: u64) -> Result<(), Errno> {
     let _lifecycle = BACKING_LIFECYCLE.write();
-    if table_retire::has_quarantined_mapping(object) || object.has_borrowed_mapping() {
+    if table_retire::has_quarantined_mapping(object)
+        || object.has_borrowed_mapping()
+        || is_contained_backing_id(object.id())
+    {
         return Err(Errno::EIO);
     }
     revoke_pause_point();
