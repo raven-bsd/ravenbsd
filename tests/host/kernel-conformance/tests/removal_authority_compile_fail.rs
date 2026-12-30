@@ -217,6 +217,7 @@ mod memory {{
         ) {{}}
         pub fn pending_from_sealed(_sealed: SealedRemoval) -> Result<PendingTableRetirement, QuarantinedTables> {{ Ok(PendingTableRetirement) }}
         pub fn abandon_owner(_tables: Option<DetachedTables>, _lease: Option<RootLease<'static>>) -> QuarantinedTables {{ QuarantinedTables }}
+        pub fn quarantine_exceptional_table(_frame: raven_rmm::PhysAddr) -> bool {{ false }}
     }}
     #[path = {:?}]
     pub mod aspace;
@@ -351,7 +352,11 @@ mod memory {{
         pub fn mark_table_detached_for_removal<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
         pub fn mark_table_reattached(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
         pub fn free_frame(_frame: PhysAddr) -> Result<(), ()> {{ Ok(()) }}
+        pub fn quarantine_table_frame(_frame: PhysAddr) -> bool {{ false }}
         pub fn phys_to_virt(_frame: PhysAddr) -> *mut u8 {{ core::ptr::null_mut() }}
+    }}
+    pub mod table_retire {{
+        pub fn quarantine_exceptional_table(_frame: raven_rmm::PhysAddr) -> bool {{ false }}
     }}
 }}
 #[path = {:?}]
@@ -502,7 +507,11 @@ mod memory {{
         pub fn mark_table_detached_for_removal<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
         pub fn mark_table_reattached(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
         pub fn free_frame(_frame: PhysAddr) -> Result<(), ()> {{ Ok(()) }}
+        pub fn quarantine_table_frame(_frame: PhysAddr) -> bool {{ false }}
         pub fn phys_to_virt(_frame: PhysAddr) -> *mut u8 {{ core::ptr::null_mut() }}
+    }}
+    pub mod table_retire {{
+        pub fn quarantine_exceptional_table(_frame: raven_rmm::PhysAddr) -> bool {{ false }}
     }}
 }}
 mod paging {{
@@ -778,7 +787,9 @@ pub mod memory {{
             ) -> crate::memory::paging::DetachStep {{
                 crate::memory::paging::DetachStep::Continue
             }}
+            pub fn reserve_detached_identity(&mut self) -> bool {{ true }}
         }}
+        pub fn quarantine_exceptional_table(_frame: raven_rmm::PhysAddr) -> bool {{ false }}
     }}
     pub mod frame {{
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -810,6 +821,7 @@ pub mod memory {{
         pub fn mark_table_detached<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
         pub fn mark_table_detached_for_removal<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
         pub fn mark_table_reattached(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
+        pub fn quarantine_table_frame(_frame: PhysAddr) -> bool {{ false }}
         pub fn alloc_zeroed_frame() -> Option<PhysAddr> {{ None }}
         pub fn free_frame(_frame: PhysAddr) -> Result<(), ()> {{ Ok(()) }}
         pub fn free_range(_base: u64, _len: u64) -> u64 {{ 0 }}

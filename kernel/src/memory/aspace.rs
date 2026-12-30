@@ -142,10 +142,14 @@ impl AddressSpace {
         let incarnation = match ROOT_LIFECYCLE.register_root(root.0) {
             Ok(incarnation) => incarnation,
             Err(_) => {
-                let _ = crate::memory::frame::free_unlinked_table_frame(
+                if crate::memory::frame::free_unlinked_table_frame(
                     crate::memory::frame::PhysAddr(root.0),
                     token,
-                );
+                )
+                .is_err()
+                {
+                    let _ = table_retire::quarantine_exceptional_table(root);
+                }
                 return Err(MapError::OutOfFrames);
             }
         };
@@ -153,6 +157,7 @@ impl AddressSpace {
             let _ = ROOT_LIFECYCLE
                 .begin_retirement(root.0, incarnation)
                 .map(|retirement| ROOT_LIFECYCLE.finish_retirement(retirement));
+            let _ = table_retire::quarantine_exceptional_table(root);
             return Err(MapError::OutOfFrames);
         }
         Ok(Self {
@@ -170,7 +175,9 @@ impl AddressSpace {
         let incarnation = match ROOT_LIFECYCLE.register_root(root.0) {
             Ok(incarnation) => incarnation,
             Err(_) => {
-                let _ = crate::memory::frame::free_unlinked_table_frame(root, token);
+                if crate::memory::frame::free_unlinked_table_frame(root, token).is_err() {
+                    let _ = table_retire::quarantine_exceptional_table(PhysAddr(root.0));
+                }
                 return Err(MapError::OutOfFrames);
             }
         };
@@ -178,6 +185,7 @@ impl AddressSpace {
             let _ = ROOT_LIFECYCLE
                 .begin_retirement(root.0, incarnation)
                 .map(|retirement| ROOT_LIFECYCLE.finish_retirement(retirement));
+            let _ = table_retire::quarantine_exceptional_table(PhysAddr(root.0));
             return Err(MapError::OutOfFrames);
         }
         Ok(Self {

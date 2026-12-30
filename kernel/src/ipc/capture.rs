@@ -396,7 +396,10 @@ impl Drop for OwnedFrames {
             }
             let taken = chunk.len();
             if let Some(slice) = batch.get(..taken) {
-                let _ = frame::free_batch(slice);
+                let result = frame::free_batch(slice);
+                if !result.rejected.is_empty() {
+                    table_retire::quarantine_rejected_frames(result.rejected);
+                }
             }
             CAPTURE_FRAMES.fetch_sub(taken as u64, Ordering::AcqRel);
         }

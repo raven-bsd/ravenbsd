@@ -1104,24 +1104,46 @@ fn entry_is_child<E: Encoding>(entry: Entry, level: u8) -> bool {
     E::is_present(entry.raw()) && E::is_table(entry.raw(), level)
 }
 
+/// Complete or partial count of the attached table tree under a retirement context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TableTreeCount {
+    pub(crate) tables: u64,
+    pub(crate) complete: bool,
+}
+
+impl TableTreeCount {
+    const fn new() -> Self {
+        Self {
+            tables: 1,
+            complete: true,
+        }
+    }
+
+    fn add(&mut self, child: Self) {
+        self.tables = self.tables.saturating_add(child.tables);
+        self.complete = self.complete && child.complete;
+    }
+}
+
 fn count_table_tree<E: Encoding>(
     table_phys: PhysAddr,
     level: u8,
     memory: &KernelPhysMemory,
-) -> u64 {
+) -> TableTreeCount {
     let table = PageTable::new(table_phys, level);
-    let mut count = 1u64;
+    let mut result = TableTreeCount::new();
     if level == 0 {
-        return count;
+        return result;
     }
     let mut index = 0usize;
     while index < raven_rmm::PAGE_ENTRIES {
         let Some(entry) = table.entry_acquire(memory, index) else {
+            result.complete = false;
             index = index.saturating_add(1);
             continue;
         };
         if entry_is_child::<E>(entry, table.level()) {
-            count = count.saturating_add(count_table_tree::<E>(
+            result.add(count_table_tree::<E>(
                 entry.address(),
                 level.saturating_sub(1),
                 memory,
@@ -1129,26 +1151,30 @@ fn count_table_tree<E: Encoding>(
         }
         index = index.saturating_add(1);
     }
-    count
+    result
 }
 
-/// Count the root and all attached child tables for a validated retirement context.
+/// Count the root and all readable attached child tables for a validated retirement context.
+///
+/// `complete` is false when any node could not be read; callers must retain the complete tree
+/// without detaching or releasing from an incomplete count.
 pub(crate) fn count_user_table_tree<E: Encoding>(
     context: &crate::memory::table_retire::RootRetirementContext<'_>,
-) -> u64 {
+) -> TableTreeCount {
     let root = context.root();
     let root_entries = context.root_entries();
     let (_, memory, _) = backend::new_components();
     let root_table = PageTable::new(root, E::PAGE_LEVELS.saturating_sub(1) as u8);
-    let mut count = 1u64;
+    let mut result = TableTreeCount::new();
     let mut index = 0usize;
     while index < root_entries {
         let Some(entry) = root_table.entry_acquire(&memory, index) else {
+            result.complete = false;
             index = index.saturating_add(1);
             continue;
         };
         if entry_is_child::<E>(entry, root_table.level()) {
-            count = count.saturating_add(count_table_tree::<E>(
+            result.add(count_table_tree::<E>(
                 entry.address(),
                 root_table.level().saturating_sub(1),
                 &memory,
@@ -1156,7 +1182,7 @@ pub(crate) fn count_user_table_tree<E: Encoding>(
         }
         index = index.saturating_add(1);
     }
-    count
+    result
 }
 
 /// Decision returned by the validated retirement context for one child table.
@@ -1164,10 +1190,37 @@ pub(crate) fn count_user_table_tree<E: Encoding>(
 pub(crate) enum DetachStep {
     /// Child retained and accounted in the retirement context; continue the walk.
     Continue,
-    /// Detachment failed; restore the parent link and mark the walk incomplete.
-    Rollback,
+    /// The child identity was retained but the walk must stop and quarantine the root.
+    Incomplete,
     /// Stop the walk immediately after accounting for this child (selftest fault injection).
     Halt,
+}
+
+static TEST_DETACH_UNLINK_FAILURE: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn test_arm_detach_unlink_failure(physical: PhysAddr) {
+    TEST_DETACH_UNLINK_FAILURE.store(physical.0, Ordering::Release);
+}
+
+pub(crate) fn test_disarm_detach_unlink_failure() {
+    TEST_DETACH_UNLINK_FAILURE.store(0, Ordering::Release);
+}
+
+fn test_detach_unlink_failed(physical: PhysAddr) -> bool {
+    let target = TEST_DETACH_UNLINK_FAILURE.load(Ordering::Acquire);
+    target != 0
+        && target == physical.0
+        && TEST_DETACH_UNLINK_FAILURE
+            .compare_exchange(target, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+}
+
+pub(crate) fn test_arm_table_read_failure(physical: PhysAddr) {
+    backend::test_arm_table_read_failure(physical.0);
+}
+
+pub(crate) fn test_disarm_table_read_failure() {
+    backend::test_disarm_table_read_failure();
 }
 
 fn detach_user_subtree_inner<E: Encoding>(
@@ -1191,29 +1244,39 @@ fn detach_user_subtree_inner<E: Encoding>(
         };
         if entry_is_child::<E>(entry, table.level()) {
             let child = entry.address();
-            if table.set_entry(memory, index, Entry::from_raw(0)) {
-                let child_level = level.saturating_sub(1);
-                if detach_user_subtree_inner::<E>(
-                    child,
-                    child_level,
-                    raven_rmm::PAGE_ENTRIES,
-                    memory,
-                    context,
-                ) {
-                    match context.accept_detached(child) {
-                        DetachStep::Continue => {}
-                        DetachStep::Rollback => {
-                            let _ = table.set_entry_release(memory, index, entry);
-                            complete = false;
-                        }
-                        DetachStep::Halt => return false,
-                    }
-                } else {
-                    let _ = table.set_entry_release(memory, index, entry);
-                    complete = false;
-                }
-            } else {
+            let child_level = level.saturating_sub(1);
+            // Walk the child subtree while its parent link is still attached. If any descendant
+            // is unreadable or cannot be accepted, the child remains reachable from the root and
+            // the incomplete walk retains the whole tree; no post-unlink restoration is needed.
+            if !detach_user_subtree_inner::<E>(
+                child,
+                child_level,
+                raven_rmm::PAGE_ENTRIES,
+                memory,
+                context,
+            ) {
                 complete = false;
+                index = index.saturating_add(1);
+                continue;
+            }
+            // Reserve the exact child identity before clearing the parent link so acceptance
+            // after unlinking cannot require allocation or lose an unrecorded frame.
+            if !context.reserve_detached_identity() {
+                complete = false;
+                index = index.saturating_add(1);
+                continue;
+            }
+            if test_detach_unlink_failed(table.phys())
+                || !table.set_entry(memory, index, Entry::from_raw(0))
+            {
+                complete = false;
+                index = index.saturating_add(1);
+                continue;
+            }
+            match context.accept_detached(child) {
+                DetachStep::Continue => {}
+                DetachStep::Incomplete => complete = false,
+                DetachStep::Halt => return false,
             }
         }
         index = index.saturating_add(1);

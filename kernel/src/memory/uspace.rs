@@ -191,6 +191,24 @@ pub(crate) fn backing_lifecycle() -> spin::RwLockReadGuard<'static, ()> {
     BACKING_LIFECYCLE.read()
 }
 
+static TEST_RETIREMENT_RESERVATION_FAILURE: AtomicBool = AtomicBool::new(false);
+
+/// Selftest hook: fail the next retirement preflight reservation before any mutation.
+#[allow(dead_code)]
+pub(crate) fn test_arm_retirement_reservation_failure() {
+    TEST_RETIREMENT_RESERVATION_FAILURE.store(true, Ordering::Release);
+}
+
+/// Disarm the pre-mutation reservation failure injection.
+#[allow(dead_code)]
+pub(crate) fn test_disarm_retirement_reservation_failure() {
+    TEST_RETIREMENT_RESERVATION_FAILURE.store(false, Ordering::Release);
+}
+
+fn test_retirement_reservation_failed() -> bool {
+    TEST_RETIREMENT_RESERVATION_FAILURE.swap(false, Ordering::AcqRel)
+}
+
 static RETRY_TRANSFER_PAUSE_ARMED: AtomicBool = AtomicBool::new(false);
 static RETRY_TRANSFER_PAUSE_REACHED: AtomicBool = AtomicBool::new(false);
 static RETRY_TRANSFER_PAUSE_RELEASE: AtomicBool = AtomicBool::new(false);
@@ -1602,7 +1620,11 @@ impl UserAddressSpace {
                     }
                     Err(error) => {
                         // The mapper removes its own partial transaction; the frames stay ours.
-                        freed = freed.saturating_add(frame::free_batch(allocated_frames) as u64);
+                        let result = frame::free_batch(allocated_frames);
+                        freed = freed.saturating_add(result.freed as u64);
+                        if !result.rejected.is_empty() {
+                            table_retire::quarantine_rejected_frames(result.rejected);
+                        }
                         failure = Some(map_errno(error));
                         break;
                     }
@@ -2862,6 +2884,28 @@ impl UserAddressSpace {
         self.bump_generation();
     }
 
+    fn reserve_unmap_storage(
+        &mut self,
+        start: u64,
+        len: u64,
+        pages: u64,
+        to_free: &mut Vec<u64>,
+    ) -> Result<(), Errno> {
+        if test_retirement_reservation_failed() {
+            return Err(Errno::ENOMEM);
+        }
+        self.vmas.prepare_remove(start, len).map_err(vma_errno)?;
+        self.objects.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        self.inherit.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        self.mmio.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        self.dma.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        let slots = usize::try_from(pages).map_err(|_| Errno::ENOMEM)?;
+        to_free
+            .try_reserve_exact(slots)
+            .map_err(|_| Errno::ENOMEM)?;
+        Ok(())
+    }
+
     pub fn unmap(&mut self, start: u64, len: u64) -> Result<UnmapDeferred, Errno> {
         if len == 0 || !start.is_multiple_of(PAGE_SIZE) || !len.is_multiple_of(PAGE_SIZE) {
             return Err(Errno::EINVAL);
@@ -2925,6 +2969,10 @@ impl UserAddressSpace {
                     page = page.saturating_add(1);
                 }
             }
+            // Reserve every retirement collection and side-table split before the first
+            // detachment or PTE mutation. Allocation failure therefore leaves the mapping owner,
+            // table tree and payload untouched and reports ENOMEM.
+            self.reserve_unmap_storage(start, len, pages, &mut to_free)?;
             // Bind ownership to this root incarnation and range before the first detach.
             let mut owner = match table_retire::RemovalOwner::begin(&self.aspace, start, len) {
                 Some(owner) => owner,
@@ -2942,9 +2990,15 @@ impl UserAddressSpace {
                     table_retire::quarantine_unmap(to_free, mappings, tables);
                     return Err(Errno::EINVAL);
                 };
-                let Some((physical, _, _)) =
-                    self.aspace.mapper().map_err(map_errno)?.translate(virt)
-                else {
+                let translated = match self.aspace.mapper() {
+                    Ok(mut mapper) => mapper.translate(virt),
+                    Err(error) => {
+                        let tables = owner.abandon();
+                        table_retire::quarantine_unmap(to_free, mappings, tables);
+                        return Err(map_errno(error));
+                    }
+                };
+                let Some((physical, _, _)) = translated else {
                     page = page.saturating_add(1);
                     continue;
                 };
@@ -4187,7 +4241,6 @@ impl UserAddressSpace {
         let tail = new_size % PAGE_SIZE;
         let mut range_start = u64::MAX;
         let mut range_end = 0u64;
-        let mut private_tails: Vec<(u64, usize)> = Vec::new();
         let mut scope_start = u64::MAX;
         let mut scope_end = 0u64;
         for mapping in self
@@ -4207,8 +4260,40 @@ impl UserAddressSpace {
             return Ok(None);
         }
         let scope_len = scope_end.saturating_sub(scope_start);
+        // Reserve every retirement vector before the first PTE detach. The loop below emits at
+        // most one mapping entry per object mapping, one private-tail entry per mapping, and one
+        // owned frame per visited full page.
+        let mut mapping_count = 0usize;
+        let mut max_pages = 0usize;
+        for mapping in self
+            .objects
+            .iter()
+            .filter(|mapping| mapping.object.id() == object_id)
+        {
+            mapping_count = mapping_count.saturating_add(1);
+            let map_end = mapping.offset.saturating_add(mapping.len);
+            let map_first = mapping.offset / PAGE_SIZE;
+            let map_last = map_end.div_ceil(PAGE_SIZE);
+            let start_page = map_first.max(first);
+            let pages =
+                usize::try_from(map_last.saturating_sub(start_page)).map_err(|_| Errno::ENOMEM)?;
+            max_pages = max_pages.checked_add(pages).ok_or(Errno::ENOMEM)?;
+        }
+        if test_retirement_reservation_failed() {
+            return Err(Errno::ENOMEM);
+        }
         let mut frames = Vec::new();
         let mut mappings = Vec::new();
+        let mut private_tails: Vec<(u64, usize)> = Vec::new();
+        frames
+            .try_reserve_exact(max_pages)
+            .map_err(|_| Errno::ENOMEM)?;
+        mappings
+            .try_reserve_exact(mapping_count)
+            .map_err(|_| Errno::ENOMEM)?;
+        private_tails
+            .try_reserve_exact(mapping_count)
+            .map_err(|_| Errno::ENOMEM)?;
         let mut owner: Option<table_retire::RemovalOwner> = None;
         for mapping in self
             .objects
@@ -4238,9 +4323,16 @@ impl UserAddressSpace {
                     table_retire::quarantine_unmap(frames, mappings, tables);
                     return Err(Errno::EINVAL);
                 };
-                let translated = {
-                    let mut mapper = self.aspace.mapper().map_err(map_errno)?;
-                    mapper.translate(virt)
+                let translated = match self.aspace.mapper() {
+                    Ok(mut mapper) => mapper.translate(virt),
+                    Err(error) => {
+                        let tables = owner
+                            .take()
+                            .map(table_retire::RemovalOwner::abandon)
+                            .unwrap_or_else(table_retire::QuarantinedTables::empty);
+                        table_retire::quarantine_unmap(frames, mappings, tables);
+                        return Err(map_errno(error));
+                    }
                 };
                 if let Some((physical, _, _)) = translated {
                     if owner.is_none() {
@@ -4300,13 +4392,24 @@ impl UserAddressSpace {
                     let Some(address) = mapping.start.checked_add(offset) else {
                         continue;
                     };
-                    if let Some(virt) = VirtAddr::new(address)
-                        && let Some((physical, _, _)) =
-                            self.aspace.mapper().map_err(map_errno)?.translate(virt)
-                        && mapping.object.frame_at(page) != Some(physical.0)
-                    {
-                        private_tails
-                            .push((physical.0, usize::try_from(tail).unwrap_or(usize::MAX)));
+                    if let Some(virt) = VirtAddr::new(address) {
+                        let translated = match self.aspace.mapper() {
+                            Ok(mut mapper) => mapper.translate(virt),
+                            Err(error) => {
+                                let tables = owner
+                                    .take()
+                                    .map(table_retire::RemovalOwner::abandon)
+                                    .unwrap_or_else(table_retire::QuarantinedTables::empty);
+                                table_retire::quarantine_unmap(frames, mappings, tables);
+                                return Err(map_errno(error));
+                            }
+                        };
+                        if let Some((physical, _, _)) = translated
+                            && mapping.object.frame_at(page) != Some(physical.0)
+                        {
+                            private_tails
+                                .push((physical.0, usize::try_from(tail).unwrap_or(usize::MAX)));
+                        }
                     }
                 }
             }
@@ -5101,6 +5204,7 @@ fn vma_errno(error: VmaError) -> Errno {
         VmaError::Overlap => Errno::EEXIST,
         VmaError::Unmapped => Errno::EINVAL,
         VmaError::AuthorityExceeded => Errno::EACCES,
+        VmaError::OutOfMemory => Errno::ENOMEM,
         _ => Errno::EINVAL,
     }
 }

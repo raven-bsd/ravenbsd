@@ -57,6 +57,7 @@ struct QuarantineRecord {
     tables: DetachedTables,
     detached_tables: Option<Vec<PhysAddr>>,
     rejected_tables: frame::RejectedTableBatch,
+    rejected_frames: frame::RejectedFrameBatch,
 }
 
 impl QuarantineRecord {
@@ -68,6 +69,7 @@ impl QuarantineRecord {
             tables: DetachedTables::empty(),
             detached_tables: None,
             rejected_tables: frame::RejectedTableBatch::new(),
+            rejected_frames: frame::RejectedFrameBatch::new(),
         }
     }
 
@@ -78,6 +80,7 @@ impl QuarantineRecord {
             && self.tables.is_empty()
             && self.detached_tables.is_none()
             && self.rejected_tables.is_empty()
+            && self.rejected_frames.is_empty()
     }
 }
 
@@ -142,6 +145,8 @@ static QUARANTINED_FRAMES: AtomicU64 = AtomicU64::new(0);
 static QUARANTINED_TABLES: AtomicU64 = AtomicU64::new(0);
 static QUARANTINED_RANGES: AtomicU64 = AtomicU64::new(0);
 static QUARANTINED_ROOTS: AtomicU64 = AtomicU64::new(0);
+static REJECTED_TABLE_IDENTITIES: AtomicU64 = AtomicU64::new(0);
+static REJECTED_FRAME_IDENTITIES: AtomicU64 = AtomicU64::new(0);
 static OVERFLOW_RECORDS: AtomicU64 = AtomicU64::new(0);
 static OVERFLOW_FRAMES: AtomicU64 = AtomicU64::new(0);
 static OVERFLOW_TABLES: AtomicU64 = AtomicU64::new(0);
@@ -217,6 +222,33 @@ pub fn quarantined_roots() -> u64 {
     QUARANTINED_ROOTS.load(Ordering::Acquire)
 }
 
+/// Exact table-rejection identities recorded with per-frame dispositions.
+pub(crate) fn rejected_table_identities() -> u64 {
+    REJECTED_TABLE_IDENTITIES.load(Ordering::Acquire)
+}
+
+/// Exact ordinary-frame rejection identities recorded with per-frame dispositions.
+pub(crate) fn rejected_frame_identities() -> u64 {
+    REJECTED_FRAME_IDENTITIES.load(Ordering::Acquire)
+}
+
+/// True when the ledger retains the exact table frame identity in any quarantine record.
+pub(crate) fn quarantined_table_contains(frame: PhysAddr) -> bool {
+    let ledger = LEDGER.lock();
+    ledger.records.iter().any(|record| {
+        record.tables.contains_frame(frame)
+            || record
+                .detached_tables
+                .as_ref()
+                .is_some_and(|frames| frames.contains(&frame))
+            || record
+                .rejected_tables
+                .as_slice()
+                .iter()
+                .any(|candidate| candidate.0 == frame.0)
+    }) || ledger.roots.iter().any(|root| root.root == frame)
+}
+
 /// Failed records that did not fit in the fixed ledger slots and were deliberately retained
 /// outside a ledger slot.
 pub fn overflow_records() -> u64 {
@@ -290,6 +322,7 @@ pub(crate) fn quarantine_unmap(
         tables,
         detached_tables: None,
         rejected_tables: frame::RejectedTableBatch::new(),
+        rejected_frames: frame::RejectedFrameBatch::new(),
     };
     store_record(record, frame_count, table_count);
 }
@@ -309,21 +342,41 @@ pub(crate) fn quarantine_capture_frames(frames: PageList) {
         tables: DetachedTables::empty(),
         detached_tables: None,
         rejected_tables: frame::RejectedTableBatch::new(),
+        rejected_frames: frame::RejectedFrameBatch::new(),
     };
     store_record(record, frame_count, 0);
+}
+
+/// Retain a page-table frame whose exceptional transition was moved into terminal quarantine.
+pub(crate) fn quarantine_exceptional_table(frame: PhysAddr) -> bool {
+    let physical = frame::PhysAddr(frame.0);
+    if !frame::quarantine_table_frame(physical) {
+        return false;
+    }
+    let mut batch = frame::RejectedTableBatch::new();
+    let _ = batch.push(physical, frame::FrameRejectionKind::Retained);
+    quarantine_rejected_tables(batch);
+    true
 }
 
 /// Retain one bounded batch of table frames rejected by allocator release.
 ///
 /// The batch is fixed inline storage owned by the caller; recording it performs no heap
-/// allocation and the caller invokes this only after releasing the frame locks.
+/// allocation and the caller invokes this only after releasing the frame locks. Only identities
+/// classified `Retained` count as quarantined physical tables; invalid, already-free and
+/// already-released identities are recorded with their exact dispositions without inflating
+/// retained ownership.
 pub(crate) fn quarantine_rejected_tables(batch: frame::RejectedTableBatch) {
-    let count = u64::try_from(batch.len()).unwrap_or(u64::MAX);
-    if count == 0 {
+    let total = u64::try_from(batch.len()).unwrap_or(u64::MAX);
+    if total == 0 {
         return;
     }
-    QUARANTINED_TABLES.fetch_add(count, Ordering::AcqRel);
-    QUARANTINED_RANGES.fetch_add(1, Ordering::AcqRel);
+    let retained = u64::try_from(batch.retained_len()).unwrap_or(u64::MAX);
+    REJECTED_TABLE_IDENTITIES.fetch_add(total, Ordering::AcqRel);
+    if retained > 0 {
+        QUARANTINED_TABLES.fetch_add(retained, Ordering::AcqRel);
+        QUARANTINED_RANGES.fetch_add(1, Ordering::AcqRel);
+    }
     let record = QuarantineRecord {
         frames: None,
         capture_frames: PageList::new(),
@@ -331,8 +384,33 @@ pub(crate) fn quarantine_rejected_tables(batch: frame::RejectedTableBatch) {
         tables: DetachedTables::empty(),
         detached_tables: None,
         rejected_tables: batch,
+        rejected_frames: frame::RejectedFrameBatch::new(),
     };
-    store_record(record, 0, count);
+    store_record(record, 0, retained);
+}
+
+/// Retain one bounded batch of ordinary frames rejected by `free_batch` with exact dispositions.
+pub(crate) fn quarantine_rejected_frames(batch: frame::RejectedFrameBatch) {
+    let total = u64::try_from(batch.len()).unwrap_or(u64::MAX);
+    if total == 0 {
+        return;
+    }
+    let retained = u64::try_from(batch.retained_len()).unwrap_or(u64::MAX);
+    REJECTED_FRAME_IDENTITIES.fetch_add(total, Ordering::AcqRel);
+    if retained > 0 {
+        QUARANTINED_FRAMES.fetch_add(retained, Ordering::AcqRel);
+        QUARANTINED_RANGES.fetch_add(1, Ordering::AcqRel);
+    }
+    let record = QuarantineRecord {
+        frames: None,
+        capture_frames: PageList::new(),
+        mappings: None,
+        tables: DetachedTables::empty(),
+        detached_tables: None,
+        rejected_tables: frame::RejectedTableBatch::new(),
+        rejected_frames: batch,
+    };
+    store_record(record, retained, 0);
 }
 
 /// Retain detached page-table frames whose completion failed.
@@ -350,6 +428,7 @@ pub(crate) fn quarantine_tables(tables: DetachedTables) {
         tables,
         detached_tables: None,
         rejected_tables: frame::RejectedTableBatch::new(),
+        rejected_frames: frame::RejectedFrameBatch::new(),
     };
     store_record(record, 0, table_count);
 }
@@ -438,6 +517,7 @@ fn quarantine_root_with_frames(root: PhysAddr, remaining_tables: u64, detached: 
         tables: DetachedTables::empty(),
         detached_tables: Some(detached),
         rejected_tables: frame::RejectedTableBatch::new(),
+        rejected_frames: frame::RejectedFrameBatch::new(),
     };
     store_record(record, 0, detached_count);
 }
@@ -800,12 +880,23 @@ impl<'a> RootRetirementContext<'a> {
         USER_ROOT_ENTRIES
     }
 
+    /// Reserve one detached identity before the walker clears the parent link.
+    pub(crate) fn reserve_detached_identity(&mut self) -> bool {
+        self.detached.try_reserve(1).is_ok()
+    }
+
     /// Accept one child frame detached by the walker: mark it detached and account for it.
+    ///
+    /// The unlinked frame identity is always pushed into the already-reserved collection, even
+    /// if the allocator's live->detached state transition failed; the return value then makes
+    /// the walk incomplete so the caller quarantines the root and every recorded identity.
     pub(crate) fn accept_detached(&mut self, child: PhysAddr) -> paging::DetachStep {
-        if frame::mark_table_detached(&self.authority, frame::PhysAddr(child.0)).is_none() {
-            return paging::DetachStep::Rollback;
-        }
+        let marked =
+            frame::mark_table_detached(&self.authority, frame::PhysAddr(child.0)).is_some();
         self.detached.push(child);
+        if !marked {
+            return paging::DetachStep::Incomplete;
+        }
         if test_partial_detach_failure(self.detached.len()) {
             paging::DetachStep::Halt
         } else {
@@ -855,8 +946,8 @@ fn quarantine_active_root_for_encoding<E: Encoding>(retirement: &Retirement<'_>)
         return;
     }
     let context = RootRetirementContext::new(retirement);
-    let tables = paging::count_user_table_tree::<E>(&context);
-    quarantine_root(root, tables);
+    let count = paging::count_user_table_tree::<E>(&context);
+    quarantine_root(root, count.tables);
 }
 
 /// Account an active retirement root whose mapped payload and tree are retained with the owner.
@@ -918,32 +1009,38 @@ fn free_user_tables_generic<E: Encoding>(
     let validated = context.root();
     retirement.wait_for_departure();
     if !root_unreferenced(&retirement) {
-        let tables = paging::count_user_table_tree::<E>(&context);
-        quarantine_root(validated, tables);
+        let count = paging::count_user_table_tree::<E>(&context);
+        quarantine_root(validated, count.tables);
         return;
     }
     // Completed architectural root retirement before any detach or release.
     retire_root_translations(validated);
-    let table_count = paging::count_user_table_tree::<E>(&context);
-    let Ok(capacity) = usize::try_from(table_count) else {
-        quarantine_root(validated, table_count);
+    let count = paging::count_user_table_tree::<E>(&context);
+    if !count.complete {
+        // An unreadable node conceals an unknown subtree; leave the complete tree attached and
+        // retain the root without attempting any detach or release.
+        quarantine_root(validated, count.tables);
+        return;
+    }
+    let Ok(capacity) = usize::try_from(count.tables) else {
+        quarantine_root(validated, count.tables);
         return;
     };
     if !context.reserve_detached(capacity) {
-        quarantine_root(validated, table_count);
+        quarantine_root(validated, count.tables);
         return;
     }
     let complete = paging::detach_user_subtree::<E>(&mut context);
     if !complete {
         let remaining = paging::count_user_table_tree::<E>(&context);
         let frames = context.into_detached();
-        quarantine_root_with_frames(validated, remaining, frames);
+        quarantine_root_with_frames(validated, remaining.tables, frames);
         return;
     }
     if !context.mark_root_detached() {
         let remaining = paging::count_user_table_tree::<E>(&context);
         let frames = context.into_detached();
-        quarantine_root_with_frames(validated, remaining, frames);
+        quarantine_root_with_frames(validated, remaining.tables, frames);
         return;
     }
     let mut frames = context.into_detached();

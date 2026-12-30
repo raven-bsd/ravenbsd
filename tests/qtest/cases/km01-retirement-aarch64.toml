@@ -29,6 +29,15 @@ regex = 'km01 +replacement ok$'
 regex = 'km01 +capacity-conservation ok overflow-attached=1 released=16$'
 
 [[expect]]
+regex = 'km01 +reservation-preflight ok$'
+
+[[expect]]
+regex = 'km01 +unreadable-subtree-quarantine ok tables=2$'
+
+[[expect]]
+regex = 'km01 +unlink-failure-quarantine ok tables=4$'
+
+[[expect]]
 regex = 'km01 +remote-completion ok delayed_ms=[0-9]+$'
 
 [[expect]]

@@ -405,8 +405,13 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
                                 .allocator
                                 .table_unlinked(previous_frame, previous_token)
                             {
-                                Ok(token) | Err((_, token)) => {
-                                    previous_entry.token = Some(token);
+                                Ok(token) => previous_entry.token = Some(token),
+                                Err((frame, _token)) => {
+                                    // Rollback was refused. The frame can no longer return to
+                                    // construction ownership, so preserve its exact identity
+                                    // before unwinding the remaining construction frames.
+                                    previous_entry.token = None;
+                                    self.allocator.quarantine_table(frame);
                                 }
                             }
                             previous_entry.admitted = false;
@@ -421,15 +426,22 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
 
         // Consume every admission right before the first parent link can publish a table. After
         // this point no token exists that can return a published frame to construction ownership.
+        let mut published_all = true;
         for entry in new_tables.iter_mut().flatten() {
             let frame = entry.frame;
             let Some(token) = entry.token.take() else {
-                return Err(MapError::OutOfFrames);
+                published_all = false;
+                break;
             };
             if !self.allocator.table_published(frame, token) {
-                return Err(MapError::OutOfFrames);
+                published_all = false;
+                break;
             }
             entry.admitted = false;
+        }
+        if !published_all {
+            self.quarantine_tables(&mut new_tables);
+            return Err(MapError::OutOfFrames);
         }
 
         let user = flags.is_user();
@@ -439,8 +451,8 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         // dereferences the child, so the child initialization (including untouched sibling
         // slots) happens-before the reader's descriptor reads. Nothing above the leaf can fail
         // on a valid direct map; if a broken PhysMemory still fails, unlink what was linked and
-        // retain every new frame instead of returning a possibly walked table frame to the
-        // allocator.
+        // quarantine every new frame identity instead of returning a possibly walked table
+        // frame to the allocator.
         for (linked, entry) in new_tables.iter().flatten().enumerate() {
             let parent = PageTable::new(entry.parent_phys, entry.parent_level);
             if !parent.set_entry_release(
@@ -455,8 +467,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
                         Entry::from_raw(0),
                     );
                 }
-                // Every frame is already live-owned; none may be returned through construction
-                // unwind after publication began. Fail closed by retaining them.
+                self.quarantine_tables(&mut new_tables);
                 return Err(MapError::OutOfFrames);
             }
         }
@@ -1047,19 +1058,13 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         if !child.is_empty(self.memory) {
             return;
         }
-        let capacity = match sink {
-            PruneSink::Keep => false,
-            PruneSink::Detach(detached) => {
-                !detached.is_full()
-                    && detached.accepts_removal(
-                        self.root,
-                        self.identity,
-                        virt.data(),
-                        crate::PAGE_SIZE,
-                    )
-            }
+        let PruneSink::Detach(detached) = sink else {
+            // The safe default keeps every empty intermediate table attached.
+            return;
         };
-        if !capacity {
+        if detached.is_full()
+            || !detached.accepts_removal(self.root, self.identity, virt.data(), crate::PAGE_SIZE)
+        {
             // Bounded refusal: the empty table stays attached, so its frame remains owned by the
             // address space and can be reclaimed by later destruction.
             return;
@@ -1067,23 +1072,43 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         if !table.set_entry(self.memory, index, Entry::from_raw(0)) {
             return;
         }
-        let mut retained = false;
-        if let PruneSink::Detach(detached) = sink
-            && let Some(token) = self.allocator.table_detached(child.phys())
-        {
-            if detached.push_within_capacity(child.phys(), virt.data()) {
-                retained = true;
-                // Dropping the detach token leaves the frame detached under the collection's
-                // ownership until validated completion.
-                let _ = token;
-            } else {
-                let _ = self.allocator.table_reattached(child.phys(), token);
+        let Some(token) = self.allocator.table_detached(child.phys()) else {
+            // The parent link was cleared but the allocator refused the live->detached
+            // transition. Restore the link; if that write also fails, preserve the unlinked
+            // frame identity in the quarantine sink and make the removal terminal.
+            if !table.set_entry_release(self.memory, index, entry) {
+                self.allocator.quarantine_table(child.phys());
+                detached.mark_failed();
             }
+            return;
+        };
+        if detached.push_within_capacity(child.phys(), virt.data()) {
+            // Dropping the detach token leaves the frame detached under the collection's
+            // ownership until validated completion.
+            let _ = token;
+            return;
         }
-        if !retained {
-            // Capacity was checked immediately above; a failed push must not lose the frame.
-            // Restore the parent entry so it remains attached.
-            let _ = table.set_entry_release(self.memory, index, entry);
+        // Capacity was checked immediately above; a failed push must not lose the frame.
+        // Reattach the frame, and if that or the parent-link restoration fails, quarantine the
+        // exact unlinked identity and close the collection to completion.
+        if self.allocator.table_reattached(child.phys(), token) {
+            if !table.set_entry_release(self.memory, index, entry) {
+                self.allocator.quarantine_table(child.phys());
+                detached.mark_failed();
+            }
+        } else {
+            self.allocator.quarantine_table(child.phys());
+            detached.mark_failed();
+        }
+    }
+
+    fn quarantine_tables(&mut self, tables: &mut [Option<PendingTable<A>>; 3]) {
+        for slot in tables.iter_mut() {
+            if let Some(mut entry) = slot.take() {
+                // No token can return a published/admitted frame to construction ownership.
+                entry.token.take();
+                self.allocator.quarantine_table(entry.frame);
+            }
         }
     }
 
@@ -1130,6 +1155,10 @@ fn page_size_for_level(level: u8) -> PageSize {
 #[cfg(test)]
 #[path = "mapper_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "exception_ownership_ut.rs"]
+mod exception_ownership_tests;
 
 const _: () = {
     assert!(crate::arch::x86_64::PAGE_SHIFT == 12);

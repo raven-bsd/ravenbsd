@@ -43,11 +43,26 @@ pub(crate) fn note_table_release_failures(failed: u64) {
 }
 
 static TABLE_RELEASE_FAILURES: AtomicU64 = AtomicU64::new(0);
+/// Selftest-only physical frame whose table read is made unreadable.
+static TEST_TABLE_READ_FAILURE: AtomicU64 = AtomicU64::new(0);
 
 /// Number of page-table frames the frame allocator refused to release (diagnostic).
 #[allow(dead_code)]
 pub fn table_release_failures() -> u64 {
     TABLE_RELEASE_FAILURES.load(Ordering::Acquire)
+}
+
+pub(crate) fn test_arm_table_read_failure(physical: u64) {
+    TEST_TABLE_READ_FAILURE.store(physical, Ordering::Release);
+}
+
+pub(crate) fn test_disarm_table_read_failure() {
+    TEST_TABLE_READ_FAILURE.store(0, Ordering::Release);
+}
+
+fn test_table_read_failed(physical: u64) -> bool {
+    let target = TEST_TABLE_READ_FAILURE.load(Ordering::Acquire);
+    target != 0 && target == physical
 }
 
 /// A non-retiring frame allocator backed by the kernel's own frame allocator.
@@ -94,6 +109,11 @@ macro_rules! impl_kernel_frame_allocator {
                         Ordering::Acquire,
                         |count| count.checked_sub(1),
                     );
+                } else {
+                    // Construction unwind was refused after the frame left/preserved table
+                    // ownership. Preserve the exact identity in the fail-stop quarantine ledger
+                    // instead of dropping the only ownership record.
+                    let _ = crate::memory::table_retire::quarantine_exceptional_table(frame);
                 }
             }
 
@@ -127,6 +147,10 @@ macro_rules! impl_kernel_frame_allocator {
             fn table_reattached(&mut self, frame: PhysAddr, token: Self::Token) -> bool {
                 frame::mark_table_reattached(frame_phys(frame), token)
             }
+
+            fn quarantine_table(&mut self, frame: PhysAddr) {
+                let _ = crate::memory::table_retire::quarantine_exceptional_table(frame);
+            }
         }
     };
 }
@@ -155,7 +179,11 @@ pub struct KernelPhysMemory {
 
 impl PhysMemory for KernelPhysMemory {
     fn phys_to_virt(&self, phys: PhysAddr) -> *mut u8 {
-        frame::phys_to_virt(frame_phys(phys))
+        let physical = frame_phys(phys);
+        if test_table_read_failed(physical.0) {
+            return core::ptr::null_mut();
+        }
+        frame::phys_to_virt(physical)
     }
 }
 

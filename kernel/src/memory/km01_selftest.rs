@@ -12,6 +12,7 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use raven_abi::errno::Errno;
 use raven_abi::types::prot;
 use raven_kmem::Shared as MemShared;
 #[cfg(target_arch = "aarch64")]
@@ -702,6 +703,7 @@ fn test_rejected_release_quarantine() {
     }
     let tables_before = table_retire::quarantined_tables();
     let ranges_before = table_retire::quarantined_ranges();
+    let rejected_before = table_retire::rejected_table_identities();
     let Some(pending) = owner.seal() else {
         fail(174);
     };
@@ -717,7 +719,8 @@ fn test_rejected_release_quarantine() {
     frame::test_disarm_release_rejection();
     let table_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
     let range_delta = table_retire::quarantined_ranges().saturating_sub(ranges_before);
-    if released != 2 || table_delta != 1 || range_delta != 1 {
+    let rejected_delta = table_retire::rejected_table_identities().saturating_sub(rejected_before);
+    if released != 2 || table_delta != 1 || range_delta != 1 || rejected_delta != 1 {
         fail(176);
     }
     let mut quarantined_kept = 0usize;
@@ -1115,7 +1118,7 @@ fn test_allocator_boundary() {
     let probe = alloc_frame();
     let mixed_probe = alloc_frame();
     let mixed = [mixed_probe, root_frame];
-    if frame::free_batch(&mixed) != 1 {
+    if frame::free_batch(&mixed).freed != 1 {
         fail(92);
     }
     // Loader reclaim walks skip table-owned frames.
@@ -1211,7 +1214,8 @@ fn test_allocator_boundary() {
             fail(102);
         }
         let table_batch = [detached_frame; 1];
-        if frame::free_batch(&table_batch) != 0 {
+        let rejected_batch = frame::free_batch(&table_batch);
+        if rejected_batch.freed != 0 || rejected_batch.rejected.len() != 1 {
             fail(103);
         }
         let before_detached_range = frame::stats().free_bytes;
@@ -1460,6 +1464,164 @@ fn user_space() -> UserAddressSpace {
     }
 }
 
+fn translate_user_space(space: &mut UserAddressSpace, address: u64) -> Option<PhysAddr> {
+    let virt = VirtAddr::new(address)?;
+    let mut mapper = space.mapper().ok()?;
+    mapper.translate(virt).map(|(physical, _, _)| physical)
+}
+
+fn test_exception_ownership() {
+    let rw = (prot::READ | prot::WRITE) as u8;
+    // Reservation failure must leave every mapped leaf, table frame and owner untouched before
+    // any mutation; the retry succeeds without manual cleanup.
+    let mut space = user_space();
+    if space.map_anonymous(USER_BASE, PAGE, rw).is_err() {
+        fail(300);
+    }
+    let root = space.root().0;
+    let Some(data) = translate_user_space(&mut space, USER_BASE) else {
+        fail(301);
+    };
+    let table_frames = table_path(PhysAddr(root), USER_BASE);
+    if table_frames.len() != 3 {
+        fail(302);
+    }
+    let mapped_free = frame::stats().free_bytes;
+    let tables_before = uspace::quarantined_tables();
+    let roots_before = uspace::quarantined_roots();
+    let rejected_before = table_retire::rejected_table_identities();
+    uspace::test_arm_retirement_reservation_failure();
+    match space.unmap(USER_BASE, PAGE) {
+        Err(Errno::ENOMEM) => {}
+        _ => {
+            uspace::test_disarm_retirement_reservation_failure();
+            fail(303);
+        }
+    }
+    uspace::test_disarm_retirement_reservation_failure();
+    if translate_user_space(&mut space, USER_BASE) != Some(data)
+        || frame::stats().free_bytes != mapped_free
+        || uspace::quarantined_tables() != tables_before
+        || uspace::quarantined_roots() != roots_before
+        || table_retire::rejected_table_identities() != rejected_before
+    {
+        fail(304);
+    }
+    for table in core::iter::once(&PhysAddr(root)).chain(table_frames.iter()) {
+        let physical = frame::PhysAddr(table.0);
+        if !frame::is_table_frame(physical)
+            || frame::free_frame(physical) != Err(frame::FreeError::TableOwned)
+        {
+            fail(305);
+        }
+    }
+    let deferred = match space.unmap(USER_BASE, PAGE) {
+        Ok(deferred) => deferred,
+        Err(_) => fail(306),
+    };
+    if !deferred.finish() || translate_user_space(&mut space, USER_BASE).is_some() {
+        fail(307);
+    }
+    drop(space);
+    let quarantined_frames_before = table_retire::quarantined_frames();
+    let rejected_frames_before = table_retire::rejected_frame_identities();
+    let mut rejected_frames = frame::RejectedFrameBatch::new();
+    if !rejected_frames.push(
+        frame::PhysAddr(1),
+        frame::FrameRejectionKind::NotAllocated(frame::FreeError::OutOfRange),
+    ) {
+        fail(309);
+    }
+    table_retire::quarantine_rejected_frames(rejected_frames);
+    if table_retire::rejected_frame_identities().saturating_sub(rejected_frames_before) != 1
+        || table_retire::quarantined_frames() != quarantined_frames_before
+    {
+        fail(309);
+    }
+    kprintln!("km01: reservation-preflight ok");
+
+    // Unreadable subtree: the walker must not report complete and must retain the root, every
+    // concealed table frame and the payload in quarantine accounting.
+    let mut space = new_root();
+    let data = alloc_frame();
+    map_page(&mut space, LOCAL_BASE, data);
+    let root = space.root();
+    let table_frames = table_path(root, LOCAL_BASE);
+    if table_frames.len() != 3 {
+        fail(310);
+    }
+    let Some(first_table) = table_frames.first() else {
+        fail(310);
+    };
+    let after_map = frame::stats().free_bytes;
+    let roots_before = table_retire::quarantined_roots();
+    let tables_before = table_retire::quarantined_tables();
+    paging::test_arm_table_read_failure(PhysAddr(first_table.0));
+    drop(space);
+    paging::test_disarm_table_read_failure();
+    let roots_delta = table_retire::quarantined_roots().saturating_sub(roots_before);
+    let tables_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
+    if roots_delta != 1
+        || tables_delta != 2
+        || frame::stats().free_bytes != after_map
+        || !table_retire::quarantined_table_contains(root)
+    {
+        fail(311);
+    }
+    for table in core::iter::once(&root).chain(table_frames.iter()) {
+        let physical = frame::PhysAddr(table.0);
+        if !frame::is_table_frame(physical)
+            || frame::free_frame(physical) != Err(frame::FreeError::TableOwned)
+        {
+            fail(312);
+        }
+    }
+    free_frame(data);
+    kprintln!("km01: unreadable-subtree-quarantine ok tables={tables_delta}");
+
+    // Unlink failure after one descendant was already accepted: the descendant identity stays in
+    // the quarantine record and the remaining attached tree is counted exactly, with no restore
+    // write and no released frame.
+    let mut space = new_root();
+    let data = alloc_frame();
+    map_page(&mut space, LOCAL_BASE, data);
+    let root = space.root();
+    let table_frames = table_path(root, LOCAL_BASE);
+    if table_frames.len() != 3 {
+        fail(320);
+    }
+    let (Some(first_table), Some(detached_table)) = (table_frames.first(), table_frames.get(2))
+    else {
+        fail(320);
+    };
+    let after_map = frame::stats().free_bytes;
+    let roots_before = table_retire::quarantined_roots();
+    let tables_before = table_retire::quarantined_tables();
+    let detached_leaf = PhysAddr(detached_table.0);
+    paging::test_arm_detach_unlink_failure(PhysAddr(first_table.0));
+    drop(space);
+    paging::test_disarm_detach_unlink_failure();
+    let roots_delta = table_retire::quarantined_roots().saturating_sub(roots_before);
+    let tables_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
+    if roots_delta != 1
+        || tables_delta != 4
+        || frame::stats().free_bytes != after_map
+        || !table_retire::quarantined_table_contains(detached_leaf)
+    {
+        fail(321);
+    }
+    for table in core::iter::once(&root).chain(table_frames.iter()) {
+        let physical = frame::PhysAddr(table.0);
+        if !frame::is_table_frame(physical)
+            || frame::free_frame(physical) != Err(frame::FreeError::TableOwned)
+        {
+            fail(322);
+        }
+    }
+    free_frame(data);
+    kprintln!("km01: unlink-failure-quarantine ok tables={tables_delta}");
+}
+
 fn test_remote_completion() {
     if smp::online_cpus() < 2 {
         fail(90);
@@ -1666,6 +1828,7 @@ fn monitor() {
     test_range_and_partial_failure();
     test_mapping_replacement();
     test_capacity_and_conservation();
+    test_exception_ownership();
     test_remote_completion();
     test_partial_root_quarantine_freeslot();
     test_refused_root_teardown();

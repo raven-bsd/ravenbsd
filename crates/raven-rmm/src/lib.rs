@@ -198,6 +198,14 @@ pub trait FrameAllocator {
     fn table_reattached(&mut self, _frame: PhysAddr, _token: Self::Token) -> bool {
         true
     }
+
+    /// Retain a page-table frame whose construction or publication failed after it could no
+    /// longer be returned through construction ownership.
+    ///
+    /// The allocator must preserve the exact frame identity in its fail-stop quarantine ledger;
+    /// it must not return the frame to the free pool. The default is a no-op for host models
+    /// that do not inject post-publication failures.
+    fn quarantine_table(&mut self, _frame: PhysAddr) {}
 }
 
 /// Access to physical memory through a direct map.

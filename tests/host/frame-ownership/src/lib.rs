@@ -334,7 +334,10 @@ pub mod facade {
     pub use super::memory::table_retire::{RetirementDetachAuthority, TableReleaseAuthority};
 
     pub type KernelPhysAddr = frame::PhysAddr;
-    pub use frame::{FreeError, RejectedTableBatch, TableToken};
+    pub use frame::{
+        FrameRejectionKind, FreeBatchResult, FreeError, RejectedFrameBatch, RejectedTableBatch,
+        TableToken,
+    };
 
     pub const fn phys(address: u64) -> KernelPhysAddr {
         frame::PhysAddr(address)
@@ -366,8 +369,28 @@ pub mod facade {
         frame::free_frame(phys)
     }
 
-    pub fn free_batch(frames: &[KernelPhysAddr]) -> usize {
+    pub fn free_batch(frames: &[KernelPhysAddr]) -> FreeBatchResult {
         frame::free_batch(frames)
+    }
+
+    pub fn quarantine_table_frame(phys: KernelPhysAddr) -> bool {
+        frame::quarantine_table_frame(phys)
+    }
+
+    pub fn test_arm_release_rejection(count: u64) {
+        frame::test_arm_release_rejection(count);
+    }
+
+    pub fn test_disarm_release_rejection() {
+        frame::test_disarm_release_rejection();
+    }
+
+    pub fn test_arm_unlinked_release_rejection(count: u64) {
+        frame::test_arm_unlinked_release_rejection(count);
+    }
+
+    pub fn test_disarm_unlinked_release_rejection() {
+        frame::test_disarm_unlinked_release_rejection();
     }
 
     pub fn free_range(base: u64, len: u64) -> u64 {
