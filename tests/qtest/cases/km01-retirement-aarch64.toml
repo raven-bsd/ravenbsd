@@ -59,6 +59,12 @@ regex = 'km01 +revoke-reservation ok$'
 regex = 'km01 +post-mutation-alloc ok allocs=0$'
 
 [[expect]]
+regex = 'km01 +prot-none-rollback-ownership ok$'
+
+[[expect]]
+regex = 'km01 +quarantined-slot-reuse ok$'
+
+[[expect]]
 regex = 'km01 +object-rollback-ownership ok$'
 
 [[expect]]
@@ -96,6 +102,9 @@ regex = 'km01 +quarantine-capacity ok overflow=[1-9][0-9]* leaked-tables=50$'
 
 [[expect]]
 regex = 'km01 +overflow-rejection-identities ok tables=5 frames=4$'
+
+[[expect]]
+regex = 'km01 +heap-growth-rejection-free ok allocs=0$'
 
 [[expect]]
 regex = 'km01 +rejection-fallback-exhausted ok tables=9 frames=9$'

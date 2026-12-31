@@ -29,7 +29,7 @@
 //! discarded and no quarantined frame can re-enter the allocator.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use raven_kmem::Shared as Arc;
 use raven_rmm::{DetachedTables, Encoding, PageList, PhysAddr};
@@ -112,20 +112,29 @@ impl RejectionOverflow {
 static REJECTION_OVERFLOW: spin::Mutex<RejectionOverflow> =
     spin::Mutex::new(RejectionOverflow::new());
 
-/// Terminal container used when even the durable overflow allocation is unavailable.
+/// Allocation-free terminal storage for rejection batches when neither the fixed prefix nor a
+/// durable overflow allocation can be used (for example while the heap growth lock is held).
 ///
-/// The complete unrecorded batch is moved here inline and stays queryable. A second batch that
-/// also cannot be allocated halts fail-stop before its owned identities can be discarded.
+/// Capacity covers one bounded maximal heap mapping transaction plus nested table rejections.
+/// Exhausting the terminal arrays halts fail-stop with the caller's record still live so no
+/// identity or disposition can be discarded.
+const TERMINAL_TABLE_SLOTS: usize = 128;
+const TERMINAL_FRAME_SLOTS: usize = 1024;
+
 struct TerminalRejections {
-    tables: Option<frame::RejectedTableBatch>,
-    frames: Option<frame::RejectedFrameBatch>,
+    tables: [FallbackRejection; TERMINAL_TABLE_SLOTS],
+    table_len: usize,
+    frames: [FallbackRejection; TERMINAL_FRAME_SLOTS],
+    frame_len: usize,
 }
 
 impl TerminalRejections {
     const fn new() -> Self {
         Self {
-            tables: None,
-            frames: None,
+            tables: [const { FallbackRejection::new() }; TERMINAL_TABLE_SLOTS],
+            table_len: 0,
+            frames: [const { FallbackRejection::new() }; TERMINAL_FRAME_SLOTS],
+            frame_len: 0,
         }
     }
 }
@@ -133,6 +142,46 @@ impl TerminalRejections {
 static TERMINAL_REJECTIONS: spin::Mutex<TerminalRejections> =
     spin::Mutex::new(TerminalRejections::new());
 static TEST_FAIL_REJECTION_OVERFLOW: AtomicBool = AtomicBool::new(false);
+
+const REJECTION_SCOPE_CPUS: usize = crate::sched::smp::MAX_CPUS;
+static ALLOCATION_FREE_REJECTION_SCOPE: [AtomicU32; REJECTION_SCOPE_CPUS] =
+    [const { AtomicU32::new(0) }; REJECTION_SCOPE_CPUS];
+
+fn rejection_scope_cpu() -> usize {
+    crate::sched::smp::percpu::this_cpu().min(REJECTION_SCOPE_CPUS.saturating_sub(1))
+}
+
+/// Scope guard for rejection recording during heap mapping/growth, where consulting the global
+/// allocator could recursively acquire GROW_LOCK.
+pub(crate) struct RejectionAllocationFreeGuard {
+    cpu: usize,
+}
+
+impl Drop for RejectionAllocationFreeGuard {
+    fn drop(&mut self) {
+        if let Some(slot) = ALLOCATION_FREE_REJECTION_SCOPE.get(self.cpu) {
+            let _ = slot.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+                Some(value.saturating_sub(1))
+            });
+        }
+    }
+}
+
+pub(crate) fn allocation_free_rejections() -> RejectionAllocationFreeGuard {
+    let cpu = rejection_scope_cpu();
+    if let Some(slot) = ALLOCATION_FREE_REJECTION_SCOPE.get(cpu) {
+        let _ = slot.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+            Some(value.saturating_add(1))
+        });
+    }
+    RejectionAllocationFreeGuard { cpu }
+}
+
+fn rejection_allocation_free() -> bool {
+    ALLOCATION_FREE_REJECTION_SCOPE
+        .get(rejection_scope_cpu())
+        .is_some_and(|slot| slot.load(Ordering::Acquire) != 0)
+}
 
 /// One failed unmap or capture retirement retained for the lifetime of the boot.
 struct QuarantineRecord {
@@ -511,22 +560,39 @@ fn overflow_frame_entries(
 }
 
 fn terminal_store_tables(batch: &frame::RejectedTableBatch, start: usize) {
-    let mut copy = frame::RejectedTableBatch::new();
-    for index in start..batch.len() {
-        if let (Some(frame), Some(kind)) = (batch.as_slice().get(index), batch.kind(index)) {
-            let _ = copy.push(*frame, kind);
-        }
+    let count = batch.len().saturating_sub(start);
+    if count == 0 {
+        return;
     }
-    let count = copy.len();
     let mut terminal = TERMINAL_REJECTIONS.lock();
-    if terminal.tables.is_some() {
+    if terminal.table_len.saturating_add(count) > TERMINAL_TABLE_SLOTS {
         drop(terminal);
-        // No storage remains for another complete unrecorded batch. Fail-stop with the record
-        // still live on the caller stack so neither ownership nor identity can be discarded.
+        // No storage remains for the complete unrecorded batch. Fail-stop with the caller's
+        // owned record still live so neither ownership nor identity can be discarded.
         crate::arch::halt();
     }
-    terminal.tables = Some(copy);
+    let mut stored = 0usize;
+    for index in start..batch.len() {
+        let (Some(frame), Some(kind)) = (batch.as_slice().get(index), batch.kind(index)) else {
+            continue;
+        };
+        let index = terminal.table_len;
+        let Some(slot) = terminal.tables.get_mut(index) else {
+            drop(terminal);
+            crate::arch::halt();
+        };
+        *slot = FallbackRejection {
+            frame: PhysAddr(frame.0),
+            kind,
+            used: true,
+        };
+        terminal.table_len = terminal.table_len.saturating_add(1);
+        stored = stored.saturating_add(1);
+    }
     drop(terminal);
+    if stored != count {
+        crate::arch::halt();
+    }
     REJECTION_FALLBACK_OVERFLOW.fetch_add(count as u64, Ordering::AcqRel);
     REJECTION_TERMINAL_BATCHES.fetch_add(1, Ordering::AcqRel);
     kprintln!(
@@ -535,20 +601,37 @@ fn terminal_store_tables(batch: &frame::RejectedTableBatch, start: usize) {
 }
 
 fn terminal_store_frames(batch: &frame::RejectedFrameBatch, start: usize) {
-    let mut copy = frame::RejectedFrameBatch::new();
-    for index in start..batch.len() {
-        if let (Some(frame), Some(kind)) = (batch.as_slice().get(index), batch.kind(index)) {
-            let _ = copy.push(*frame, kind);
-        }
+    let count = batch.len().saturating_sub(start);
+    if count == 0 {
+        return;
     }
-    let count = copy.len();
     let mut terminal = TERMINAL_REJECTIONS.lock();
-    if terminal.frames.is_some() {
+    if terminal.frame_len.saturating_add(count) > TERMINAL_FRAME_SLOTS {
         drop(terminal);
         crate::arch::halt();
     }
-    terminal.frames = Some(copy);
+    let mut stored = 0usize;
+    for index in start..batch.len() {
+        let (Some(frame), Some(kind)) = (batch.as_slice().get(index), batch.kind(index)) else {
+            continue;
+        };
+        let index = terminal.frame_len;
+        let Some(slot) = terminal.frames.get_mut(index) else {
+            drop(terminal);
+            crate::arch::halt();
+        };
+        *slot = FallbackRejection {
+            frame: PhysAddr(frame.0),
+            kind,
+            used: true,
+        };
+        terminal.frame_len = terminal.frame_len.saturating_add(1);
+        stored = stored.saturating_add(1);
+    }
     drop(terminal);
+    if stored != count {
+        crate::arch::halt();
+    }
     REJECTION_FALLBACK_OVERFLOW.fetch_add(count as u64, Ordering::AcqRel);
     REJECTION_TERMINAL_BATCHES.fetch_add(1, Ordering::AcqRel);
     kprintln!(
@@ -583,23 +666,15 @@ fn overflow_disposition(table: bool, frame: PhysAddr) -> Option<frame::FrameReje
 
 fn terminal_disposition(table: bool, frame: PhysAddr) -> Option<frame::FrameRejectionKind> {
     let terminal = TERMINAL_REJECTIONS.lock();
-    if table {
-        terminal.tables.as_ref().and_then(|batch| {
-            batch
-                .as_slice()
-                .iter()
-                .position(|candidate| candidate.0 == frame.0)
-                .and_then(|index| batch.kind(index))
-        })
+    let entries = if table {
+        terminal.tables.get(..terminal.table_len).unwrap_or(&[])
     } else {
-        terminal.frames.as_ref().and_then(|batch| {
-            batch
-                .as_slice()
-                .iter()
-                .position(|candidate| candidate.0 == frame.0)
-                .and_then(|index| batch.kind(index))
-        })
-    }
+        terminal.frames.get(..terminal.frame_len).unwrap_or(&[])
+    };
+    entries
+        .iter()
+        .find(|entry| entry.used && entry.frame == frame)
+        .map(|entry| entry.kind)
 }
 
 fn fixed_disposition(table: bool, frame: PhysAddr) -> Option<frame::FrameRejectionKind> {
@@ -655,6 +730,11 @@ pub(crate) fn rejected_frame_disposition(frame: PhysAddr) -> Option<frame::Frame
     fixed_disposition(false, frame)
         .or_else(|| overflow_disposition(false, frame))
         .or_else(|| terminal_disposition(false, frame))
+}
+
+/// True when the quarantine ledger records this ordinary frame as retained exclusive ownership.
+pub(crate) fn frame_retained_by_quarantine(frame: frame::PhysAddr) -> bool {
+    rejected_frame_disposition(PhysAddr(frame.0)).is_some_and(|kind| kind.is_retained())
 }
 
 /// Number of complete batches retained by terminal containment after overflow allocation failure.
@@ -906,25 +986,34 @@ fn store_record(record: QuarantineRecord, frame_count: u64, table_count: u64) {
     // record. Move the complete batch into fixed fallback capacity when it all fits, otherwise
     // into a durable heap overflow node, and finally into terminal containment if allocation is
     // unavailable. No identity or disposition is discarded on the overflow path.
+    let allocation_free = rejection_allocation_free();
     if !record.rejected_tables.is_empty() {
         let stored = store_fixed_tables(&record.rejected_tables);
         if stored < record.rejected_tables.len() {
-            match overflow_table_entries(&record.rejected_tables, stored)
-                .and_then(|entries| push_rejection_overflow(true, entries))
-            {
-                Ok(()) => {}
-                Err(()) => terminal_store_tables(&record.rejected_tables, stored),
+            if allocation_free {
+                terminal_store_tables(&record.rejected_tables, stored);
+            } else {
+                match overflow_table_entries(&record.rejected_tables, stored)
+                    .and_then(|entries| push_rejection_overflow(true, entries))
+                {
+                    Ok(()) => {}
+                    Err(()) => terminal_store_tables(&record.rejected_tables, stored),
+                }
             }
         }
     }
     if !record.rejected_frames.is_empty() {
         let stored = store_fixed_frames(&record.rejected_frames);
         if stored < record.rejected_frames.len() {
-            match overflow_frame_entries(&record.rejected_frames, stored)
-                .and_then(|entries| push_rejection_overflow(false, entries))
-            {
-                Ok(()) => {}
-                Err(()) => terminal_store_frames(&record.rejected_frames, stored),
+            if allocation_free {
+                terminal_store_frames(&record.rejected_frames, stored);
+            } else {
+                match overflow_frame_entries(&record.rejected_frames, stored)
+                    .and_then(|entries| push_rejection_overflow(false, entries))
+                {
+                    Ok(()) => {}
+                    Err(()) => terminal_store_frames(&record.rejected_frames, stored),
+                }
             }
         }
     }

@@ -288,6 +288,11 @@ fn incomplete_rollback_and_exhausted_fallback_preserve_identity() {
     let uspace = include_str!("uspace.rs");
     assert!(uspace.contains("map_fresh_pages_recorded"));
     assert!(uspace.contains("FreshFrameOutcome::Unresolved"));
+    assert!(uspace.contains("UserPageFailure"));
+    assert!(uspace.contains("failed_installed"));
+    assert!(uspace.contains("unresolved_leaf"));
+    assert!(uspace.contains("fence_pages"));
+    assert!(uspace.contains("frame_retained_by_quarantine"));
     assert!(uspace.contains("quarantine_retained_rollback"));
     assert!(uspace.contains("rollback_foreign"));
     assert!(uspace.contains("has_object_mapping"));
@@ -323,6 +328,7 @@ fn incomplete_rollback_and_exhausted_fallback_preserve_identity() {
     assert!(dma.contains("self.dma.push(DmaMapping"));
     let paging = include_str!("paging.rs");
     assert!(paging.contains("map_fresh_pages_recorded"));
+    assert!(paging.contains("allocation_free_rejections"));
     assert!(paging.contains("quarantine_retained_rollback"));
     assert!(paging.contains("reconcile_heap_outcomes"));
     assert!(paging.contains("reconcile_heap_tracked"));
@@ -336,6 +342,13 @@ fn incomplete_rollback_and_exhausted_fallback_preserve_identity() {
     assert!(table_retire.contains("terminal_disposition"));
     assert!(table_retire.contains("terminal_store_tables"));
     assert!(table_retire.contains("terminal_store_frames"));
+    assert!(table_retire.contains("allocation_free_rejections"));
+    assert!(table_retire.contains("rejection_allocation_free"));
+    assert!(table_retire.contains("TERMINAL_FRAME_SLOTS"));
+    assert!(table_retire.contains("frame_retained_by_quarantine"));
     assert!(table_retire.contains("rejection_fallback_used"));
     assert!(table_retire.contains("REJECTION_FALLBACK_SLOTS"));
+    let heap = include_str!("heap.rs");
+    assert!(heap.contains("test_arm_no_spare_allocation"));
+    assert!(heap.contains("test_with_growth_lock"));
 }

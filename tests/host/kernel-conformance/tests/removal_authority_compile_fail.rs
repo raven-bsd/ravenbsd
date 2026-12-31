@@ -845,6 +845,7 @@ pub mod memory {{
         pub fn quarantine_retained_rollback(
             _frames: &[crate::memory::frame::PhysAddr],
         ) {{}}
+        pub fn allocation_free_rejections() {{}}
     }}
     pub mod frame {{
         #[derive(Clone, Copy, PartialEq, Eq)]

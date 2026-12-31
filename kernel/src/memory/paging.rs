@@ -764,6 +764,10 @@ fn reconcile_heap_tracked(base: u64, frames: &[frame::PhysAddr]) -> bool {
 /// Any failure unwinds only proven-safe pages and retains every unresolved frame under durable
 /// per-identity ownership.
 fn heap_frames(length: u64, base: u64) -> Result<(), MapError> {
+    // Heap mapping runs under the non-reentrant GROW_LOCK. Any rejection path (frame rollback
+    // or nested table construction) must stay entirely allocation-free while this scope is
+    // active; fixed fallback exhaustion goes directly to inline terminal containment.
+    let _rejection_scope = crate::memory::table_retire::allocation_free_rejections();
     let total_pages =
         usize::try_from(length / frame::PAGE_SIZE).map_err(|_| MapError::NotCanonical)?;
     if total_pages > HEAP_TRACK_MAX_PAGES {
@@ -850,21 +854,34 @@ fn rollback_heap_frames(base: u64, mapped: u64) {
     if mapped == 0 {
         return;
     }
+    let _rejection_scope = crate::memory::table_retire::allocation_free_rejections();
+    let mut pending = [frame::PhysAddr(0); HEAP_BATCH_FRAMES];
+    let mut pending_len = 0usize;
     let _ = with_kernel_mapper(|mapper| {
         let mut offset = 0u64;
         while offset < mapped {
             let Some(address) = base.checked_add(offset) else {
-                return;
+                break;
             };
             let Some(virt) = VirtAddr::new(address) else {
-                return;
+                break;
             };
             if let Ok(physical) = mapper.unmap(virt) {
-                let _ = frame::free_frame(frame_phys(physical));
+                if let Some(slot) = pending.get_mut(pending_len) {
+                    *slot = frame_phys(physical);
+                    pending_len = pending_len.saturating_add(1);
+                }
+                if pending_len == HEAP_BATCH_FRAMES {
+                    let _ = free_heap_released_frames(pending.get(..pending_len).unwrap_or(&[]));
+                    pending_len = 0;
+                }
             }
             offset = offset.saturating_add(frame::PAGE_SIZE);
         }
     });
+    if pending_len > 0 {
+        let _ = free_heap_released_frames(pending.get(..pending_len).unwrap_or(&[]));
+    }
 }
 
 /// Count pages that are both writable and executable in the active kernel tables.
@@ -1391,6 +1408,10 @@ fn test_detach_unlink_failed(physical: PhysAddr) -> bool {
 
 pub(crate) fn test_arm_table_read_failure_at(physical: PhysAddr, occurrence: u64) {
     backend::test_arm_table_read_failure_at(physical.0, occurrence);
+}
+
+pub(crate) fn test_arm_table_read_failure_sequence_at(physical: PhysAddr, first: u64, second: u64) {
+    backend::test_arm_table_read_failure_sequence_at(physical.0, first, second);
 }
 
 pub(crate) fn test_arm_table_read_failure(physical: PhysAddr) {
