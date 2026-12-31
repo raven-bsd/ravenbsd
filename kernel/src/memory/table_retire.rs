@@ -658,6 +658,7 @@ pub(crate) struct PendingTableRetirement {
 
 impl PendingTableRetirement {
     /// Drive the actual architectural shootdown for the sealed request and resolve exactly once.
+    #[track_caller]
     pub(crate) fn complete(mut self) -> TableCompletion {
         let request = self.request;
         let Some(tables) = self.tables.take() else {

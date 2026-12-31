@@ -9,6 +9,21 @@ use ratatui::{Terminal, backend::TestBackend};
 use std::time::Duration;
 
 #[test]
+fn dashboard_delay_is_positive_and_live_capture_keeps_sampling() {
+    assert!(super::sample_delay(None).is_err());
+    for bad in ["0", "-1", "1.5", "invalid"] {
+        assert!(super::sample_delay(Some(bad.into())).is_err());
+    }
+    let delay = super::sample_delay(Some("3".into())).unwrap();
+    assert_eq!(super::sample_interval(delay, false), Duration::from_secs(3));
+    assert_eq!(super::sample_interval(delay, true), Duration::from_secs(1));
+    assert_eq!(
+        super::sample_delay(Some("1".into())).unwrap(),
+        Duration::from_secs(1)
+    );
+}
+
+#[test]
 fn terminal_hangup_recognizes_eof_and_broken_pipe() {
     for kind in [
         std::io::ErrorKind::UnexpectedEof,

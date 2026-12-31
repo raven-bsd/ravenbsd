@@ -16,12 +16,12 @@ qemu_extra = ["-smp", "4"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^smp: 4 cpus online$'
+regex = '\bsmp(?:: | +)4 cpus online$'
 
 # A user thread ran on an application processor; the four-way barrier needs all four CPUs to run
 # user threads.
 [[expect]]
-regex = '^smp-user: cpu [1-9] first user thread pid=\d+ tid=\d+$'
+regex = '\bsmp-user(?:: | +)cpu [1-9] first user thread pid=\d+ tid=\d+$'
 unordered = true
 
 [[expect]]
@@ -43,4 +43,4 @@ regex = '^smp-aarch64-tlb: ok$'
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|smp-aarch64-tlb: fail|smp-aarch64-tlb: worker .* failed|stale round|aarch64-smp: tlb .*(timeout|failed)'
+regex = '(?i)panic|EXCEPTION|smp-aarch64-tlb: fail|smp-aarch64-tlb: worker .* failed|stale round|aarch64-smp(?:: | +)tlb .*(timeout|failed)|tlb shootdown ack release|tlb context seq=\d+ completed=false'

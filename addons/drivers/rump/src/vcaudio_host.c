@@ -11,6 +11,7 @@
 enum { SLOTS = 3, PCM = 4, SLOT_BYTES = 512 * 1024 };
 extern int raven_audio_attach(void *, void *, void **, uintptr_t, bus_dma_tag_t);
 extern unsigned raven_audio_callbacks(void);
+extern void raven_audio_idle_worker(void *);
 extern struct lwp *raven_audio_lwp(void);
 extern void raven_audio_lwp_free(struct lwp *);
 extern int raven_audio_prepare(void *);
@@ -248,5 +249,7 @@ main(int argc, char **argv)
 	if (raven_audio_callbacks() < 2)
 		panic("vcaudio: no AUDS completion");
 	rump_host_printf("vcaudio: headphone playback, AUDS completion received\n");
+	if (kthread_create(0, 0, NULL, raven_audio_idle_worker, NULL, NULL, "auds-idle"))
+		panic("vcaudio: cannot start idle worker");
 	return raven_audio_serve();
 }

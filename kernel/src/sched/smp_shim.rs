@@ -42,6 +42,7 @@ pub mod percpu {
     use super::MAX_CPUS;
 
     static PREEMPT: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+    static FAULT_PHASE: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
     /// One while this CPU holds an address-space mutex that may need a TLB shootdown.
     static UNMAP_LOCK_HELD: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 
@@ -102,15 +103,21 @@ pub mod percpu {
         crate::arch::percpu::mark_online(cpu);
     }
 
-    /// Record a page-fault diagnostic stage (x86-only in this tree).
+    /// Record a page-fault diagnostic stage on this CPU.
     #[inline]
-    pub fn note_page_fault_phase(_phase: u64) {}
+    pub fn note_page_fault_phase(phase: u64) {
+        if let Some(slot) = FAULT_PHASE.get(this_cpu()) {
+            slot.store(u32::try_from(phase).unwrap_or(u32::MAX), Ordering::Relaxed);
+        }
+    }
 
-    /// Read the page-fault diagnostic stage (x86-only in this tree).
-    #[allow(dead_code)]
+    /// Read the page-fault diagnostic stage of `cpu`.
     #[inline]
-    pub fn page_fault_phase(_cpu: usize) -> u64 {
-        0
+    pub fn page_fault_phase(cpu: usize) -> u64 {
+        FAULT_PHASE
+            .get(cpu)
+            .map(|slot| u64::from(slot.load(Ordering::Relaxed)))
+            .unwrap_or(0)
     }
 
     /// Mark whether this CPU holds an address-space mutex across a potential TLB shootdown.
@@ -346,6 +353,7 @@ pub mod shootdown {
     /// sequence; a target that is still silent at the [`ACK_HOLD_NS`] bound is reported with a
     /// release line and makes the call return `false`, so the caller leaks the frames instead of
     /// recycling them.
+    #[track_caller]
     pub fn flush_range(start: u64, len: u64) -> bool {
         flush_range_for_root(0, start, len)
     }
@@ -354,6 +362,7 @@ pub mod shootdown {
     ///
     /// `root == 0` means the caller does not know the address space; the shooter's own user root
     /// is used when it has one, and every CPU is targeted for a kernel context.
+    #[track_caller]
     pub fn flush_range_for_root(root: u64, start: u64, len: u64) -> bool {
         debug_assert!(
             !crate::sched::smp::percpu::unmap_lock_held(),
@@ -461,7 +470,7 @@ pub mod shootdown {
         let shot = time::now_ns();
         let wait = crate::memory::protect_complete::TlbWait::new(shot, ACK_DELAY_NS, ACK_HOLD_NS);
         let mut all_acked = true;
-        let mut warned = false;
+        let mut delayed = None;
         cpu = 0;
         while cpu < online {
             if targeted.get(cpu).copied().unwrap_or(false) {
@@ -482,10 +491,10 @@ pub mod shootdown {
                 };
                 while acked.load(Ordering::SeqCst) != sequence {
                     let now = time::now_ns();
-                    if wait.past_diagnostic(now) && !warned {
+                    if wait.past_diagnostic(now) && delayed.is_none() {
                         // The target is late. Keep the request published so a target that takes
                         // the SGI later still invalidates its own TLB, and report the sequence.
-                        warned = true;
+                        delayed = Some((cpu, running(me), running(cpu)));
                         kprintln!(
                             "aarch64-smp: tlb shootdown ack delay on cpu {cpu} seq={sequence}"
                         );
@@ -512,7 +521,35 @@ pub mod shootdown {
             // caller can return detached frames to the physical allocator.
             core::sync::atomic::fence(Ordering::SeqCst);
         }
+        // Keep extra console output out of the serialized acknowledgement wait.
+        drop(_guard);
+        if let Some((cpu, sender, target)) = delayed {
+            let site = core::panic::Location::caller();
+            let file = site.file().rsplit('/').next().unwrap_or("?");
+            kprintln!(
+                "aarch64-smp: tlb context seq={sequence} completed={all_acked} site={file}:{} bytes={len} sender={me}:{sender:?} target={cpu}:{target:?}",
+                site.line()
+            );
+        }
         all_acked
+    }
+
+    // Sample (pid, tid, syscall, scheduler switches) under the scheduler's
+    // existing slot guard. Never wait for a stalled CPU, follow a raw thread
+    // pointer, or print addresses. None means the slot was busy or empty.
+    #[cold]
+    fn running(cpu: usize) -> Option<(u64, u32, u64, u64, u64)> {
+        let _critical = crate::sync::critical();
+        let slot = crate::sched::try_lock_cpu(cpu)?;
+        let state = slot.as_ref()?;
+        let thread = state.current.as_ref()?;
+        Some((
+            thread.process.id,
+            thread.tid,
+            thread.observed_syscall.load(Ordering::Relaxed),
+            state.switches,
+            percpu::page_fault_phase(cpu),
+        ))
     }
 
     /// Handle the TLB SGI on this CPU: invalidate the published range and acknowledge it.

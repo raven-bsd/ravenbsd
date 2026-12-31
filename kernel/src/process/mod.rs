@@ -2522,20 +2522,52 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
     let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
     let child = build_forked_process(source, address_space)?;
 
-    let child_aliases = {
+    let (parent_root, parent_lease, parent_flushes, child_aliases, clone_result) = {
         let mut source_space = source.address_space.lock();
         let source_space = source_space.as_mut().ok_or(Errno::ESRCH)?;
+        let parent_root = source_space.root().0;
+        let parent_lease = crate::memory::root_lifecycle::ROOT_LIFECYCLE
+            .lease_root(parent_root, source_space.root_incarnation())
+            .ok_or(Errno::ENOMEM)?;
         let mut child_space = child.address_space.lock();
         let child_space = child_space.as_mut().ok_or(Errno::ESRCH)?;
-        child_space.fork_clone_from(source_space)?;
-        // A fork of a userspace-spawned image may predate its first caught signal; the child
-        // still owns the C19 page from creation, exactly like `PROC_CREATE`.
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-        if child_space.vmas().find(SIGCODE_BASE).is_none() {
-            install_sigcode(child_space).map_err(|_| Errno::ENOMEM)?;
-        }
-        child_space.alias_snapshot()?
+        let mut parent_flushes = Vec::new();
+        let mut child_aliases = None;
+        let clone_result = child_space
+            .fork_clone_from(source_space, &mut parent_flushes)
+            .and_then(|()| {
+                // A fork of a userspace-spawned image may predate its first caught signal; the
+                // child still owns the C19 page from creation, exactly like `PROC_CREATE`.
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                if child_space.vmas().find(SIGCODE_BASE).is_none() {
+                    install_sigcode(child_space).map_err(|_| Errno::ENOMEM)?;
+                }
+                child_aliases = Some(child_space.alias_snapshot()?);
+                Ok(())
+            });
+        (
+            parent_root,
+            parent_lease,
+            parent_flushes,
+            child_aliases,
+            clone_result,
+        )
     };
+    // Both address-space locks are released. Parent write-protection must be published before
+    // returning a child whose mappings share the same frames; a faulting sibling could otherwise
+    // spin on the source lock with interrupts masked and never acknowledge these shootdowns.
+    let mut flush_completed = true;
+    for (start, len) in parent_flushes {
+        if !crate::sched::smp::shootdown::flush_range_for_root(parent_root, start, len) {
+            flush_completed = false;
+        }
+    }
+    drop(parent_lease);
+    clone_result?;
+    if !flush_completed {
+        return Err(Errno::EAGAIN);
+    }
+    let child_aliases = child_aliases.ok_or(Errno::EIO)?;
     alias_fork_hold();
 
     // FreeBSD `fork1` gives the child its parent's `p_sigacts` (above) and copies the forking
@@ -5480,28 +5512,37 @@ pub(crate) fn prepare_user_buffer(slice: UserSlice, write: bool) -> Result<(), E
     })
 }
 
-/// Page-fault handlers run through an interrupt gate, so the CPU clears IF on entry. The
-/// address-space lock is a blocking mutex and may wait for another CPU; keep the handler
-/// interruptible so a target CPU can still take an SMP TLB IPI. The original IF state is
-/// restored when the handler returns, and the per-CPU diagnostic is cleared on every exit.
-#[cfg(target_arch = "x86_64")]
+/// Page-fault handlers enter with interrupts masked on both architectures. The address-space
+/// lock is a raw spin mutex and may wait for another CPU; keep the handler interruptible while
+/// it waits so this CPU can still take an SMP TLB shootdown and acknowledge it. The original
+/// interrupt state is restored when the handler returns, and the per-CPU x86 diagnostic is
+/// cleared on every exit.
 struct PageFaultGuard(u64);
 
-#[cfg(target_arch = "x86_64")]
 impl PageFaultGuard {
     fn new() -> Self {
-        let flags = crate::arch::x86_64::ap_start::save_and_disable_local_interrupts();
-        crate::arch::x86_64::ap_start::enable_local_interrupts();
-        crate::sched::smp::percpu::note_page_fault(true);
-        Self(flags)
+        #[cfg(target_arch = "x86_64")]
+        {
+            let flags = crate::arch::x86_64::ap_start::save_and_disable_local_interrupts();
+            crate::arch::x86_64::ap_start::enable_local_interrupts();
+            crate::sched::smp::percpu::note_page_fault(true);
+            Self(flags)
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            let flags = crate::sync::disable_interrupts();
+            // SAFETY: the exception vectors and GIC are installed before user faults can run.
+            unsafe { crate::sync::enable_interrupts() };
+            Self(flags)
+        }
     }
 }
 
-#[cfg(target_arch = "x86_64")]
 impl Drop for PageFaultGuard {
     fn drop(&mut self) {
+        #[cfg(target_arch = "x86_64")]
         crate::sched::smp::percpu::note_page_fault(false);
-        crate::arch::x86_64::ap_start::restore_local_interrupts(self.0);
+        crate::sync::restore_interrupts(self.0);
     }
 }
 
@@ -5510,8 +5551,6 @@ fn resolve_page_fault(
     access: raven_pager::FaultAccess,
     interruptible: bool,
 ) -> Result<(), Errno> {
-    let _ = interruptible;
-    #[cfg(target_arch = "x86_64")]
     let _fault = if interruptible {
         Some(PageFaultGuard::new())
     } else {

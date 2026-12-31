@@ -117,6 +117,19 @@ mod program {
     }
 
     impl HdaSink {
+        // The analogue driver may have stopped AUDS after the last drain.
+        // Publish PCM and ring state before notifying it, once per start.
+        fn resume_analogue(&self) -> Result<(), Errno> {
+            let client = Client::new();
+            let file = client.open_flags("vcaudio:resume", raven_proto_fs::OpenFlags::WRITE)?;
+            let result = client.write(file, 0, &[1]);
+            let _ = client.close(file);
+            match result? {
+                1 => Ok(()),
+                _ => Err(Errno::EIO),
+            }
+        }
+
         fn open(path: &str) -> Result<Self, Errno> {
             let client = Client::new();
             let handle = client.open_flags(path, raven_proto_fs::OpenFlags::READ_WRITE)?;
@@ -234,6 +247,7 @@ mod program {
             let Some(device) = sink.as_mut() else {
                 continue;
             };
+            let mut resume = false;
             let result = with_mixer(|mixer| {
                 if device.usb {
                     let current = device.producer.volume_events();
@@ -253,6 +267,7 @@ mod program {
                 });
                 if device.block_device {
                     let queued = device.producer.available_frames();
+                    let stopped = device.producer.state() == StreamState::Stopped;
                     let count = mixer.pump_block_device(device, queued)?;
                     if !mixer.has_live_source() {
                         if device.producer.state() == StreamState::Running || count > 0 {
@@ -261,10 +276,21 @@ mod program {
                     } else if count > 0 && device.producer.state() != StreamState::Running {
                         device.producer.start();
                     }
+                    resume = !device.usb && stopped && (count > 0 || queued > 0);
+                    if resume && count == 0 {
+                        // Finish an existing tail after reconnect or output change.
+                        device.producer.drain();
+                    }
                     Ok(count)
                 } else {
                     mixer.pump_device(device)
                 }
+            })
+            .and_then(|count| {
+                if resume {
+                    device.resume_analogue()?;
+                }
+                Ok(count)
             });
             match result {
                 Ok(0) => device.idle(),

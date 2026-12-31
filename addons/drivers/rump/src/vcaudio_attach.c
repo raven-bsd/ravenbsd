@@ -84,7 +84,8 @@ raven_vchiq_slots_test(void)
 	kmem_free(area, size + VCHIQ_SLOT_SIZE);
 	return valid ? 0 : EIO;
 }
-extern void raven_audio_fill(void *, size_t);
+extern int raven_audio_fill(void *, size_t);
+extern int raven_audio_idle(void);
 extern int raven_audio_irq_start(int (*)(void *), void *);
 static struct proc process = { .p_pid = 1 };
 
@@ -110,6 +111,12 @@ static uint8_t samples[2][7680] __aligned(64);
  * block the worker will submit is block one, then zero, then one. */
 static unsigned refill = 1;
 static unsigned callbacks;
+static audio_params_t params = { .sample_rate = 48000, .channels = 2,
+    .precision = 16, .validbits = 16, .encoding = AUDIO_ENCODING_SLINEAR_LE };
+/* Protected by the donor interrupt lock. Never block the VCHIQ completion
+ * thread on a STOP message or take the thread lock from the callback. */
+static kcondvar_t idle_cv;
+static bool stop_requested, suspended;
 
 device_t
 audio_attach_mi(const struct audio_hw_if *ops, void *arg, device_t dev)
@@ -159,9 +166,68 @@ played(void *arg)
 {
 	/* NetBSD calls once while prefilling, before START, then on completion. */
 	(void)arg;
-	raven_audio_fill(samples[refill], sizeof(samples[0]));
+	if (raven_audio_fill(samples[refill], sizeof(samples[0])) && !stop_requested) {
+		stop_requested = true;
+		cv_signal(&idle_cv);
+	}
 	refill ^= 1;
 	__atomic_add_fetch(&callbacks, 1, __ATOMIC_RELEASE);
+}
+
+static int
+start_locked(void)
+{
+	/* The donor always submits block zero before its prefill callback. */
+	memset(samples, 0, sizeof(samples));
+	refill = 1;
+	return hw->trigger_output(cookie, samples, samples + 2, sizeof(samples[0]),
+	    played, &vc, &params);
+}
+
+void
+raven_audio_idle_worker(void *arg)
+{
+	(void)arg;
+	kmutex_t *intr, *thread;
+	hw->get_locks(cookie, &intr, &thread);
+	for (;;) {
+		mutex_enter(intr);
+		while (!stop_requested)
+			cv_wait(&idle_cv, intr);
+		mutex_exit(intr);
+
+		mutex_enter(thread);
+		mutex_enter(intr);
+		if (stop_requested && !suspended && raven_audio_idle()) {
+			/* halt_output detaches the callback even on a queue error. */
+			int error = hw->halt_output(cookie);
+			suspended = true;
+			if (error)
+				printf("vcaudio: halt failed: %d\n", error);
+		}
+		stop_requested = false;
+		mutex_exit(intr);
+		mutex_exit(thread);
+	}
+}
+
+int
+raven_audio_resume(void)
+{
+	kmutex_t *intr, *thread;
+	int error = 0;
+	hw->get_locks(cookie, &intr, &thread);
+	mutex_enter(thread);
+	mutex_enter(intr);
+	stop_requested = false;
+	if (suspended && !raven_audio_idle()) {
+		error = start_locked();
+		if (!error)
+			suspended = false;
+	}
+	mutex_exit(intr);
+	mutex_exit(thread);
+	return error;
 }
 
 unsigned
@@ -193,8 +259,7 @@ raven_audio_attach(void *parent, void *child, void **private, uintptr_t doorbell
 		return ENODEV;
 	kmutex_t *intr, *thread;
 	hw->get_locks(cookie, &intr, &thread);
-	audio_params_t params = { .sample_rate = 48000, .channels = 2,
-	    .precision = 16, .validbits = 16, .encoding = AUDIO_ENCODING_SLINEAR_LE };
+	cv_init(&idle_cv, "audsidle");
 	audio_filter_reg_t filter = {0};
 	mutex_enter(thread);
 	error = headphones();
@@ -205,8 +270,7 @@ raven_audio_attach(void *parent, void *child, void **private, uintptr_t doorbell
 		error = EINVAL;
 	if (!error) {
 		mutex_enter(intr);
-		error = hw->trigger_output(cookie, samples, samples + 2, sizeof(samples[0]),
-		    played, &vc, &params);
+		error = start_locked();
 		mutex_exit(intr);
 	}
 	mutex_exit(thread);
