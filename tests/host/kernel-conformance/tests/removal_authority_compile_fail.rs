@@ -132,8 +132,19 @@ mod memory {{
         pub struct PhysAddr(pub u64);
         #[derive(Default)]
         pub struct TableToken;
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum FreeError {{
+            OutOfRange,
+            DoubleFree,
+            TableOwned,
+            FaultInjection,
+            ReleasedUnnormalized,
+        }}
         pub fn alloc_zeroed_table_frame() -> Option<(PhysAddr, TableToken)> {{ None }}
-        pub fn free_unlinked_table_frame(_frame: PhysAddr, _token: TableToken) -> Result<(), ()> {{ Ok(()) }}
+        pub fn free_unlinked_table_frame(
+            _frame: PhysAddr,
+            _token: TableToken,
+        ) -> Result<(), (FreeError, TableToken)> {{ Ok(()) }}
         pub fn mark_table_live(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
     }}
     pub mod root_lifecycle {{
@@ -217,6 +228,11 @@ mod memory {{
         ) {{}}
         pub fn pending_from_sealed(_sealed: SealedRemoval) -> Result<PendingTableRetirement, QuarantinedTables> {{ Ok(PendingTableRetirement) }}
         pub fn abandon_owner(_tables: Option<DetachedTables>, _lease: Option<RootLease<'static>>) -> QuarantinedTables {{ QuarantinedTables }}
+        pub fn quarantine_exceptional_table(_frame: raven_rmm::PhysAddr) -> bool {{ false }}
+        pub fn quarantine_failed_unlinked(
+            _frame: raven_rmm::PhysAddr,
+            _error: crate::memory::frame::FreeError,
+        ) -> bool {{ false }}
     }}
     #[path = {:?}]
     pub mod aspace;
@@ -341,9 +357,20 @@ mod memory {{
         pub struct PhysAddr(pub u64);
         #[derive(Default)]
         pub struct TableToken;
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum FreeError {{
+            OutOfRange,
+            DoubleFree,
+            TableOwned,
+            FaultInjection,
+            ReleasedUnnormalized,
+        }}
         pub fn alloc_zeroed_frame() -> Option<PhysAddr> {{ None }}
         pub fn alloc_zeroed_table_frame() -> Option<(PhysAddr, TableToken)> {{ None }}
-        pub fn free_unlinked_table_frame(_frame: PhysAddr, _token: TableToken) -> Result<(), ((), TableToken)> {{ Ok(()) }}
+        pub fn free_unlinked_table_frame(
+            _frame: PhysAddr,
+            _token: TableToken,
+        ) -> Result<(), (FreeError, TableToken)> {{ Ok(()) }}
         pub fn admit_table_frame(_frame: PhysAddr, token: TableToken) -> Result<TableToken, (PhysAddr, TableToken)> {{ Ok(token) }}
         pub fn rollback_admitted_frame(_frame: PhysAddr, token: TableToken) -> Result<TableToken, (PhysAddr, TableToken)> {{ Ok(token) }}
         pub fn publish_admitted_frame(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
@@ -351,7 +378,15 @@ mod memory {{
         pub fn mark_table_detached_for_removal<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
         pub fn mark_table_reattached(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
         pub fn free_frame(_frame: PhysAddr) -> Result<(), ()> {{ Ok(()) }}
+        pub fn quarantine_table_frame(_frame: PhysAddr) -> bool {{ false }}
         pub fn phys_to_virt(_frame: PhysAddr) -> *mut u8 {{ core::ptr::null_mut() }}
+    }}
+    pub mod table_retire {{
+        pub fn quarantine_exceptional_table(_frame: raven_rmm::PhysAddr) -> bool {{ false }}
+        pub fn quarantine_failed_unlinked(
+            _frame: raven_rmm::PhysAddr,
+            _error: crate::memory::frame::FreeError,
+        ) -> bool {{ false }}
     }}
 }}
 #[path = {:?}]
@@ -492,9 +527,20 @@ mod memory {{
         pub struct PhysAddr(pub u64);
         #[derive(Default)]
         pub struct TableToken;
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum FreeError {{
+            OutOfRange,
+            DoubleFree,
+            TableOwned,
+            FaultInjection,
+            ReleasedUnnormalized,
+        }}
         pub fn alloc_zeroed_frame() -> Option<PhysAddr> {{ None }}
         pub fn alloc_zeroed_table_frame() -> Option<(PhysAddr, TableToken)> {{ None }}
-        pub fn free_unlinked_table_frame(_frame: PhysAddr, _token: TableToken) -> Result<(), ((), TableToken)> {{ Ok(()) }}
+        pub fn free_unlinked_table_frame(
+            _frame: PhysAddr,
+            _token: TableToken,
+        ) -> Result<(), (FreeError, TableToken)> {{ Ok(()) }}
         pub fn admit_table_frame(_frame: PhysAddr, token: TableToken) -> Result<TableToken, (PhysAddr, TableToken)> {{ Ok(token) }}
         pub fn rollback_admitted_frame(_frame: PhysAddr, token: TableToken) -> Result<TableToken, (PhysAddr, TableToken)> {{ Ok(token) }}
         pub fn publish_admitted_frame(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
@@ -502,7 +548,15 @@ mod memory {{
         pub fn mark_table_detached_for_removal<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
         pub fn mark_table_reattached(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
         pub fn free_frame(_frame: PhysAddr) -> Result<(), ()> {{ Ok(()) }}
+        pub fn quarantine_table_frame(_frame: PhysAddr) -> bool {{ false }}
         pub fn phys_to_virt(_frame: PhysAddr) -> *mut u8 {{ core::ptr::null_mut() }}
+    }}
+    pub mod table_retire {{
+        pub fn quarantine_exceptional_table(_frame: raven_rmm::PhysAddr) -> bool {{ false }}
+        pub fn quarantine_failed_unlinked(
+            _frame: raven_rmm::PhysAddr,
+            _error: crate::memory::frame::FreeError,
+        ) -> bool {{ false }}
     }}
 }}
 mod paging {{
@@ -778,19 +832,53 @@ pub mod memory {{
             ) -> crate::memory::paging::DetachStep {{
                 crate::memory::paging::DetachStep::Continue
             }}
+            pub fn reserve_detached_identity(&mut self) -> bool {{ true }}
         }}
+        pub fn quarantine_exceptional_table(_frame: raven_rmm::PhysAddr) -> bool {{ false }}
+        pub fn quarantine_failed_unlinked(
+            _frame: raven_rmm::PhysAddr,
+            _error: crate::memory::frame::FreeError,
+        ) -> bool {{ false }}
+        pub fn quarantine_rejected_frames(
+            _batch: crate::memory::frame::RejectedFrameBatch,
+        ) {{}}
+        pub fn quarantine_retained_rollback(
+            _frames: &[crate::memory::frame::PhysAddr],
+        ) {{}}
+        pub fn allocation_free_rejections() {{}}
     }}
     pub mod frame {{
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub struct PhysAddr(pub u64);
         #[derive(Default)]
         pub struct TableToken;
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum FreeError {{
+            OutOfRange,
+            DoubleFree,
+            TableOwned,
+            FaultInjection,
+            ReleasedUnnormalized,
+        }}
+        pub struct RejectedFrameBatch;
+        impl RejectedFrameBatch {{
+            pub fn is_empty(&self) -> bool {{ true }}
+            pub fn retained_len(&self) -> usize {{ 0 }}
+        }}
+        pub struct FreeBatchResult {{
+            pub freed: usize,
+            pub rejected: RejectedFrameBatch,
+        }}
         pub const PAGE_SIZE: u64 = 4096;
+        pub const FREE_BATCH_CAPACITY: usize = 64;
+        pub fn free_batch(_frames: &[PhysAddr]) -> FreeBatchResult {{
+            FreeBatchResult {{ freed: 0, rejected: RejectedFrameBatch }}
+        }}
         pub fn alloc_zeroed_table_frame() -> Option<(PhysAddr, TableToken)> {{ None }}
         pub fn free_unlinked_table_frame(
             _frame: PhysAddr,
             _token: TableToken,
-        ) -> Result<(), ((), TableToken)> {{
+        ) -> Result<(), (FreeError, TableToken)> {{
             Ok(())
         }}
         pub fn mark_table_live(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
@@ -810,6 +898,7 @@ pub mod memory {{
         pub fn mark_table_detached<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
         pub fn mark_table_detached_for_removal<T>(_authority: &T, _frame: PhysAddr) -> Option<TableToken> {{ Some(TableToken) }}
         pub fn mark_table_reattached(_frame: PhysAddr, _token: TableToken) -> bool {{ true }}
+        pub fn quarantine_table_frame(_frame: PhysAddr) -> bool {{ false }}
         pub fn alloc_zeroed_frame() -> Option<PhysAddr> {{ None }}
         pub fn free_frame(_frame: PhysAddr) -> Result<(), ()> {{ Ok(()) }}
         pub fn free_range(_base: u64, _len: u64) -> u64 {{ 0 }}

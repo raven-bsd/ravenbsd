@@ -55,6 +55,8 @@ pub enum VmaError {
     AuthorityExceeded,
     /// A range that must be fully mapped contains a hole.
     Unmapped,
+    /// Required replacement storage could not be reserved before mutation.
+    OutOfMemory,
 }
 
 /// Work done by one [`Vmas::protect`] call.
@@ -210,6 +212,39 @@ impl Vmas {
         Ok(())
     }
 
+    /// Reserve any replacement growth required by removing `start..start + len`.
+    ///
+    /// A removal splitting one area into both a left and a right fragment grows the table by one
+    /// entry. Callers that perform a retirement or page-table mutation first invoke this before
+    /// the destructive step so allocation failure cannot interrupt an owned transition. The
+    /// subsequent [`Self::remove`] then performs no allocation for the reserved split.
+    pub fn prepare_remove(&mut self, start: u64, len: u64) -> Result<(), VmaError> {
+        if len == 0 {
+            return Ok(());
+        }
+        let end = self.check_span(start, len)?;
+        let first = self.entries.partition_point(|vma| vma.end() <= start);
+        let last = first + self.entries[first..].partition_point(|vma| vma.start < end);
+        if first < last {
+            let first_vma = self.entries[first];
+            let last_vma = self.entries[last - 1];
+            let left = usize::from(first_vma.start < start);
+            let right = usize::from(last_vma.end() > end);
+            let replacement = left.saturating_add(right);
+            let removed = last.saturating_sub(first);
+            if replacement > removed {
+                #[cfg(test)]
+                if remove_reservation_failed() {
+                    return Err(VmaError::OutOfMemory);
+                }
+                self.entries
+                    .try_reserve(replacement - removed)
+                    .map_err(|_| VmaError::OutOfMemory)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Remove the intersection of `start..start + len` with the tree, splitting areas on both
     /// sides. Removing a range with no mapped pages is a no-op.
     ///
@@ -222,6 +257,7 @@ impl Vmas {
             return Ok(0);
         }
         let end = self.check_span(start, len)?;
+        self.prepare_remove(start, len)?;
         let first = self.entries.partition_point(|vma| vma.end() <= start);
         let last = first + self.entries[first..].partition_point(|vma| vma.start < end);
         if first < last {
@@ -237,10 +273,40 @@ impl Vmas {
                 backing: shift_backing(last_vma.backing, end - last_vma.start),
                 ..last_vma
             });
-            self.entries
-                .splice(first..last, [left, right].into_iter().flatten());
+            self.replace_range(first, last, left, right);
         }
         Ok(last - first)
+    }
+
+    /// Replace `first..last` with up to two fragments without allocating.
+    ///
+    /// Capacity for any net growth must be reserved by the caller (`prepare_remove` or the
+    /// protection path). Draining and inserting within the reserved capacity moves the tail
+    /// directly and avoids `Vec::splice`'s temporary allocation for a non-exact-length iterator.
+    fn replace_range(&mut self, first: usize, last: usize, left: Option<Vma>, right: Option<Vma>) {
+        if first >= last {
+            return;
+        }
+        let replaced = last.saturating_sub(first);
+        let replacement = usize::from(left.is_some()).saturating_add(usize::from(right.is_some()));
+        let new_len = self
+            .entries
+            .len()
+            .saturating_sub(replaced)
+            .saturating_add(replacement);
+        debug_assert!(
+            new_len <= self.entries.capacity(),
+            "replacement capacity must be reserved before mutation"
+        );
+        self.entries.drain(first..last);
+        let mut index = first;
+        if let Some(left) = left {
+            self.entries.insert(index, left);
+            index = index.saturating_add(1);
+        }
+        if let Some(right) = right {
+            self.entries.insert(index, right);
+        }
     }
 
     /// Check that `start..start + len` can be changed to `prot` without exceeding any
@@ -322,7 +388,16 @@ impl Vmas {
         }
         let planned = next.len();
         let reserved = next.capacity();
-        self.entries.splice(first..last, next);
+        let removed = last.saturating_sub(first);
+        if planned > removed {
+            self.entries.reserve(planned - removed);
+        }
+        self.entries.drain(first..last);
+        let mut index = first;
+        for vma in next {
+            self.entries.insert(index, vma);
+            index = index.saturating_add(1);
+        }
         Ok(ProtectStats {
             examined: last - first,
             planned,
@@ -514,5 +589,28 @@ fn align_up(value: u64, align: u64) -> Option<u64> {
 }
 
 #[cfg(test)]
+static FAIL_REMOVE_RESERVATION: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn arm_remove_reservation_failure() {
+    FAIL_REMOVE_RESERVATION.store(true, core::sync::atomic::Ordering::Release);
+}
+
+#[cfg(test)]
+pub(crate) fn disarm_remove_reservation_failure() {
+    FAIL_REMOVE_RESERVATION.store(false, core::sync::atomic::Ordering::Release);
+}
+
+#[cfg(test)]
+fn remove_reservation_failed() -> bool {
+    FAIL_REMOVE_RESERVATION.swap(false, core::sync::atomic::Ordering::AcqRel)
+}
+
+#[cfg(test)]
 #[path = "lib_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "exception_ownership_ut.rs"]
+mod exception_ownership_tests;

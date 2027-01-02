@@ -355,3 +355,7 @@ impl Default for AsidTable {
 #[cfg(test)]
 #[path = "protect_complete_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "exception_ownership_ut.rs"]
+mod exception_ownership_tests;

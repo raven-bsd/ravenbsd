@@ -332,7 +332,11 @@ fn scan() {
             immediate = immediate.saturating_add(1);
         }
     }
-    let freed = frame::free_batch(frames.get(..immediate).unwrap_or_default());
+    let result = frame::free_batch(frames.get(..immediate).unwrap_or_default());
+    if !result.rejected.is_empty() {
+        crate::memory::table_retire::quarantine_rejected_frames(result.rejected);
+    }
+    let freed = result.freed;
     if crate::memory::uspace::trace_file_leaves() {
         crate::kprintln!(
             "file-reclaim: object={object} freed={freed} left={left} free={free} target={target}"

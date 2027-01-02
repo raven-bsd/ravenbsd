@@ -54,9 +54,28 @@ impl<'a> AddressSpaceMapper<'a> {
         self.inner.map(virt, phys, flags, size)
     }
 
+    /// Publish a leaf with user-traversable ancestors, independently of the leaf privilege.
+    pub fn map_with_user_tables(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        flags: PageFlags,
+        size: PageSize,
+    ) -> Result<(), MapError> {
+        self.inner.map_with_user_tables(virt, phys, flags, size)
+    }
+
     /// Unmap one leaf without detaching empty intermediate tables.
     pub fn unmap(&mut self, virt: VirtAddr) -> Result<PhysAddr, MapError> {
         self.inner.unmap(virt)
+    }
+
+    /// Translate a virtual address, distinguishing unreadable from absent mappings.
+    pub fn translate_checked(
+        &mut self,
+        virt: VirtAddr,
+    ) -> Result<Option<(PhysAddr, PageFlags, PageSize)>, MapError> {
+        self.inner.translate_checked(virt)
     }
 
     /// Translate a virtual address.
@@ -106,6 +125,18 @@ impl<'a> AddressSpaceMapper<'a> {
         self.inner.map_fresh_pages(virt, frames, flags)
     }
 
+    /// Map fresh non-contiguous pages and report exact per-frame rollback outcomes.
+    pub fn map_fresh_pages_recorded(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+        outcomes: &mut [raven_rmm::FreshFrameOutcome],
+    ) -> Result<u64, MapError> {
+        self.inner
+            .map_fresh_pages_recorded(virt, frames, flags, outcomes)
+    }
+
     /// Map fresh pages and report their publication counts.
     pub fn map_fresh_pages_counted(
         &mut self,
@@ -114,6 +145,18 @@ impl<'a> AddressSpaceMapper<'a> {
         flags: PageFlags,
     ) -> Result<FreshMap, MapError> {
         self.inner.map_fresh_pages_counted(virt, frames, flags)
+    }
+
+    /// Map fresh pages, publication counts and exact per-frame rollback outcomes.
+    pub fn map_fresh_pages_counted_recorded(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+        outcomes: &mut [raven_rmm::FreshFrameOutcome],
+    ) -> Result<FreshMap, MapError> {
+        self.inner
+            .map_fresh_pages_counted_recorded(virt, frames, flags, outcomes)
     }
 
     /// Allocate a new address-space root copying another root's upper half.
@@ -142,10 +185,12 @@ impl AddressSpace {
         let incarnation = match ROOT_LIFECYCLE.register_root(root.0) {
             Ok(incarnation) => incarnation,
             Err(_) => {
-                let _ = crate::memory::frame::free_unlinked_table_frame(
+                if let Err((error, _token)) = crate::memory::frame::free_unlinked_table_frame(
                     crate::memory::frame::PhysAddr(root.0),
                     token,
-                );
+                ) {
+                    let _ = table_retire::quarantine_failed_unlinked(root, error);
+                }
                 return Err(MapError::OutOfFrames);
             }
         };
@@ -153,6 +198,7 @@ impl AddressSpace {
             let _ = ROOT_LIFECYCLE
                 .begin_retirement(root.0, incarnation)
                 .map(|retirement| ROOT_LIFECYCLE.finish_retirement(retirement));
+            let _ = table_retire::quarantine_exceptional_table(root);
             return Err(MapError::OutOfFrames);
         }
         Ok(Self {
@@ -170,7 +216,11 @@ impl AddressSpace {
         let incarnation = match ROOT_LIFECYCLE.register_root(root.0) {
             Ok(incarnation) => incarnation,
             Err(_) => {
-                let _ = crate::memory::frame::free_unlinked_table_frame(root, token);
+                if let Err((error, _token)) =
+                    crate::memory::frame::free_unlinked_table_frame(root, token)
+                {
+                    let _ = table_retire::quarantine_failed_unlinked(PhysAddr(root.0), error);
+                }
                 return Err(MapError::OutOfFrames);
             }
         };
@@ -178,6 +228,7 @@ impl AddressSpace {
             let _ = ROOT_LIFECYCLE
                 .begin_retirement(root.0, incarnation)
                 .map(|retirement| ROOT_LIFECYCLE.finish_retirement(retirement));
+            let _ = table_retire::quarantine_exceptional_table(PhysAddr(root.0));
             return Err(MapError::OutOfFrames);
         }
         Ok(Self {

@@ -25,9 +25,9 @@ pub use arch::x86_64::{
     PHYS_ADDR_MASK, entry_address, entry_flags, is_canonical,
 };
 pub use page::{
-    Aarch64Encoding, DETACHED_TABLES_CAPACITY, DetachedTables, Encoding, Entry, FreshMap, Mapper,
-    MappingStats, NewAddressSpace, PageFlags, PageList, PageSize, PageTable, Publications,
-    UnmapRange, X86_64Encoding, mapping_stats,
+    Aarch64Encoding, DETACHED_TABLES_CAPACITY, DetachedTables, Encoding, Entry, FreshFrameOutcome,
+    FreshMap, Mapper, MappingStats, NewAddressSpace, PageFlags, PageList, PageSize, PageTable,
+    Publications, UnmapRange, X86_64Encoding, mapping_stats,
 };
 
 use core::fmt;
@@ -198,6 +198,14 @@ pub trait FrameAllocator {
     fn table_reattached(&mut self, _frame: PhysAddr, _token: Self::Token) -> bool {
         true
     }
+
+    /// Retain a page-table frame whose construction or publication failed after it could no
+    /// longer be returned through construction ownership.
+    ///
+    /// The allocator must preserve the exact frame identity in its fail-stop quarantine ledger;
+    /// it must not return the frame to the free pool. The default is a no-op for host models
+    /// that do not inject post-publication failures.
+    fn quarantine_table(&mut self, _frame: PhysAddr) {}
 }
 
 /// Access to physical memory through a direct map.
@@ -258,6 +266,10 @@ pub enum MapError {
     UserKernelSplit,
     /// A retiring removal was bound to a different root, a different range, or was sealed.
     RemovalBinding,
+    /// An intermediate page-table entry could not be read; mapping state is uncertain.
+    UnreadableTable,
+    /// A fresh-map rollback could not prove every installed leaf was removed.
+    RollbackIncomplete,
 }
 
 impl fmt::Display for MapError {
@@ -273,6 +285,10 @@ impl fmt::Display for MapError {
             MapError::NotDeviceMemory => f.write_str("refusing to map RAM as device memory"),
             MapError::UserKernelSplit => f.write_str("user mapping outside the user half"),
             MapError::RemovalBinding => f.write_str("table removal does not match its bound owner"),
+            MapError::UnreadableTable => f.write_str("page-table entry could not be read"),
+            MapError::RollbackIncomplete => {
+                f.write_str("fresh-map rollback could not prove the leaf was removed")
+            }
         }
     }
 }

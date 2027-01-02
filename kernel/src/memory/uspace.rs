@@ -21,7 +21,7 @@ use raven_abi::layout::x86_64::{USER_END, USER_MIN};
 use raven_abi::types::prot;
 use raven_pager::PageState;
 use raven_rmm::page::{NO_EXECUTE, PRESENT};
-use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
+use raven_rmm::{FreshFrameOutcome, MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_vma::{Backing, PAGE_SIZE, Vma, VmaError, Vmas};
 
 use crate::initfs;
@@ -189,6 +189,63 @@ static BACKING_LIFECYCLE: spin::RwLock<()> = spin::RwLock::new(());
 
 pub(crate) fn backing_lifecycle() -> spin::RwLockReadGuard<'static, ()> {
     BACKING_LIFECYCLE.read()
+}
+
+static TEST_RETIREMENT_RESERVATION_FAIL_AT: AtomicU64 = AtomicU64::new(0);
+static TEST_RETIREMENT_RESERVATION_CALL: AtomicU64 = AtomicU64::new(0);
+static TEST_POST_MUTATION_GUARD_ARMED: AtomicBool = AtomicBool::new(false);
+static TEST_LAST_POST_MUTATION_ALLOCATIONS: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Selftest hook: fail the Nth individual retirement reservation before any mutation.
+#[allow(dead_code)]
+pub(crate) fn test_arm_retirement_reservation_failure_at(index: u64) {
+    TEST_RETIREMENT_RESERVATION_CALL.store(0, Ordering::Release);
+    TEST_RETIREMENT_RESERVATION_FAIL_AT.store(index, Ordering::Release);
+}
+
+/// Selftest hook: fail the next retirement preflight reservation before any mutation.
+#[allow(dead_code)]
+pub(crate) fn test_arm_retirement_reservation_failure() {
+    test_arm_retirement_reservation_failure_at(1);
+}
+
+/// Disarm the pre-mutation reservation failure injection.
+#[allow(dead_code)]
+pub(crate) fn test_disarm_retirement_reservation_failure() {
+    TEST_RETIREMENT_RESERVATION_FAIL_AT.store(0, Ordering::Release);
+    TEST_RETIREMENT_RESERVATION_CALL.store(0, Ordering::Release);
+}
+
+fn test_retirement_reservation_failure() -> bool {
+    let target = TEST_RETIREMENT_RESERVATION_FAIL_AT.load(Ordering::Acquire);
+    if target == 0 {
+        return false;
+    }
+    let call = TEST_RETIREMENT_RESERVATION_CALL
+        .fetch_add(1, Ordering::AcqRel)
+        .saturating_add(1);
+    if call == target {
+        TEST_RETIREMENT_RESERVATION_FAIL_AT.store(0, Ordering::Release);
+        return true;
+    }
+    false
+}
+
+/// Selftest hook: count heap allocations between detachment and side-table commit.
+#[allow(dead_code)]
+pub(crate) fn test_arm_post_mutation_allocation_guard() {
+    TEST_LAST_POST_MUTATION_ALLOCATIONS.store(u64::MAX, Ordering::Release);
+    TEST_POST_MUTATION_GUARD_ARMED.store(true, Ordering::Release);
+}
+
+#[allow(dead_code)]
+pub(crate) fn test_disarm_post_mutation_allocation_guard() {
+    TEST_POST_MUTATION_GUARD_ARMED.store(false, Ordering::Release);
+}
+
+#[allow(dead_code)]
+pub(crate) fn test_last_post_mutation_allocations() -> u64 {
+    TEST_LAST_POST_MUTATION_ALLOCATIONS.load(Ordering::Acquire)
 }
 
 static RETRY_TRANSFER_PAUSE_ARMED: AtomicBool = AtomicBool::new(false);
@@ -967,6 +1024,9 @@ impl UnmapDeferred {
                 writes.confirm();
                 for physical in frames {
                     let physical = frame::PhysAddr(physical);
+                    if table_retire::frame_retained_by_quarantine(physical) {
+                        continue;
+                    }
                     if frame::is_shared(physical) {
                         frame::release_shared(physical);
                     } else if !frame::defer_pinned_free(physical.0) {
@@ -1415,6 +1475,31 @@ impl UserAddressSpace {
         &mut self.vmas
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn test_seed_mmio_span(&mut self, start: u64, len: u64) {
+        self.mmio.push(MmioMapping { start, len });
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn test_seed_dma_span(&mut self, start: u64, len: u64) {
+        self.dma.push(DmaMapping {
+            start,
+            len,
+            offset: 0,
+            buffer: crate::driver::DmaBuffer::test_empty(),
+        });
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn test_side_table_lengths(&self) -> (usize, usize, usize, usize) {
+        (
+            self.objects.len(),
+            self.inherit.len(),
+            self.mmio.len(),
+            self.dma.len(),
+        )
+    }
+
     /// Backing `MemObject` id and byte offset for `address`, if a memory-object mapping covers it.
     ///
     /// The executable-image authority uses this to prove that a VMA belongs to the object the
@@ -1433,6 +1518,13 @@ impl UserAddressSpace {
                     .saturating_add(address.saturating_sub(mapping.start)),
             ))
         })
+    }
+
+    /// True when this address space retains a live object mapping for `object_id`.
+    pub(crate) fn has_object_mapping(&self, object_id: u64) -> bool {
+        self.objects
+            .iter()
+            .any(|mapping| mapping.object.id() == object_id)
     }
 
     /// True when every page of `start..start + len` is a `PROT_NONE` reservation.
@@ -1543,9 +1635,17 @@ impl UserAddressSpace {
     /// Fresh read/write pages are allocated, zeroed and installed in bounded
     /// [`ANON_BATCH_PAGES`] transactions: one allocator lock window and one range publication per
     /// batch, with the whole range rolled back if any batch fails. A `PROT_NONE` reservation keeps
-    /// the per-page path because its user-seeded leaf is narrowed after installation.
+    /// the per-page path because its ancestors and leaf have different privilege requirements.
     pub fn map_anonymous(&mut self, vaddr: u64, len: u64, prot: u8) -> Result<(), Errno> {
+        let pages = pages_in(len)?;
+        let pages_usize = usize::try_from(pages).map_err(|_| Errno::ENOMEM)?;
         self.vmas.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        let mut mapped_frames: Vec<frame::PhysAddr> = Vec::new();
+        if prot != 0 {
+            mapped_frames
+                .try_reserve_exact(pages_usize)
+                .map_err(|_| Errno::ENOMEM)?;
+        }
         self.vmas
             .insert(vaddr, len, prot, Backing::Anonymous)
             .map_err(vma_errno)?;
@@ -1557,7 +1657,6 @@ impl UserAddressSpace {
             self.bump_generation();
             return Ok(());
         }
-        let pages = pages_in(len)?;
         let flags = leaf_flags(prot, prot & (prot::WRITE as u8) != 0);
         let trace = trace_s915();
         let free_before = if trace { frame::stats().free_bytes } else { 0 };
@@ -1567,6 +1666,9 @@ impl UserAddressSpace {
         let mut leaf_batches = 0u64;
         let mut freed = 0u64;
         let mut failure = None;
+        let mut incomplete_rollback = false;
+        let mut unresolved_leaf = false;
+        let mut current_installed = 0usize;
         if let Ok(mut mapper) = self.aspace.mapper() {
             while mapped < pages {
                 let remaining = pages.saturating_sub(mapped);
@@ -1600,22 +1702,46 @@ impl UserAddressSpace {
                     failure = Some(Errno::ENOMEM);
                     break;
                 };
-                let mut mapped_frames = [PhysAddr(0); ANON_BATCH_PAGES];
-                for (slot, physical) in mapped_frames.iter_mut().zip(allocated_frames.iter()) {
+                let mut mapped_batch = [PhysAddr(0); ANON_BATCH_PAGES];
+                for (slot, physical) in mapped_batch.iter_mut().zip(allocated_frames.iter()) {
                     *slot = PhysAddr(physical.0);
                 }
-                let Some(batch) = mapped_frames.get(..count) else {
+                let Some(batch) = mapped_batch.get(..count) else {
                     failure = Some(Errno::ENOMEM);
                     break;
                 };
-                match mapper.map_fresh_pages(virt, batch, flags) {
+                let mut outcomes = [FreshFrameOutcome::NeverInstalled; ANON_BATCH_PAGES];
+                let Some(outcome_slice) = outcomes.get_mut(..count) else {
+                    failure = Some(Errno::ENOMEM);
+                    break;
+                };
+                match mapper.map_fresh_pages_recorded(virt, batch, flags, outcome_slice) {
                     Ok(leaves) => {
+                        for physical in allocated_frames.iter().take(count) {
+                            mapped_frames.push(*physical);
+                        }
                         mapped = mapped.saturating_add(leaves);
                         leaf_batches = leaf_batches.saturating_add(1);
                     }
                     Err(error) => {
-                        // The mapper removes its own partial transaction; the frames stay ours.
-                        freed = freed.saturating_add(frame::free_batch(allocated_frames) as u64);
+                        current_installed = outcome_slice
+                            .iter()
+                            .take_while(|outcome| {
+                                matches!(
+                                    outcome,
+                                    FreshFrameOutcome::Installed
+                                        | FreshFrameOutcome::Cleared
+                                        | FreshFrameOutcome::Unresolved
+                                )
+                            })
+                            .count();
+                        let (batch_freed, batch_retained, batch_unresolved) =
+                            reconcile_fresh_outcomes(allocated_frames, outcome_slice);
+                        freed = freed.saturating_add(batch_freed);
+                        unresolved_leaf |= batch_unresolved;
+                        if error == MapError::RollbackIncomplete || batch_retained {
+                            incomplete_rollback = true;
+                        }
                         failure = Some(map_errno(error));
                         break;
                     }
@@ -1625,8 +1751,40 @@ impl UserAddressSpace {
             failure = Some(Errno::ENOMEM);
         }
         if let Some(error) = failure {
-            freed = freed.saturating_add(self.rollback_anonymous(vaddr, mapped));
-            let _ = self.vmas.remove(vaddr, len);
+            // `mapped` counts leaves, not bytes. Keep it in pages until the fence length is
+            // constructed so a failure after the first 64-page batch fences the right prefix.
+            let prior_pages = mapped;
+            if !mapped_frames.is_empty() {
+                let (rollback_freed, rollback_incomplete, rollback_unresolved) =
+                    self.rollback_anonymous_frames(vaddr, &mapped_frames);
+                freed = freed.saturating_add(rollback_freed);
+                unresolved_leaf |= rollback_unresolved;
+                if rollback_incomplete {
+                    incomplete_rollback = true;
+                }
+            }
+            // A failed fresh map must not leave a VMA claiming pre-existing leaves or acquiring
+            // frames quarantined above. Unresolved frames stay under their durable record and
+            // their virtual prefix stays reserved so no new reservation can acquire the slot.
+            let fence_pages = if unresolved_leaf {
+                prior_pages.saturating_add(u64::try_from(current_installed).unwrap_or(u64::MAX))
+            } else {
+                0
+            };
+            if fence_pages == 0 {
+                let _ = self.vmas.remove(vaddr, len);
+            } else {
+                let fence_len = fence_pages.saturating_mul(PAGE_SIZE);
+                if self.vmas.remove(vaddr, len).is_err()
+                    || self
+                        .vmas
+                        .insert(vaddr, fence_len, prot, Backing::Anonymous)
+                        .is_err()
+                {
+                    crate::arch::halt();
+                }
+                self.bump_generation();
+            }
             if trace {
                 let present = self.present_pages(vaddr, pages);
                 trace_s915_failed(S915Trace {
@@ -1641,7 +1799,11 @@ impl UserAddressSpace {
                     free_before,
                 });
             }
-            return Err(error);
+            return Err(if incomplete_rollback {
+                Errno::EIO
+            } else {
+                error
+            });
         }
         if trace {
             trace_s915_mapped(S915Trace {
@@ -1690,8 +1852,8 @@ impl UserAddressSpace {
     ///
     /// The requested range must lie inside the verified boot witness. A fresh range is installed
     /// in bounded 4 KiB batches, each published with one range invalidation; the batch is only for
-    /// previously unmapped leaves. `PROT_NONE` keeps the seeding path because its supervisor leaf
-    /// has to be narrowed after the user table exists.
+    /// previously unmapped leaves. `PROT_NONE` keeps the direct per-page path so its user-
+    /// traversable ancestors and supervisor-only leaf are published together.
     pub fn map_initfs(
         &mut self,
         vaddr: u64,
@@ -1714,10 +1876,13 @@ impl UserAddressSpace {
         let mut mapped = 0u64;
         let mut batches = 0u64;
         let mut failure = None;
+        let mut incomplete_rollback = false;
+        let mut failed_batch_pages = 0u64;
+        let mut failed_batch_unresolved = false;
         if let Ok(mut mapper) = self.aspace.mapper() {
             if prot == 0 {
-                // A `PROT_NONE` reservation seeds a user-owned leaf and narrows it afterwards,
-                // which is two publishes per page and cannot use the fresh batch.
+                // A `PROT_NONE` reservation needs user-traversable ancestors but a supervisor-only
+                // leaf, so it uses the direct per-page path rather than the fresh batch.
                 while mapped < pages {
                     let Some(virt) =
                         VirtAddr::new(vaddr.saturating_add(mapped.saturating_mul(PAGE_SIZE)))
@@ -1782,7 +1947,12 @@ impl UserAddressSpace {
                         failure = Some(Errno::EINVAL);
                         break;
                     };
-                    match mapper.map_fresh_pages(virt, batch, flags) {
+                    let mut outcomes = [FreshFrameOutcome::NeverInstalled; INITFS_BATCH_PAGES];
+                    let Some(outcome_slice) = outcomes.get_mut(..count) else {
+                        failure = Some(Errno::EINVAL);
+                        break;
+                    };
+                    match mapper.map_fresh_pages_recorded(virt, batch, flags, outcome_slice) {
                         Ok(leaves) => {
                             if prot & (prot::EXEC as u8) != 0 {
                                 for &physical in batch {
@@ -1793,6 +1963,41 @@ impl UserAddressSpace {
                             batches = batches.saturating_add(1);
                         }
                         Err(error) => {
+                            // The mapper has already attempted to clear this batch. Retain the
+                            // installed prefix only when one of its leaves is unresolved; the
+                            // conflicting/never-installed slot and all later slots are excluded.
+                            let installed = outcome_slice
+                                .iter()
+                                .take_while(|outcome| {
+                                    matches!(
+                                        outcome,
+                                        FreshFrameOutcome::Installed
+                                            | FreshFrameOutcome::Cleared
+                                            | FreshFrameOutcome::Unresolved
+                                    )
+                                })
+                                .count();
+                            failed_batch_pages = u64::try_from(installed).unwrap_or(u64::MAX);
+                            failed_batch_unresolved =
+                                outcome_slice.iter().take(installed).any(|outcome| {
+                                    matches!(
+                                        outcome,
+                                        FreshFrameOutcome::Installed
+                                            | FreshFrameOutcome::Unresolved
+                                    )
+                                });
+                            if prot & (prot::EXEC as u8) != 0 {
+                                for (index, outcome) in outcome_slice.iter().enumerate() {
+                                    if *outcome == FreshFrameOutcome::Unresolved
+                                        && let Some(physical) = batch.get(index)
+                                    {
+                                        publish_executable(*physical, prot);
+                                    }
+                                }
+                            }
+                            if error == MapError::RollbackIncomplete || failed_batch_unresolved {
+                                incomplete_rollback = true;
+                            }
                             failure = Some(map_errno(error));
                             break;
                         }
@@ -1803,9 +2008,42 @@ impl UserAddressSpace {
             failure = Some(Errno::ENOMEM);
         }
         if let Some(error) = failure {
-            self.rollback_foreign(vaddr, mapped);
-            let _ = self.vmas.remove(vaddr, len);
-            return Err(error);
+            // `mapped` counts successful batches in pages. A failed batch has already been
+            // rolled back by the mapper; add its installed prefix only when an unresolved leaf
+            // survives, stopping before the conflicting or never-installed slot.
+            let retained_pages = mapped.saturating_add(if failed_batch_unresolved {
+                failed_batch_pages
+            } else {
+                0
+            });
+            if !incomplete_rollback && !self.rollback_foreign(vaddr, mapped) {
+                incomplete_rollback = true;
+            }
+            if incomplete_rollback && retained_pages > 0 {
+                let prefix_len = retained_pages.saturating_mul(PAGE_SIZE);
+                if self.vmas.remove(vaddr, len).is_err()
+                    || self
+                        .vmas
+                        .insert_with_max(
+                            vaddr,
+                            prefix_len,
+                            prot,
+                            max_prot,
+                            Backing::Initfs { offset },
+                        )
+                        .is_err()
+                {
+                    crate::arch::halt();
+                }
+                self.bump_generation();
+            } else {
+                let _ = self.vmas.remove(vaddr, len);
+            }
+            return Err(if incomplete_rollback {
+                Errno::EIO
+            } else {
+                error
+            });
         }
         self.bump_generation();
         kdebug!("initfs-map: offset={offset} len={len} leaves={mapped} batches={batches}");
@@ -1869,12 +2107,14 @@ impl UserAddressSpace {
             .insert_with_max(vaddr, len, prot, max_prot, Backing::Anonymous)
             .map_err(vma_errno)?;
         let mut failure = None;
+        let mut attempted = 0u64;
         if let Ok(mut mapper) = self.aspace.mapper() {
             let mut page = 0u64;
             while page < pages {
                 let Some(virt) =
                     VirtAddr::new(vaddr.saturating_add(page.saturating_mul(PAGE_SIZE)))
                 else {
+                    attempted = page;
                     failure = Some(Errno::EINVAL);
                     break;
                 };
@@ -1884,6 +2124,7 @@ impl UserAddressSpace {
                         page = page.saturating_add(1);
                         continue;
                     }
+                    attempted = page;
                     failure = Some(Errno::EINVAL);
                     break;
                 };
@@ -1910,6 +2151,7 @@ impl UserAddressSpace {
                         }
                     }
                     Err(error) => {
+                        attempted = page;
                         failure = Some(map_errno(error));
                         break;
                     }
@@ -1920,15 +2162,62 @@ impl UserAddressSpace {
             failure = Some(Errno::ENOMEM);
         }
         if let Some(error) = failure {
-            // A pager object may have present pages after absent ones, so unmap every page in
-            // the attempted range instead of assuming a contiguous prefix was mapped. The
-            // aliases counted above disappear with those PTEs.
-            self.rollback_foreign(vaddr, pages);
-            for object_page in writable_pages {
-                object.writable_alias_unmapped(object_page);
+            // Only pages processed before the failed slot can hold leaves installed by this call.
+            if self.rollback_foreign(vaddr, attempted) {
+                for object_page in writable_pages {
+                    object.writable_alias_unmapped(object_page);
+                }
+                let _ = self.vmas.remove(vaddr, len);
+                return Err(error);
             }
-            let _ = self.vmas.remove(vaddr, len);
-            return Err(error);
+            if attempted == 0 {
+                let _ = self.vmas.remove(vaddr, len);
+                return Err(Errno::EIO);
+            }
+            for object_page in writable_pages {
+                let mapping_page = object_page.saturating_sub(offset / PAGE_SIZE);
+                let address = vaddr.saturating_add(mapping_page.saturating_mul(PAGE_SIZE));
+                let unresolved = match VirtAddr::new(address) {
+                    Some(virt) => match self.aspace.mapper() {
+                        Ok(mut mapper) => match mapper.translate_checked(virt) {
+                            Ok(Some((mapped, _, _))) => {
+                                mapped.0 == object.frame_at(object_page).unwrap_or(u64::MAX)
+                            }
+                            Ok(None) => false,
+                            Err(_) => true,
+                        },
+                        Err(_) => true,
+                    },
+                    None => true,
+                };
+                if !unresolved {
+                    object.writable_alias_unmapped(object_page);
+                }
+            }
+            let prefix_len = attempted.saturating_mul(PAGE_SIZE);
+            if self.vmas.remove(vaddr, len).is_err()
+                || self
+                    .vmas
+                    .insert_with_max(vaddr, prefix_len, prot, max_prot, Backing::Anonymous)
+                    .is_err()
+            {
+                // Cannot reconstruct the foreign prefix owner after rolling back; stop rather
+                // than drop the object/grant reference under surviving PTEs.
+                crate::arch::halt();
+            }
+            object.add_client_ref();
+            self.insert_object(ObjectMapping {
+                id: next_mapping_id(),
+                start: vaddr,
+                len: prefix_len,
+                offset,
+                object,
+                grant,
+                text_hold,
+                shared,
+                next_file_fault: 0,
+            });
+            return Err(Errno::EIO);
         }
         object.add_client_ref();
         self.insert_object(ObjectMapping {
@@ -2037,6 +2326,9 @@ impl UserAddressSpace {
         }
         let pages = pages_in(len)?;
         let root = self.root().0;
+        // Removing the old object range may split once and insert the replacement mapping:
+        // reserve both slots before any page-table mutation.
+        self.objects.try_reserve(2).map_err(|_| Errno::ENOMEM)?;
         let Some(lease) = ROOT_LIFECYCLE.lease_root(root, self.root_incarnation()) else {
             return Err(Errno::ENOMEM);
         };
@@ -2503,6 +2795,8 @@ impl UserAddressSpace {
         } else {
             prot::READ as u8
         };
+        self.vmas.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        self.mmio.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         self.vmas
             .insert(vaddr, len, protection, Backing::Anonymous)
             .map_err(vma_errno)?;
@@ -2540,9 +2834,28 @@ impl UserAddressSpace {
             failure = Some(Errno::ENOMEM);
         }
         if let Some(error) = failure {
-            self.rollback_foreign(vaddr, mapped);
-            let _ = self.vmas.remove(vaddr, len);
-            return Err(error);
+            if self.rollback_foreign(vaddr, mapped) {
+                let _ = self.vmas.remove(vaddr, len);
+                return Err(error);
+            }
+            if mapped == 0 {
+                let _ = self.vmas.remove(vaddr, len);
+                return Err(Errno::EIO);
+            }
+            let prefix_len = mapped.saturating_mul(PAGE_SIZE);
+            if self.vmas.remove(vaddr, len).is_err()
+                || self
+                    .vmas
+                    .insert(vaddr, prefix_len, protection, Backing::Anonymous)
+                    .is_err()
+            {
+                crate::arch::halt();
+            }
+            self.mmio.push(MmioMapping {
+                start: vaddr,
+                len: prefix_len,
+            });
+            return Err(Errno::EIO);
         }
         self.mmio.push(MmioMapping { start: vaddr, len });
         self.bump_generation();
@@ -2575,6 +2888,8 @@ impl UserAddressSpace {
         } else {
             prot::READ as u8
         };
+        self.vmas.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        self.dma.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         self.vmas
             .insert(vaddr, len, protection, Backing::Anonymous)
             .map_err(vma_errno)?;
@@ -2626,9 +2941,30 @@ impl UserAddressSpace {
             failure = Some(Errno::ENOMEM);
         }
         if let Some(error) = failure {
-            self.rollback_foreign(vaddr, mapped);
-            let _ = self.vmas.remove(vaddr, len);
-            return Err(error);
+            if self.rollback_foreign(vaddr, mapped) {
+                let _ = self.vmas.remove(vaddr, len);
+                return Err(error);
+            }
+            if mapped == 0 {
+                let _ = self.vmas.remove(vaddr, len);
+                return Err(Errno::EIO);
+            }
+            let prefix_len = mapped.saturating_mul(PAGE_SIZE);
+            if self.vmas.remove(vaddr, len).is_err()
+                || self
+                    .vmas
+                    .insert(vaddr, prefix_len, protection, Backing::Anonymous)
+                    .is_err()
+            {
+                crate::arch::halt();
+            }
+            self.dma.push(DmaMapping {
+                start: vaddr,
+                len: prefix_len,
+                offset,
+                buffer,
+            });
+            return Err(Errno::EIO);
         }
         self.dma.push(DmaMapping {
             start: vaddr,
@@ -2873,6 +3209,43 @@ impl UserAddressSpace {
         self.bump_generation();
     }
 
+    fn reserve_unmap_storage(
+        &mut self,
+        start: u64,
+        len: u64,
+        pages: u64,
+        to_free: &mut Vec<u64>,
+    ) -> Result<(), Errno> {
+        if test_retirement_reservation_failure() {
+            return Err(Errno::ENOMEM);
+        }
+        self.vmas.prepare_remove(start, len).map_err(vma_errno)?;
+        if test_retirement_reservation_failure() {
+            return Err(Errno::ENOMEM);
+        }
+        self.objects.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        if test_retirement_reservation_failure() {
+            return Err(Errno::ENOMEM);
+        }
+        self.inherit.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        if test_retirement_reservation_failure() {
+            return Err(Errno::ENOMEM);
+        }
+        self.mmio.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        if test_retirement_reservation_failure() {
+            return Err(Errno::ENOMEM);
+        }
+        self.dma.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        if test_retirement_reservation_failure() {
+            return Err(Errno::ENOMEM);
+        }
+        let slots = usize::try_from(pages).map_err(|_| Errno::ENOMEM)?;
+        to_free
+            .try_reserve_exact(slots)
+            .map_err(|_| Errno::ENOMEM)?;
+        Ok(())
+    }
+
     pub fn unmap(&mut self, start: u64, len: u64) -> Result<UnmapDeferred, Errno> {
         if len == 0 || !start.is_multiple_of(PAGE_SIZE) || !len.is_multiple_of(PAGE_SIZE) {
             return Err(Errno::EINVAL);
@@ -2914,7 +3287,8 @@ impl UserAddressSpace {
                     else {
                         return Err(Errno::EINVAL);
                     };
-                    if let Some((_, flags, _)) = mapper.translate(virt) {
+                    let translated = mapper.translate_checked(virt).map_err(map_errno)?;
+                    if let Some((_, flags, _)) = translated {
                         if flags.is_writable() {
                             writes.record(&mappings, virt.data())?;
                         }
@@ -2936,6 +3310,10 @@ impl UserAddressSpace {
                     page = page.saturating_add(1);
                 }
             }
+            // Reserve every retirement collection and side-table split before the first
+            // detachment or PTE mutation. Allocation failure therefore leaves the mapping owner,
+            // table tree and payload untouched and reports ENOMEM.
+            self.reserve_unmap_storage(start, len, pages, &mut to_free)?;
             // Bind ownership to this root incarnation and range before the first detach.
             let mut owner = match table_retire::RemovalOwner::begin(&self.aspace, start, len) {
                 Some(owner) => owner,
@@ -2953,9 +3331,22 @@ impl UserAddressSpace {
                     table_retire::quarantine_unmap(to_free, mappings, tables);
                     return Err(Errno::EINVAL);
                 };
-                let Some((physical, _, _)) =
-                    self.aspace.mapper().map_err(map_errno)?.translate(virt)
-                else {
+                let translated = match self.aspace.mapper() {
+                    Ok(mut mapper) => match mapper.translate_checked(virt) {
+                        Ok(translated) => translated,
+                        Err(error) => {
+                            let tables = owner.abandon();
+                            table_retire::quarantine_unmap(to_free, mappings, tables);
+                            return Err(map_errno(error));
+                        }
+                    },
+                    Err(error) => {
+                        let tables = owner.abandon();
+                        table_retire::quarantine_unmap(to_free, mappings, tables);
+                        return Err(map_errno(error));
+                    }
+                };
+                let Some((physical, _, _)) = translated else {
                     page = page.saturating_add(1);
                     continue;
                 };
@@ -2977,7 +3368,9 @@ impl UserAddressSpace {
                     table_retire::quarantine_unmap(to_free, mappings, tables);
                     return Err(map_errno(error));
                 }
-                if owns || shared {
+                if (owns || shared)
+                    && !table_retire::frame_retained_by_quarantine(frame::PhysAddr(physical.0))
+                {
                     to_free.push(physical.0);
                 }
                 page = page.saturating_add(1);
@@ -2994,9 +3387,19 @@ impl UserAddressSpace {
                 }
             }
         };
+        let post_mutation_guard = TEST_POST_MUTATION_GUARD_ARMED.swap(false, Ordering::AcqRel);
+        if post_mutation_guard {
+            crate::memory::heap::test_arm_allocation_count();
+        }
         let removed = match self.vmas.remove(start, len) {
             Ok(removed) => removed,
             Err(error) => {
+                if post_mutation_guard {
+                    TEST_LAST_POST_MUTATION_ALLOCATIONS.store(
+                        crate::memory::heap::test_disarm_allocation_count(),
+                        Ordering::Release,
+                    );
+                }
                 let tables = pending_tables.abandon();
                 table_retire::quarantine_unmap(to_free, mappings, tables);
                 return Err(vma_errno(error));
@@ -3006,6 +3409,12 @@ impl UserAddressSpace {
         let inherit = self.remove_inherit_range(start, len);
         let mmio = self.remove_mmio_range(start, len);
         let dma = self.remove_dma_range(start, len);
+        if post_mutation_guard {
+            TEST_LAST_POST_MUTATION_ALLOCATIONS.store(
+                crate::memory::heap::test_disarm_allocation_count(),
+                Ordering::Release,
+            );
+        }
         if trace_s906() {
             crate::kprintln!(
                 "s906: unmap pages={pages} vma={removed} frames={} objects={} inherit={} mmio={} dma={}",
@@ -4018,7 +4427,16 @@ impl UserAddressSpace {
             self.park_quarantine(root, incarnation, retirement, false);
             return true;
         }
-        self.free_user_frames();
+        if !self.free_user_frames() {
+            if let Some(retirement) = retirement.as_ref() {
+                table_retire::quarantine_address_space_root(retirement);
+            } else {
+                table_retire::quarantine_refused_root(root, incarnation);
+            }
+            remove_detached_futex_identity(incarnation);
+            self.park_quarantine(root, incarnation, retirement, false);
+            return true;
+        }
         // SAFETY: `reclaim` is called exactly once from `Drop` or `release`; the field is a
         // `ManuallyDrop` so the consumed owner is retired here rather than by a second Drop.
         let aspace = unsafe { core::mem::ManuallyDrop::take(&mut self.aspace) };
@@ -4037,57 +4455,90 @@ impl UserAddressSpace {
     }
 
     /// Free every data frame owned by this address space and clear the VMA tree.
-    pub fn free_user_frames(&mut self) {
+    ///
+    /// Returns false without discarding metadata when any mapping lookup or leaf clear cannot be
+    /// proven. Earlier processed leaves are already unmapped and their payload released; the
+    /// unresolved tree and remaining payload stay owned by the caller for terminal containment.
+    pub fn free_user_frames(&mut self) -> bool {
         let trace = trace_s928();
         let mut share_releases = 0u64;
         let objects = &self.objects;
         let mmio = &self.mmio;
         let dma = &self.dma;
-        if let Ok(mut mapper) = self.aspace.mapper() {
-            for vma in self.vmas.iter().copied() {
-                let pages = pages_in(vma.len()).unwrap_or(0);
-                let mut page = 0u64;
-                while page < pages {
-                    let address = vma.start().saturating_add(page.saturating_mul(PAGE_SIZE));
-                    let Some(virt) = VirtAddr::new(address) else {
-                        break;
-                    };
-                    let in_device_range = mmio.iter().any(|mapping| mapping.contains(address))
-                        || dma.iter().any(|mapping| {
-                            address >= mapping.start
-                                && address < mapping.start.saturating_add(mapping.len)
+        let Ok(mut mapper) = self.aspace.mapper() else {
+            return false;
+        };
+        for vma in self.vmas.iter().copied() {
+            let pages = pages_in(vma.len()).unwrap_or(0);
+            let mut page = 0u64;
+            while page < pages {
+                let address = vma.start().saturating_add(page.saturating_mul(PAGE_SIZE));
+                let Some(virt) = VirtAddr::new(address) else {
+                    return false;
+                };
+                let in_device_range = mmio.iter().any(|mapping| mapping.contains(address))
+                    || dma.iter().any(|mapping| {
+                        address >= mapping.start
+                            && address < mapping.start.saturating_add(mapping.len)
+                    })
+                    || is_capture_address(address);
+                let translated = match mapper.translate_checked(virt) {
+                    Ok(translated) => translated,
+                    Err(_) => return false,
+                };
+                if let Some((physical, pte_flags, _)) = translated
+                    && !in_device_range
+                {
+                    // Clear the leaf before releasing its payload so interruption cannot leave
+                    // a surviving translation to an already-freed private frame.
+                    if mapper.unmap(virt).is_err() {
+                        return false;
+                    }
+                    if pte_flags.is_writable()
+                        && let Some(mapping) = objects.iter().find(|mapping| {
+                            mapping.contains(address) && mapping.object.is_paged() && mapping.shared
                         })
-                        || is_capture_address(address);
-                    if let Some((physical, pte_flags, _)) = mapper.translate(virt)
-                        && !in_device_range
                     {
-                        if pte_flags.is_writable()
-                            && let Some(mapping) = objects.iter().find(|mapping| {
-                                mapping.contains(address)
-                                    && mapping.object.is_paged()
-                                    && mapping.shared
-                            })
+                        let object_page = mapping
+                            .offset
+                            .saturating_add(address.saturating_sub(mapping.start))
+                            / PAGE_SIZE;
+                        mapping.object.writable_alias_unmapped(object_page);
+                    }
+                    if private_frame(vma, objects, address, physical.0) {
+                        let physical = frame::PhysAddr(physical.0);
+                        if table_retire::frame_retained_by_quarantine(physical) {
+                            // The durable rejection ledger already owns this unresolved frame.
+                            // Clearing the leaf ends the virtual translation but must not return
+                            // the payload to the allocator.
+                        } else if frame::is_shared(physical) {
+                            frame::release_shared(physical);
+                            share_releases = share_releases.saturating_add(1);
+                        } else if page_owned(vma, objects, address, physical.0)
+                            && !frame::defer_pinned_free(physical.0)
+                            && let Err(error) = frame::free_frame(physical)
                         {
-                            let object_page = mapping
-                                .offset
-                                .saturating_add(address.saturating_sub(mapping.start))
-                                / PAGE_SIZE;
-                            mapping.object.writable_alias_unmapped(object_page);
-                        }
-                        if private_frame(vma, objects, address, physical.0) {
-                            let physical = frame::PhysAddr(physical.0);
-                            if frame::is_shared(physical) {
-                                frame::release_shared(physical);
-                                share_releases = share_releases.saturating_add(1);
-                            } else if page_owned(vma, objects, address, physical.0)
-                                && !frame::defer_pinned_free(physical.0)
-                            {
-                                let _ = frame::free_frame(physical);
-                            }
+                            let kind = match error {
+                                frame::FreeError::TableOwned => {
+                                    frame::FrameRejectionKind::TableOwned
+                                }
+                                frame::FreeError::FaultInjection => {
+                                    frame::FrameRejectionKind::RetainedInjected
+                                }
+                                frame::FreeError::ReleasedUnnormalized => {
+                                    frame::FrameRejectionKind::ReleasedUnnormalized
+                                }
+                                frame::FreeError::OutOfRange | frame::FreeError::DoubleFree => {
+                                    frame::FrameRejectionKind::NotAllocated(error)
+                                }
+                            };
+                            let mut rejected = frame::RejectedFrameBatch::new();
+                            let _ = rejected.push(physical, kind);
+                            table_retire::quarantine_rejected_frames(rejected);
                         }
                     }
-                    page = page.saturating_add(1);
                 }
+                page = page.saturating_add(1);
             }
         }
         if trace && share_releases > 0 {
@@ -4115,6 +4566,7 @@ impl UserAddressSpace {
         self.mmio.clear();
         self.dma.clear();
         self.inherit.clear();
+        true
     }
 
     /// Release an address space that is currently active: free its data frames, switch back to the
@@ -4127,25 +4579,75 @@ impl UserAddressSpace {
         this.drop_empty_storage();
     }
 
-    fn rollback_anonymous(&mut self, vaddr: u64, pages: u64) -> u64 {
+    fn rollback_anonymous_frames(
+        &mut self,
+        vaddr: u64,
+        frames: &[frame::PhysAddr],
+    ) -> (u64, bool, bool) {
         let mut freed = 0u64;
-        if let Ok(mut mapper) = self.aspace.mapper() {
-            let mut page = 0u64;
-            while page < pages {
-                let Some(virt) =
-                    VirtAddr::new(vaddr.saturating_add(page.saturating_mul(PAGE_SIZE)))
-                else {
-                    break;
-                };
-                if let Ok(physical) = mapper.unmap(virt)
-                    && frame::free_frame(frame::PhysAddr(physical.0)).is_ok()
-                {
-                    freed = freed.saturating_add(1);
+        let mut incomplete = false;
+        let mut unresolved_leaf = false;
+        let Ok(mut mapper) = self.aspace.mapper() else {
+            for chunk in frames.chunks(frame::FREE_BATCH_CAPACITY) {
+                table_retire::quarantine_retained_rollback(chunk);
+            }
+            let unresolved = !frames.is_empty();
+            return (0, unresolved, unresolved);
+        };
+        let mut safe = [frame::PhysAddr(0); frame::FREE_BATCH_CAPACITY];
+        let mut retained = [frame::PhysAddr(0); frame::FREE_BATCH_CAPACITY];
+        let mut safe_len = 0usize;
+        let mut retained_len = 0usize;
+        for (index, physical) in frames.iter().enumerate() {
+            let unresolved = match vaddr
+                .checked_add((index as u64).saturating_mul(PAGE_SIZE))
+                .and_then(VirtAddr::new)
+            {
+                Some(virt) => match mapper.translate_checked(virt) {
+                    Ok(None) => false,
+                    Ok(Some((mapped, _, _))) => {
+                        mapped.0 == physical.0 && mapper.unmap(virt).is_err()
+                    }
+                    Err(_) => true,
+                },
+                None => true,
+            };
+            if unresolved {
+                incomplete = true;
+                unresolved_leaf = true;
+                if let Some(slot) = retained.get_mut(retained_len) {
+                    *slot = *physical;
+                    retained_len = retained_len.saturating_add(1);
                 }
-                page = page.saturating_add(1);
+                if retained_len == frame::FREE_BATCH_CAPACITY {
+                    table_retire::quarantine_retained_rollback(
+                        retained.get(..retained_len).unwrap_or(&[]),
+                    );
+                    retained_len = 0;
+                }
+            } else {
+                if let Some(slot) = safe.get_mut(safe_len) {
+                    *slot = *physical;
+                    safe_len = safe_len.saturating_add(1);
+                }
+                if safe_len == frame::FREE_BATCH_CAPACITY {
+                    let (batch_freed, rejected) =
+                        free_recorded_frames(safe.get(..safe_len).unwrap_or(&[]));
+                    freed = freed.saturating_add(batch_freed);
+                    incomplete |= rejected;
+                    safe_len = 0;
+                }
             }
         }
-        freed
+        if safe_len > 0 {
+            let (batch_freed, rejected) = free_recorded_frames(safe.get(..safe_len).unwrap_or(&[]));
+            freed = freed.saturating_add(batch_freed);
+            incomplete |= rejected;
+        }
+        if retained_len > 0 {
+            table_retire::quarantine_retained_rollback(retained.get(..retained_len).unwrap_or(&[]));
+        }
+        (freed, incomplete, unresolved_leaf)
     }
 
     /// Present leaves in `[vaddr, vaddr + pages * PAGE_SIZE)`; only the S915 trace uses it.
@@ -4168,19 +4670,28 @@ impl UserAddressSpace {
         present
     }
 
-    fn rollback_foreign(&mut self, vaddr: u64, pages: u64) {
-        if let Ok(mut mapper) = self.aspace.mapper() {
-            let mut page = 0u64;
-            while page < pages {
-                let Some(virt) =
-                    VirtAddr::new(vaddr.saturating_add(page.saturating_mul(PAGE_SIZE)))
-                else {
-                    break;
-                };
-                let _ = mapper.unmap(virt);
-                page = page.saturating_add(1);
+    fn rollback_foreign(&mut self, vaddr: u64, pages: u64) -> bool {
+        let Ok(mut mapper) = self.aspace.mapper() else {
+            return false;
+        };
+        let mut page = 0u64;
+        while page < pages {
+            let Some(virt) = VirtAddr::new(vaddr.saturating_add(page.saturating_mul(PAGE_SIZE)))
+            else {
+                return false;
+            };
+            match mapper.translate_checked(virt) {
+                Ok(None) => {}
+                Ok(Some(_)) => {
+                    if mapper.unmap(virt).is_err() {
+                        return false;
+                    }
+                }
+                Err(_) => return false,
             }
+            page = page.saturating_add(1);
         }
+        true
     }
 
     /// Revoke the PTEs of one managed backing at and beyond `new_size`.
@@ -4198,7 +4709,6 @@ impl UserAddressSpace {
         let tail = new_size % PAGE_SIZE;
         let mut range_start = u64::MAX;
         let mut range_end = 0u64;
-        let mut private_tails: Vec<(u64, usize)> = Vec::new();
         let mut scope_start = u64::MAX;
         let mut scope_end = 0u64;
         for mapping in self
@@ -4218,8 +4728,46 @@ impl UserAddressSpace {
             return Ok(None);
         }
         let scope_len = scope_end.saturating_sub(scope_start);
+        // Reserve every retirement vector before the first PTE detach. The loop below emits at
+        // most one mapping entry per object mapping, one private-tail entry per mapping, and one
+        // owned frame per visited full page.
+        let mut mapping_count = 0usize;
+        let mut max_pages = 0usize;
+        for mapping in self
+            .objects
+            .iter()
+            .filter(|mapping| mapping.object.id() == object_id)
+        {
+            mapping_count = mapping_count.saturating_add(1);
+            let map_end = mapping.offset.saturating_add(mapping.len);
+            let map_first = mapping.offset / PAGE_SIZE;
+            let map_last = map_end.div_ceil(PAGE_SIZE);
+            let start_page = map_first.max(first);
+            let pages =
+                usize::try_from(map_last.saturating_sub(start_page)).map_err(|_| Errno::ENOMEM)?;
+            max_pages = max_pages.checked_add(pages).ok_or(Errno::ENOMEM)?;
+        }
         let mut frames = Vec::new();
         let mut mappings = Vec::new();
+        let mut private_tails: Vec<(u64, usize)> = Vec::new();
+        if test_retirement_reservation_failure() {
+            return Err(Errno::ENOMEM);
+        }
+        frames
+            .try_reserve_exact(max_pages)
+            .map_err(|_| Errno::ENOMEM)?;
+        if test_retirement_reservation_failure() {
+            return Err(Errno::ENOMEM);
+        }
+        mappings
+            .try_reserve_exact(mapping_count)
+            .map_err(|_| Errno::ENOMEM)?;
+        if test_retirement_reservation_failure() {
+            return Err(Errno::ENOMEM);
+        }
+        private_tails
+            .try_reserve_exact(mapping_count)
+            .map_err(|_| Errno::ENOMEM)?;
         let mut owner: Option<table_retire::RemovalOwner> = None;
         for mapping in self
             .objects
@@ -4249,9 +4797,26 @@ impl UserAddressSpace {
                     table_retire::quarantine_unmap(frames, mappings, tables);
                     return Err(Errno::EINVAL);
                 };
-                let translated = {
-                    let mut mapper = self.aspace.mapper().map_err(map_errno)?;
-                    mapper.translate(virt)
+                let translated = match self.aspace.mapper() {
+                    Ok(mut mapper) => match mapper.translate_checked(virt) {
+                        Ok(translated) => translated,
+                        Err(error) => {
+                            let tables = owner
+                                .take()
+                                .map(table_retire::RemovalOwner::abandon)
+                                .unwrap_or_else(table_retire::QuarantinedTables::empty);
+                            table_retire::quarantine_unmap(frames, mappings, tables);
+                            return Err(map_errno(error));
+                        }
+                    },
+                    Err(error) => {
+                        let tables = owner
+                            .take()
+                            .map(table_retire::RemovalOwner::abandon)
+                            .unwrap_or_else(table_retire::QuarantinedTables::empty);
+                        table_retire::quarantine_unmap(frames, mappings, tables);
+                        return Err(map_errno(error));
+                    }
                 };
                 if let Some((physical, _, _)) = translated {
                     if owner.is_none() {
@@ -4311,13 +4876,34 @@ impl UserAddressSpace {
                     let Some(address) = mapping.start.checked_add(offset) else {
                         continue;
                     };
-                    if let Some(virt) = VirtAddr::new(address)
-                        && let Some((physical, _, _)) =
-                            self.aspace.mapper().map_err(map_errno)?.translate(virt)
-                        && mapping.object.frame_at(page) != Some(physical.0)
-                    {
-                        private_tails
-                            .push((physical.0, usize::try_from(tail).unwrap_or(usize::MAX)));
+                    if let Some(virt) = VirtAddr::new(address) {
+                        let translated = match self.aspace.mapper() {
+                            Ok(mut mapper) => match mapper.translate_checked(virt) {
+                                Ok(translated) => translated,
+                                Err(error) => {
+                                    let tables = owner
+                                        .take()
+                                        .map(table_retire::RemovalOwner::abandon)
+                                        .unwrap_or_else(table_retire::QuarantinedTables::empty);
+                                    table_retire::quarantine_unmap(frames, mappings, tables);
+                                    return Err(map_errno(error));
+                                }
+                            },
+                            Err(error) => {
+                                let tables = owner
+                                    .take()
+                                    .map(table_retire::RemovalOwner::abandon)
+                                    .unwrap_or_else(table_retire::QuarantinedTables::empty);
+                                table_retire::quarantine_unmap(frames, mappings, tables);
+                                return Err(map_errno(error));
+                            }
+                        };
+                        if let Some((physical, _, _)) = translated
+                            && mapping.object.frame_at(page) != Some(physical.0)
+                        {
+                            private_tails
+                                .push((physical.0, usize::try_from(tail).unwrap_or(usize::MAX)));
+                        }
                     }
                 }
             }
@@ -4401,8 +4987,7 @@ impl UserAddressSpace {
                 .saturating_add(end.saturating_sub(last_mapping.start));
             right
         });
-        self.objects
-            .splice(first..last, [left, right].into_iter().flatten());
+        replace_side_table_range(&mut self.objects, first, last, left, right);
         true
     }
 
@@ -4440,8 +5025,7 @@ impl UserAddressSpace {
                 .saturating_sub(end),
             ..last_range
         });
-        self.inherit
-            .splice(first..last, [left, right].into_iter().flatten());
+        replace_side_table_range(&mut self.inherit, first, last, left, right);
         true
     }
 
@@ -4485,8 +5069,7 @@ impl UserAddressSpace {
                     .saturating_add(last_mapping.len)
                     .saturating_sub(end),
             });
-        self.mmio
-            .splice(first..last, [left, right].into_iter().flatten());
+        replace_side_table_range(&mut self.mmio, first, last, left, right);
         true
     }
 
@@ -4527,9 +5110,125 @@ impl UserAddressSpace {
                     .saturating_add(end.saturating_sub(last_mapping.start)),
                 buffer: last_mapping.buffer.clone(),
             });
-        self.dma
-            .splice(first..last, [left, right].into_iter().flatten());
+        replace_side_table_range(&mut self.dma, first, last, left, right);
         true
+    }
+}
+
+/// Release frames proven safe by a fresh-map outcome and retain any unexpected rejections.
+fn free_recorded_frames(frames: &[frame::PhysAddr]) -> (u64, bool) {
+    let mut freed = 0u64;
+    let mut retained = false;
+    for chunk in frames.chunks(frame::FREE_BATCH_CAPACITY) {
+        let result = frame::free_batch(chunk);
+        freed = freed.saturating_add(result.freed as u64);
+        if !result.rejected.is_empty() {
+            if result.rejected.retained_len() > 0 {
+                retained = true;
+            }
+            table_retire::quarantine_rejected_frames(result.rejected);
+        }
+    }
+    (freed, retained)
+}
+
+/// Reconcile one failed fresh-map batch using the mapper's exact per-frame outcomes.
+///
+/// Returns `(freed, any_retained, unresolved_leaf)` so the caller can fence exactly the virtual
+/// slots whose leaves could not be proven removed.
+fn reconcile_fresh_outcomes(
+    frames: &[frame::PhysAddr],
+    outcomes: &[FreshFrameOutcome],
+) -> (u64, bool, bool) {
+    let mut freed = 0u64;
+    let mut any_retained = false;
+    let mut unresolved_leaf = false;
+    let mut safe = [frame::PhysAddr(0); frame::FREE_BATCH_CAPACITY];
+    let mut retained = [frame::PhysAddr(0); frame::FREE_BATCH_CAPACITY];
+    let mut safe_len = 0usize;
+    let mut retained_len = 0usize;
+    for (index, physical) in frames.iter().enumerate() {
+        let outcome = outcomes
+            .get(index)
+            .copied()
+            .unwrap_or(FreshFrameOutcome::Unresolved);
+        let safe_to_release = matches!(
+            outcome,
+            FreshFrameOutcome::Cleared
+                | FreshFrameOutcome::NeverInstalled
+                | FreshFrameOutcome::PreExisting
+        );
+        if safe_to_release {
+            if let Some(slot) = safe.get_mut(safe_len) {
+                *slot = *physical;
+                safe_len = safe_len.saturating_add(1);
+            }
+            if safe_len == frame::FREE_BATCH_CAPACITY {
+                let (batch_freed, rejected) =
+                    free_recorded_frames(safe.get(..safe_len).unwrap_or(&[]));
+                freed = freed.saturating_add(batch_freed);
+                any_retained |= rejected;
+                safe_len = 0;
+            }
+        } else {
+            any_retained = true;
+            unresolved_leaf = true;
+            if let Some(slot) = retained.get_mut(retained_len) {
+                *slot = *physical;
+                retained_len = retained_len.saturating_add(1);
+            }
+            if retained_len == frame::FREE_BATCH_CAPACITY {
+                table_retire::quarantine_retained_rollback(
+                    retained.get(..retained_len).unwrap_or(&[]),
+                );
+                retained_len = 0;
+            }
+        }
+    }
+    if safe_len > 0 {
+        let (batch_freed, rejected) = free_recorded_frames(safe.get(..safe_len).unwrap_or(&[]));
+        freed = freed.saturating_add(batch_freed);
+        any_retained |= rejected;
+    }
+    if retained_len > 0 {
+        table_retire::quarantine_retained_rollback(retained.get(..retained_len).unwrap_or(&[]));
+    }
+    (freed, any_retained, unresolved_leaf)
+}
+
+/// Replace `first..last` in a side table with up to two fragments without allocating.
+///
+/// Callers reserve any net growth before the destructive page-table step. Draining and
+/// inserting inside that reserved capacity avoids `Vec::splice`'s temporary allocation for a
+/// non-exact-length replacement iterator.
+fn replace_side_table_range<T>(
+    table: &mut Vec<T>,
+    first: usize,
+    last: usize,
+    left: Option<T>,
+    right: Option<T>,
+) {
+    if first >= last {
+        return;
+    }
+    let replaced = last.saturating_sub(first);
+    let replacement = usize::from(left.is_some()).saturating_add(usize::from(right.is_some()));
+    let new_len = table
+        .len()
+        .saturating_sub(replaced)
+        .saturating_add(replacement);
+    debug_assert!(
+        new_len <= table.capacity(),
+        "side-table replacement capacity must be reserved before mutation"
+    );
+    table.drain(first..last);
+    let mut index = first;
+    if let Some(left) = left {
+        table.insert(index, left);
+        index = index.saturating_add(1);
+    }
+    if let Some(right) = right {
+        table.insert(index, right);
     }
 }
 
@@ -4734,23 +5433,39 @@ pub fn revoke_backing_pages(object: &Arc<MemObject>, new_size: u64) -> Result<()
     revoke_pause_point();
     // Close fault admission first. The object still owns all physical pages
     // until the final acknowledgement, even if an address space disappears.
+    let old_size = object.content_size();
     object.set_content_size(new_size);
+    let mut result = Ok(());
     for process in crate::process::processes() {
-        if !has_mem_alias(process.id, object.id()) {
-            continue;
-        }
+        let listed_alias = has_mem_alias(process.id, object.id());
         let work = {
             let mut guard = process.address_space.lock();
             let Some(space) = guard.as_mut() else {
                 continue;
             };
-            space.revoke_object_beyond(object.id(), new_size)?
+            if !listed_alias && !space.has_object_mapping(object.id()) {
+                continue;
+            }
+            match space.revoke_object_beyond(object.id(), new_size) {
+                Ok(work) => work,
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
         };
         if let Some(work) = work
             && !work.finish()
         {
-            return Err(Errno::EIO);
+            result = Err(Errno::EIO);
+            break;
         }
+    }
+    if result.is_err() {
+        // Uncertainty or an unconfirmed removal forbids truncation. Restore fault admission to
+        // the old size; all object-owned frames remain retained.
+        object.set_content_size(old_size);
+        return result;
     }
     // No acknowledgement from the removed leaves can apply to a page
     // instantiated later at the same offset. This also consumes entries
@@ -5056,12 +5771,9 @@ pub fn user_range_user_accessible(root: u64, address: u64, length: u64) -> bool 
     paging::user_range_user_accessible_walk(root, address, length)
 }
 
-/// Map one 4 KiB user leaf, seeding the intermediate tables as user-owned for `PROT_NONE`.
-///
-/// The mapper derives the user bit of every intermediate table from the flags of the *first*
-/// mapping under it. A reservation therefore has to be created with a user leaf and narrowed to
-/// supervisor-only afterwards; otherwise a later `PROTECT` could change the leaf but the user
-/// access would still stop at a supervisor-only table.
+/// Map one 4 KiB user leaf. Ancestor tables are user-traversable even when the leaf itself is
+/// supervisor-only, allowing a later `PROTECT` to make the reservation accessible. In particular,
+/// never publish a readable seed and narrow it afterwards: a peer CPU could cache that seed.
 fn map_user_page(
     mapper: &mut AddressSpaceMapper<'_>,
     virt: VirtAddr,
@@ -5069,16 +5781,11 @@ fn map_user_page(
     prot: u8,
     flags: PageFlags,
 ) -> Result<(), MapError> {
-    let seed = if prot == 0 {
-        PageFlags::user_ro()
-    } else {
-        flags
-    };
-    mapper.map(virt, physical, seed, PageSize::Size4K)?;
     if prot == 0 {
-        mapper.protect(virt, none_leaf_flags())?;
+        mapper.map_with_user_tables(virt, physical, none_leaf_flags(), PageSize::Size4K)
+    } else {
+        mapper.map(virt, physical, flags, PageSize::Size4K)
     }
-    Ok(())
 }
 
 fn initfs_physical_range() -> Option<(u64, u64)> {
@@ -5112,6 +5819,7 @@ fn vma_errno(error: VmaError) -> Errno {
         VmaError::Overlap => Errno::EEXIST,
         VmaError::Unmapped => Errno::EINVAL,
         VmaError::AuthorityExceeded => Errno::EACCES,
+        VmaError::OutOfMemory => Errno::ENOMEM,
         _ => Errno::EINVAL,
     }
 }
@@ -5121,6 +5829,7 @@ fn map_errno(error: MapError) -> Errno {
         MapError::OutOfFrames => Errno::ENOMEM,
         MapError::WriteExecute => Errno::EINVAL,
         MapError::AlreadyMapped => Errno::EEXIST,
+        MapError::UnreadableTable | MapError::RollbackIncomplete => Errno::EIO,
         _ => Errno::EINVAL,
     }
 }

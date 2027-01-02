@@ -28,8 +28,8 @@ use raven_abi::layout::aarch64::HHDM_BASE;
 use raven_abi::layout::x86_64::HHDM_BASE;
 use raven_bootinfo::{BootInfo, MemoryKind, MemoryRegion, PhysRange};
 use raven_rmm::{
-    Encoding, Entry, MapError, Mapper, PageFlags, PageSize, PageTable, PhysAddr, TlbFlusher,
-    VirtAddr, page_align_down, page_align_up,
+    Encoding, Entry, FreshFrameOutcome, MapError, Mapper, PageFlags, PageSize, PageTable, PhysAddr,
+    TlbFlusher, VirtAddr, page_align_down, page_align_up,
 };
 
 use crate::boot::BootData;
@@ -611,6 +611,13 @@ pub fn map_heap_range(offset: u64, len: u64) -> Result<(), MapError> {
     heap_frames(length, base)
 }
 
+/// Selftest-only entry to the production heap fresh-map path at an unused scratch base.
+#[allow(dead_code)]
+pub(crate) fn test_heap_map_at(base: u64, len: u64) -> Result<(), MapError> {
+    let length = page_align_up(len).ok_or(MapError::NotCanonical)?;
+    heap_frames(length, base)
+}
+
 /// Unmap `len` bytes of previously mapped heap frames and return them to the allocator.
 pub fn unmap_heap_range(offset: u64, len: u64) -> Result<(), MapError> {
     let length = page_align_up(len).ok_or(MapError::NotCanonical)?;
@@ -621,13 +628,153 @@ pub fn unmap_heap_range(offset: u64, len: u64) -> Result<(), MapError> {
 
 /// Frames per heap allocation/mapping batch. Bounds the allocator lock window to 64 frames.
 const HEAP_BATCH_FRAMES: usize = 64;
+/// Maximum pages tracked by one heap mapping transaction (the 4 MiB initial heap).
+const HEAP_TRACK_MAX_PAGES: usize = 1024;
+
+fn free_heap_released_frames(frames: &[frame::PhysAddr]) -> bool {
+    let mut retained = false;
+    for chunk in frames.chunks(frame::FREE_BATCH_CAPACITY) {
+        let result = frame::free_batch(chunk);
+        if !result.rejected.is_empty() {
+            if result.rejected.retained_len() > 0 {
+                retained = true;
+            }
+            crate::memory::table_retire::quarantine_rejected_frames(result.rejected);
+        }
+    }
+    retained
+}
+
+fn reconcile_heap_outcomes(frames: &[frame::PhysAddr], outcomes: &[FreshFrameOutcome]) -> bool {
+    let mut any_retained = false;
+    let mut safe = [frame::PhysAddr(0); HEAP_BATCH_FRAMES];
+    let mut retained = [frame::PhysAddr(0); HEAP_BATCH_FRAMES];
+    let mut safe_len = 0usize;
+    let mut retained_len = 0usize;
+    for (index, physical) in frames.iter().enumerate() {
+        let outcome = outcomes
+            .get(index)
+            .copied()
+            .unwrap_or(FreshFrameOutcome::Unresolved);
+        let safe_to_release = matches!(
+            outcome,
+            FreshFrameOutcome::Cleared
+                | FreshFrameOutcome::NeverInstalled
+                | FreshFrameOutcome::PreExisting
+        );
+        if safe_to_release {
+            if let Some(slot) = safe.get_mut(safe_len) {
+                *slot = *physical;
+                safe_len = safe_len.saturating_add(1);
+            }
+            if safe_len == HEAP_BATCH_FRAMES {
+                any_retained |= free_heap_released_frames(safe.get(..safe_len).unwrap_or(&[]));
+                safe_len = 0;
+            }
+        } else {
+            any_retained = true;
+            if let Some(slot) = retained.get_mut(retained_len) {
+                *slot = *physical;
+                retained_len = retained_len.saturating_add(1);
+            }
+            if retained_len == HEAP_BATCH_FRAMES {
+                crate::memory::table_retire::quarantine_retained_rollback(
+                    retained.get(..retained_len).unwrap_or(&[]),
+                );
+                retained_len = 0;
+            }
+        }
+    }
+    if safe_len > 0 {
+        any_retained |= free_heap_released_frames(safe.get(..safe_len).unwrap_or(&[]));
+    }
+    if retained_len > 0 {
+        crate::memory::table_retire::quarantine_retained_rollback(
+            retained.get(..retained_len).unwrap_or(&[]),
+        );
+    }
+    any_retained
+}
+
+fn reconcile_heap_tracked(base: u64, frames: &[frame::PhysAddr]) -> bool {
+    let mut any_retained = false;
+    let mut safe = [frame::PhysAddr(0); HEAP_BATCH_FRAMES];
+    let mut retained = [frame::PhysAddr(0); HEAP_BATCH_FRAMES];
+    let mut safe_len = 0usize;
+    let mut retained_len = 0usize;
+    for (index, physical) in frames.iter().enumerate() {
+        let unresolved = match base
+            .checked_add((index as u64).saturating_mul(frame::PAGE_SIZE))
+            .and_then(VirtAddr::new)
+        {
+            Some(virt) => {
+                let result = with_kernel_mapper(|mapper| match mapper.translate_checked(virt) {
+                    Ok(None) => Ok(false),
+                    Ok(Some((mapped, _, _))) => {
+                        if mapped.0 == physical.0 {
+                            mapper.unmap(virt).map(|_| false)
+                        } else {
+                            Ok(false)
+                        }
+                    }
+                    Err(error) => Err(error),
+                });
+                !matches!(result, Ok(Ok(false)))
+            }
+            None => true,
+        };
+        if unresolved {
+            any_retained = true;
+            if let Some(slot) = retained.get_mut(retained_len) {
+                *slot = *physical;
+                retained_len = retained_len.saturating_add(1);
+            }
+            if retained_len == HEAP_BATCH_FRAMES {
+                crate::memory::table_retire::quarantine_retained_rollback(
+                    retained.get(..retained_len).unwrap_or(&[]),
+                );
+                retained_len = 0;
+            }
+        } else {
+            if let Some(slot) = safe.get_mut(safe_len) {
+                *slot = *physical;
+                safe_len = safe_len.saturating_add(1);
+            }
+            if safe_len == HEAP_BATCH_FRAMES {
+                any_retained |= free_heap_released_frames(safe.get(..safe_len).unwrap_or(&[]));
+                safe_len = 0;
+            }
+        }
+    }
+    if safe_len > 0 {
+        any_retained |= free_heap_released_frames(safe.get(..safe_len).unwrap_or(&[]));
+    }
+    if retained_len > 0 {
+        crate::memory::table_retire::quarantine_retained_rollback(
+            retained.get(..retained_len).unwrap_or(&[]),
+        );
+    }
+    any_retained
+}
 
 /// Shared body of [`map_heap_range`]: map `length` bytes of fresh frames at `base`.
 ///
 /// Frames are allocated in bounded batches under one allocator lock and published with one range
 /// invalidation per batch (FreeBSD `pmap_qenter`: store the fresh leaves, then one `dsb(ishst)`).
-/// Any failure unwinds the pages mapped by this call and returns their frames.
+/// Any failure unwinds only proven-safe pages and retains every unresolved frame under durable
+/// per-identity ownership.
 fn heap_frames(length: u64, base: u64) -> Result<(), MapError> {
+    // Heap mapping runs under the non-reentrant GROW_LOCK. Any rejection path (frame rollback
+    // or nested table construction) must stay entirely allocation-free while this scope is
+    // active; fixed fallback exhaustion goes directly to inline terminal containment.
+    let _rejection_scope = crate::memory::table_retire::allocation_free_rejections();
+    let total_pages =
+        usize::try_from(length / frame::PAGE_SIZE).map_err(|_| MapError::NotCanonical)?;
+    if total_pages > HEAP_TRACK_MAX_PAGES {
+        return Err(MapError::NotCanonical);
+    }
+    let mut tracked_frames = [frame::PhysAddr(0); HEAP_TRACK_MAX_PAGES];
+    let mut tracked = 0usize;
     let mut mapped = 0u64;
     while mapped < length {
         let remaining = length.saturating_sub(mapped);
@@ -639,8 +786,13 @@ fn heap_frames(length: u64, base: u64) -> Result<(), MapError> {
         };
         let count = frame::alloc_zeroed_batch(batch);
         if count == 0 {
-            rollback_heap_frames(base, mapped);
-            return Err(MapError::OutOfFrames);
+            let incomplete =
+                reconcile_heap_tracked(base, tracked_frames.get(..tracked).unwrap_or(&[]));
+            return Err(if incomplete {
+                MapError::RollbackIncomplete
+            } else {
+                MapError::OutOfFrames
+            });
         }
         let virt = VirtAddr::new(base.checked_add(mapped).ok_or(MapError::NotCanonical)?)
             .ok_or(MapError::NotCanonical)?;
@@ -649,23 +801,49 @@ fn heap_frames(length: u64, base: u64) -> Result<(), MapError> {
             *slot = rmm_phys(*frame);
         }
         let Some(rmm_batch) = rmm_frames.get(..count) else {
-            for frame in frames.iter().take(count) {
-                let _ = frame::free_frame(*frame);
-            }
-            rollback_heap_frames(base, mapped);
-            return Err(MapError::OutOfFrames);
+            let rejected = free_heap_released_frames(frames.get(..count).unwrap_or(&[]));
+            let prior = reconcile_heap_tracked(base, tracked_frames.get(..tracked).unwrap_or(&[]));
+            return Err(if rejected || prior {
+                MapError::RollbackIncomplete
+            } else {
+                MapError::OutOfFrames
+            });
+        };
+        let mut outcomes = [FreshFrameOutcome::NeverInstalled; HEAP_BATCH_FRAMES];
+        let Some(outcome_slice) = outcomes.get_mut(..count) else {
+            let rejected = free_heap_released_frames(frames.get(..count).unwrap_or(&[]));
+            let prior = reconcile_heap_tracked(base, tracked_frames.get(..tracked).unwrap_or(&[]));
+            return Err(if rejected || prior {
+                MapError::RollbackIncomplete
+            } else {
+                MapError::OutOfFrames
+            });
         };
         let result = with_kernel_mapper(|mapper| {
-            mapper.map_fresh_pages(virt, rmm_batch, PageFlags::kernel_rw())
+            mapper.map_fresh_pages_recorded(virt, rmm_batch, PageFlags::kernel_rw(), outcome_slice)
         })
         .and_then(|leaves| leaves);
         if let Err(error) = result {
-            for frame in frames.iter().take(count) {
-                let _ = frame::free_frame(*frame);
-            }
-            rollback_heap_frames(base, mapped);
-            return Err(error);
+            let current = reconcile_heap_outcomes(
+                frames.get(..count).unwrap_or(&[]),
+                outcomes.get(..count).unwrap_or(&[]),
+            );
+            let prior = reconcile_heap_tracked(base, tracked_frames.get(..tracked).unwrap_or(&[]));
+            return Err(
+                if error == MapError::RollbackIncomplete || current || prior {
+                    MapError::RollbackIncomplete
+                } else {
+                    error
+                },
+            );
         }
+        let Some(slots) = tracked_frames.get_mut(tracked..tracked.saturating_add(count)) else {
+            crate::arch::halt();
+        };
+        for (slot, frame) in slots.iter_mut().zip(frames.iter()) {
+            *slot = *frame;
+        }
+        tracked = tracked.saturating_add(count);
         mapped = mapped.saturating_add((count as u64).saturating_mul(frame::PAGE_SIZE));
     }
     Ok(())
@@ -676,21 +854,34 @@ fn rollback_heap_frames(base: u64, mapped: u64) {
     if mapped == 0 {
         return;
     }
+    let _rejection_scope = crate::memory::table_retire::allocation_free_rejections();
+    let mut pending = [frame::PhysAddr(0); HEAP_BATCH_FRAMES];
+    let mut pending_len = 0usize;
     let _ = with_kernel_mapper(|mapper| {
         let mut offset = 0u64;
         while offset < mapped {
             let Some(address) = base.checked_add(offset) else {
-                return;
+                break;
             };
             let Some(virt) = VirtAddr::new(address) else {
-                return;
+                break;
             };
             if let Ok(physical) = mapper.unmap(virt) {
-                let _ = frame::free_frame(frame_phys(physical));
+                if let Some(slot) = pending.get_mut(pending_len) {
+                    *slot = frame_phys(physical);
+                    pending_len = pending_len.saturating_add(1);
+                }
+                if pending_len == HEAP_BATCH_FRAMES {
+                    let _ = free_heap_released_frames(pending.get(..pending_len).unwrap_or(&[]));
+                    pending_len = 0;
+                }
             }
             offset = offset.saturating_add(frame::PAGE_SIZE);
         }
     });
+    if pending_len > 0 {
+        let _ = free_heap_released_frames(pending.get(..pending_len).unwrap_or(&[]));
+    }
 }
 
 /// Count pages that are both writable and executable in the active kernel tables.
@@ -1104,24 +1295,46 @@ fn entry_is_child<E: Encoding>(entry: Entry, level: u8) -> bool {
     E::is_present(entry.raw()) && E::is_table(entry.raw(), level)
 }
 
+/// Complete or partial count of the attached table tree under a retirement context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TableTreeCount {
+    pub(crate) tables: u64,
+    pub(crate) complete: bool,
+}
+
+impl TableTreeCount {
+    const fn new() -> Self {
+        Self {
+            tables: 1,
+            complete: true,
+        }
+    }
+
+    fn add(&mut self, child: Self) {
+        self.tables = self.tables.saturating_add(child.tables);
+        self.complete = self.complete && child.complete;
+    }
+}
+
 fn count_table_tree<E: Encoding>(
     table_phys: PhysAddr,
     level: u8,
     memory: &KernelPhysMemory,
-) -> u64 {
+) -> TableTreeCount {
     let table = PageTable::new(table_phys, level);
-    let mut count = 1u64;
+    let mut result = TableTreeCount::new();
     if level == 0 {
-        return count;
+        return result;
     }
     let mut index = 0usize;
     while index < raven_rmm::PAGE_ENTRIES {
         let Some(entry) = table.entry_acquire(memory, index) else {
+            result.complete = false;
             index = index.saturating_add(1);
             continue;
         };
         if entry_is_child::<E>(entry, table.level()) {
-            count = count.saturating_add(count_table_tree::<E>(
+            result.add(count_table_tree::<E>(
                 entry.address(),
                 level.saturating_sub(1),
                 memory,
@@ -1129,26 +1342,30 @@ fn count_table_tree<E: Encoding>(
         }
         index = index.saturating_add(1);
     }
-    count
+    result
 }
 
-/// Count the root and all attached child tables for a validated retirement context.
+/// Count the root and all readable attached child tables for a validated retirement context.
+///
+/// `complete` is false when any node could not be read; callers must retain the complete tree
+/// without detaching or releasing from an incomplete count.
 pub(crate) fn count_user_table_tree<E: Encoding>(
     context: &crate::memory::table_retire::RootRetirementContext<'_>,
-) -> u64 {
+) -> TableTreeCount {
     let root = context.root();
     let root_entries = context.root_entries();
     let (_, memory, _) = backend::new_components();
     let root_table = PageTable::new(root, E::PAGE_LEVELS.saturating_sub(1) as u8);
-    let mut count = 1u64;
+    let mut result = TableTreeCount::new();
     let mut index = 0usize;
     while index < root_entries {
         let Some(entry) = root_table.entry_acquire(&memory, index) else {
+            result.complete = false;
             index = index.saturating_add(1);
             continue;
         };
         if entry_is_child::<E>(entry, root_table.level()) {
-            count = count.saturating_add(count_table_tree::<E>(
+            result.add(count_table_tree::<E>(
                 entry.address(),
                 root_table.level().saturating_sub(1),
                 &memory,
@@ -1156,7 +1373,7 @@ pub(crate) fn count_user_table_tree<E: Encoding>(
         }
         index = index.saturating_add(1);
     }
-    count
+    result
 }
 
 /// Decision returned by the validated retirement context for one child table.
@@ -1164,10 +1381,41 @@ pub(crate) fn count_user_table_tree<E: Encoding>(
 pub(crate) enum DetachStep {
     /// Child retained and accounted in the retirement context; continue the walk.
     Continue,
-    /// Detachment failed; restore the parent link and mark the walk incomplete.
-    Rollback,
+    /// The child identity was retained but the walk must stop and quarantine the root.
+    Incomplete,
     /// Stop the walk immediately after accounting for this child (selftest fault injection).
     Halt,
+}
+
+static TEST_DETACH_UNLINK_FAILURE: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn test_arm_detach_unlink_failure(physical: PhysAddr) {
+    TEST_DETACH_UNLINK_FAILURE.store(physical.0, Ordering::Release);
+}
+
+pub(crate) fn test_disarm_detach_unlink_failure() {
+    TEST_DETACH_UNLINK_FAILURE.store(0, Ordering::Release);
+}
+
+fn test_detach_unlink_failed(physical: PhysAddr) -> bool {
+    let target = TEST_DETACH_UNLINK_FAILURE.load(Ordering::Acquire);
+    target != 0
+        && target == physical.0
+        && TEST_DETACH_UNLINK_FAILURE
+            .compare_exchange(target, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+}
+
+pub(crate) fn test_arm_table_read_failure_at(physical: PhysAddr, occurrence: u64) {
+    backend::test_arm_table_read_failure_at(physical.0, occurrence);
+}
+
+pub(crate) fn test_arm_table_read_failure(physical: PhysAddr) {
+    backend::test_arm_table_read_failure(physical.0);
+}
+
+pub(crate) fn test_disarm_table_read_failure() {
+    backend::test_disarm_table_read_failure();
 }
 
 fn detach_user_subtree_inner<E: Encoding>(
@@ -1191,29 +1439,39 @@ fn detach_user_subtree_inner<E: Encoding>(
         };
         if entry_is_child::<E>(entry, table.level()) {
             let child = entry.address();
-            if table.set_entry(memory, index, Entry::from_raw(0)) {
-                let child_level = level.saturating_sub(1);
-                if detach_user_subtree_inner::<E>(
-                    child,
-                    child_level,
-                    raven_rmm::PAGE_ENTRIES,
-                    memory,
-                    context,
-                ) {
-                    match context.accept_detached(child) {
-                        DetachStep::Continue => {}
-                        DetachStep::Rollback => {
-                            let _ = table.set_entry_release(memory, index, entry);
-                            complete = false;
-                        }
-                        DetachStep::Halt => return false,
-                    }
-                } else {
-                    let _ = table.set_entry_release(memory, index, entry);
-                    complete = false;
-                }
-            } else {
+            let child_level = level.saturating_sub(1);
+            // Walk the child subtree while its parent link is still attached. If any descendant
+            // is unreadable or cannot be accepted, the child remains reachable from the root and
+            // the incomplete walk retains the whole tree; no post-unlink restoration is needed.
+            if !detach_user_subtree_inner::<E>(
+                child,
+                child_level,
+                raven_rmm::PAGE_ENTRIES,
+                memory,
+                context,
+            ) {
                 complete = false;
+                index = index.saturating_add(1);
+                continue;
+            }
+            // Reserve the exact child identity before clearing the parent link so acceptance
+            // after unlinking cannot require allocation or lose an unrecorded frame.
+            if !context.reserve_detached_identity() {
+                complete = false;
+                index = index.saturating_add(1);
+                continue;
+            }
+            if test_detach_unlink_failed(table.phys())
+                || !table.set_entry(memory, index, Entry::from_raw(0))
+            {
+                complete = false;
+                index = index.saturating_add(1);
+                continue;
+            }
+            match context.accept_detached(child) {
+                DetachStep::Continue => {}
+                DetachStep::Incomplete => complete = false,
+                DetachStep::Halt => return false,
             }
         }
         index = index.saturating_add(1);

@@ -225,6 +225,58 @@ impl DmaBuffer {
         let within = offset.checked_rem(frame::PAGE_SIZE)?;
         self.frame_at(page)?.checked_add(within)
     }
+
+    /// Empty zero-length buffer used only to seed a DMA side-table mapping in selftests.
+    #[allow(dead_code)]
+    pub(crate) fn test_empty() -> Arc<Self> {
+        Arc::new(Self {
+            frames: Vec::new(),
+            len: 0,
+            flags: 0,
+            domain: DMA_DOMAIN_IDENTITY,
+            bus: 0,
+            quota: Arc::new(AtomicU64::new(0)),
+            #[cfg(target_arch = "x86_64")]
+            iova: None,
+            #[cfg(target_arch = "x86_64")]
+            iommu: None,
+        })
+    }
+
+    /// Allocate a real small DMA buffer for rollback-ownership selftests.
+    #[allow(dead_code)]
+    pub(crate) fn test_alloc(pages: usize) -> Option<Arc<Self>> {
+        if pages == 0 {
+            return None;
+        }
+        let len = u64::try_from(pages).ok()?.checked_mul(frame::PAGE_SIZE)?;
+        let mut frames = Vec::new();
+        frames.try_reserve_exact(pages).ok()?;
+        let mut index = 0usize;
+        while index < pages {
+            let Some(physical) = frame::alloc_zeroed_frame() else {
+                for physical in frames.drain(..) {
+                    let _ = frame::free_frame(frame::PhysAddr(physical));
+                }
+                return None;
+            };
+            frames.push(physical.0);
+            index = index.saturating_add(1);
+        }
+        GLOBAL_USED.fetch_add(len, Ordering::AcqRel);
+        Some(Arc::new(Self {
+            frames,
+            len,
+            flags: 0,
+            domain: DMA_DOMAIN_IDENTITY,
+            bus: 0,
+            quota: Arc::new(AtomicU64::new(len)),
+            #[cfg(target_arch = "x86_64")]
+            iova: None,
+            #[cfg(target_arch = "x86_64")]
+            iommu: None,
+        }))
+    }
 }
 
 impl Drop for DmaBuffer {

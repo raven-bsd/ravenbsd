@@ -12,6 +12,7 @@
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use raven_abi::errno::Errno;
 use raven_abi::types::prot;
 use raven_kmem::Shared as MemShared;
 #[cfg(target_arch = "aarch64")]
@@ -22,16 +23,20 @@ use raven_rmm::{
     DETACHED_TABLES_CAPACITY, MapError, PageFlags, PageList, PageSize, PhysAddr, VirtAddr,
 };
 use raven_usercopy::UserSlice;
+use raven_vma::Backing;
 
 use crate::boot;
+use crate::initfs;
 use crate::kprintln;
 use crate::memory::aspace::AddressSpace;
 use crate::memory::frame;
+use crate::memory::heap;
 use crate::memory::paging;
 use crate::memory::root_lifecycle::{ROOT_LIFECYCLE, RootIncarnation};
 use crate::memory::table_retire;
-use crate::memory::uspace::{self, UserAddressSpace};
-use crate::process::handle::MemObject;
+use crate::memory::uspace::{self, InheritIdentity, MapInherit, UserAddressSpace};
+use crate::process;
+use crate::process::handle::{FillFrame, MemObject};
 use crate::sched::sleep;
 use crate::sched::thread::ThreadState;
 use crate::sched::{self, smp};
@@ -702,6 +707,7 @@ fn test_rejected_release_quarantine() {
     }
     let tables_before = table_retire::quarantined_tables();
     let ranges_before = table_retire::quarantined_ranges();
+    let rejected_before = table_retire::rejected_table_identities();
     let Some(pending) = owner.seal() else {
         fail(174);
     };
@@ -717,7 +723,8 @@ fn test_rejected_release_quarantine() {
     frame::test_disarm_release_rejection();
     let table_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
     let range_delta = table_retire::quarantined_ranges().saturating_sub(ranges_before);
-    if released != 2 || table_delta != 1 || range_delta != 1 {
+    let rejected_delta = table_retire::rejected_table_identities().saturating_sub(rejected_before);
+    if released != 2 || table_delta != 1 || range_delta != 1 || rejected_delta != 1 {
         fail(176);
     }
     let mut quarantined_kept = 0usize;
@@ -1115,7 +1122,7 @@ fn test_allocator_boundary() {
     let probe = alloc_frame();
     let mixed_probe = alloc_frame();
     let mixed = [mixed_probe, root_frame];
-    if frame::free_batch(&mixed) != 1 {
+    if frame::free_batch(&mixed).freed != 1 {
         fail(92);
     }
     // Loader reclaim walks skip table-owned frames.
@@ -1211,7 +1218,8 @@ fn test_allocator_boundary() {
             fail(102);
         }
         let table_batch = [detached_frame; 1];
-        if frame::free_batch(&table_batch) != 0 {
+        let rejected_batch = frame::free_batch(&table_batch);
+        if rejected_batch.freed != 0 || rejected_batch.rejected.len() != 1 {
             fail(103);
         }
         let before_detached_range = frame::stats().free_bytes;
@@ -1460,6 +1468,1538 @@ fn user_space() -> UserAddressSpace {
     }
 }
 
+fn translate_user_space(space: &mut UserAddressSpace, address: u64) -> Option<PhysAddr> {
+    let virt = VirtAddr::new(address)?;
+    let mut mapper = space.mapper().ok()?;
+    mapper.translate(virt).map(|(physical, _, _)| physical)
+}
+
+fn translate_user_space_flags(
+    space: &mut UserAddressSpace,
+    address: u64,
+) -> Option<(PhysAddr, PageFlags)> {
+    let virt = VirtAddr::new(address)?;
+    let mut mapper = space.mapper().ok()?;
+    mapper
+        .translate(virt)
+        .map(|(physical, flags, _)| (physical, flags))
+}
+
+fn test_exception_ownership() {
+    let rw = (prot::READ | prot::WRITE) as u8;
+    // Reservation failure must leave every mapped leaf, table frame and owner untouched before
+    // any mutation; the retry succeeds without manual cleanup.
+    let mut space = user_space();
+    if space.map_anonymous(USER_BASE, PAGE, rw).is_err() {
+        fail(300);
+    }
+    let root = space.root().0;
+    let Some(data) = translate_user_space(&mut space, USER_BASE) else {
+        fail(301);
+    };
+    let table_frames = table_path(PhysAddr(root), USER_BASE);
+    if table_frames.len() != 3 {
+        fail(302);
+    }
+    let mapped_free = frame::stats().free_bytes;
+    let tables_before = uspace::quarantined_tables();
+    let roots_before = uspace::quarantined_roots();
+    let rejected_before = table_retire::rejected_table_identities();
+    let vmas_before = space.vmas().len();
+    let side_tables_before = space.test_side_table_lengths();
+    for index in 1..=6u64 {
+        uspace::test_arm_retirement_reservation_failure_at(index);
+        match space.unmap(USER_BASE, PAGE) {
+            Err(Errno::ENOMEM) => {}
+            _ => {
+                uspace::test_disarm_retirement_reservation_failure();
+                fail(303);
+            }
+        }
+        uspace::test_disarm_retirement_reservation_failure();
+        if translate_user_space(&mut space, USER_BASE) != Some(data)
+            || frame::stats().free_bytes != mapped_free
+            || uspace::quarantined_tables() != tables_before
+            || uspace::quarantined_roots() != roots_before
+            || table_retire::rejected_table_identities() != rejected_before
+            || space.vmas().len() != vmas_before
+            || space.test_side_table_lengths() != side_tables_before
+        {
+            fail(304);
+        }
+        for table in core::iter::once(&PhysAddr(root)).chain(table_frames.iter()) {
+            let physical = frame::PhysAddr(table.0);
+            if !frame::is_table_frame(physical)
+                || frame::free_frame(physical) != Err(frame::FreeError::TableOwned)
+            {
+                fail(305);
+            }
+        }
+    }
+    let deferred = match space.unmap(USER_BASE, PAGE) {
+        Ok(deferred) => deferred,
+        Err(_) => fail(306),
+    };
+    if !deferred.finish() || translate_user_space(&mut space, USER_BASE).is_some() {
+        fail(307);
+    }
+    drop(space);
+    let quarantined_frames_before = table_retire::quarantined_frames();
+    let rejected_frames_before = table_retire::rejected_frame_identities();
+    let mut rejected_frames = frame::RejectedFrameBatch::new();
+    if !rejected_frames.push(
+        frame::PhysAddr(1),
+        frame::FrameRejectionKind::NotAllocated(frame::FreeError::OutOfRange),
+    ) {
+        fail(309);
+    }
+    table_retire::quarantine_rejected_frames(rejected_frames);
+    if table_retire::rejected_frame_identities().saturating_sub(rejected_frames_before) != 1
+        || table_retire::quarantined_frames() != quarantined_frames_before
+    {
+        fail(309);
+    }
+    kprintln!("km01: reservation-preflight ok");
+
+    // Unreadable subtree: the walker must not report complete and must retain the root, every
+    // concealed table frame and the payload in quarantine accounting.
+    let mut space = new_root();
+    let data = alloc_frame();
+    map_page(&mut space, LOCAL_BASE, data);
+    let root = space.root();
+    let table_frames = table_path(root, LOCAL_BASE);
+    if table_frames.len() != 3 {
+        fail(310);
+    }
+    let Some(first_table) = table_frames.first() else {
+        fail(310);
+    };
+    let after_map = frame::stats().free_bytes;
+    let roots_before = table_retire::quarantined_roots();
+    let tables_before = table_retire::quarantined_tables();
+    let incomplete_before = table_retire::incomplete_root_counts();
+    paging::test_arm_table_read_failure(PhysAddr(first_table.0));
+    drop(space);
+    paging::test_disarm_table_read_failure();
+    let roots_delta = table_retire::quarantined_roots().saturating_sub(roots_before);
+    let tables_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
+    if roots_delta != 1
+        || tables_delta != 2
+        || frame::stats().free_bytes != after_map
+        || !table_retire::quarantined_table_contains(root)
+        || table_retire::quarantined_root_complete(root) != Some(false)
+        || table_retire::incomplete_root_counts() != incomplete_before.saturating_add(1)
+    {
+        fail(311);
+    }
+    for table in core::iter::once(&root).chain(table_frames.iter()) {
+        let physical = frame::PhysAddr(table.0);
+        if !frame::is_table_frame(physical)
+            || frame::free_frame(physical) != Err(frame::FreeError::TableOwned)
+        {
+            fail(312);
+        }
+    }
+    free_frame(data);
+    kprintln!("km01: unreadable-subtree-quarantine ok tables={tables_delta}");
+
+    // Unlink failure after one descendant was already accepted: the descendant identity stays in
+    // the quarantine record and the remaining attached tree is counted exactly, with no restore
+    // write and no released frame.
+    let mut space = new_root();
+    let data = alloc_frame();
+    map_page(&mut space, LOCAL_BASE, data);
+    let root = space.root();
+    let table_frames = table_path(root, LOCAL_BASE);
+    if table_frames.len() != 3 {
+        fail(320);
+    }
+    let (Some(first_table), Some(detached_table)) = (table_frames.first(), table_frames.get(2))
+    else {
+        fail(320);
+    };
+    let after_map = frame::stats().free_bytes;
+    let roots_before = table_retire::quarantined_roots();
+    let tables_before = table_retire::quarantined_tables();
+    let detached_leaf = PhysAddr(detached_table.0);
+    paging::test_arm_detach_unlink_failure(PhysAddr(first_table.0));
+    drop(space);
+    paging::test_disarm_detach_unlink_failure();
+    let roots_delta = table_retire::quarantined_roots().saturating_sub(roots_before);
+    let tables_delta = table_retire::quarantined_tables().saturating_sub(tables_before);
+    if roots_delta != 1
+        || tables_delta != 4
+        || frame::stats().free_bytes != after_map
+        || !table_retire::quarantined_table_contains(detached_leaf)
+    {
+        fail(321);
+    }
+    for table in core::iter::once(&root).chain(table_frames.iter()) {
+        let physical = frame::PhysAddr(table.0);
+        if !frame::is_table_frame(physical)
+            || frame::free_frame(physical) != Err(frame::FreeError::TableOwned)
+        {
+            fail(322);
+        }
+    }
+    free_frame(data);
+    kprintln!("km01: unlink-failure-quarantine ok tables={tables_delta}");
+}
+
+fn filled_sparse_object(pages: u64, step: u32) -> MemShared<MemObject> {
+    let kernel = match sched::kernel_process() {
+        Some(process) => process,
+        None => fail(step),
+    };
+    let object = match MemObject::new_paged(pages, &kernel) {
+        Ok(object) => object,
+        Err(_) => fail(step.saturating_add(1)),
+    };
+    let mut page = 0u64;
+    while page < pages {
+        let fill = match FillFrame::new() {
+            Ok(fill) => fill,
+            Err(_) => fail(step.saturating_add(2)),
+        };
+        if object.supply_frame(page, fill, None).is_err() {
+            fail(step.saturating_add(3));
+        }
+        page = page.saturating_add(1);
+    }
+    object
+}
+
+fn test_review_exception_paths() {
+    let rw = (prot::READ | prot::WRITE) as u8;
+
+    // Fresh-map rollback failure through the production anonymous mapping path. Page 0 remains
+    // mapped and must stay owned by a durable quarantine record; the never-installed frame is
+    // released, the pre-existing page 1 leaf is untouched, and the unresolved prefix stays
+    // reserved so no new owner can acquire it.
+    let mut space = user_space();
+    let pre = alloc_frame();
+    let Some(page1_virt) = VirtAddr::new(USER_BASE + PAGE) else {
+        fail(400);
+    };
+    {
+        let mut mapper = match space.mapper() {
+            Ok(mapper) => mapper,
+            Err(_) => fail(400),
+        };
+        if mapper
+            .map(
+                page1_virt,
+                PhysAddr(pre.0),
+                PageFlags::user_rw(),
+                PageSize::Size4K,
+            )
+            .is_err()
+        {
+            fail(400);
+        }
+    }
+    let root = space.root().0;
+    let path = table_path(PhysAddr(root), USER_BASE + PAGE);
+    let Some(leaf) = path.last() else {
+        fail(401);
+    };
+    let free_before = frame::stats().free_bytes;
+    let quarantined_before = table_retire::quarantined_frames();
+    paging::test_arm_table_read_failure_at(PhysAddr(leaf.0), 5);
+    let result = space.map_anonymous(USER_BASE, 2 * PAGE, rw);
+    paging::test_disarm_table_read_failure();
+    if result != Err(Errno::EIO)
+        || space.vmas().find(USER_BASE).is_none()
+        || space.vmas().find(USER_BASE + PAGE).is_some()
+    {
+        fail(402);
+    }
+    let Some(page0) = translate_user_space(&mut space, USER_BASE) else {
+        fail(403);
+    };
+    let Some(page1) = translate_user_space(&mut space, USER_BASE + PAGE) else {
+        fail(403);
+    };
+    if page1.0 != pre.0
+        || page0.0 == pre.0
+        || frame::stats().free_bytes != free_before.saturating_sub(PAGE)
+        || table_retire::quarantined_frames() != quarantined_before.saturating_add(1)
+        || table_retire::rejected_frame_disposition(PhysAddr(page0.0))
+            != Some(frame::FrameRejectionKind::Retained)
+    {
+        fail(404);
+    }
+    drop(space);
+    if frame::free_frame(pre).is_err() {
+        fail(405);
+    }
+    kprintln!("km01: rollback-incomplete-containment ok");
+
+    // Partial clear + later failed clear + pre-existing slot: the successfully cleared frame and
+    // never-installed frame are released, the unresolved frame is quarantined, and the
+    // pre-existing leaf is neither claimed nor freed by the failed transaction.
+    let mut space = user_space();
+    let pre = alloc_frame();
+    let Some(page2_virt) = VirtAddr::new(USER_BASE + 2 * PAGE) else {
+        fail(406);
+    };
+    {
+        let mut mapper = match space.mapper() {
+            Ok(mapper) => mapper,
+            Err(_) => fail(406),
+        };
+        if mapper
+            .map(
+                page2_virt,
+                PhysAddr(pre.0),
+                PageFlags::user_rw(),
+                PageSize::Size4K,
+            )
+            .is_err()
+        {
+            fail(406);
+        }
+    }
+    let root = space.root().0;
+    let path = table_path(PhysAddr(root), USER_BASE + 2 * PAGE);
+    let Some(leaf) = path.last() else {
+        fail(406);
+    };
+    let free_before = frame::stats().free_bytes;
+    let quarantined_before = table_retire::quarantined_frames();
+    paging::test_arm_table_read_failure_at(PhysAddr(leaf.0), 10);
+    let result = space.map_anonymous(USER_BASE, 3 * PAGE, rw);
+    paging::test_disarm_table_read_failure();
+    if result != Err(Errno::EIO)
+        || space.vmas().find(USER_BASE).is_none()
+        || space.vmas().find(USER_BASE + PAGE).is_none()
+        || space.vmas().find(USER_BASE + 2 * PAGE).is_some()
+    {
+        fail(407);
+    }
+    let Some(page1) = translate_user_space(&mut space, USER_BASE + PAGE) else {
+        fail(408);
+    };
+    if translate_user_space(&mut space, USER_BASE).is_some()
+        || page1.0 == pre.0
+        || translate_user_space(&mut space, USER_BASE + 2 * PAGE).map(|p| p.0) != Some(pre.0)
+        || frame::stats().free_bytes != free_before.saturating_sub(PAGE)
+        || table_retire::quarantined_frames() != quarantined_before.saturating_add(1)
+        || table_retire::rejected_frame_disposition(PhysAddr(page1.0))
+            != Some(frame::FrameRejectionKind::Retained)
+    {
+        fail(409);
+    }
+    drop(space);
+    if frame::free_frame(pre).is_err() {
+        fail(416);
+    }
+    kprintln!("km01: rollback-partial-reconcile ok");
+
+    // Unmap retires uncertainty before mutation: an unreadable table path returns EIO and leaves
+    // the mapping, VMA, payload and quarantine accounting unchanged; retry succeeds.
+    let mut space = user_space();
+    if space.map_anonymous(USER_BASE, PAGE, rw).is_err() {
+        fail(410);
+    }
+    let Some(data) = translate_user_space(&mut space, USER_BASE) else {
+        fail(411);
+    };
+    let root = space.root().0;
+    let path = table_path(PhysAddr(root), USER_BASE);
+    let Some(first_table) = path.first() else {
+        fail(411);
+    };
+    let free_before = frame::stats().free_bytes;
+    let roots_before = uspace::quarantined_roots();
+    let tables_before = uspace::quarantined_tables();
+    let spaces_before = uspace::quarantined_spaces();
+    paging::test_arm_table_read_failure(PhysAddr(first_table.0));
+    match space.unmap(USER_BASE, PAGE) {
+        Err(Errno::EIO) => {}
+        _ => {
+            paging::test_disarm_table_read_failure();
+            fail(412);
+        }
+    }
+    paging::test_disarm_table_read_failure();
+    if translate_user_space(&mut space, USER_BASE) != Some(data)
+        || frame::stats().free_bytes != free_before
+        || uspace::quarantined_roots() != roots_before
+        || uspace::quarantined_tables() != tables_before
+        || uspace::quarantined_spaces() != spaces_before
+        || space.vmas().find(USER_BASE).is_none()
+    {
+        fail(413);
+    }
+    let deferred = match space.unmap(USER_BASE, PAGE) {
+        Ok(deferred) => deferred,
+        Err(_) => fail(414),
+    };
+    if !deferred.finish() {
+        fail(414);
+    }
+    drop(space);
+    kprintln!("km01: unmap-unreadable ok");
+
+    // Production UserAddressSpace destruction: page 0 is safely cleared/freed, then an
+    // unreadable intermediate table on a separate top-level branch stops the walk. The complete
+    // owner is terminally contained with page 1 still mapped and its payload retained.
+    let va0 = USER_BASE;
+    let va1 = USER_BASE.saturating_add(PageSize::Size1G.bytes().saturating_mul(512));
+    let mut space = user_space();
+    if space.map_anonymous(va0, PAGE, rw).is_err() || space.map_anonymous(va1, PAGE, rw).is_err() {
+        fail(420);
+    }
+    let root = space.root();
+    let Some(data0) = translate_user_space(&mut space, va0) else {
+        fail(421);
+    };
+    let Some(data1) = translate_user_space(&mut space, va1) else {
+        fail(421);
+    };
+    let path1 = table_path(root, va1);
+    let Some(unreadable1) = path1.get(1) else {
+        fail(422);
+    };
+    let free_before = frame::stats().free_bytes;
+    let roots_before = table_retire::quarantined_roots();
+    let spaces_before = uspace::quarantined_spaces();
+    let incomplete_before = table_retire::incomplete_root_counts();
+    paging::test_arm_table_read_failure(PhysAddr(unreadable1.0));
+    drop(space);
+    paging::test_disarm_table_read_failure();
+    if uspace::quarantined_spaces() != spaces_before.saturating_add(1)
+        || table_retire::quarantined_roots() != roots_before.saturating_add(1)
+        || frame::stats().free_bytes != free_before.saturating_add(PAGE)
+        || table_retire::quarantined_root_complete(root) != Some(false)
+        || table_retire::incomplete_root_counts() <= incomplete_before
+        || paging::translate_user_root_leaf(root.0, va0).is_some()
+        || paging::translate_user_root_leaf(root.0, va1).map(|(physical, _, _)| physical.0)
+            != Some(data1.0)
+    {
+        fail(423);
+    }
+    let _ = data0;
+    for table in core::iter::once(&root).chain(path1.iter()) {
+        if !frame::is_table_frame(frame::PhysAddr(table.0)) {
+            fail(424);
+        }
+    }
+    kprintln!("km01: teardown-unreadable ok spaces=1");
+
+    // Production backing shrink with an earlier successful removal followed by an unreadable
+    // mapping: abort truncation, restore logical size and keep both object frames alive.
+    let target = match process::new_empty_process() {
+        Ok(process) => process,
+        Err(_) => fail(430),
+    };
+    let sparse = filled_sparse_object(2, 431);
+    let va0 = USER_BASE;
+    let va1 = USER_BASE.saturating_add(PageSize::Size2M.bytes());
+    {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(432);
+        };
+        if space
+            .map_memobj(va0, PAGE, 0, rw, rw, sparse.clone(), true, None)
+            .is_err()
+            || space
+                .map_memobj(va1, PAGE, PAGE, rw, rw, sparse.clone(), true, None)
+                .is_err()
+        {
+            fail(433);
+        }
+    }
+    uspace::note_mem_alias(target.id, sparse.id(), va0, PAGE);
+    uspace::note_mem_alias(target.id, sparse.id(), va1, PAGE);
+    process::register_pid(&target);
+    let (root, data0, data1, path1) = {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(434);
+        };
+        let root = space.root();
+        let Some(data0) = translate_user_space(space, va0) else {
+            fail(434);
+        };
+        let Some(data1) = translate_user_space(space, va1) else {
+            fail(434);
+        };
+        let path1 = table_path(root, va1);
+        (root, data0, data1, path1)
+    };
+    let Some(leaf1) = path1.last() else {
+        fail(435);
+    };
+    let old_size = sparse.content_size();
+    let free_before = frame::stats().free_bytes;
+    let tables_before = uspace::quarantined_tables();
+    let ranges_before = uspace::quarantined_ranges();
+    let spaces_before = uspace::quarantined_spaces();
+    paging::test_arm_table_read_failure(PhysAddr(leaf1.0));
+    let result = uspace::revoke_backing_pages(&sparse, 0);
+    paging::test_disarm_table_read_failure();
+    if result != Err(Errno::EIO)
+        || sparse.content_size() != old_size
+        || sparse.frame_at(0) != Some(data0.0)
+        || sparse.frame_at(1) != Some(data1.0)
+        || frame::stats().free_bytes != free_before
+        || uspace::quarantined_tables() <= tables_before
+        || uspace::quarantined_ranges() <= ranges_before
+        || uspace::quarantined_spaces() != spaces_before
+        || paging::translate_user_root_leaf(root.0, va0).is_some()
+        || paging::translate_user_root_leaf(root.0, va1).map(|(physical, _, _)| physical.0)
+            != Some(data1.0)
+    {
+        fail(436);
+    }
+    uspace::remove_mem_alias_range(target.id, va0, va0.saturating_add(PAGE));
+    uspace::remove_mem_alias_range(target.id, va1, va1.saturating_add(PAGE));
+    process::unregister_pid(target.id);
+    drop(target);
+    drop(sparse);
+    kprintln!("km01: revoke-unreadable ok");
+
+    // Individual reservation failures for revocation leave logical size, object frame, PTE and
+    // allocator accounting unchanged; retry succeeds.
+    let target = match process::new_empty_process() {
+        Ok(process) => process,
+        Err(_) => fail(440),
+    };
+    let sparse = filled_sparse_object(1, 440);
+    let va = USER_BASE.saturating_add(PageSize::Size2M.bytes().saturating_mul(4));
+    {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(441);
+        };
+        if space
+            .map_memobj(va, PAGE, 0, rw, rw, sparse.clone(), true, None)
+            .is_err()
+        {
+            fail(441);
+        }
+    }
+    uspace::note_mem_alias(target.id, sparse.id(), va, PAGE);
+    process::register_pid(&target);
+    let (root, data) = {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(442);
+        };
+        let root = space.root();
+        let Some(data) = translate_user_space(space, va) else {
+            fail(442);
+        };
+        (root, data)
+    };
+    let old_size = sparse.content_size();
+    let free_before = frame::stats().free_bytes;
+    for index in 1..=3u64 {
+        uspace::test_arm_retirement_reservation_failure_at(index);
+        let result = uspace::revoke_backing_pages(&sparse, 0);
+        uspace::test_disarm_retirement_reservation_failure();
+        if result != Err(Errno::ENOMEM)
+            || sparse.content_size() != old_size
+            || sparse.frame_at(0) != Some(data.0)
+            || frame::stats().free_bytes != free_before
+            || paging::translate_user_root_leaf(root.0, va).map(|(physical, _, _)| physical.0)
+                != Some(data.0)
+        {
+            fail(443);
+        }
+    }
+    if uspace::revoke_backing_pages(&sparse, 0) != Ok(())
+        || sparse.frame_at(0).is_some()
+        || paging::translate_user_root_leaf(root.0, va).is_some()
+    {
+        fail(444);
+    }
+    uspace::remove_mem_alias_range(target.id, va, va.saturating_add(PAGE));
+    process::unregister_pid(target.id);
+    drop(target);
+    drop(sparse);
+    kprintln!("km01: revoke-reservation ok");
+
+    // Non-final split with side-table tails after PTE mutation must allocate nothing.
+    let mut space = user_space();
+    let object_a = match MemObject::new(3) {
+        Ok(object) => object,
+        Err(_) => fail(450),
+    };
+    let object_b = match MemObject::new(1) {
+        Ok(object) => object,
+        Err(_) => fail(450),
+    };
+    if space
+        .map_memobj(USER_BASE, 3 * PAGE, 0, rw, rw, object_a, true, None)
+        .is_err()
+        || space
+            .map_memobj(USER_BASE + 4 * PAGE, PAGE, 0, rw, rw, object_b, true, None)
+            .is_err()
+    {
+        fail(451);
+    }
+    space.set_inherit(
+        USER_BASE,
+        3 * PAGE,
+        MapInherit::Inherit,
+        InheritIdentity::default(),
+    );
+    space.set_inherit(
+        USER_BASE + 4 * PAGE,
+        PAGE,
+        MapInherit::Inherit,
+        InheritIdentity::default(),
+    );
+    space.test_seed_mmio_span(USER_BASE, 3 * PAGE);
+    space.test_seed_mmio_span(USER_BASE + 4 * PAGE, PAGE);
+    space.test_seed_dma_span(USER_BASE, 3 * PAGE);
+    space.test_seed_dma_span(USER_BASE + 4 * PAGE, PAGE);
+    let side_before = space.test_side_table_lengths();
+    uspace::test_arm_post_mutation_allocation_guard();
+    let deferred = match space.unmap(USER_BASE + PAGE, PAGE) {
+        Ok(deferred) => deferred,
+        Err(_) => {
+            uspace::test_disarm_post_mutation_allocation_guard();
+            fail(452);
+        }
+    };
+    let allocations = uspace::test_last_post_mutation_allocations();
+    uspace::test_disarm_post_mutation_allocation_guard();
+    if allocations != 0 || !deferred.finish() {
+        fail(453);
+    }
+    let side_after = space.test_side_table_lengths();
+    if space.vmas().find(USER_BASE).is_none()
+        || space.vmas().find(USER_BASE + PAGE).is_some()
+        || space.vmas().find(USER_BASE + 2 * PAGE).is_none()
+        || space.vmas().find(USER_BASE + 4 * PAGE).is_none()
+        || space.object_at(USER_BASE).is_none()
+        || space.object_at(USER_BASE + PAGE).is_some()
+        || space.object_at(USER_BASE + 2 * PAGE).is_none()
+        || space.object_at(USER_BASE + 4 * PAGE).is_none()
+        || side_after
+            != (
+                side_before.0.saturating_add(1),
+                side_before.1.saturating_add(1),
+                side_before.2.saturating_add(1),
+                side_before.3.saturating_add(1),
+            )
+    {
+        fail(454);
+    }
+    drop(space);
+    kprintln!("km01: post-mutation-alloc ok allocs=0");
+}
+
+fn test_rejection_overflow_identities() {
+    let table_base = 0x0000_0000_3000_0000u64;
+    let table_entries = [
+        (0u64, frame::FrameRejectionKind::RetainedInjected),
+        (
+            1u64,
+            frame::FrameRejectionKind::NotAllocated(frame::FreeError::DoubleFree),
+        ),
+        (
+            2u64,
+            frame::FrameRejectionKind::NotAllocated(frame::FreeError::OutOfRange),
+        ),
+        (3u64, frame::FrameRejectionKind::NotDetached),
+        (4u64, frame::FrameRejectionKind::Duplicate),
+    ];
+    let mut table_batch = frame::RejectedTableBatch::new();
+    for (offset, kind) in table_entries {
+        if !table_batch.push(
+            frame::PhysAddr(table_base.saturating_add(offset.saturating_mul(PAGE))),
+            kind,
+        ) {
+            fail(460);
+        }
+    }
+    let tables_before = table_retire::quarantined_tables();
+    let table_ids_before = table_retire::rejected_table_identities();
+    let overflow_before = table_retire::overflow_records();
+    table_retire::quarantine_rejected_tables(table_batch);
+    if table_retire::quarantined_tables().saturating_sub(tables_before) != 1
+        || table_retire::rejected_table_identities().saturating_sub(table_ids_before) != 5
+        || table_retire::overflow_records() == overflow_before
+    {
+        fail(461);
+    }
+    for (offset, kind) in table_entries {
+        if table_retire::rejected_table_disposition(PhysAddr(
+            table_base.saturating_add(offset.saturating_mul(PAGE)),
+        )) != Some(kind)
+        {
+            fail(462);
+        }
+    }
+
+    let frame_base = 0x0000_0000_4000_0000u64;
+    let frame_entries = [
+        (0u64, frame::FrameRejectionKind::TableOwned),
+        (1u64, frame::FrameRejectionKind::Duplicate),
+        (
+            2u64,
+            frame::FrameRejectionKind::NotAllocated(frame::FreeError::OutOfRange),
+        ),
+        (3u64, frame::FrameRejectionKind::RetainedInjected),
+    ];
+    let mut frame_batch = frame::RejectedFrameBatch::new();
+    for (offset, kind) in frame_entries {
+        if !frame_batch.push(
+            frame::PhysAddr(frame_base.saturating_add(offset.saturating_mul(PAGE))),
+            kind,
+        ) {
+            fail(463);
+        }
+    }
+    let frames_before = table_retire::quarantined_frames();
+    let frame_ids_before = table_retire::rejected_frame_identities();
+    let overflow_before = table_retire::overflow_records();
+    table_retire::quarantine_rejected_frames(frame_batch);
+    if table_retire::quarantined_frames().saturating_sub(frames_before) != 1
+        || table_retire::rejected_frame_identities().saturating_sub(frame_ids_before) != 4
+        || table_retire::overflow_records() == overflow_before
+    {
+        fail(464);
+    }
+    for (offset, kind) in frame_entries {
+        if table_retire::rejected_frame_disposition(PhysAddr(
+            frame_base.saturating_add(offset.saturating_mul(PAGE)),
+        )) != Some(kind)
+        {
+            fail(465);
+        }
+    }
+    kprintln!("km01: overflow-rejection-identities ok tables=5 frames=4");
+}
+
+fn preinstall_user_leaf(
+    space: &mut UserAddressSpace,
+    address: u64,
+    physical: frame::PhysAddr,
+    step: u32,
+) -> frame::PhysAddr {
+    let Some(virt) = VirtAddr::new(address) else {
+        fail(step);
+    };
+    {
+        let mut mapper = match space.mapper() {
+            Ok(mapper) => mapper,
+            Err(_) => fail(step),
+        };
+        if mapper
+            .map(
+                virt,
+                PhysAddr(physical.0),
+                PageFlags::user_rw(),
+                PageSize::Size4K,
+            )
+            .is_err()
+        {
+            fail(step);
+        }
+    }
+    let path = table_path(space.root(), address);
+    let Some(leaf) = path.last() else {
+        fail(step.saturating_add(1));
+    };
+    frame::PhysAddr(leaf.0)
+}
+
+fn test_prot_none_rollback_ownership() {
+    // A) The first and only leaf publication is already supervisor-only. The object mapping keeps
+    // its backing alive after the last external handle closes, and explicit revocation removes the
+    // leaf without disturbing a foreign sibling.
+    let target = match process::new_empty_process() {
+        Ok(process) => process,
+        Err(_) => fail(600),
+    };
+    let sparse = filled_sparse_object(1, 601);
+    let pre = alloc_frame();
+    let object_frame = match sparse.frame_at(0) {
+        Some(physical) => physical,
+        None => fail(602),
+    };
+    let free_before;
+    {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(609);
+        };
+        preinstall_user_leaf(space, USER_BASE + PAGE, pre, 610);
+        free_before = frame::stats().free_bytes;
+        let result = space.map_memobj(USER_BASE, PAGE, 0, 0, 0, sparse.clone(), true, None);
+        if result.is_err() || space.object_at(USER_BASE).is_none() {
+            fail(603);
+        }
+        let Some((physical, flags)) = translate_user_space_flags(space, USER_BASE) else {
+            fail(644);
+        };
+        if physical.0 != object_frame || flags.is_user() || !flags.is_present() {
+            fail(646);
+        }
+        if translate_user_space(space, USER_BASE + PAGE).map(|p| p.0) != Some(pre.0) {
+            fail(647);
+        }
+    }
+    let weak = MemShared::downgrade(&sparse);
+    drop(sparse);
+    if frame::stats().free_bytes != free_before {
+        fail(615);
+    }
+    process::register_pid(&target);
+    let Some(object) = weak.upgrade() else {
+        process::unregister_pid(target.id);
+        fail(616);
+    };
+    if uspace::revoke_backing_pages(&object, 0) != Ok(()) || object.frame_at(0).is_some() {
+        process::unregister_pid(target.id);
+        fail(617);
+    }
+    {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            process::unregister_pid(target.id);
+            fail(618);
+        };
+        if translate_user_space(space, USER_BASE).is_some()
+            || translate_user_space(space, USER_BASE + PAGE).map(|p| p.0) != Some(pre.0)
+        {
+            process::unregister_pid(target.id);
+            fail(619);
+        }
+    }
+    process::unregister_pid(target.id);
+    drop(object);
+    drop(target);
+    if frame::free_frame(pre).is_err() {
+        fail(620);
+    }
+
+    // B) A later installation conflict rolls back an earlier directly published PROT_NONE leaf.
+    // No VMA or object mapping may survive, and closing the last handle releases both frames.
+    let mut space = user_space();
+    let sparse = filled_sparse_object(2, 621);
+    let pre = alloc_frame();
+    preinstall_user_leaf(&mut space, USER_BASE + PAGE, pre, 622);
+    let free_before = frame::stats().free_bytes;
+    let result = space.map_memobj(USER_BASE, 2 * PAGE, 0, 0, 0, sparse.clone(), true, None);
+    if result != Err(Errno::EEXIST)
+        || translate_user_space(&mut space, USER_BASE).is_some()
+        || translate_user_space(&mut space, USER_BASE + PAGE).map(|p| p.0) != Some(pre.0)
+        || space.vmas().find(USER_BASE).is_some()
+        || space.object_at(USER_BASE).is_some()
+    {
+        fail(623);
+    }
+    drop(sparse);
+    if frame::stats().free_bytes != free_before.saturating_add(2 * PAGE) {
+        fail(624);
+    }
+    drop(space);
+    if frame::free_frame(pre).is_err() {
+        fail(625);
+    }
+    kprintln!("km01: prot-none-rollback-ownership ok");
+}
+
+fn test_quarantined_slot_reuse() {
+    check_quarantined_slot(0);
+    check_quarantined_slot(64);
+    kprintln!("km01: quarantined-slot-reuse ok");
+}
+
+fn check_quarantined_slot(prior: u64) {
+    let rw = (prot::READ | prot::WRITE) as u8;
+    let mut space = user_space();
+    let pre = alloc_frame();
+    let slot = USER_BASE.saturating_add(prior.saturating_mul(PAGE));
+    let conflict = slot.saturating_add(PAGE);
+    let Some(page1_virt) = VirtAddr::new(conflict) else {
+        fail(621);
+    };
+    {
+        let mut mapper = match space.mapper() {
+            Ok(mapper) => mapper,
+            Err(_) => fail(621),
+        };
+        if mapper
+            .map(
+                page1_virt,
+                PhysAddr(pre.0),
+                PageFlags::user_rw(),
+                PageSize::Size4K,
+            )
+            .is_err()
+        {
+            fail(621);
+        }
+    }
+    let root = space.root().0;
+    let path = table_path(PhysAddr(root), conflict);
+    let Some(leaf) = path.last() else {
+        fail(622);
+    };
+    let free_before = frame::stats().free_bytes;
+    let quarantined_before = table_retire::quarantined_frames();
+    // Each earlier installation reads and writes the same leaf table.
+    let occurrence = prior.saturating_mul(2).saturating_add(5);
+    paging::test_arm_table_read_failure_at(PhysAddr(leaf.0), occurrence);
+    let len = prior.saturating_add(2).saturating_mul(PAGE);
+    let result = space.map_anonymous(USER_BASE, len, rw);
+    paging::test_disarm_table_read_failure();
+    if result != Err(Errno::EIO) {
+        fail(623);
+    }
+    let Some(page0) = translate_user_space(&mut space, slot) else {
+        fail(624);
+    };
+    if page0.0 == pre.0
+        || translate_user_space(&mut space, conflict).map(|p| p.0) != Some(pre.0)
+        || space.vmas().find(conflict).is_some()
+        || frame::stats().free_bytes != free_before.saturating_sub(PAGE)
+        || table_retire::quarantined_frames() != quarantined_before.saturating_add(1)
+        || table_retire::rejected_frame_disposition(PhysAddr(page0.0))
+            != Some(frame::FrameRejectionKind::Retained)
+    {
+        fail(625);
+    }
+    // The unresolved slot must not accept a new reservation, and teardown must neither reclaim
+    // its retained frame nor disturb the pre-existing leaf.
+    if space.map_anonymous(slot, PAGE, 0).is_ok()
+        || translate_user_space(&mut space, slot).map(|p| p.0) != Some(page0.0)
+    {
+        fail(626);
+    }
+    let table_frames = table_path(PhysAddr(root), USER_BASE);
+    let free_before_drop = frame::stats().free_bytes;
+    drop(space);
+    if frame::stats().free_bytes
+        != free_before_drop
+            .saturating_add(((table_frames.len() as u64).saturating_add(1)).saturating_mul(PAGE))
+        || frame::free_frame(pre).is_err()
+    {
+        fail(627);
+    }
+}
+
+fn test_initfs_failed_batch_ownership() {
+    check_initfs_failed_batch(0);
+    check_initfs_failed_batch(64);
+    kprintln!("km01: initfs-rollback-ownership ok");
+}
+
+fn check_initfs_failed_batch(prior: u64) {
+    let read = prot::READ as u8;
+    let mut space = user_space();
+    let pre = alloc_frame();
+    let slot = USER_BASE.saturating_add(prior.saturating_mul(PAGE));
+    let conflict = slot.saturating_add(PAGE);
+    preinstall_user_leaf(&mut space, conflict, pre, 650);
+    let root = space.root().0;
+    let path = table_path(PhysAddr(root), conflict);
+    let Some(leaf) = path.last() else {
+        fail(651);
+    };
+    let len = prior.saturating_add(2).saturating_mul(PAGE);
+    if initfs::verified_len().is_none_or(|image_len| image_len < len) {
+        fail(652);
+    }
+    // The failed batch installs `slot`, conflicts at `conflict`, then loses its rollback clear.
+    let occurrence = prior.saturating_mul(2).saturating_add(5);
+    paging::test_arm_table_read_failure_at(PhysAddr(leaf.0), occurrence);
+    let result = space.map_initfs(USER_BASE, len, 0, read, read);
+    paging::test_disarm_table_read_failure();
+    if result != Err(Errno::EIO) {
+        fail(653);
+    }
+    let Some((installed, _)) = translate_user_space_flags(&mut space, slot) else {
+        fail(654);
+    };
+    // SAFETY: paging published the copied BootInfo before initfs initialisation and it is
+    // immutable afterwards; this selftest runs after that publication.
+    let expected = unsafe { (*paging::boot_info_ptr()).initfs.base }
+        .saturating_add(prior.saturating_mul(PAGE));
+    if installed.0 != expected
+        || translate_user_space(&mut space, conflict).map(|physical| physical.0) != Some(pre.0)
+    {
+        fail(655);
+    }
+    let Some(vma) = space.vmas().find(slot) else {
+        fail(656);
+    };
+    if vma.start() != USER_BASE
+        || vma.len() != prior.saturating_add(1).saturating_mul(PAGE)
+        || vma.prot() != read
+        || vma.max_prot() != read
+        || vma.backing() != (Backing::Initfs { offset: 0 })
+        || space.vmas().find(conflict).is_some()
+    {
+        fail(657);
+    }
+    // The unresolved initfs leaf must remain behind its original VMA, not become a new
+    // reservation; the foreign sibling must remain outside that retained range.
+    if space.map_anonymous(slot, PAGE, 0).is_ok()
+        || translate_user_space(&mut space, slot).map(|physical| physical.0) != Some(expected)
+        || space.vmas().find(slot).map(|vma| vma.backing()) != Some(Backing::Initfs { offset: 0 })
+        || space.vmas().find(conflict).is_some()
+    {
+        fail(658);
+    }
+    drop(space);
+    if frame::free_frame(pre).is_err() {
+        fail(659);
+    }
+}
+
+fn test_rollback_ownership_foreign() {
+    let rw = (prot::READ | prot::WRITE) as u8;
+
+    // Object-backed: a surviving foreign mapping must retain its object/grant/client metadata.
+    // Shrink must see the live mapping even though the failed syscall never registered an alias.
+    let target = match process::new_empty_process() {
+        Ok(process) => process,
+        Err(_) => fail(500),
+    };
+    let sparse = filled_sparse_object(2, 501);
+    let pre = alloc_frame();
+    let object_frame = match sparse.frame_at(0) {
+        Some(physical) => physical,
+        None => fail(505),
+    };
+    {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            fail(506);
+        };
+        let leaf = preinstall_user_leaf(space, USER_BASE + PAGE, pre, 507);
+        let objects_before = space.test_side_table_lengths().0;
+        let free_before = frame::stats().free_bytes;
+        paging::test_arm_table_read_failure_at(PhysAddr(leaf.0), 4);
+        let result = space.map_memobj(USER_BASE, 2 * PAGE, 0, rw, rw, sparse.clone(), true, None);
+        paging::test_disarm_table_read_failure();
+        if result != Err(Errno::EIO)
+            || space.test_side_table_lengths().0 != objects_before.saturating_add(1)
+            || space.object_at(USER_BASE).is_none()
+            || frame::stats().free_bytes != free_before
+        {
+            fail(508);
+        }
+        if translate_user_space(space, USER_BASE).map(|physical| physical.0) != Some(object_frame)
+            || translate_user_space(space, USER_BASE + PAGE).map(|physical| physical.0)
+                != Some(pre.0)
+        {
+            fail(509);
+        }
+    }
+    process::register_pid(&target);
+    if uspace::revoke_backing_pages(&sparse, 0) != Ok(()) {
+        process::unregister_pid(target.id);
+        fail(510);
+    }
+    {
+        let mut guard = target.address_space.lock();
+        let Some(space) = guard.as_mut() else {
+            process::unregister_pid(target.id);
+            fail(511);
+        };
+        if translate_user_space(space, USER_BASE).is_some() || sparse.frame_at(0).is_some() {
+            process::unregister_pid(target.id);
+            fail(512);
+        }
+    }
+    process::unregister_pid(target.id);
+    drop(target);
+    if frame::free_frame(pre).is_err() {
+        fail(513);
+    }
+    drop(sparse);
+    kprintln!("km01: object-rollback-ownership ok");
+
+    // DMA-backed: the retained DmaMapping owns the buffer Arc after the caller drops the last
+    // handle, and later destruction does not classify its surviving leaf as private anonymous.
+    let mut space = user_space();
+    let pre = alloc_frame();
+    let leaf = preinstall_user_leaf(&mut space, USER_BASE + PAGE, pre, 520);
+    let Some(buffer) = crate::driver::DmaBuffer::test_alloc(2) else {
+        fail(521);
+    };
+    let dma_before = space.test_side_table_lengths().3;
+    let free_before = frame::stats().free_bytes;
+    paging::test_arm_table_read_failure_at(PhysAddr(leaf.0), 4);
+    let result = space.map_dma(USER_BASE, 2 * PAGE, 0, true, false, buffer.clone());
+    paging::test_disarm_table_read_failure();
+    if result != Err(Errno::EIO)
+        || space.test_side_table_lengths().3 != dma_before.saturating_add(1)
+        || frame::stats().free_bytes != free_before
+    {
+        fail(522);
+    }
+    if translate_user_space(&mut space, USER_BASE).map(|physical| physical.0) != buffer.frame_at(0)
+        || translate_user_space(&mut space, USER_BASE + PAGE).map(|physical| physical.0)
+            != Some(pre.0)
+    {
+        fail(523);
+    }
+    drop(buffer);
+    if frame::stats().free_bytes != free_before {
+        fail(524);
+    }
+    drop(space);
+    if frame::free_frame(pre).is_err() {
+        fail(525);
+    }
+    kprintln!("km01: dma-rollback-ownership ok");
+
+    // MMIO: retained device metadata keeps the hardware frame out of the private anonymous free
+    // path on subsequent destruction.
+    let mut space = user_space();
+    let device = alloc_frame();
+    let pre = alloc_frame();
+    let leaf = preinstall_user_leaf(&mut space, USER_BASE + PAGE, pre, 530);
+    let mmio_before = space.test_side_table_lengths().2;
+    paging::test_arm_table_read_failure_at(PhysAddr(leaf.0), 4);
+    let result = space.map_mmio(USER_BASE, 2 * PAGE, device.0, true);
+    paging::test_disarm_table_read_failure();
+    if result != Err(Errno::EIO)
+        || space.test_side_table_lengths().2 != mmio_before.saturating_add(1)
+    {
+        fail(531);
+    }
+    if translate_user_space(&mut space, USER_BASE).map(|physical| physical.0) != Some(device.0)
+        || translate_user_space(&mut space, USER_BASE + PAGE).map(|physical| physical.0)
+            != Some(pre.0)
+    {
+        fail(532);
+    }
+    drop(space);
+    if frame::free_frame(device).is_err() {
+        fail(533);
+    }
+    if frame::free_frame(pre).is_err() {
+        fail(534);
+    }
+    kprintln!("km01: mmio-rollback-ownership ok");
+}
+
+fn translate_kernel(address: u64) -> Option<PhysAddr> {
+    let virt = VirtAddr::new(address)?;
+    paging::with_kernel_mapper(|mapper| mapper.translate(virt).map(|(physical, _, _)| physical))
+        .ok()
+        .flatten()
+}
+
+fn test_heap_rollback_ownership() {
+    // Adjacent to the top of the unused tail of the heap layout, outside the heap growth limit.
+    let base = 0xFFFF_DFFF_FFE0_0000u64;
+    let pre = alloc_frame();
+    let Some(pre_virt) = VirtAddr::new(base + PAGE) else {
+        fail(540);
+    };
+    match paging::with_kernel_mapper(|mapper| {
+        mapper.map(
+            pre_virt,
+            PhysAddr(pre.0),
+            PageFlags::kernel_rw(),
+            PageSize::Size4K,
+        )
+    }) {
+        Ok(Ok(())) => {}
+        _ => fail(541),
+    }
+    let Some(root) = paging::kernel_root() else {
+        fail(542);
+    };
+    let path = table_path(root, base + PAGE);
+    let Some(leaf) = path.last() else {
+        fail(543);
+    };
+    let free_before = frame::stats().free_bytes;
+    let quarantined_before = table_retire::quarantined_frames();
+    paging::test_arm_table_read_failure_at(PhysAddr(leaf.0), 5);
+    let result = paging::test_heap_map_at(base, 2 * PAGE);
+    paging::test_disarm_table_read_failure();
+    if result != Err(MapError::RollbackIncomplete) {
+        fail(544);
+    }
+    let Some(page0) = translate_kernel(base) else {
+        fail(545);
+    };
+    if page0.0 == pre.0
+        || translate_kernel(base + PAGE).map(|physical| physical.0) != Some(pre.0)
+        || frame::stats().free_bytes != free_before.saturating_sub(PAGE)
+        || table_retire::quarantined_frames() != quarantined_before.saturating_add(1)
+        || table_retire::rejected_frame_disposition(PhysAddr(page0.0))
+            != Some(frame::FrameRejectionKind::Retained)
+    {
+        fail(546);
+    }
+    // Remove the pre-existing leaf and release its caller-owned frame; the quarantined kernel
+    // leaf remains mapped under its durable frame owner.
+    match paging::with_kernel_mapper(|mapper| {
+        mapper.unmap(VirtAddr::new(base + PAGE).ok_or(MapError::NotCanonical)?)
+    }) {
+        Ok(Ok(_)) => {}
+        _ => fail(547),
+    }
+    if frame::free_frame(pre).is_err() {
+        fail(548);
+    }
+    kprintln!("km01: heap-rollback-reconcile ok");
+}
+
+fn test_heap_growth_rejection_free() {
+    let base = 0xFFFF_DFFF_FFC0_0000u64;
+    let pre = alloc_frame();
+    let Some(pre_virt) = VirtAddr::new(base + PAGE) else {
+        fail(630);
+    };
+    match paging::with_kernel_mapper(|mapper| {
+        mapper.map(
+            pre_virt,
+            PhysAddr(pre.0),
+            PageFlags::kernel_rw(),
+            PageSize::Size4K,
+        )
+    }) {
+        Ok(Ok(())) => {}
+        _ => fail(630),
+    }
+    let Some(root) = paging::kernel_root() else {
+        fail(631);
+    };
+    let path = table_path(root, base + PAGE);
+    let Some(leaf) = path.last() else {
+        fail(632);
+    };
+    let free_before = frame::stats().free_bytes;
+    let quarantined_before = table_retire::quarantined_frames();
+    paging::test_arm_table_read_failure_at(PhysAddr(leaf.0), 5);
+    heap::test_arm_no_spare_allocation();
+    let result = heap::test_with_growth_lock(|| paging::test_heap_map_at(base, 2 * PAGE));
+    let alloc_attempts = heap::test_disarm_no_spare_allocation();
+    paging::test_disarm_table_read_failure();
+    if result != Err(MapError::RollbackIncomplete) {
+        fail(633);
+    }
+    if alloc_attempts != 0 {
+        fail(634);
+    }
+    let Some(page0) = translate_kernel(base) else {
+        fail(635);
+    };
+    if page0.0 == pre.0
+        || translate_kernel(base + PAGE).map(|physical| physical.0) != Some(pre.0)
+        || frame::stats().free_bytes != free_before.saturating_sub(PAGE)
+        || table_retire::quarantined_frames() != quarantined_before.saturating_add(1)
+        || table_retire::rejected_frame_disposition(PhysAddr(page0.0))
+            != Some(frame::FrameRejectionKind::Retained)
+    {
+        fail(636);
+    }
+    // Nested table construction rejection under the same growth lock and exhausted fallbacks must
+    // also complete through allocation-free terminal containment with exact disposition.
+    let Some((table, _token)) = frame::alloc_zeroed_table_frame() else {
+        fail(637);
+    };
+    let table_ids_before = table_retire::rejected_table_identities();
+    let tables_before = table_retire::quarantined_tables();
+    let terminal_before = table_retire::terminal_rejection_batches();
+    heap::test_arm_no_spare_allocation();
+    let quarantined = heap::test_with_growth_lock(|| {
+        table_retire::quarantine_failed_unlinked(
+            PhysAddr(table.0),
+            frame::FreeError::FaultInjection,
+        )
+    });
+    let attempts = heap::test_disarm_no_spare_allocation();
+    if !quarantined
+        || attempts != 0
+        || table_retire::rejected_table_identities() != table_ids_before.saturating_add(1)
+        || table_retire::quarantined_tables() != tables_before.saturating_add(1)
+        || table_retire::terminal_rejection_batches() != terminal_before.saturating_add(1)
+        || table_retire::rejected_table_disposition(PhysAddr(table.0))
+            != Some(frame::FrameRejectionKind::RetainedInjected)
+    {
+        fail(638);
+    }
+    match paging::with_kernel_mapper(|mapper| mapper.unmap(pre_virt)) {
+        Ok(Ok(_)) => {}
+        _ => fail(639),
+    }
+    if frame::free_frame(pre).is_err() {
+        fail(640);
+    }
+    kprintln!("km01: heap-growth-rejection-free ok allocs=0");
+}
+
+fn test_rejection_fallback_exhaustion() {
+    let table_fill_base = 0x0000_0000_6000_0000u64;
+    let table_cross_base = 0x0000_0000_6100_0000u64;
+    let table_full_base = 0x0000_0000_6200_0000u64;
+    let mut fill = 0u64;
+    loop {
+        let used = table_retire::rejection_fallback_used(true);
+        if used >= table_retire::REJECTION_FALLBACK_SLOTS.saturating_sub(1) {
+            break;
+        }
+        let mut batch = frame::RejectedTableBatch::new();
+        if !batch.push(
+            frame::PhysAddr(table_fill_base.saturating_add(fill.saturating_mul(PAGE))),
+            frame::FrameRejectionKind::NotAllocated(frame::FreeError::OutOfRange),
+        ) {
+            fail(550);
+        }
+        table_retire::quarantine_rejected_tables(batch);
+        fill = fill.saturating_add(1);
+        if fill > table_retire::REJECTION_FALLBACK_SLOTS as u64 {
+            fail(551);
+        }
+    }
+    let table_cross = [
+        (
+            table_cross_base,
+            frame::FrameRejectionKind::RetainedInjected,
+        ),
+        (
+            table_cross_base.saturating_add(PAGE),
+            frame::FrameRejectionKind::NotAllocated(frame::FreeError::DoubleFree),
+        ),
+    ];
+    let mut cross_batch = frame::RejectedTableBatch::new();
+    for (physical, kind) in table_cross {
+        if !cross_batch.push(frame::PhysAddr(physical), kind) {
+            fail(552);
+        }
+    }
+    let tables_before = table_retire::quarantined_tables();
+    let table_ids_before = table_retire::rejected_table_identities();
+    table_retire::quarantine_rejected_tables(cross_batch);
+    if table_retire::rejection_fallback_used(true) != table_retire::REJECTION_FALLBACK_SLOTS
+        || table_retire::quarantined_tables() != tables_before.saturating_add(1)
+        || table_retire::rejected_table_identities() != table_ids_before.saturating_add(2)
+    {
+        fail(553);
+    }
+    for (physical, kind) in table_cross {
+        if table_retire::rejected_table_disposition(PhysAddr(physical)) != Some(kind) {
+            fail(554);
+        }
+    }
+    let table_full = [
+        (table_full_base, frame::FrameRejectionKind::RetainedInjected),
+        (
+            table_full_base.saturating_add(PAGE),
+            frame::FrameRejectionKind::NotAllocated(frame::FreeError::OutOfRange),
+        ),
+        (
+            table_full_base.saturating_add(2 * PAGE),
+            frame::FrameRejectionKind::NotDetached,
+        ),
+        (
+            table_full_base.saturating_add(3 * PAGE),
+            frame::FrameRejectionKind::Duplicate,
+        ),
+    ];
+    let mut full_batch = frame::RejectedTableBatch::new();
+    for (physical, kind) in table_full {
+        if !full_batch.push(frame::PhysAddr(physical), kind) {
+            fail(555);
+        }
+    }
+    let tables_before = table_retire::quarantined_tables();
+    let table_ids_before = table_retire::rejected_table_identities();
+    table_retire::quarantine_rejected_tables(full_batch);
+    if table_retire::quarantined_tables() != tables_before.saturating_add(1)
+        || table_retire::rejected_table_identities() != table_ids_before.saturating_add(4)
+    {
+        fail(556);
+    }
+    for (physical, kind) in table_full {
+        if table_retire::rejected_table_disposition(PhysAddr(physical)) != Some(kind) {
+            fail(557);
+        }
+    }
+    // Allocation failure after a fully exhausted fallback must move the complete unrecorded
+    // batch into terminal containment with every identity/reason still queryable.
+    let table_terminal_base = 0x0000_0000_6300_0000u64;
+    let table_terminal = [
+        (
+            table_terminal_base,
+            frame::FrameRejectionKind::RetainedInjected,
+        ),
+        (
+            table_terminal_base.saturating_add(PAGE),
+            frame::FrameRejectionKind::NotAllocated(frame::FreeError::OutOfRange),
+        ),
+    ];
+    let mut terminal_batch = frame::RejectedTableBatch::new();
+    for (physical, kind) in table_terminal {
+        if !terminal_batch.push(frame::PhysAddr(physical), kind) {
+            fail(558);
+        }
+    }
+    let terminal_before = table_retire::terminal_rejection_batches();
+    let tables_before = table_retire::quarantined_tables();
+    let table_ids_before = table_retire::rejected_table_identities();
+    table_retire::test_arm_rejection_overflow_allocation_failure();
+    table_retire::quarantine_rejected_tables(terminal_batch);
+    table_retire::test_disarm_rejection_overflow_allocation_failure();
+    if table_retire::terminal_rejection_batches() != terminal_before.saturating_add(1)
+        || table_retire::quarantined_tables() != tables_before.saturating_add(1)
+        || table_retire::rejected_table_identities() != table_ids_before.saturating_add(2)
+    {
+        fail(559);
+    }
+    for (physical, kind) in table_terminal {
+        if table_retire::rejected_table_disposition(PhysAddr(physical)) != Some(kind) {
+            fail(560);
+        }
+    }
+    // Heap-backed overflow remains usable after one terminal batch.
+    let table_after_terminal = 0x0000_0000_6400_0000u64;
+    let mut after_batch = frame::RejectedTableBatch::new();
+    if !after_batch.push(
+        frame::PhysAddr(table_after_terminal),
+        frame::FrameRejectionKind::Retained,
+    ) {
+        fail(561);
+    }
+    let table_ids_before = table_retire::rejected_table_identities();
+    table_retire::quarantine_rejected_tables(after_batch);
+    if table_retire::rejected_table_identities() != table_ids_before.saturating_add(1)
+        || table_retire::rejected_table_disposition(PhysAddr(table_after_terminal))
+            != Some(frame::FrameRejectionKind::Retained)
+    {
+        fail(562);
+    }
+
+    let frame_fill_base = 0x0000_0000_7000_0000u64;
+    let frame_cross_base = 0x0000_0000_7100_0000u64;
+    let frame_full_base = 0x0000_0000_7200_0000u64;
+    let mut fill = 0u64;
+    loop {
+        let used = table_retire::rejection_fallback_used(false);
+        if used >= table_retire::REJECTION_FALLBACK_SLOTS.saturating_sub(1) {
+            break;
+        }
+        let mut batch = frame::RejectedFrameBatch::new();
+        if !batch.push(
+            frame::PhysAddr(frame_fill_base.saturating_add(fill.saturating_mul(PAGE))),
+            frame::FrameRejectionKind::NotAllocated(frame::FreeError::OutOfRange),
+        ) {
+            fail(560);
+        }
+        table_retire::quarantine_rejected_frames(batch);
+        fill = fill.saturating_add(1);
+        if fill > table_retire::REJECTION_FALLBACK_SLOTS as u64 {
+            fail(561);
+        }
+    }
+    let frame_cross = [
+        (
+            frame_cross_base,
+            frame::FrameRejectionKind::RetainedInjected,
+        ),
+        (
+            frame_cross_base.saturating_add(PAGE),
+            frame::FrameRejectionKind::NotAllocated(frame::FreeError::DoubleFree),
+        ),
+    ];
+    let mut cross_batch = frame::RejectedFrameBatch::new();
+    for (physical, kind) in frame_cross {
+        if !cross_batch.push(frame::PhysAddr(physical), kind) {
+            fail(562);
+        }
+    }
+    let frames_before = table_retire::quarantined_frames();
+    let frame_ids_before = table_retire::rejected_frame_identities();
+    table_retire::quarantine_rejected_frames(cross_batch);
+    if table_retire::rejection_fallback_used(false) != table_retire::REJECTION_FALLBACK_SLOTS
+        || table_retire::quarantined_frames() != frames_before.saturating_add(1)
+        || table_retire::rejected_frame_identities() != frame_ids_before.saturating_add(2)
+    {
+        fail(563);
+    }
+    for (physical, kind) in frame_cross {
+        if table_retire::rejected_frame_disposition(PhysAddr(physical)) != Some(kind) {
+            fail(564);
+        }
+    }
+    let frame_full = [
+        (frame_full_base, frame::FrameRejectionKind::TableOwned),
+        (
+            frame_full_base.saturating_add(PAGE),
+            frame::FrameRejectionKind::Duplicate,
+        ),
+        (
+            frame_full_base.saturating_add(2 * PAGE),
+            frame::FrameRejectionKind::NotAllocated(frame::FreeError::OutOfRange),
+        ),
+        (
+            frame_full_base.saturating_add(3 * PAGE),
+            frame::FrameRejectionKind::Retained,
+        ),
+    ];
+    let mut full_batch = frame::RejectedFrameBatch::new();
+    for (physical, kind) in frame_full {
+        if !full_batch.push(frame::PhysAddr(physical), kind) {
+            fail(565);
+        }
+    }
+    let frames_before = table_retire::quarantined_frames();
+    let frame_ids_before = table_retire::rejected_frame_identities();
+    table_retire::quarantine_rejected_frames(full_batch);
+    if table_retire::quarantined_frames() != frames_before.saturating_add(1)
+        || table_retire::rejected_frame_identities() != frame_ids_before.saturating_add(4)
+    {
+        fail(566);
+    }
+    for (physical, kind) in frame_full {
+        if table_retire::rejected_frame_disposition(PhysAddr(physical)) != Some(kind) {
+            fail(567);
+        }
+    }
+    test_heap_growth_rejection_free();
+    let frame_terminal_base = 0x0000_0000_7300_0000u64;
+    let frame_terminal = [
+        (frame_terminal_base, frame::FrameRejectionKind::Retained),
+        (
+            frame_terminal_base.saturating_add(PAGE),
+            frame::FrameRejectionKind::TableOwned,
+        ),
+    ];
+    let mut terminal_batch = frame::RejectedFrameBatch::new();
+    for (physical, kind) in frame_terminal {
+        if !terminal_batch.push(frame::PhysAddr(physical), kind) {
+            fail(568);
+        }
+    }
+    let terminal_before = table_retire::terminal_rejection_batches();
+    let frames_before = table_retire::quarantined_frames();
+    let frame_ids_before = table_retire::rejected_frame_identities();
+    table_retire::test_arm_rejection_overflow_allocation_failure();
+    table_retire::quarantine_rejected_frames(terminal_batch);
+    table_retire::test_disarm_rejection_overflow_allocation_failure();
+    if table_retire::terminal_rejection_batches() != terminal_before.saturating_add(1)
+        || table_retire::quarantined_frames() != frames_before.saturating_add(1)
+        || table_retire::rejected_frame_identities() != frame_ids_before.saturating_add(2)
+    {
+        fail(569);
+    }
+    for (physical, kind) in frame_terminal {
+        if table_retire::rejected_frame_disposition(PhysAddr(physical)) != Some(kind) {
+            fail(570);
+        }
+    }
+    kprintln!("km01: rejection-fallback-exhausted ok tables=9 frames=9");
+}
+
 fn test_remote_completion() {
     if smp::online_cpus() < 2 {
         fail(90);
@@ -1666,11 +3206,20 @@ fn monitor() {
     test_range_and_partial_failure();
     test_mapping_replacement();
     test_capacity_and_conservation();
+    test_exception_ownership();
+    test_review_exception_paths();
+    test_prot_none_rollback_ownership();
+    test_quarantined_slot_reuse();
+    test_initfs_failed_batch_ownership();
+    test_rollback_ownership_foreign();
+    test_heap_rollback_ownership();
     test_remote_completion();
     test_partial_root_quarantine_freeslot();
     test_refused_root_teardown();
     test_release_rejection_batch_quarantine();
     test_address_space_quarantine_capacity();
+    test_rejection_overflow_identities();
+    test_rejection_fallback_exhaustion();
     test_release_rejection_batch_overflow();
     test_partial_root_quarantine_overflow();
     test_owner_rejects_foreign_address_space();

@@ -60,6 +60,48 @@ pub struct FreshMap {
     pub publications: Publications,
 }
 
+/// Fate of one caller-supplied frame after a fresh-map transaction.
+///
+/// A failed transaction reports every input slot so the caller can release only frames whose
+/// leaves are proven absent and retain unresolved identities under a durable owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreshFrameOutcome {
+    /// The transaction succeeded and installed this frame's leaf.
+    Installed,
+    /// This transaction installed the leaf and rollback proved it removed.
+    Cleared,
+    /// This transaction installed the leaf and rollback could not prove it removed.
+    Unresolved,
+    /// The mapping failed before this caller frame was installed.
+    NeverInstalled,
+    /// The mapping failed because this slot already held a leaf; the caller frame was never
+    /// installed and the pre-existing leaf was left untouched.
+    PreExisting,
+}
+
+fn set_all_fresh_outcomes(
+    outcomes: &mut Option<&mut [FreshFrameOutcome]>,
+    outcome: FreshFrameOutcome,
+) {
+    if let Some(slice) = outcomes.as_mut() {
+        for slot in (*slice).iter_mut() {
+            *slot = outcome;
+        }
+    }
+}
+
+fn set_fresh_outcome(
+    outcomes: &mut Option<&mut [FreshFrameOutcome]>,
+    index: usize,
+    outcome: FreshFrameOutcome,
+) {
+    if let Some(slice) = outcomes.as_mut()
+        && let Some(slot) = (*slice).get_mut(index)
+    {
+        *slot = outcome;
+    }
+}
+
 /// Result of one range-removal transaction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UnmapRange {
@@ -245,7 +287,31 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         flags: PageFlags,
         size: PageSize,
     ) -> Result<(), MapError> {
-        self.map_unflushed(virt, phys, flags, size)?;
+        self.map_published(virt, phys, flags, size, flags.is_user())
+    }
+
+    /// Install one leaf with user-traversable ancestor tables, independently of the leaf's own
+    /// privilege. This publishes a supervisor-only `PROT_NONE` leaf directly, without an
+    /// intermediate user-readable descriptor that another CPU could cache.
+    pub fn map_with_user_tables(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        flags: PageFlags,
+        size: PageSize,
+    ) -> Result<(), MapError> {
+        self.map_published(virt, phys, flags, size, true)
+    }
+
+    fn map_published(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        flags: PageFlags,
+        size: PageSize,
+        user_tables: bool,
+    ) -> Result<(), MapError> {
+        self.map_unflushed_inner(virt, phys, flags, size, user_tables)?;
         count(&SINGLE_LEAVES);
         count(&PAGE_INVALIDATIONS);
         self.tlb.flush(virt);
@@ -263,10 +329,21 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         flags: PageFlags,
         size: PageSize,
     ) -> Result<(), MapError> {
+        self.map_unflushed_inner(virt, phys, flags, size, flags.is_user())
+    }
+
+    fn map_unflushed_inner(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        flags: PageFlags,
+        size: PageSize,
+        user_tables: bool,
+    ) -> Result<(), MapError> {
         if flags.is_write_execute() {
             return Err(MapError::WriteExecute);
         }
-        if flags.is_user() && !E::is_user_half(virt.data()) {
+        if user_tables && !E::is_user_half(virt.data()) {
             return Err(MapError::UserKernelSplit);
         }
         if size == PageSize::Size1G {
@@ -405,8 +482,13 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
                                 .allocator
                                 .table_unlinked(previous_frame, previous_token)
                             {
-                                Ok(token) | Err((_, token)) => {
-                                    previous_entry.token = Some(token);
+                                Ok(token) => previous_entry.token = Some(token),
+                                Err((frame, _token)) => {
+                                    // Rollback was refused. The frame can no longer return to
+                                    // construction ownership, so preserve its exact identity
+                                    // before unwinding the remaining construction frames.
+                                    previous_entry.token = None;
+                                    self.allocator.quarantine_table(frame);
                                 }
                             }
                             previous_entry.admitted = false;
@@ -421,26 +503,33 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
 
         // Consume every admission right before the first parent link can publish a table. After
         // this point no token exists that can return a published frame to construction ownership.
+        let mut published_all = true;
         for entry in new_tables.iter_mut().flatten() {
             let frame = entry.frame;
             let Some(token) = entry.token.take() else {
-                return Err(MapError::OutOfFrames);
+                published_all = false;
+                break;
             };
             if !self.allocator.table_published(frame, token) {
-                return Err(MapError::OutOfFrames);
+                published_all = false;
+                break;
             }
             entry.admitted = false;
         }
+        if !published_all {
+            self.quarantine_tables(&mut new_tables);
+            return Err(MapError::OutOfFrames);
+        }
 
-        let user = flags.is_user();
+        let user = user_tables;
         // Link top-down after the leaf write. Every child frame was zeroed and the leaf
         // descriptor was installed before this loop. Each parent link is published with release
         // ordering; a concurrent walker loads every parent link with acquire ordering before it
         // dereferences the child, so the child initialization (including untouched sibling
         // slots) happens-before the reader's descriptor reads. Nothing above the leaf can fail
-        // on a valid direct map; if a broken PhysMemory still fails, unlink what was linked and
-        // retain every new frame instead of returning a possibly walked table frame to the
-        // allocator.
+        // on a valid direct map; if a broken PhysMemory still fails, unlink only links whose
+        // clear write succeeds and keep any unverified chain reachable under the single live root
+        // owner instead of recording the same frame as both attached and quarantined.
         for (linked, entry) in new_tables.iter().flatten().enumerate() {
             let parent = PageTable::new(entry.parent_phys, entry.parent_level);
             if !parent.set_entry_release(
@@ -448,15 +537,31 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
                 entry.parent_index,
                 Entry::from_raw(E::table(entry.frame, user)),
             ) {
-                for previous in new_tables[..linked].iter().rev().flatten() {
-                    let _ = PageTable::new(previous.parent_phys, previous.parent_level).set_entry(
-                        self.memory,
-                        previous.parent_index,
-                        Entry::from_raw(0),
-                    );
+                let mut cleared_prefix = [false; 3];
+                for index in (0..linked).rev() {
+                    let Some(previous) = new_tables[index].as_ref() else {
+                        continue;
+                    };
+                    let cleared = PageTable::new(previous.parent_phys, previous.parent_level)
+                        .set_entry(self.memory, previous.parent_index, Entry::from_raw(0));
+                    if cleared {
+                        cleared_prefix[index] = true;
+                    } else {
+                        // A failed clear keeps this frame and every ancestor link reachable from
+                        // the live root; leave the prefix attached under that single owner.
+                        break;
+                    }
                 }
-                // Every frame is already live-owned; none may be returned through construction
-                // unwind after publication began. Fail closed by retaining them.
+                for index in 0..new_tables.len() {
+                    let Some(mut entry) = new_tables[index].take() else {
+                        continue;
+                    };
+                    entry.token.take();
+                    let unlinked = index >= linked || cleared_prefix[index];
+                    if unlinked {
+                        self.allocator.quarantine_table(entry.frame);
+                    }
+                }
                 return Err(MapError::OutOfFrames);
             }
         }
@@ -518,7 +623,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         virt: VirtAddr,
         sink: &mut PruneSink<'_>,
     ) -> Result<PhysAddr, MapError> {
-        let (table, index, entry, size) = self.locate(virt).ok_or(MapError::NotMapped)?;
+        let (table, index, entry, size) = self.locate_checked(virt)?;
         if !E::is_present(entry.raw()) {
             return Err(MapError::NotMapped);
         }
@@ -637,15 +742,30 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         })
     }
 
-    /// Translate `virt` to its physical page base, flags and page size.
-    pub fn translate(&mut self, virt: VirtAddr) -> Option<(PhysAddr, PageFlags, PageSize)> {
-        let (_table, _index, entry, size) = self.locate(virt)?;
+    /// Translate `virt`, distinguishing a readable absent entry from an unreadable table path.
+    ///
+    /// `Ok(None)` means every traversed table entry was readable and no leaf is present;
+    /// `Err(MapError::UnreadableTable)` means the mapping state could not be established and
+    /// callers performing retirement or revocation must fail closed.
+    pub fn translate_checked(
+        &mut self,
+        virt: VirtAddr,
+    ) -> Result<Option<(PhysAddr, PageFlags, PageSize)>, MapError> {
+        let (_table, _index, entry, size) = self.locate_checked(virt)?;
         if !E::is_present(entry.raw()) {
-            return None;
+            return Ok(None);
         }
         let level = size.level();
         let (phys, flags, size) = E::decode(entry.raw(), level);
-        Some((phys, flags, size))
+        Ok(Some((phys, flags, size)))
+    }
+
+    /// Translate `virt` to its physical page base, flags and page size.
+    ///
+    /// Compatibility wrapper that collapses unreadable and absent to `None`; retirement and
+    /// revocation paths use [`Self::translate_checked`].
+    pub fn translate(&mut self, virt: VirtAddr) -> Option<(PhysAddr, PageFlags, PageSize)> {
+        self.translate_checked(virt).ok().flatten()
     }
 
     /// Count the mapped base pages in a page-aligned virtual range.
@@ -710,7 +830,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         if flags.is_user() && !E::is_user_half(virt.data()) {
             return Err(MapError::UserKernelSplit);
         }
-        let (table, index, entry, size) = self.locate(virt).ok_or(MapError::NotMapped)?;
+        let (table, index, entry, size) = self.locate_checked(virt)?;
         if !E::is_present(entry.raw()) {
             return Err(MapError::NotMapped);
         }
@@ -828,26 +948,26 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
             };
             let step = size.bytes().min(remaining);
             if step < size.bytes() {
-                self.rollback_fresh(virt, installed);
-                return Err(MapError::Misaligned);
+                let error = self.fresh_failure(virt, installed, MapError::Misaligned);
+                return Err(error);
             }
             let Some(page) = VirtAddr::new_raw(current_virt) else {
-                self.rollback_fresh(virt, installed);
-                return Err(MapError::NotCanonical);
+                let error = self.fresh_failure(virt, installed, MapError::NotCanonical);
+                return Err(error);
             };
             if let Err(error) = self.map_unflushed(page, PhysAddr(current_phys), flags, size) {
-                self.rollback_fresh(virt, installed);
+                let error = self.fresh_failure(virt, installed, error);
                 return Err(error);
             }
             installed = installed.saturating_add(step);
             leaves = leaves.saturating_add(1);
             let Some(next_virt) = current_virt.checked_add(step) else {
-                self.rollback_fresh(virt, installed);
-                return Err(MapError::NotCanonical);
+                let error = self.fresh_failure(virt, installed, MapError::NotCanonical);
+                return Err(error);
             };
             let Some(next_phys) = current_phys.checked_add(step) else {
-                self.rollback_fresh(virt, installed);
-                return Err(MapError::NotCanonical);
+                let error = self.fresh_failure(virt, installed, MapError::NotCanonical);
+                return Err(error);
             };
             current_virt = next_virt;
             current_phys = next_phys;
@@ -875,6 +995,21 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
             .map(|mapped| mapped.leaves)
     }
 
+    /// Map fresh non-contiguous pages and report every input frame's disposition.
+    ///
+    /// On failure the caller can distinguish cleared, still-unresolved, never-installed and
+    /// pre-existing slots. The transaction remains allocation-free in the mapper.
+    pub fn map_fresh_pages_recorded(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+        outcomes: &mut [FreshFrameOutcome],
+    ) -> Result<u64, MapError> {
+        self.map_fresh_pages_counted_recorded(virt, frames, flags, outcomes)
+            .map(|mapped| mapped.leaves)
+    }
+
     /// Map a list of non-contiguous 4 KiB frames and report the TLB publications it issued.
     ///
     /// This is the observable form of [`Mapper::map_fresh_pages`]: a caller that measures a
@@ -886,6 +1021,28 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         frames: &[PhysAddr],
         flags: PageFlags,
     ) -> Result<FreshMap, MapError> {
+        self.map_fresh_pages_inner(virt, frames, flags, None)
+    }
+
+    /// Observable fresh-map form that also fills exact per-frame rollback outcomes.
+    pub fn map_fresh_pages_counted_recorded(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+        outcomes: &mut [FreshFrameOutcome],
+    ) -> Result<FreshMap, MapError> {
+        self.map_fresh_pages_inner(virt, frames, flags, Some(outcomes))
+    }
+
+    fn map_fresh_pages_inner(
+        &mut self,
+        virt: VirtAddr,
+        frames: &[PhysAddr],
+        flags: PageFlags,
+        mut outcomes: Option<&mut [FreshFrameOutcome]>,
+    ) -> Result<FreshMap, MapError> {
+        set_all_fresh_outcomes(&mut outcomes, FreshFrameOutcome::NeverInstalled);
         if flags.is_write_execute() {
             return Err(MapError::WriteExecute);
         }
@@ -915,22 +1072,71 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         }
 
         let mut installed = 0u64;
-        for frame in frames {
+        let mut failure = None;
+        for (index, frame) in frames.iter().enumerate() {
             let Some(address) = virt.data().checked_add(installed) else {
-                self.rollback_fresh(virt, installed);
-                return Err(MapError::NotCanonical);
+                failure = Some((index, MapError::NotCanonical, false));
+                break;
             };
             let Some(page) = VirtAddr::new_raw(address) else {
-                self.rollback_fresh(virt, installed);
-                return Err(MapError::NotCanonical);
+                failure = Some((index, MapError::NotCanonical, false));
+                break;
             };
             if let Err(error) = self.map_unflushed(page, *frame, flags, PageSize::Size4K) {
-                self.rollback_fresh(virt, installed);
-                return Err(error);
+                failure = Some((index, error, error == MapError::AlreadyMapped));
+                break;
             }
             installed = installed.saturating_add(crate::PAGE_SIZE);
         }
+        if let Some((failed_index, error, preexisting)) = failure {
+            let installed_pages = usize::try_from(installed / crate::PAGE_SIZE).unwrap_or(0);
+            let mut any_unresolved = false;
+            for index in 0..installed_pages {
+                let address = virt
+                    .data()
+                    .saturating_add((index as u64).saturating_mul(crate::PAGE_SIZE));
+                let outcome = match VirtAddr::new_raw(address) {
+                    Some(page) => {
+                        let mut sink = PruneSink::Keep;
+                        match self.unmap_unflushed(page, &mut sink) {
+                            Ok(_) => FreshFrameOutcome::Cleared,
+                            Err(_) => match self.translate_checked(page) {
+                                Ok(None) => FreshFrameOutcome::Cleared,
+                                Ok(Some(_)) | Err(_) => {
+                                    any_unresolved = true;
+                                    FreshFrameOutcome::Unresolved
+                                }
+                            },
+                        }
+                    }
+                    None => {
+                        any_unresolved = true;
+                        FreshFrameOutcome::Unresolved
+                    }
+                };
+                set_fresh_outcome(&mut outcomes, index, outcome);
+            }
+            set_fresh_outcome(
+                &mut outcomes,
+                failed_index,
+                if preexisting {
+                    FreshFrameOutcome::PreExisting
+                } else {
+                    FreshFrameOutcome::NeverInstalled
+                },
+            );
+            if installed > 0 {
+                count(&RANGE_INVALIDATIONS);
+                self.tlb.flush_range(virt, installed);
+            }
+            return Err(if any_unresolved {
+                MapError::RollbackIncomplete
+            } else {
+                error
+            });
+        }
         let leaves = frames.len() as u64;
+        set_all_fresh_outcomes(&mut outcomes, FreshFrameOutcome::Installed);
         count_add(&FRESH_LEAVES, leaves);
         count(&RANGE_INVALIDATIONS);
         self.tlb.flush_range(virt, installed);
@@ -944,21 +1150,45 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
     }
 
     /// Remove the leaves installed by a fresh transaction and publish the rollback.
-    fn rollback_fresh(&mut self, start: VirtAddr, len: u64) {
+    ///
+    /// Every installed leaf must be proven removed. Any read or clear failure returns
+    /// `RollbackIncomplete` after publishing the attempted rollback range so the caller retains
+    /// the affected payload and metadata instead of freeing a still-mapped frame.
+    fn rollback_fresh(&mut self, start: VirtAddr, len: u64) -> Result<(), MapError> {
         if len == 0 {
-            return;
+            return Ok(());
         }
         let end = start.data().saturating_add(len);
         let mut address = start.data();
         let mut sink = PruneSink::Keep;
+        let mut complete = true;
         while address < end {
-            if let Some(virt) = VirtAddr::new_raw(address) {
-                let _ = self.unmap_unflushed(virt, &mut sink);
+            let Some(virt) = VirtAddr::new_raw(address) else {
+                complete = false;
+                break;
+            };
+            if self.unmap_unflushed(virt, &mut sink).is_err() {
+                complete = false;
+                break;
             }
             address = address.saturating_add(crate::PAGE_SIZE);
         }
         count(&RANGE_INVALIDATIONS);
         self.tlb.flush_range(start, len);
+        if complete {
+            Ok(())
+        } else {
+            Err(MapError::RollbackIncomplete)
+        }
+    }
+
+    /// Roll back a failed fresh transaction, preserving any original error only when rollback
+    /// proved every installed leaf removed.
+    fn fresh_failure(&mut self, start: VirtAddr, installed: u64, error: MapError) -> MapError {
+        match self.rollback_fresh(start, installed) {
+            Ok(()) => error,
+            Err(_) => MapError::RollbackIncomplete,
+        }
     }
 
     /// Create a new address space whose upper root half is copied from `copy_kernel_half_from`.
@@ -1013,19 +1243,24 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         Ok(NewAddressSpace { root, token })
     }
 
-    fn locate(&self, virt: VirtAddr) -> Option<(PageTable, usize, Entry, PageSize)> {
+    fn locate_checked(
+        &self,
+        virt: VirtAddr,
+    ) -> Result<(PageTable, usize, Entry, PageSize), MapError> {
         let mut table = PageTable::new(self.root, (E::PAGE_LEVELS - 1) as u8);
         loop {
             let index = table.index_of(virt);
-            let entry = table.entry_acquire(self.memory, index)?;
+            let Some(entry) = table.entry_acquire(self.memory, index) else {
+                return Err(MapError::UnreadableTable);
+            };
             if !E::is_present(entry.raw()) {
-                return Some((table, index, entry, page_size_for_level(table.level())));
+                return Ok((table, index, entry, page_size_for_level(table.level())));
             }
             if !E::is_table(entry.raw(), table.level()) {
-                return Some((table, index, entry, page_size_for_level(table.level())));
+                return Ok((table, index, entry, page_size_for_level(table.level())));
             }
             if table.level() == 0 {
-                return Some((table, index, entry, PageSize::Size4K));
+                return Ok((table, index, entry, PageSize::Size4K));
             }
             table = PageTable::new(entry.address(), table.level() - 1);
         }
@@ -1047,19 +1282,13 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         if !child.is_empty(self.memory) {
             return;
         }
-        let capacity = match sink {
-            PruneSink::Keep => false,
-            PruneSink::Detach(detached) => {
-                !detached.is_full()
-                    && detached.accepts_removal(
-                        self.root,
-                        self.identity,
-                        virt.data(),
-                        crate::PAGE_SIZE,
-                    )
-            }
+        let PruneSink::Detach(detached) = sink else {
+            // The safe default keeps every empty intermediate table attached.
+            return;
         };
-        if !capacity {
+        if detached.is_full()
+            || !detached.accepts_removal(self.root, self.identity, virt.data(), crate::PAGE_SIZE)
+        {
             // Bounded refusal: the empty table stays attached, so its frame remains owned by the
             // address space and can be reclaimed by later destruction.
             return;
@@ -1067,23 +1296,43 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         if !table.set_entry(self.memory, index, Entry::from_raw(0)) {
             return;
         }
-        let mut retained = false;
-        if let PruneSink::Detach(detached) = sink
-            && let Some(token) = self.allocator.table_detached(child.phys())
-        {
-            if detached.push_within_capacity(child.phys(), virt.data()) {
-                retained = true;
-                // Dropping the detach token leaves the frame detached under the collection's
-                // ownership until validated completion.
-                let _ = token;
-            } else {
-                let _ = self.allocator.table_reattached(child.phys(), token);
+        let Some(token) = self.allocator.table_detached(child.phys()) else {
+            // The parent link was cleared but the allocator refused the live->detached
+            // transition. Restore the link; if that write also fails, preserve the unlinked
+            // frame identity in the quarantine sink and make the removal terminal.
+            if !table.set_entry_release(self.memory, index, entry) {
+                self.allocator.quarantine_table(child.phys());
+                detached.mark_failed();
             }
+            return;
+        };
+        if detached.push_within_capacity(child.phys(), virt.data()) {
+            // Dropping the detach token leaves the frame detached under the collection's
+            // ownership until validated completion.
+            let _ = token;
+            return;
         }
-        if !retained {
-            // Capacity was checked immediately above; a failed push must not lose the frame.
-            // Restore the parent entry so it remains attached.
-            let _ = table.set_entry_release(self.memory, index, entry);
+        // Capacity was checked immediately above; a failed push must not lose the frame.
+        // Reattach the frame, and if that or the parent-link restoration fails, quarantine the
+        // exact unlinked identity and close the collection to completion.
+        if self.allocator.table_reattached(child.phys(), token) {
+            if !table.set_entry_release(self.memory, index, entry) {
+                self.allocator.quarantine_table(child.phys());
+                detached.mark_failed();
+            }
+        } else {
+            self.allocator.quarantine_table(child.phys());
+            detached.mark_failed();
+        }
+    }
+
+    fn quarantine_tables(&mut self, tables: &mut [Option<PendingTable<A>>; 3]) {
+        for slot in tables.iter_mut() {
+            if let Some(mut entry) = slot.take() {
+                // No token can return a published/admitted frame to construction ownership.
+                entry.token.take();
+                self.allocator.quarantine_table(entry.frame);
+            }
         }
     }
 
@@ -1130,6 +1379,10 @@ fn page_size_for_level(level: u8) -> PageSize {
 #[cfg(test)]
 #[path = "mapper_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "exception_ownership_ut.rs"]
+mod exception_ownership_tests;
 
 const _: () = {
     assert!(crate::arch::x86_64::PAGE_SHIFT == 12);

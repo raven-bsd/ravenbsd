@@ -41,6 +41,8 @@ pub const TABLE_DETACHED: u8 = 3;
 pub const TABLE_RELEASING: u8 = 4;
 /// Page-table frame admitted for publication but not yet published (prepublication rollback only).
 pub const TABLE_ADMITTED: u8 = 5;
+/// Page-table frame whose exceptional transition was preserved in the quarantine ledger.
+pub const TABLE_QUARANTINED: u8 = 6;
 
 /// Per-frame hold counters and table-ownership state for one managed physical segment.
 pub struct HoldSegment<'a> {

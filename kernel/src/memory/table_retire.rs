@@ -29,7 +29,7 @@
 //! discarded and no quarantined frame can re-enter the allocator.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use raven_kmem::Shared as Arc;
 use raven_rmm::{DetachedTables, Encoding, PageList, PhysAddr};
@@ -48,6 +48,140 @@ pub(crate) const QUARANTINE_RECORD_SLOTS: usize = 48;
 pub(crate) const QUARANTINE_ROOT_SLOTS: usize = 16;
 /// Fixed records for refused root teardowns; no tree memory is touched to record these.
 pub(crate) const QUARANTINE_REFUSED_SLOTS: usize = 16;
+/// Durable fallback entries for rejected identities when the main record table is full.
+pub(crate) const REJECTION_FALLBACK_SLOTS: usize = 512;
+
+#[derive(Clone, Copy)]
+struct FallbackRejection {
+    frame: PhysAddr,
+    kind: frame::FrameRejectionKind,
+    used: bool,
+}
+
+impl FallbackRejection {
+    const fn new() -> Self {
+        Self {
+            frame: PhysAddr(0),
+            kind: frame::FrameRejectionKind::NotDetached,
+            used: false,
+        }
+    }
+}
+
+struct RejectionFallback {
+    tables: [FallbackRejection; REJECTION_FALLBACK_SLOTS],
+    frames: [FallbackRejection; REJECTION_FALLBACK_SLOTS],
+}
+
+impl RejectionFallback {
+    const fn new() -> Self {
+        Self {
+            tables: [const { FallbackRejection::new() }; REJECTION_FALLBACK_SLOTS],
+            frames: [const { FallbackRejection::new() }; REJECTION_FALLBACK_SLOTS],
+        }
+    }
+}
+
+static REJECTION_FALLBACK: spin::Mutex<RejectionFallback> =
+    spin::Mutex::new(RejectionFallback::new());
+
+/// Heap-backed durable overflow node for rejection batches beyond the fixed fallback.
+///
+/// Nodes are allocated and populated outside all spin locks, then linked under the overflow lock
+/// without allocating. They live for the lifetime of the boot so every identity/reason remains
+/// queryable; this is the durable tier beyond the fixed 512-slot allocation-free fallback.
+struct OverflowRejectionNode {
+    entries: Vec<FallbackRejection>,
+    next: usize,
+}
+
+struct RejectionOverflow {
+    tables: usize,
+    frames: usize,
+}
+
+impl RejectionOverflow {
+    const fn new() -> Self {
+        Self {
+            tables: 0,
+            frames: 0,
+        }
+    }
+}
+
+static REJECTION_OVERFLOW: spin::Mutex<RejectionOverflow> =
+    spin::Mutex::new(RejectionOverflow::new());
+
+/// Allocation-free terminal storage for rejection batches when neither the fixed prefix nor a
+/// durable overflow allocation can be used (for example while the heap growth lock is held).
+///
+/// Capacity covers one bounded maximal heap mapping transaction plus nested table rejections.
+/// Exhausting the terminal arrays halts fail-stop with the caller's record still live so no
+/// identity or disposition can be discarded.
+const TERMINAL_TABLE_SLOTS: usize = 128;
+const TERMINAL_FRAME_SLOTS: usize = 1024;
+
+struct TerminalRejections {
+    tables: [FallbackRejection; TERMINAL_TABLE_SLOTS],
+    table_len: usize,
+    frames: [FallbackRejection; TERMINAL_FRAME_SLOTS],
+    frame_len: usize,
+}
+
+impl TerminalRejections {
+    const fn new() -> Self {
+        Self {
+            tables: [const { FallbackRejection::new() }; TERMINAL_TABLE_SLOTS],
+            table_len: 0,
+            frames: [const { FallbackRejection::new() }; TERMINAL_FRAME_SLOTS],
+            frame_len: 0,
+        }
+    }
+}
+
+static TERMINAL_REJECTIONS: spin::Mutex<TerminalRejections> =
+    spin::Mutex::new(TerminalRejections::new());
+static TEST_FAIL_REJECTION_OVERFLOW: AtomicBool = AtomicBool::new(false);
+
+const REJECTION_SCOPE_CPUS: usize = crate::sched::smp::MAX_CPUS;
+static ALLOCATION_FREE_REJECTION_SCOPE: [AtomicU32; REJECTION_SCOPE_CPUS] =
+    [const { AtomicU32::new(0) }; REJECTION_SCOPE_CPUS];
+
+fn rejection_scope_cpu() -> usize {
+    crate::sched::smp::percpu::this_cpu().min(REJECTION_SCOPE_CPUS.saturating_sub(1))
+}
+
+/// Scope guard for rejection recording during heap mapping/growth, where consulting the global
+/// allocator could recursively acquire GROW_LOCK.
+pub(crate) struct RejectionAllocationFreeGuard {
+    cpu: usize,
+}
+
+impl Drop for RejectionAllocationFreeGuard {
+    fn drop(&mut self) {
+        if let Some(slot) = ALLOCATION_FREE_REJECTION_SCOPE.get(self.cpu) {
+            let _ = slot.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+                Some(value.saturating_sub(1))
+            });
+        }
+    }
+}
+
+pub(crate) fn allocation_free_rejections() -> RejectionAllocationFreeGuard {
+    let cpu = rejection_scope_cpu();
+    if let Some(slot) = ALLOCATION_FREE_REJECTION_SCOPE.get(cpu) {
+        let _ = slot.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+            Some(value.saturating_add(1))
+        });
+    }
+    RejectionAllocationFreeGuard { cpu }
+}
+
+fn rejection_allocation_free() -> bool {
+    ALLOCATION_FREE_REJECTION_SCOPE
+        .get(rejection_scope_cpu())
+        .is_some_and(|slot| slot.load(Ordering::Acquire) != 0)
+}
 
 /// One failed unmap or capture retirement retained for the lifetime of the boot.
 struct QuarantineRecord {
@@ -57,6 +191,7 @@ struct QuarantineRecord {
     tables: DetachedTables,
     detached_tables: Option<Vec<PhysAddr>>,
     rejected_tables: frame::RejectedTableBatch,
+    rejected_frames: frame::RejectedFrameBatch,
 }
 
 impl QuarantineRecord {
@@ -68,6 +203,7 @@ impl QuarantineRecord {
             tables: DetachedTables::empty(),
             detached_tables: None,
             rejected_tables: frame::RejectedTableBatch::new(),
+            rejected_frames: frame::RejectedFrameBatch::new(),
         }
     }
 
@@ -78,6 +214,7 @@ impl QuarantineRecord {
             && self.tables.is_empty()
             && self.detached_tables.is_none()
             && self.rejected_tables.is_empty()
+            && self.rejected_frames.is_empty()
     }
 }
 
@@ -85,6 +222,7 @@ impl QuarantineRecord {
 struct RootRecord {
     root: PhysAddr,
     tables: u64,
+    complete: bool,
 }
 
 impl RootRecord {
@@ -92,6 +230,7 @@ impl RootRecord {
         Self {
             root: PhysAddr(0),
             tables: 0,
+            complete: false,
         }
     }
 
@@ -142,6 +281,10 @@ static QUARANTINED_FRAMES: AtomicU64 = AtomicU64::new(0);
 static QUARANTINED_TABLES: AtomicU64 = AtomicU64::new(0);
 static QUARANTINED_RANGES: AtomicU64 = AtomicU64::new(0);
 static QUARANTINED_ROOTS: AtomicU64 = AtomicU64::new(0);
+static REJECTED_TABLE_IDENTITIES: AtomicU64 = AtomicU64::new(0);
+static REJECTED_FRAME_IDENTITIES: AtomicU64 = AtomicU64::new(0);
+static REJECTION_FALLBACK_OVERFLOW: AtomicU64 = AtomicU64::new(0);
+static REJECTION_TERMINAL_BATCHES: AtomicU64 = AtomicU64::new(0);
 static OVERFLOW_RECORDS: AtomicU64 = AtomicU64::new(0);
 static OVERFLOW_FRAMES: AtomicU64 = AtomicU64::new(0);
 static OVERFLOW_TABLES: AtomicU64 = AtomicU64::new(0);
@@ -150,6 +293,7 @@ static NEXT_RETIREMENT_OPERATION: AtomicU64 = AtomicU64::new(0);
 static ABANDONED_TABLE_RETIREMENTS: AtomicU64 = AtomicU64::new(0);
 static REFUSED_ROOT_TEARDOWNS: AtomicU64 = AtomicU64::new(0);
 static OVERFLOW_REFUSED_ROOTS: AtomicU64 = AtomicU64::new(0);
+static INCOMPLETE_ROOT_COUNTS: AtomicU64 = AtomicU64::new(0);
 /// Selftest-only deterministic failure after N detached frames in a whole-root walk.
 static TEST_PARTIAL_DETACH_FAIL_AFTER: AtomicU64 = AtomicU64::new(u64::MAX);
 
@@ -215,6 +359,396 @@ pub fn quarantined_ranges() -> u64 {
 /// Address-space roots whose trees were retained because no quiescence proof was available.
 pub fn quarantined_roots() -> u64 {
     QUARANTINED_ROOTS.load(Ordering::Acquire)
+}
+
+/// Number of quarantined root records whose tree count was incomplete.
+pub(crate) fn incomplete_root_counts() -> u64 {
+    INCOMPLETE_ROOT_COUNTS.load(Ordering::Acquire)
+}
+
+/// Completeness recorded for a quarantined root identity, when stored in a root slot.
+pub(crate) fn quarantined_root_complete(root: PhysAddr) -> Option<bool> {
+    let ledger = LEDGER.lock();
+    ledger
+        .roots
+        .iter()
+        .find(|record| record.root == root)
+        .map(|record| record.complete)
+}
+
+/// Exact table-rejection identities recorded with per-frame dispositions.
+pub(crate) fn rejected_table_identities() -> u64 {
+    REJECTED_TABLE_IDENTITIES.load(Ordering::Acquire)
+}
+
+/// Exact ordinary-frame rejection identities recorded with per-frame dispositions.
+pub(crate) fn rejected_frame_identities() -> u64 {
+    REJECTED_FRAME_IDENTITIES.load(Ordering::Acquire)
+}
+
+/// Fixed fallback slots currently occupied for a rejection class (test diagnostic).
+pub(crate) fn rejection_fallback_used(table: bool) -> usize {
+    let fallback = REJECTION_FALLBACK.lock();
+    let entries = if table {
+        &fallback.tables
+    } else {
+        &fallback.frames
+    };
+    entries.iter().filter(|entry| entry.used).count()
+}
+
+/// True when the ledger retains the exact table frame identity in any quarantine record.
+pub(crate) fn quarantined_table_contains(frame: PhysAddr) -> bool {
+    let ledger = LEDGER.lock();
+    let retained = ledger.records.iter().any(|record| {
+        record.tables.contains_frame(frame)
+            || record
+                .detached_tables
+                .as_ref()
+                .is_some_and(|frames| frames.contains(&frame))
+            || record
+                .rejected_tables
+                .as_slice()
+                .iter()
+                .any(|candidate| candidate.0 == frame.0)
+    }) || ledger.roots.iter().any(|root| root.root == frame);
+    if retained {
+        return true;
+    }
+    drop(ledger);
+    rejected_table_disposition(frame).is_some()
+}
+
+fn retain_rejection_fallback(
+    entries: &mut [FallbackRejection],
+    frame: PhysAddr,
+    kind: frame::FrameRejectionKind,
+) -> bool {
+    let Some(slot) = entries.iter_mut().find(|slot| !slot.used) else {
+        return false;
+    };
+    *slot = FallbackRejection {
+        frame,
+        kind,
+        used: true,
+    };
+    true
+}
+
+fn store_fixed_tables(batch: &frame::RejectedTableBatch) -> usize {
+    let len = batch.len();
+    let mut stored = 0usize;
+    let mut fallback = REJECTION_FALLBACK.lock();
+    for index in 0..len {
+        let Some(frame) = batch.as_slice().get(index) else {
+            break;
+        };
+        let Some(kind) = batch.kind(index) else {
+            break;
+        };
+        if !retain_rejection_fallback(&mut fallback.tables, PhysAddr(frame.0), kind) {
+            break;
+        }
+        stored = stored.saturating_add(1);
+    }
+    stored
+}
+
+fn store_fixed_frames(batch: &frame::RejectedFrameBatch) -> usize {
+    let len = batch.len();
+    let mut stored = 0usize;
+    let mut fallback = REJECTION_FALLBACK.lock();
+    for index in 0..len {
+        let Some(frame) = batch.as_slice().get(index) else {
+            break;
+        };
+        let Some(kind) = batch.kind(index) else {
+            break;
+        };
+        if !retain_rejection_fallback(&mut fallback.frames, PhysAddr(frame.0), kind) {
+            break;
+        }
+        stored = stored.saturating_add(1);
+    }
+    stored
+}
+
+fn push_rejection_overflow(table: bool, entries: Vec<FallbackRejection>) -> Result<(), ()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    if TEST_FAIL_REJECTION_OVERFLOW.swap(false, Ordering::AcqRel) {
+        return Err(());
+    }
+    let entry_count = u64::try_from(entries.len()).unwrap_or(u64::MAX);
+    let mut storage = Vec::new();
+    storage.try_reserve_exact(1).map_err(|_| ())?;
+    storage.push(OverflowRejectionNode { entries, next: 0 });
+    let node = storage.as_mut_ptr() as usize;
+    core::mem::forget(storage);
+    let mut overflow = REJECTION_OVERFLOW.lock();
+    let head = if table {
+        overflow.tables
+    } else {
+        overflow.frames
+    };
+    // SAFETY: `node` points to the forgotten single-element Vec allocation and remains live for
+    // the rest of the boot. Only this locked publication writes its `next` field before linking;
+    // query paths only read published nodes.
+    unsafe {
+        (*(node as *mut OverflowRejectionNode)).next = head;
+    }
+    if table {
+        overflow.tables = node;
+    } else {
+        overflow.frames = node;
+    }
+    drop(overflow);
+    let previous = REJECTION_FALLBACK_OVERFLOW.fetch_add(entry_count, Ordering::AcqRel);
+    if previous == 0 {
+        kprintln!(
+            "km01: rejection fallback full; retaining {entry_count} identities in durable overflow"
+        );
+    }
+    Ok(())
+}
+
+fn overflow_table_entries(
+    batch: &frame::RejectedTableBatch,
+    start: usize,
+) -> Result<Vec<FallbackRejection>, ()> {
+    let len = batch.len().saturating_sub(start);
+    let mut entries = Vec::new();
+    entries.try_reserve_exact(len).map_err(|_| ())?;
+    for index in start..batch.len() {
+        let Some(frame) = batch.as_slice().get(index) else {
+            return Err(());
+        };
+        let Some(kind) = batch.kind(index) else {
+            return Err(());
+        };
+        entries.push(FallbackRejection {
+            frame: PhysAddr(frame.0),
+            kind,
+            used: true,
+        });
+    }
+    Ok(entries)
+}
+
+fn overflow_frame_entries(
+    batch: &frame::RejectedFrameBatch,
+    start: usize,
+) -> Result<Vec<FallbackRejection>, ()> {
+    let len = batch.len().saturating_sub(start);
+    let mut entries = Vec::new();
+    entries.try_reserve_exact(len).map_err(|_| ())?;
+    for index in start..batch.len() {
+        let Some(frame) = batch.as_slice().get(index) else {
+            return Err(());
+        };
+        let Some(kind) = batch.kind(index) else {
+            return Err(());
+        };
+        entries.push(FallbackRejection {
+            frame: PhysAddr(frame.0),
+            kind,
+            used: true,
+        });
+    }
+    Ok(entries)
+}
+
+fn terminal_store_tables(batch: &frame::RejectedTableBatch, start: usize) {
+    let count = batch.len().saturating_sub(start);
+    if count == 0 {
+        return;
+    }
+    let mut terminal = TERMINAL_REJECTIONS.lock();
+    if terminal.table_len.saturating_add(count) > TERMINAL_TABLE_SLOTS {
+        drop(terminal);
+        // No storage remains for the complete unrecorded batch. Fail-stop with the caller's
+        // owned record still live so neither ownership nor identity can be discarded.
+        crate::arch::halt();
+    }
+    let mut stored = 0usize;
+    for index in start..batch.len() {
+        let (Some(frame), Some(kind)) = (batch.as_slice().get(index), batch.kind(index)) else {
+            continue;
+        };
+        let index = terminal.table_len;
+        let Some(slot) = terminal.tables.get_mut(index) else {
+            drop(terminal);
+            crate::arch::halt();
+        };
+        *slot = FallbackRejection {
+            frame: PhysAddr(frame.0),
+            kind,
+            used: true,
+        };
+        terminal.table_len = terminal.table_len.saturating_add(1);
+        stored = stored.saturating_add(1);
+    }
+    drop(terminal);
+    if stored != count {
+        crate::arch::halt();
+    }
+    REJECTION_FALLBACK_OVERFLOW.fetch_add(count as u64, Ordering::AcqRel);
+    REJECTION_TERMINAL_BATCHES.fetch_add(1, Ordering::AcqRel);
+    kprintln!(
+        "km01: rejection overflow allocation unavailable; terminal containment identities={count}"
+    );
+}
+
+fn terminal_store_frames(batch: &frame::RejectedFrameBatch, start: usize) {
+    let count = batch.len().saturating_sub(start);
+    if count == 0 {
+        return;
+    }
+    let mut terminal = TERMINAL_REJECTIONS.lock();
+    if terminal.frame_len.saturating_add(count) > TERMINAL_FRAME_SLOTS {
+        drop(terminal);
+        crate::arch::halt();
+    }
+    let mut stored = 0usize;
+    for index in start..batch.len() {
+        let (Some(frame), Some(kind)) = (batch.as_slice().get(index), batch.kind(index)) else {
+            continue;
+        };
+        let index = terminal.frame_len;
+        let Some(slot) = terminal.frames.get_mut(index) else {
+            drop(terminal);
+            crate::arch::halt();
+        };
+        *slot = FallbackRejection {
+            frame: PhysAddr(frame.0),
+            kind,
+            used: true,
+        };
+        terminal.frame_len = terminal.frame_len.saturating_add(1);
+        stored = stored.saturating_add(1);
+    }
+    drop(terminal);
+    if stored != count {
+        crate::arch::halt();
+    }
+    REJECTION_FALLBACK_OVERFLOW.fetch_add(count as u64, Ordering::AcqRel);
+    REJECTION_TERMINAL_BATCHES.fetch_add(1, Ordering::AcqRel);
+    kprintln!(
+        "km01: rejection overflow allocation unavailable; terminal containment identities={count}"
+    );
+}
+
+fn overflow_disposition(table: bool, frame: PhysAddr) -> Option<frame::FrameRejectionKind> {
+    let mut node = {
+        let overflow = REJECTION_OVERFLOW.lock();
+        if table {
+            overflow.tables
+        } else {
+            overflow.frames
+        }
+    };
+    while node != 0 {
+        // SAFETY: nodes are leaked Vec allocations linked only after initialization and never
+        // mutated or freed afterwards; `node` was read under the overflow lock.
+        let entry = unsafe { &*(node as *const OverflowRejectionNode) };
+        if let Some(found) = entry
+            .entries
+            .iter()
+            .find(|candidate| candidate.used && candidate.frame == frame)
+        {
+            return Some(found.kind);
+        }
+        node = entry.next;
+    }
+    None
+}
+
+fn terminal_disposition(table: bool, frame: PhysAddr) -> Option<frame::FrameRejectionKind> {
+    let terminal = TERMINAL_REJECTIONS.lock();
+    let entries = if table {
+        terminal.tables.get(..terminal.table_len).unwrap_or(&[])
+    } else {
+        terminal.frames.get(..terminal.frame_len).unwrap_or(&[])
+    };
+    entries
+        .iter()
+        .find(|entry| entry.used && entry.frame == frame)
+        .map(|entry| entry.kind)
+}
+
+fn fixed_disposition(table: bool, frame: PhysAddr) -> Option<frame::FrameRejectionKind> {
+    let fallback = REJECTION_FALLBACK.lock();
+    let entries = if table {
+        &fallback.tables
+    } else {
+        &fallback.frames
+    };
+    entries
+        .iter()
+        .find(|entry| entry.used && entry.frame == frame)
+        .map(|entry| entry.kind)
+}
+
+/// Exact disposition recorded for a rejected table identity, including durable fallback storage.
+pub(crate) fn rejected_table_disposition(frame: PhysAddr) -> Option<frame::FrameRejectionKind> {
+    let in_records = {
+        let ledger = LEDGER.lock();
+        ledger.records.iter().find_map(|record| {
+            record
+                .rejected_tables
+                .as_slice()
+                .iter()
+                .position(|candidate| candidate.0 == frame.0)
+                .and_then(|index| record.rejected_tables.kind(index))
+        })
+    };
+    if in_records.is_some() {
+        return in_records;
+    }
+    fixed_disposition(true, frame)
+        .or_else(|| overflow_disposition(true, frame))
+        .or_else(|| terminal_disposition(true, frame))
+}
+
+/// Exact disposition recorded for a rejected ordinary-frame identity, including durable fallback.
+pub(crate) fn rejected_frame_disposition(frame: PhysAddr) -> Option<frame::FrameRejectionKind> {
+    let in_records = {
+        let ledger = LEDGER.lock();
+        ledger.records.iter().find_map(|record| {
+            record
+                .rejected_frames
+                .as_slice()
+                .iter()
+                .position(|candidate| candidate.0 == frame.0)
+                .and_then(|index| record.rejected_frames.kind(index))
+        })
+    };
+    if in_records.is_some() {
+        return in_records;
+    }
+    fixed_disposition(false, frame)
+        .or_else(|| overflow_disposition(false, frame))
+        .or_else(|| terminal_disposition(false, frame))
+}
+
+/// True when the quarantine ledger records this ordinary frame as retained exclusive ownership.
+pub(crate) fn frame_retained_by_quarantine(frame: frame::PhysAddr) -> bool {
+    rejected_frame_disposition(PhysAddr(frame.0)).is_some_and(|kind| kind.is_retained())
+}
+
+/// Number of complete batches retained by terminal containment after overflow allocation failure.
+pub(crate) fn terminal_rejection_batches() -> u64 {
+    REJECTION_TERMINAL_BATCHES.load(Ordering::Acquire)
+}
+
+/// Deterministic selftest hook: fail the next durable overflow allocation once.
+pub(crate) fn test_arm_rejection_overflow_allocation_failure() {
+    TEST_FAIL_REJECTION_OVERFLOW.store(true, Ordering::Release);
+}
+
+pub(crate) fn test_disarm_rejection_overflow_allocation_failure() {
+    TEST_FAIL_REJECTION_OVERFLOW.store(false, Ordering::Release);
 }
 
 /// Failed records that did not fit in the fixed ledger slots and were deliberately retained
@@ -290,6 +824,7 @@ pub(crate) fn quarantine_unmap(
         tables,
         detached_tables: None,
         rejected_tables: frame::RejectedTableBatch::new(),
+        rejected_frames: frame::RejectedFrameBatch::new(),
     };
     store_record(record, frame_count, table_count);
 }
@@ -309,21 +844,63 @@ pub(crate) fn quarantine_capture_frames(frames: PageList) {
         tables: DetachedTables::empty(),
         detached_tables: None,
         rejected_tables: frame::RejectedTableBatch::new(),
+        rejected_frames: frame::RejectedFrameBatch::new(),
     };
     store_record(record, frame_count, 0);
+}
+
+/// Retain a page-table frame whose exceptional transition was moved into terminal quarantine.
+pub(crate) fn quarantine_exceptional_table(frame: PhysAddr) -> bool {
+    quarantine_table_disposition(frame, frame::FrameRejectionKind::Retained)
+}
+
+/// Move one table-owned frame into terminal quarantine and record its exact disposition.
+pub(crate) fn quarantine_table_disposition(
+    frame: PhysAddr,
+    kind: frame::FrameRejectionKind,
+) -> bool {
+    let physical = frame::PhysAddr(frame.0);
+    if !frame::quarantine_table_frame(physical) {
+        return false;
+    }
+    let mut batch = frame::RejectedTableBatch::new();
+    let _ = batch.push(physical, kind);
+    quarantine_rejected_tables(batch);
+    true
+}
+
+/// Classify and preserve a failed construction-unwind identity without claiming allocator
+/// ownership for errors that prove the frame was not exclusively allocated.
+pub(crate) fn quarantine_failed_unlinked(frame: PhysAddr, error: frame::FreeError) -> bool {
+    let kind = match error {
+        frame::FreeError::FaultInjection => frame::FrameRejectionKind::RetainedInjected,
+        frame::FreeError::TableOwned => frame::FrameRejectionKind::NotDetached,
+        frame::FreeError::ReleasedUnnormalized => frame::FrameRejectionKind::ReleasedUnnormalized,
+        frame::FreeError::OutOfRange | frame::FreeError::DoubleFree => {
+            frame::FrameRejectionKind::NotAllocated(error)
+        }
+    };
+    quarantine_table_disposition(frame, kind)
 }
 
 /// Retain one bounded batch of table frames rejected by allocator release.
 ///
 /// The batch is fixed inline storage owned by the caller; recording it performs no heap
-/// allocation and the caller invokes this only after releasing the frame locks.
+/// allocation and the caller invokes this only after releasing the frame locks. Only identities
+/// classified `Retained`/`RetainedInjected` count as quarantined physical tables; invalid,
+/// already-free, duplicate and non-detached identities are recorded with their exact dispositions
+/// without inflating retained ownership.
 pub(crate) fn quarantine_rejected_tables(batch: frame::RejectedTableBatch) {
-    let count = u64::try_from(batch.len()).unwrap_or(u64::MAX);
-    if count == 0 {
+    let total = u64::try_from(batch.len()).unwrap_or(u64::MAX);
+    if total == 0 {
         return;
     }
-    QUARANTINED_TABLES.fetch_add(count, Ordering::AcqRel);
-    QUARANTINED_RANGES.fetch_add(1, Ordering::AcqRel);
+    let retained = u64::try_from(batch.retained_len()).unwrap_or(u64::MAX);
+    REJECTED_TABLE_IDENTITIES.fetch_add(total, Ordering::AcqRel);
+    if retained > 0 {
+        QUARANTINED_TABLES.fetch_add(retained, Ordering::AcqRel);
+        QUARANTINED_RANGES.fetch_add(1, Ordering::AcqRel);
+    }
     let record = QuarantineRecord {
         frames: None,
         capture_frames: PageList::new(),
@@ -331,8 +908,48 @@ pub(crate) fn quarantine_rejected_tables(batch: frame::RejectedTableBatch) {
         tables: DetachedTables::empty(),
         detached_tables: None,
         rejected_tables: batch,
+        rejected_frames: frame::RejectedFrameBatch::new(),
     };
-    store_record(record, 0, count);
+    store_record(record, 0, retained);
+}
+
+/// Retain one bounded batch of ordinary frames rejected by `free_batch` with exact dispositions.
+pub(crate) fn quarantine_rejected_frames(batch: frame::RejectedFrameBatch) {
+    let total = u64::try_from(batch.len()).unwrap_or(u64::MAX);
+    if total == 0 {
+        return;
+    }
+    let retained = u64::try_from(batch.retained_len()).unwrap_or(u64::MAX);
+    REJECTED_FRAME_IDENTITIES.fetch_add(total, Ordering::AcqRel);
+    if retained > 0 {
+        QUARANTINED_FRAMES.fetch_add(retained, Ordering::AcqRel);
+        QUARANTINED_RANGES.fetch_add(1, Ordering::AcqRel);
+    }
+    let record = QuarantineRecord {
+        frames: None,
+        capture_frames: PageList::new(),
+        mappings: None,
+        tables: DetachedTables::empty(),
+        detached_tables: None,
+        rejected_tables: frame::RejectedTableBatch::new(),
+        rejected_frames: batch,
+    };
+    store_record(record, retained, 0);
+}
+
+/// Retain unresolved fresh-transaction frames under durable per-identity ownership.
+///
+/// Each chunk is one bounded inline rejection batch; overflow beyond the fixed fallback is moved
+/// to the same durable overflow/terminal tiers as allocator rejections without allocating in the
+/// frame-lock critical section.
+pub(crate) fn quarantine_retained_rollback(frames: &[frame::PhysAddr]) {
+    for chunk in frames.chunks(frame::FREE_BATCH_CAPACITY) {
+        let mut batch = frame::RejectedFrameBatch::new();
+        for physical in chunk {
+            let _ = batch.push(*physical, frame::FrameRejectionKind::Retained);
+        }
+        quarantine_rejected_frames(batch);
+    }
 }
 
 /// Retain detached page-table frames whose completion failed.
@@ -350,6 +967,7 @@ pub(crate) fn quarantine_tables(tables: DetachedTables) {
         tables,
         detached_tables: None,
         rejected_tables: frame::RejectedTableBatch::new(),
+        rejected_frames: frame::RejectedFrameBatch::new(),
     };
     store_record(record, 0, table_count);
 }
@@ -364,6 +982,41 @@ fn store_record(record: QuarantineRecord, frame_count: u64, table_count: u64) {
     let overflow = OVERFLOW_RECORDS.fetch_add(1, Ordering::AcqRel);
     OVERFLOW_FRAMES.fetch_add(frame_count, Ordering::AcqRel);
     OVERFLOW_TABLES.fetch_add(table_count, Ordering::AcqRel);
+    // Rejected dispositions are inline batches whose storage would vanish with a forgotten stack
+    // record. Move the complete batch into fixed fallback capacity when it all fits, otherwise
+    // into a durable heap overflow node, and finally into terminal containment if allocation is
+    // unavailable. No identity or disposition is discarded on the overflow path.
+    let allocation_free = rejection_allocation_free();
+    if !record.rejected_tables.is_empty() {
+        let stored = store_fixed_tables(&record.rejected_tables);
+        if stored < record.rejected_tables.len() {
+            if allocation_free {
+                terminal_store_tables(&record.rejected_tables, stored);
+            } else {
+                match overflow_table_entries(&record.rejected_tables, stored)
+                    .and_then(|entries| push_rejection_overflow(true, entries))
+                {
+                    Ok(()) => {}
+                    Err(()) => terminal_store_tables(&record.rejected_tables, stored),
+                }
+            }
+        }
+    }
+    if !record.rejected_frames.is_empty() {
+        let stored = store_fixed_frames(&record.rejected_frames);
+        if stored < record.rejected_frames.len() {
+            if allocation_free {
+                terminal_store_frames(&record.rejected_frames, stored);
+            } else {
+                match overflow_frame_entries(&record.rejected_frames, stored)
+                    .and_then(|entries| push_rejection_overflow(false, entries))
+                {
+                    Ok(()) => {}
+                    Err(()) => terminal_store_frames(&record.rejected_frames, stored),
+                }
+            }
+        }
+    }
     // Deliberately leak the owned record: dropping the vectors would release their backing
     // storage and dropping mappings would drop client references, while the physical frames are
     // still owned and must never return to the allocator.
@@ -377,6 +1030,13 @@ fn store_record(record: QuarantineRecord, frame_count: u64, table_count: u64) {
 
 /// Retain a full address-space tree whose root was not proven quiescent.
 pub(crate) fn quarantine_root(root: PhysAddr, table_count: u64) {
+    quarantine_root_with_completeness(root, table_count, true);
+}
+
+fn quarantine_root_with_completeness(root: PhysAddr, table_count: u64, complete: bool) {
+    if !complete {
+        INCOMPLETE_ROOT_COUNTS.fetch_add(1, Ordering::AcqRel);
+    }
     QUARANTINED_ROOTS.fetch_add(1, Ordering::AcqRel);
     QUARANTINED_TABLES.fetch_add(table_count, Ordering::AcqRel);
     let mut ledger = LEDGER.lock();
@@ -384,6 +1044,7 @@ pub(crate) fn quarantine_root(root: PhysAddr, table_count: u64) {
         *slot = RootRecord {
             root,
             tables: table_count,
+            complete,
         };
         return;
     }
@@ -392,14 +1053,22 @@ pub(crate) fn quarantine_root(root: PhysAddr, table_count: u64) {
     OVERFLOW_TABLES.fetch_add(table_count, Ordering::AcqRel);
     if overflow == 0 {
         kprintln!(
-            "km01: quarantine root table full; retaining root={:#x} tables={table_count}",
+            "km01: quarantine root table full; retaining root={:#x} tables={table_count} complete={complete}",
             root.0
         );
     }
 }
 
 /// Retain a partially detached root tree plus the exact frames already detached from it.
-fn quarantine_root_with_frames(root: PhysAddr, remaining_tables: u64, detached: Vec<PhysAddr>) {
+fn quarantine_root_with_frames(
+    root: PhysAddr,
+    remaining_tables: u64,
+    complete: bool,
+    detached: Vec<PhysAddr>,
+) {
+    if !complete {
+        INCOMPLETE_ROOT_COUNTS.fetch_add(1, Ordering::AcqRel);
+    }
     let detached_count = u64::try_from(detached.len()).unwrap_or(u64::MAX);
     QUARANTINED_ROOTS.fetch_add(1, Ordering::AcqRel);
     QUARANTINED_TABLES.fetch_add(
@@ -412,6 +1081,7 @@ fn quarantine_root_with_frames(root: PhysAddr, remaining_tables: u64, detached: 
             *slot = RootRecord {
                 root,
                 tables: remaining_tables,
+                complete,
             };
             true
         } else {
@@ -438,6 +1108,7 @@ fn quarantine_root_with_frames(root: PhysAddr, remaining_tables: u64, detached: 
         tables: DetachedTables::empty(),
         detached_tables: Some(detached),
         rejected_tables: frame::RejectedTableBatch::new(),
+        rejected_frames: frame::RejectedFrameBatch::new(),
     };
     store_record(record, 0, detached_count);
 }
@@ -801,12 +1472,23 @@ impl<'a> RootRetirementContext<'a> {
         USER_ROOT_ENTRIES
     }
 
+    /// Reserve one detached identity before the walker clears the parent link.
+    pub(crate) fn reserve_detached_identity(&mut self) -> bool {
+        self.detached.try_reserve(1).is_ok()
+    }
+
     /// Accept one child frame detached by the walker: mark it detached and account for it.
+    ///
+    /// The unlinked frame identity is always pushed into the already-reserved collection, even
+    /// if the allocator's live->detached state transition failed; the return value then makes
+    /// the walk incomplete so the caller quarantines the root and every recorded identity.
     pub(crate) fn accept_detached(&mut self, child: PhysAddr) -> paging::DetachStep {
-        if frame::mark_table_detached(&self.authority, frame::PhysAddr(child.0)).is_none() {
-            return paging::DetachStep::Rollback;
-        }
+        let marked =
+            frame::mark_table_detached(&self.authority, frame::PhysAddr(child.0)).is_some();
         self.detached.push(child);
+        if !marked {
+            return paging::DetachStep::Incomplete;
+        }
         if test_partial_detach_failure(self.detached.len()) {
             paging::DetachStep::Halt
         } else {
@@ -856,8 +1538,8 @@ fn quarantine_active_root_for_encoding<E: Encoding>(retirement: &Retirement<'_>)
         return;
     }
     let context = RootRetirementContext::new(retirement);
-    let tables = paging::count_user_table_tree::<E>(&context);
-    quarantine_root(root, tables);
+    let count = paging::count_user_table_tree::<E>(&context);
+    quarantine_root_with_completeness(root, count.tables, count.complete);
 }
 
 /// Account an active retirement root whose mapped payload and tree are retained with the owner.
@@ -919,32 +1601,38 @@ fn free_user_tables_generic<E: Encoding>(
     let validated = context.root();
     retirement.wait_for_departure();
     if !root_unreferenced(&retirement) {
-        let tables = paging::count_user_table_tree::<E>(&context);
-        quarantine_root(validated, tables);
+        let count = paging::count_user_table_tree::<E>(&context);
+        quarantine_root_with_completeness(validated, count.tables, count.complete);
         return;
     }
     // Completed architectural root retirement before any detach or release.
     retire_root_translations(validated);
-    let table_count = paging::count_user_table_tree::<E>(&context);
-    let Ok(capacity) = usize::try_from(table_count) else {
-        quarantine_root(validated, table_count);
+    let count = paging::count_user_table_tree::<E>(&context);
+    if !count.complete {
+        // An unreadable node conceals an unknown subtree; leave the complete tree attached and
+        // retain the root without attempting any detach or release.
+        quarantine_root_with_completeness(validated, count.tables, false);
+        return;
+    }
+    let Ok(capacity) = usize::try_from(count.tables) else {
+        quarantine_root(validated, count.tables);
         return;
     };
     if !context.reserve_detached(capacity) {
-        quarantine_root(validated, table_count);
+        quarantine_root(validated, count.tables);
         return;
     }
     let complete = paging::detach_user_subtree::<E>(&mut context);
     if !complete {
         let remaining = paging::count_user_table_tree::<E>(&context);
         let frames = context.into_detached();
-        quarantine_root_with_frames(validated, remaining, frames);
+        quarantine_root_with_frames(validated, remaining.tables, remaining.complete, frames);
         return;
     }
     if !context.mark_root_detached() {
         let remaining = paging::count_user_table_tree::<E>(&context);
         let frames = context.into_detached();
-        quarantine_root_with_frames(validated, remaining, frames);
+        quarantine_root_with_frames(validated, remaining.tables, remaining.complete, frames);
         return;
     }
     let mut frames = context.into_detached();

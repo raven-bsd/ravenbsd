@@ -396,7 +396,10 @@ impl Drop for OwnedFrames {
             }
             let taken = chunk.len();
             if let Some(slice) = batch.get(..taken) {
-                let _ = frame::free_batch(slice);
+                let result = frame::free_batch(slice);
+                if !result.rejected.is_empty() {
+                    table_retire::quarantine_rejected_frames(result.rejected);
+                }
             }
             CAPTURE_FRAMES.fetch_sub(taken as u64, Ordering::AcqRel);
         }
@@ -1232,10 +1235,14 @@ pub fn create(
         };
         // The slot allocator handed out a range that no live capture owns, so every leaf is
         // fresh. One transaction installs them and publishes one range invalidation; on failure
-        // `map_fresh_pages_counted` removes its own installed prefix before returning.
+        // `map_fresh_pages_counted` proves its installed prefix removed, except for an incomplete
+        // rollback where the capture remains mapped and Drop must contain it.
         match mapper.map_fresh_pages_counted(virt, capture.frames.pages(), flags) {
             Ok(mapped) => (mapped.leaves, mapped.publications),
             Err(error) => {
+                if error == MapError::RollbackIncomplete {
+                    capture.mapped = true;
+                }
                 if trace_s40() {
                     crate::kprintln!(
                         "s40: capture map failed slot={} base={:#x} error={:?}",
@@ -1335,9 +1342,12 @@ pub fn create_kernel(
         let address_space = server_space.as_mut().ok_or(Errno::ESRCH)?;
         let mut mapper = address_space.mapper().map_err(map_errno)?;
         let virt = VirtAddr::new(base).ok_or(Errno::EINVAL)?;
-        mapper
-            .map_fresh_pages_counted(virt, capture.frames.pages(), flags)
-            .map_err(map_errno)?;
+        if let Err(error) = mapper.map_fresh_pages_counted(virt, capture.frames.pages(), flags) {
+            if error == MapError::RollbackIncomplete {
+                capture.mapped = true;
+            }
+            return Err(map_errno(error));
+        }
     }
     capture.mapped = true;
     Ok(capture)
@@ -1347,6 +1357,7 @@ fn map_errno(error: MapError) -> Errno {
     match error {
         MapError::OutOfFrames => Errno::ENOMEM,
         MapError::NotCanonical | MapError::Misaligned => Errno::EINVAL,
+        MapError::UnreadableTable | MapError::RollbackIncomplete => Errno::EIO,
         _ => Errno::ENOMEM,
     }
 }

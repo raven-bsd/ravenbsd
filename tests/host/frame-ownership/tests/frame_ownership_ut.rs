@@ -151,7 +151,7 @@ fn duplicate_range_return_is_rejected_immediately_after_return() {
         Err(facade::FreeError::DoubleFree),
         "single duplicate"
     );
-    assert_eq!(facade::free_batch(&[frame]), 0, "batch duplicate");
+    assert_eq!(facade::free_batch(&[frame]).freed, 0, "batch duplicate");
     assert_eq!(facade::free_range(frame.0, PAGE), 0, "range duplicate");
 }
 
@@ -175,7 +175,7 @@ fn duplicate_returns_after_magazine_refill_are_rejected() {
         "single duplicate after refill"
     );
     assert_eq!(
-        facade::free_batch(&[victim]),
+        facade::free_batch(&[victim]).freed,
         0,
         "batch duplicate after refill"
     );
@@ -262,7 +262,7 @@ fn concurrent_single_batch_and_range_returns_admit_only_one_owner() {
             barrier.wait();
             match index % 3 {
                 0 => usize::from(facade::free_frame(physical).is_ok()),
-                1 => facade::free_batch(&[physical]),
+                1 => facade::free_batch(&[physical]).freed,
                 _ => usize::try_from(facade::free_range(physical.0, PAGE)).unwrap_or(usize::MAX),
             }
         }));

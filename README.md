@@ -3,181 +3,59 @@
 
 # RavenBSD
 
-**A modern BSD-family microkernel, written in Rust.**
+**An independent BSD-family operating system built around a Rust microkernel.**
 
-RavenBSD is an independent operating system built around a small Rust microkernel, capability
-IPC, userspace system services and drivers, UFS2, and a POSIX userland. It combines the
-operational contract of a BSD with an architecture designed for isolation, serviceability and
-memory safety.
+RavenBSD brings the familiar Unix command line and the BSD tradition of a
+unified base system to a new kernel architecture. The kernel, system services,
+shell and administration tools are developed together and built from one
+source tree.
 
-It is not a Linux distribution, not a fork of an existing BSD, and not a compatibility layer.
-The long-term benchmark is the BSD family; the goal is not to imitate it, but to build a credible
-successor.
+[RavenBSD.org](https://ravenbsd.org/) · [Get RavenBSD](https://ravenbsd.org/get/) · [Handbook](https://ravenbsd.org/books/handbook/) · [Technical reference](https://ravenbsd.org/books/reference/) · [SDK](https://ravenbsd.org/books/sdk/)
 
-## At a glance
+## At the console
 
-| Property | Value |
-|---|---|
-| **Kernel** | Small Rust microkernel: scheduling, virtual memory, IPC, capabilities, syscalls |
-| **System** | Userspace service graph: supervisor, logging, console, VFS, initfs, block, UFS2, network, resolver |
-| **Filesystem** | UFS2 as the persistent root target |
-| **Userland** | POSIX libc, Rust runtime, brush shell, uutils base tools |
-| **Targets** | QEMU x86_64 and aarch64 `virt`; Raspberry Pi 4 bring-up |
-| **Language** | Stable Rust only; C-free base |
-| **Licence** | BSD-3-Clause; [separate firmware terms](proprietary/README.md) |
+Work in the [brush shell](https://ravenbsd.org/books/handbook/using-the-shell/) with familiar Unix utilities, or open **Raven Setup**
+to manage the system through a keyboard-driven interface. Preview a configuration
+change before applying it, then use **rtop** to see how individual processes
+use CPU and memory alongside disk and network activity.
 
-## Why RavenBSD
+| Raven Setup · System configuration | rtop · System monitor |
+|:---:|:---:|
+| [![Raven Setup console preview showing theme selection](docs/previews/fb-console/raven-setup-1024x600.png)](https://ravenbsd.org/books/raven-setup/) | [![rtop console preview showing processes and resource usage](docs/previews/fb-console/rtop-1024x600.png)](https://ravenbsd.org/books/tutorials/rtop-kstat-and-observe/) |
 
-### A microkernel without a legacy exception
+## Inside RavenBSD
 
-The kernel owns scheduling, address spaces, IPC and capabilities. Filesystems, device drivers,
-the console, logging and the network stack are services with explicit failure boundaries. A
-driver failure is a service failure, not automatically a kernel failure.
+**A small kernel with a clear role.** The [microkernel](https://ravenbsd.org/books/reference/kernel-and-scheduling/) manages
+threads, memory and communication. Filesystems, networking and many device
+drivers run in [separate userspace processes](https://ravenbsd.org/books/reference/system-model/), limiting
+the impact a fault in one component can have on the rest of the system.
 
-### Capability IPC
+**Explicit access to resources.** RavenBSD uses [capabilities](https://ravenbsd.org/books/reference/ipc/) to control what
+each process can do. A service can share access to a single resource and
+specify the operations the recipient may perform.
 
-Services own their state. Clients receive handles with defined rights, not ambient authority over
-another service's memory or file table. IPC is the system boundary, not an implementation detail
-hidden behind a monolithic VFS.
+**Unix tools and UFS2.** RavenBSD pairs a POSIX-style C library
+written in Rust with the brush shell and uutils.
+On Raspberry Pi 4, a single SD card image combines the boot firmware with a
+journaled [UFS2 root filesystem](https://ravenbsd.org/books/handbook/filesystems/).
 
-### Rust in the base
+## Explore RavenBSD
 
-The base is written in stable Rust, with a pinned toolchain and no C. No nightly features, no
-`RUSTC_BOOTSTRAP`, no “the unsafe part is someone else's problem”. Unsafe code is explicit,
-audited and local; most of the system does not need it.
+RavenBSD 0.1.0 is a [development preview](https://ravenbsd.org/news/first-development-preview/).
 
-### BSD outcomes, modern implementation
-
-RavenBSD keeps the parts of the BSD contract that matter: UFS2, POSIX semantics, a real login
-shell, a real network stack, reproducible image builds and predictable administration. It does
-not keep a 1970s kernel architecture merely because the BSDs do.
-
-### Real hardware, not a paper design
-
-QEMU is the first proof, not the final target. The project is bringing up the Raspberry Pi 4 with
-a real UFS2 root, serial recovery, HDMI text console, USB keyboard and E-Ink support. Hardware
-claims are evidence-gated: a QEMU result is not a board result.
-
-## Current status
-
-RavenBSD is **pre-0.1.0**. The tree is usable for development and demonstration; the release tag
-is gated by measured evidence, not by a calendar.
-
-| Area | Status |
-|---|---|
-| QEMU x86_64 release image | Boots to the brush login; `ls`, `cat`, `uname`, `ps`, `du`; network and `ping`; 4 vCPU / 4 GiB stress matrix passes |
-| QEMU aarch64 `virt` | Serial login and cold-start samples pass |
-| UFS2 | Read/write filesystem and crash-consistency tests; UFS2 `/` root pivot in progress |
-| Raspberry Pi 4 | Image, firmware, UFS root, HDMI/USB and E-Ink bring-up. **No board evidence is claimed yet.** |
-| Release tooling | Release kernel/loader builds, deterministic image metadata, in-place UFS tooling in progress |
-
-The project deliberately separates **works today**, **in progress**, and **not yet proven**.
-That is how a system earns trust.
-
-## Architecture
-
-```mermaid
-flowchart TB
-    subgraph userland["Userland"]
-        shell["brush shell"]
-        tools["uutils / base tools"]
-        login["login / getty"]
-    end
-
-    subgraph services["System services"]
-        svcd["svcd"]
-        logs["logd / consd"]
-        vfs["vfsd / initfsd / ramfsd"]
-        storage["fsd-ufs / blockd"]
-        network["netd / resolvd"]
-        drivers["devd / drivers"]
-    end
-
-    kernel["Raven kernel<br/>scheduler · VM · IPC · capabilities"]
-    ufs[("UFS2")]
-
-    userland -->|"capability IPC"| services
-    services -->|"syscalls"| kernel
-    storage --> ufs
-```
-
-The kernel is intentionally small. The operating system is the complete service graph, not one
-monolithic binary with a syscall table.
-
-## Build
-
-Install the [Linux host prerequisites](docs/build-image.md) and RavenBSD Rust toolchain.
-The Pi 4 distribution builds from this repository. QEMU/OVMF are for emulated targets.
-
-```sh
-make profiles
-make image PROFILE=pi4
-make verify PROFILE=pi4
-```
-
-## Flash an existing SD image
-
-Keep the `.img`, `.img.sha256` and `.manifest.json` files together. From a
-Linux terminal in the repository, run:
-
-```sh
-make flash IMAGE="$HOME/Downloads/ravenbsd-rpi4-0.1-release.img"
-```
-
-For an image already in `build/images/`, use `make flash PROFILE=pi4` or
-`make flash PROFILE=rpi4-0.1-release`. **Writing erases the selected card.**
-Check the model and size, then type the exact device path once. Enter cancels.
-The flasher unmounts the confirmed card's desktop mounts automatically.
-Wait for successful read-back before removal. See [SD installation](docs/pi4-sd.md).
-
-Hands-on demos live in the companion `ravenbsd-demos` repository:
-
-```sh
-cd ../ravenbsd-demos
-make quick-boot     # fast login image
-make qemu-full      # full release image with network and ping
-make 4cpu4g         # 4 vCPU / 4 GiB demonstration
-```
-
-## Roadmap
-
-No dates. Order is set by risk and evidence:
-
-1. Raspberry Pi 4 UFS2 root, board serial and HDMI/USB evidence.
-2. E-Ink support and the first complete board demonstration.
-3. Network appliance work: resolver, DNS service path, packet path and load testing.
-4. A second aarch64 board family, with a real BSP and board evidence.
-5. Image-generation, image-writing and in-place UFS update tooling for a simple end-to-end
-   workflow.
-6. Reproducible release images and the full release evidence packet.
-
-## Engineering principles
-
-- **Stable Rust only.** A pinned toolchain; no nightly features in the base.
-- **C-free base.** C is permitted in add-ons, in their own repositories and processes.
-- **Evidence over assertions.** Claims are `OBSERVED`, `PROPOSED` or `UNVERIFIED`; a command and
-  its output are the standard of proof.
-- **Reliability is the release gate.** SMP, soak, boot and real hardware evidence take priority
-  over new features.
-- **Donor discipline.** Permissive BSD code is ported with provenance; CDDL/GPL code is studied
-  for behaviour and never copied or mechanically translated.
-- **No fake hardware.** QEMU is a proof; a Pi 4 board log and photograph are separate evidence.
-
-## Contributing
-
-Contributions are welcome. Read `AI_POLICY.md` and the architecture documents under `docs/`
-before changing code. The project uses a small, explicit ticket process: one owner, one branch,
-exact acceptance evidence, no unrelated changes.
-
-- Architecture: `docs/` and `docs/design/`
-- Supply chain: `docs/supply-chain.md`
-- Provenance: `PROVENANCE.toml`, `NOTICE`
-- Planning and evidence: `ravenbsd-prjmgmt`
+- **Raspberry Pi 4** — Follow the [setup guide](https://ravenbsd.org/books/tutorials/raspberry-pi-4-setup/)
+  to prepare an SD card and boot your board.
+- **QEMU** — [Boot RavenBSD in a virtual machine](https://ravenbsd.org/books/handbook/getting-started/)
+  and explore the shell in [your first session](https://ravenbsd.org/books/tutorials/first-session/).
+- **Development** — [Build RavenBSD from source](https://ravenbsd.org/books/handbook/building/)
+  or [write an application with the SDK](https://ravenbsd.org/books/sdk/building-an-application/).
 
 ## Licence
 
-RavenBSD code is released under the BSD-3-Clause licence. See `PROVENANCE.toml`
-and `NOTICE` for third-party components. The [Pi 4 radio firmware](proprietary/README.md)
-has a separate [Cypress licence](proprietary/firmware/cypress/LICENSE). Read it
-before downloading, installing or using the firmware. A full checkout includes
-these files even when the selected image omits them.
+The RavenBSD base system uses the BSD 3-Clause licence. See
+[Provenance and scope](https://ravenbsd.org/books/reference/provenance-and-limits/)
+for third-party licences and notices.
+
+The checkout includes Pi 4 radio firmware even when the selected image omits
+it. Read `proprietary/firmware/cypress/LICENSE` before downloading, installing
+or using the firmware.
