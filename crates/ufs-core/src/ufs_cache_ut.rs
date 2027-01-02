@@ -185,6 +185,32 @@ fn rollback_preserves_the_prior_journal_overlay_and_allocation_summary() {
 }
 
 #[test]
+fn resize_frees_follow_rollback_and_checkpoint() {
+    let size = 8 * 1024 * 1024;
+    let opts = MkfsOptions::default_ufs2(size as u64, 1);
+    let mut ufs =
+        crate::mkfs::format_journaled(Disk(vec![0; size], false), &opts, 1024 * 1024).unwrap();
+    let block = ufs.fs.bsize;
+    let root = ufs.root();
+    let a = ufs.alloc_block(root, 0, None, block).unwrap();
+    let b = ufs.alloc_block(root, 1, None, block).unwrap();
+    ufs.sync().unwrap();
+    ufs.free_frags(a, block).unwrap();
+    ufs.begin_transaction().unwrap();
+    ufs.free_frags(b, block).unwrap();
+    assert!(ufs.undo.as_ref().unwrap().freed.overlaps(b, 1));
+    ufs.rollback_transaction().unwrap();
+    assert!(ufs.freed.overlaps(a, 1));
+    assert!(!ufs.freed.overlaps(b, 1));
+    ufs.resize_transaction(|fs| fs.free_frags(b, block))
+        .unwrap();
+    assert!(ufs.freed.overlaps(b, 1));
+    ufs.sync().unwrap();
+    assert!(!ufs.freed.overlaps(a, 1));
+    assert!(!ufs.freed.overlaps(b, 1));
+}
+
+#[test]
 fn impossible_reservation_never_starts_undo_io() {
     let size = 4 * 1024 * 1024;
     let opts = MkfsOptions::default_ufs2(size as u64, 1);

@@ -32,7 +32,19 @@ prints `rtc: unavailable` and `CLOCK_REALTIME` stays at zero (boot never blocks 
 
 * `CLOCK_GET` (`0x04`) returns `Timespec` for `REALTIME` (advancing) and `MONOTONIC`.
 * `CLOCK_SET` (`0x09`, reviewer-assigned; not yet a `raven-abi` variant): sets `REALTIME` to a
-  user `Timespec`; `MONOTONIC` is `EINVAL`, out-of-range values are `EINVAL`.
+  user `Timespec`; `MONOTONIC` is `EINVAL`, out-of-range values are `EINVAL`. A step clears a
+  pending phase slew but preserves the learned frequency correction.
+* `CLOCK_ADJUST` (`0x10`, raw seam): reads or replaces the pending realtime phase slew
+  (`offset_ns`, applied at up to 500 ppm) and frequency correction (`frequency_ppb`). A zero
+  `flags` value queries both values without privilege; writes require effective uid 0. The
+  fields and flags are `raven_abi::types::clock::Adjust`. The kernel accepts ±500,000 ppm to
+  match OpenBSD's `ADJFREQ_MAX` compatibility bound; combined with the 500 ppm slew limit the
+  realtime rate stays in `0.4995..=1.5005`, so realtime cannot run backwards. `sntpd` applies a
+  tighter ±200 ppm tracking bound. `boot_realtime_ns()` is fixed between explicit clock steps and
+  does not drift with frequency or slew corrections.
+* `sntpd` uses `CLOCK_ADJUST` to slew small SNTP offsets, step offsets over 128 ms, identify the
+  best configured server by stratum/delay, and learn frequency across the complete interval
+  between samples (accounting for phase correction applied during that interval).
 
 ## Interval timers (`setitimer`/`getitimer`)
 

@@ -100,6 +100,9 @@ fn sysinfo_raw_seam_does_not_alias_clock_set() {
     // basic number and must never shadow the clock write.
     assert_eq!(SYSINFO, 0x0A);
     assert_ne!(SYSINFO, 0x09);
+    assert_eq!(CLOCK_ADJUST, 0x10);
+    assert_ne!(CLOCK_ADJUST, SYSINFO);
+    assert_ne!(CLOCK_ADJUST, 0x09);
 }
 
 #[test]

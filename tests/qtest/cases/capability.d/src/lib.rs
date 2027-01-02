@@ -17,6 +17,8 @@ use raven_abi::types::{Timespec, clock};
 
 /// Raw `clock_set(clock_id, ts)` (S72 reviewer-assigned).
 pub const CLOCK_SET: usize = 0x09;
+/// Raw `clock_adjust(adjust)`.
+pub const CLOCK_ADJUST: usize = 0x10;
 /// `dtrace_probe_list(out, max)`.
 pub const DTRACE_PROBE_LIST: usize = 0x90;
 /// `dtrace_enable(probe, flags, event)`.
@@ -171,6 +173,23 @@ pub fn clock_set(seconds: i64, nanos: i64) -> Result<(), Errno> {
         CLOCK_SET,
         clock::REALTIME as usize,
         &value as *const Timespec as usize,
+        0,
+        0,
+        0,
+        0,
+    )
+    .map(|_| ())
+}
+
+/// Read or adjust the kernel clock slew/frequency record.
+///
+/// # Errors
+/// [`Errno`] from `CLOCK_ADJUST`.
+pub fn clock_adjust(adjust: &mut clock::Adjust) -> Result<(), Errno> {
+    sys(
+        CLOCK_ADJUST,
+        adjust as *mut clock::Adjust as usize,
+        0,
         0,
         0,
         0,

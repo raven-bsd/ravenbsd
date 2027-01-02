@@ -18,12 +18,14 @@ use core::sync::atomic::AtomicU32;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 #[cfg(target_arch = "x86_64")]
-use raven_timemath::{self, Scale};
+use raven_timemath::Scale;
+use raven_timemath::{self, ClockState, MAX_FREQUENCY_PPB};
 
 #[cfg(target_arch = "aarch64")]
 use crate::arch::aarch64::timer as arch_timer;
 #[cfg(target_arch = "x86_64")]
 use crate::arch::x86_64::{apic, tsc};
+use crate::log::SpinMutex;
 use crate::sync::IrqSpinLock;
 use crate::{boot, kprintln};
 
@@ -79,8 +81,9 @@ static BOOT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
 
-/// Wall-clock nanoseconds at boot (zero until the RTC is read).
-static BOOT_REALTIME_NS: AtomicU64 = AtomicU64::new(0);
+/// Wall-clock phase and frequency state. The lock is only taken in process context; the
+/// monotonic clock never depends on it.
+static CLOCK: SpinMutex<ClockState> = SpinMutex::new(ClockState::new());
 /// Whether the RTC has been read (successfully or not).
 static REALTIME_READ: AtomicBool = AtomicBool::new(false);
 
@@ -640,52 +643,95 @@ pub fn uptime() -> (u64, u32) {
 /// Realtime clock at boot: the RTC epoch, read lazily on first use.
 ///
 /// Returns zero when the platform has no usable RTC, which keeps `CLOCK_REALTIME` at zero rather
-/// than blocking boot. The RTC transcript is printed once, on the first call.
+/// than blocking boot. The RTC transcript is printed once, on the first call. The value is
+/// re-anchored only by an explicit [`set_realtime_ns`] step, never by frequency/slew corrections.
 pub fn boot_realtime_ns() -> u64 {
     ensure_realtime();
-    BOOT_REALTIME_NS.load(Ordering::Acquire)
+    CLOCK.lock().boot_realtime_ns()
 }
 
 fn ensure_realtime() {
-    if !REALTIME_READ.load(Ordering::Acquire) {
-        read_rtc_once();
+    let mut clock = CLOCK.lock();
+    if REALTIME_READ.load(Ordering::Acquire) {
+        return;
+    }
+    let epoch = rtc::read();
+    if let Some(epoch_ns) = epoch {
+        // Preserve the historical RTC contract: the RTC value is the
+        // boot-relative epoch, before monotonic elapsed time is added.
+        clock.set(epoch_ns, 0);
+    }
+    REALTIME_READ.store(true, Ordering::Release);
+    drop(clock);
+    match epoch {
+        Some(epoch_ns) => log_rtc(epoch_ns),
+        None => kprintln!("rtc: unavailable"),
     }
 }
 
-/// Wall-clock nanoseconds since the Unix epoch (`boot_realtime_ns()` plus monotonic elapsed).
+/// Wall-clock nanoseconds since the Unix epoch.
 pub fn realtime_ns() -> u64 {
     ensure_realtime();
     realtime_ns_cached()
 }
 
-/// Read the published wall-clock offset without initializing or accessing the RTC.
+/// Read the published wall-clock without initializing or accessing the RTC.
 pub(crate) fn realtime_ns_cached() -> u64 {
-    BOOT_REALTIME_NS
-        .load(Ordering::Acquire)
-        .saturating_add(now_ns())
+    let clock = CLOCK.lock();
+    let now = now_ns();
+    let realtime = clock.position(now).0;
+    clamp_realtime(realtime)
+}
+
+fn clamp_realtime(value: i128) -> u64 {
+    value.clamp(0, i128::from(u64::MAX)) as u64
 }
 
 /// Set the wall clock to `ns` (the `CLOCK_SET` syscall).
 ///
-/// Re-anchors the boot offset so that [`realtime_ns`] returns `ns` at this instant and keeps
-/// advancing with the monotonic clock.
+/// Cancels any pending phase slew, preserves the learned frequency
+/// correction, and anchors the clock at the current monotonic instant.
 pub fn set_realtime_ns(ns: u64) {
-    BOOT_REALTIME_NS.store(ns.saturating_sub(now_ns()), Ordering::Release);
+    let mut clock = CLOCK.lock();
+    let now = now_ns();
+    clock.set(ns, now);
     REALTIME_READ.store(true, Ordering::Release);
 }
 
-/// Read the platform RTC once and print the transcript.
-fn read_rtc_once() {
-    match rtc::read() {
-        Some(epoch_ns) => {
-            BOOT_REALTIME_NS.store(epoch_ns, Ordering::Release);
-            log_rtc(epoch_ns);
-        }
-        None => {
-            kprintln!("rtc: unavailable");
-        }
+/// Publish the old adjustment values, then apply a validated clock change.
+///
+/// The caller's `publish` closure runs while the clock lock is held, before any mutation. If it
+/// fails (for example, a read-only user result record), the clock is unchanged. Monotonic time is
+/// sampled only after the lock is acquired, so concurrent adjustments serialize on one anchor.
+///
+/// # Errors
+/// Returns the publication error or `EINVAL` for an out-of-range frequency.
+pub fn adjust_realtime(
+    offset_ns: Option<i64>,
+    frequency_ppb: Option<i64>,
+    publish: impl FnOnce(i64, i64) -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    if let Some(frequency) = frequency_ppb
+        && !frequency_in_range(frequency)
+    {
+        return Err(Errno::EINVAL);
     }
-    REALTIME_READ.store(true, Ordering::Release);
+    ensure_realtime();
+    let mut clock = CLOCK.lock();
+    let now = now_ns();
+    let old = clock.query(now);
+    publish(old.0, old.1)?;
+    if offset_ns.is_some() || frequency_ppb.is_some() {
+        clock
+            .adjust(now, offset_ns, frequency_ppb)
+            .map_err(|_| Errno::EINVAL)?;
+    }
+    Ok(())
+}
+
+/// Whether a frequency is representable by the kernel clock discipline.
+pub const fn frequency_in_range(frequency_ppb: i64) -> bool {
+    frequency_ppb >= -MAX_FREQUENCY_PPB && frequency_ppb <= MAX_FREQUENCY_PPB
 }
 
 /// Print the RTC transcript (ISO-like date and epoch seconds).

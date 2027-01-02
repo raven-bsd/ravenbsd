@@ -63,6 +63,18 @@ impl<D: BlockIo> Ufs<D> {
         }
         self.validate_extent(addr, data.len() as u32)?;
         let offset = self.fs.frag_offset(addr)?;
+        // A direct write could destroy the last committed owner's bytes.
+        // Journal the replacement with its mapping; reads see the overlay.
+        let count = data.len() as u32 / self.fs.fsize;
+        if self.journal.is_some()
+            && (self.freed.overlaps(addr, count)
+                || self
+                    .undo
+                    .as_ref()
+                    .is_some_and(|undo| undo.freed.overlaps(addr, count)))
+        {
+            return self.write_metadata(offset, data);
+        }
         self.record_undo(offset, data.len())?;
         if let Some(active) = self.journal.as_mut() {
             active.revoke(

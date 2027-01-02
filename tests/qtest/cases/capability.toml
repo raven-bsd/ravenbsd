@@ -10,7 +10,7 @@ timeout_secs = 180
 pre = ["sh tests/qtest/cases/capability.d/build.sh"]
 initfs = "build/fixtures/capability/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
@@ -18,6 +18,9 @@ regex = '^capability: root clock ok$'
 
 [[expect]]
 regex = '^capability: child clock eperm ok$'
+
+[[expect]]
+regex = '^capability: child clock_adjust eperm ok$'
 
 [[expect]]
 regex = '^capability: child dtrace eperm ok$'

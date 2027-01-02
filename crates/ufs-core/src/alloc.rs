@@ -610,7 +610,17 @@ impl<D: BlockIo> Ufs<D> {
                 self.undo.as_mut().map(|u| &mut u.overlay),
             );
         }
-        self.update_group(cg, &mut group)
+        self.update_group(cg, &mut group)?;
+        // Staging the group may itself checkpoint earlier work. Mark the
+        // free afterwards, and discard resize-local marks on rollback.
+        if self.journal.is_some() {
+            let freed = match self.undo.as_mut() {
+                Some(undo) => &mut undo.freed,
+                None => &mut self.freed,
+            };
+            freed.mark(addr, frags);
+        }
+        Ok(())
     }
 
     /// Allocate an inode in the parent directory's group policy.

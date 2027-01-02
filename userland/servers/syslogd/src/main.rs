@@ -7,11 +7,38 @@
 #![cfg_attr(target_os = "none", no_main)]
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 extern crate alloc;
+
+/// Each destination and the input recover independently. Never report a
+/// failure to the native ring: this daemon would read its own diagnostic.
+#[cfg(any(target_os = "none", test))]
+#[derive(Default)]
+struct FailureLatch(bool);
+
+#[cfg(any(target_os = "none", test))]
+impl FailureLatch {
+    fn observe(
+        &mut self,
+        operation: &str,
+        result: Result<(), raven_abi::errno::Errno>,
+        emergency: impl FnOnce(&[u8]),
+    ) {
+        match result {
+            Ok(()) => self.0 = false,
+            Err(error) if !self.0 => {
+                self.0 = true;
+                let message = alloc::format!("syslogd: {operation}: {}\r\n", error.description());
+                emergency(message.as_bytes());
+            }
+            Err(_) => {}
+        }
+    }
+}
 
 #[cfg(target_os = "none")]
 mod program {
+    use super::FailureLatch;
     use alloc::vec::Vec;
 
     use raven_abi::errno::Errno;
@@ -24,10 +51,16 @@ mod program {
 
     entry!(main);
 
+    fn emergency(bytes: &[u8]) {
+        // console_eprintln! uses log_write, including after console handoff.
+        let _ = raven_rt::sys::debug_write(bytes);
+    }
+
     struct BytesFile {
         destination: Destination,
         bytes: u64,
         config: RotationConfig,
+        failure: FailureLatch,
     }
 
     impl BytesFile {
@@ -40,7 +73,14 @@ mod program {
                 destination,
                 bytes: size,
                 config,
+                failure: FailureLatch::default(),
             })
+        }
+
+        fn persist(&mut self, line: &[u8]) {
+            let result = self.append(line);
+            self.failure
+                .observe(self.destination.path(), result, emergency);
         }
 
         fn append(&mut self, line: &[u8]) -> Result<(), Errno> {
@@ -150,9 +190,11 @@ mod program {
         let mut pending: Vec<u8> = Vec::new();
         let mut buffer = [0u8; 4096];
         let mut generation = 0;
+        let mut read_failure = FailureLatch::default();
         loop {
             match input.read(&mut buffer) {
                 Ok(0) | Err(Errno::EAGAIN) => {
+                    read_failure.observe("log read", Ok(()), emergency);
                     // Both kernel diagnostics and log: writes enter the
                     // native ring. Keep the generation from *before* this
                     // drain so an append racing EOF cannot be missed.
@@ -166,36 +208,20 @@ mod program {
                     }
                 }
                 Ok(count) => {
+                    read_failure.observe("log read", Ok(()), emergency);
                     pending.extend_from_slice(buffer.get(..count).unwrap_or(&[]));
                     while let Some(line) = take_line(&mut pending, 4096) {
-                        let target = destination(&line);
-                        match target {
-                            Destination::Messages => {
-                                if let Err(error) = messages.append(&line) {
-                                    raven_rt::console_eprintln!(
-                                        "syslogd: write messages: {}",
-                                        error.description()
-                                    );
-                                }
-                            }
+                        match destination(&line) {
+                            Destination::Messages => messages.persist(&line),
                             Destination::Auth => {
-                                if let Some(file) = auth.as_mut() {
-                                    if let Err(error) = file.append(&line) {
-                                        raven_rt::console_eprintln!(
-                                            "syslogd: write auth: {}",
-                                            error.description()
-                                        );
-                                    }
-                                } else {
-                                    let _ = messages.append(&line);
-                                }
+                                auth.as_mut().unwrap_or(&mut messages).persist(&line)
                             }
                         }
                     }
                 }
                 Err(Errno::EINTR) => {}
                 Err(error) => {
-                    raven_rt::console_eprintln!("syslogd: log read: {}", error.description());
+                    read_failure.observe("log read", Err(error), emergency);
                     let _ = raven_rt::nanosleep(100_000_000);
                 }
             }
@@ -205,3 +231,28 @@ mod program {
 
 #[cfg(not(target_os = "none"))]
 fn main() {}
+
+#[cfg(test)]
+mod tests {
+    use super::FailureLatch;
+    use raven_abi::errno::Errno;
+
+    #[test]
+    fn persistent_errors_report_once_per_stream_until_recovery() {
+        let mut messages = FailureLatch::default();
+        let mut auth = FailureLatch::default();
+        let mut diagnostics = Vec::new();
+        let mut emit = |bytes: &[u8]| diagnostics.push(bytes.to_vec());
+        for _ in 0..10_000 {
+            messages.observe("messages", Err(Errno::EIO), &mut emit);
+            auth.observe("auth", Err(Errno::EROFS), &mut emit);
+        }
+        messages.observe("messages", Ok(()), &mut emit);
+        messages.observe("messages", Err(Errno::EROFS), &mut emit);
+        auth.observe("auth", Err(Errno::EIO), &mut emit);
+        assert_eq!(diagnostics.len(), 3);
+        assert!(diagnostics[0].starts_with(b"syslogd: messages:"));
+        assert!(diagnostics[1].starts_with(b"syslogd: auth:"));
+        assert!(diagnostics[2].starts_with(b"syslogd: messages:"));
+    }
+}

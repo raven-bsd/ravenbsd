@@ -13,10 +13,12 @@
 #![no_std]
 #![no_main]
 
+use raven_abi::errno::Errno;
+use raven_abi::types::clock::Adjust;
 use raven_abi::types::{Timespec, clock};
 use raven_rt::entry;
 use raven_rt::println;
-use raven_rt::sys::{clock_get, syscall2, syscall3};
+use raven_rt::sys::{clock_adjust, clock_get, syscall1, syscall2, syscall3};
 
 entry!(main);
 
@@ -24,6 +26,18 @@ entry!(main);
 const GETRANDOM: usize = 0x08;
 /// `clock_set` syscall number (reviewer-assigned, S72; mirrors `basic::CLOCK_SET`).
 const CLOCK_SET: usize = 0x09;
+/// `clock_adjust` raw seam.
+const CLOCK_ADJUST: usize = 0x10;
+
+/// A read-only user record for the failed-copyout regression.
+static READ_ONLY_ADJUST: Adjust = Adjust {
+    flags: clock::ADJUST_FREQUENCY,
+    reserved: 0,
+    offset_ns: 0,
+    frequency_ppb: 1_234,
+    old_offset_ns: 0,
+    old_frequency_ppb: 0,
+};
 
 /// 2001-01-01.
 const MIN_EPOCH: i64 = 978_307_200;
@@ -86,6 +100,111 @@ fn main(_args: raven_rt::Args) -> i32 {
             return 1;
         }
     }
+
+    // CLOCK_ADJUST: query, set a small frequency, verify it, and clear it.
+    let mut adjust = Adjust::default();
+    if clock_adjust(&mut adjust).is_err()
+        || adjust.old_offset_ns != 0
+        || adjust.old_frequency_ppb != 0
+    {
+        println!("time-entropy: fail clock_adjust query");
+        return 1;
+    }
+    adjust.flags = clock::ADJUST_FREQUENCY;
+    adjust.frequency_ppb = 1_000;
+    if clock_adjust(&mut adjust).is_err() {
+        println!("time-entropy: fail clock_adjust set frequency");
+        return 1;
+    }
+    let mut query = Adjust::default();
+    if clock_adjust(&mut query).is_err() || query.old_frequency_ppb != 1_000 {
+        println!("time-entropy: fail clock_adjust readback");
+        return 1;
+    }
+    query.flags = clock::ADJUST_FREQUENCY;
+    query.frequency_ppb = 0;
+    if clock_adjust(&mut query).is_err() || query.old_frequency_ppb != 1_000 {
+        println!("time-entropy: fail clock_adjust clear");
+        return 1;
+    }
+    let mut invalid = Adjust {
+        flags: 0x80,
+        ..Adjust::default()
+    };
+    if !matches!(clock_adjust(&mut invalid), Err(Errno::EINVAL)) {
+        println!("time-entropy: fail clock_adjust invalid flags");
+        return 1;
+    }
+
+    // Pending slew is replaced cleanly and survives frequency changes; CLOCK_SET
+    // cancels the slew while preserving learned frequency.
+    let mut phase = Adjust {
+        flags: clock::ADJUST_OFFSET | clock::ADJUST_FREQUENCY,
+        offset_ns: 10_000_000,
+        frequency_ppb: 1_000,
+        ..Adjust::default()
+    };
+    if clock_adjust(&mut phase).is_err() {
+        println!("time-entropy: fail clock_adjust phase set");
+        return 1;
+    }
+    let mut pending = Adjust::default();
+    if clock_adjust(&mut pending).is_err()
+        || pending.old_offset_ns <= 0
+        || pending.old_offset_ns > 10_000_000
+        || pending.old_frequency_ppb != 1_000
+    {
+        println!("time-entropy: fail clock_adjust pending query");
+        return 1;
+    }
+    let cancel = Timespec {
+        tv_sec: SET_EPOCH + 1,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_set` reads one `Timespec` from the valid `&cancel` pointer.
+    let stepped = unsafe {
+        syscall2(
+            CLOCK_SET,
+            clock::REALTIME as usize,
+            &cancel as *const Timespec as usize,
+        )
+    };
+    if stepped != 0 {
+        println!("time-entropy: fail clock_adjust cancellation step");
+        return 1;
+    }
+    let mut cancelled = Adjust::default();
+    if clock_adjust(&mut cancelled).is_err()
+        || cancelled.old_offset_ns != 0
+        || cancelled.old_frequency_ppb != 1_000
+    {
+        println!("time-entropy: fail clock_adjust phase cancellation");
+        return 1;
+    }
+    let mut clear = Adjust {
+        flags: clock::ADJUST_FREQUENCY,
+        frequency_ppb: 0,
+        ..Adjust::default()
+    };
+    if clock_adjust(&mut clear).is_err() || clear.old_frequency_ppb != 1_000 {
+        println!("time-entropy: fail clock_adjust phase clear");
+        return 1;
+    }
+
+    // A failed result copyout must not apply the requested frequency.
+    // SAFETY: the kernel accepts a read-only user record long enough for `Adjust`,
+    // then rejects the result copyout with EFAULT.
+    let readonly = unsafe { syscall1(CLOCK_ADJUST, &READ_ONLY_ADJUST as *const Adjust as usize) };
+    if Errno::from_ret(readonly) != Err(Errno::EFAULT) {
+        println!("time-entropy: fail clock_adjust readonly copyout");
+        return 1;
+    }
+    let mut unchanged = Adjust::default();
+    if clock_adjust(&mut unchanged).is_err() || unchanged.old_frequency_ppb != 0 {
+        println!("time-entropy: fail clock_adjust copyout mutated clock");
+        return 1;
+    }
+    println!("time-entropy: clock_adjust ok");
 
     // GETRANDOM.
     let mut first_draw = [0u8; 32];

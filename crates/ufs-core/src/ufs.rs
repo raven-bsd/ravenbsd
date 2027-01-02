@@ -235,7 +235,29 @@ pub(crate) struct ResizeUndo {
     pub(crate) groups: BTreeMap<u32, Csum32>,
     dirty_groups: usize,
     pub(crate) overlay: BTreeMap<u64, Option<Vec<u8>>>,
+    pub(crate) freed: FreedFragments,
     journal_full: bool,
+}
+
+/// One bit per fragment in touched regions only. Until checkpoint, an old
+/// on-disk pointer can still reference a fragment the live bitmap freed.
+#[derive(Default)]
+pub(crate) struct FreedFragments(BTreeMap<u64, u64>);
+
+impl FreedFragments {
+    pub(crate) fn mark(&mut self, first: u64, count: u32) {
+        for frag in first..first + u64::from(count) {
+            *self.0.entry(frag / 64).or_default() |= 1u64 << (frag % 64);
+        }
+    }
+
+    pub(crate) fn overlaps(&self, first: u64, count: u32) -> bool {
+        (first..first + u64::from(count)).any(|frag| {
+            self.0
+                .get(&(frag / 64))
+                .is_some_and(|bits| bits & (1u64 << (frag % 64)) != 0)
+        })
+    }
 }
 
 /// A mounted UFS1/UFS2 filesystem.
@@ -255,6 +277,7 @@ pub struct Ufs<D: BlockIo> {
     pub(crate) directory_sectors_read: u64,
     pub(crate) directory_records: u64,
     pub(crate) journal: Option<Journal>,
+    pub(crate) freed: FreedFragments,
     pub(crate) sync_staging: bool,
     pub(crate) undo: Option<ResizeUndo>,
     /// A WAPBL transaction committed or may have committed; rollback is prohibited.
@@ -291,6 +314,7 @@ impl<D: BlockIo> Ufs<D> {
                 directory_sectors_read: 0,
                 directory_records: 0,
                 journal: None,
+                freed: FreedFragments::default(),
                 sync_staging: false,
                 undo: None,
                 postcommit: false,
@@ -330,6 +354,7 @@ impl<D: BlockIo> Ufs<D> {
             directory_sectors_read: 0,
             directory_records: 0,
             journal: None,
+            freed: FreedFragments::default(),
             sync_staging: false,
             undo: None,
             postcommit: false,
@@ -766,7 +791,11 @@ impl<D: BlockIo> Ufs<D> {
             self.begin_transaction()?;
             let result = operation(self);
             if result.is_ok() || self.postcommit {
-                self.undo = None;
+                if let Some(undo) = self.undo.take() {
+                    for (word, bits) in undo.freed.0 {
+                        *self.freed.0.entry(word).or_default() |= bits;
+                    }
+                }
                 return result;
             }
             let full = self.undo.as_ref().is_some_and(|undo| undo.journal_full);
@@ -789,6 +818,7 @@ impl<D: BlockIo> Ufs<D> {
             groups: BTreeMap::new(),
             dirty_groups: self.dirty_cgs.len(),
             overlay: BTreeMap::new(),
+            freed: FreedFragments::default(),
             journal_full: false,
         });
         self.postcommit = false;
@@ -946,6 +976,9 @@ impl<D: BlockIo> Ufs<D> {
             let _ = active.stage(offset, &raw);
         }
         let result = active.commit(disk);
+        if result.is_ok() {
+            self.freed.0.clear();
+        }
         if let Err(error @ (UfsError::PostCommit | UfsError::CommitUncertain)) = result {
             self.postcommit = true;
             self.write_failed = Some(error);

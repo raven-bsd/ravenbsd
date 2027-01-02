@@ -8,7 +8,7 @@ use core::sync::atomic::AtomicU32;
 
 use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
-use raven_abi::types::{Handle, Rights, Timespec, futex, map, memobj, prot};
+use raven_abi::types::{Handle, Rights, Timespec, clock, futex, map, memobj, prot};
 use raven_abi::uname::Uname;
 
 use crate::sync::Mutex;
@@ -613,6 +613,21 @@ pub fn clock_get(clock_id: u32) -> Result<Timespec, Errno> {
         )
     })?;
     Ok(timespec)
+}
+
+/// Read or adjust the realtime phase slew and frequency correction.
+///
+/// `adjust` is copied in and the old values are written back before this
+/// returns. A zero `flags` value queries without requiring privilege.
+pub fn clock_adjust(adjust: &mut clock::Adjust) -> Result<(), Errno> {
+    // SAFETY: CLOCK_ADJUST copies exactly one `Adjust` in and out of this live record.
+    checked(unsafe {
+        syscall1(
+            raven_abi::syscall::CLOCK_ADJUST,
+            adjust as *mut clock::Adjust as usize,
+        )
+    })?;
+    Ok(())
 }
 
 /// Yield the CPU to another runnable thread.

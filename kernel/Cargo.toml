@@ -43,6 +43,7 @@ raven-rmm = { path = "../crates/raven-rmm" }
 raven-sched-core = { path = "../crates/raven-sched-core" }
 raven-usercopy = { path = "../crates/raven-usercopy" }
 raven-proto-fs = { path = "../crates/raven-proto-fs" }
+raven-timemath = { path = "../crates/raven-timemath" }
 raven-vma = { path = "../crates/raven-vma" }
 raven-vmem = { path = "../crates/raven-vmem" }
 sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"], optional = true }
@@ -60,7 +61,6 @@ raven-mem = { path = "../crates/raven-mem" }
 acpi = { version = "5.2.0", default-features = false }
 raven-iommu = { path = "../crates/raven-iommu" }
 raven-mem = { path = "../crates/raven-mem", features = ["export-symbols"] }
-raven-timemath = { path = "../crates/raven-timemath" }
 
 [build-dependencies]
 raven-abi = { path = "../crates/raven-abi" }

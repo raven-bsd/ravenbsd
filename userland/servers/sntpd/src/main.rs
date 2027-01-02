@@ -17,7 +17,9 @@ mod program {
     use raven_abi::types::{Handle, Timespec, clock};
     use raven_proto_net::{Call, Endpoint, Response, SocketRequest};
     use raven_scheme::Client;
-    use raven_sntpd::{HEADER_LEN, request, sample};
+    use raven_sntpd::{
+        Action, Discipline, HEADER_LEN, Measurement, add_ns, measure, offset_ns, request,
+    };
     use resolvd::proto::{Address, QTYPE_A, Query, Reply, STATUS_OK};
     use resolvd::udp::{monotonic_ns, receive};
 
@@ -27,27 +29,49 @@ mod program {
     const NS: u64 = 1_000_000_000;
     const RESPONSE_NS: u64 = 2 * NS;
     const UDP_HEADER: usize = 17;
+    const SYNC_INTERVAL_SECONDS: u64 = 600;
+
+    struct Candidate {
+        measurement: Measurement,
+        measured_monotonic_ns: u64,
+    }
 
     fn main(args: raven_rt::Args) -> i32 {
         let client = Client::new();
+        let mut discipline = Discipline::new();
         let mut previously_synchronized = false;
         let mut retry = 2;
         loop {
-            let mut result = Err(Errno::EINVAL);
+            let mut best: Option<Candidate> = None;
+            let mut last_error = Errno::EINVAL;
             for name in args.iter().skip(1) {
-                result = synchronize(&client, name);
-                if result.is_ok() {
+                match query_server(&client, name) {
+                    Ok(candidate) => {
+                        let replace = best.as_ref().is_none_or(|current| {
+                            (
+                                candidate.measurement.stratum,
+                                candidate.measurement.delay_ns,
+                            ) < (current.measurement.stratum, current.measurement.delay_ns)
+                        });
+                        if replace {
+                            best = Some(candidate);
+                        }
+                    }
+                    Err(error) => last_error = error,
+                }
+            }
+            let result = match best {
+                Some(candidate) => apply(&mut discipline, candidate),
+                None => Err(last_error),
+            };
+            let delay = match result {
+                Ok(()) => {
                     if !previously_synchronized {
                         let _ = raven_rt::sys::log_write(b"sntpd: wall clock synchronized");
                         previously_synchronized = true;
                     }
-                    break;
-                }
-            }
-            let delay = match result {
-                Ok(()) => {
                     retry = 2;
-                    900
+                    SYNC_INTERVAL_SECONDS
                 }
                 Err(error) => {
                     let text = format!("sntpd: time unavailable: {}", error.description());
@@ -61,19 +85,61 @@ mod program {
         }
     }
 
-    fn synchronize(client: &Client, name: &str) -> Result<(), Errno> {
+    fn query_server(client: &Client, name: &str) -> Result<Candidate, Errno> {
+        let (measurement, measured_monotonic_ns) = synchronize(client, name)?;
+        Ok(Candidate {
+            measurement,
+            measured_monotonic_ns,
+        })
+    }
+
+    fn apply(discipline: &mut Discipline, candidate: Candidate) -> Result<(), Errno> {
+        let now_ns = monotonic_ns()?;
+        let elapsed = now_ns.saturating_sub(candidate.measured_monotonic_ns);
+        let target = add_ns(candidate.measurement.time, elapsed).ok_or(Errno::EINVAL)?;
+        let local = raven_rt::sys::clock_get(clock::REALTIME)?;
+        let offset_ns = offset_ns(target, local).ok_or(Errno::EINVAL)?;
+        let mut adjust = clock::Adjust::default();
+        raven_rt::sys::clock_adjust(&mut adjust)?;
+        let (action, next) = discipline.plan(
+            target,
+            offset_ns,
+            now_ns,
+            adjust.old_offset_ns,
+            adjust.old_frequency_ppb,
+        );
+        match action {
+            Action::Step { target } => set_clock(target)?,
+            Action::Slew {
+                offset_ns,
+                frequency_ppb,
+            } => {
+                adjust.flags = clock::ADJUST_OFFSET | clock::ADJUST_FREQUENCY;
+                adjust.offset_ns = offset_ns;
+                adjust.frequency_ppb = frequency_ppb;
+                raven_rt::sys::clock_adjust(&mut adjust)?;
+            }
+        }
+        *discipline = next;
+        Ok(())
+    }
+
+    fn set_clock(time: Timespec) -> Result<(), Errno> {
+        // SAFETY: CLOCK_SET copies the live native timespec; the kernel checks effective uid.
+        let raw = unsafe {
+            raven_rt::sys::syscall2(0x09, clock::REALTIME as usize, &raw const time as usize)
+        };
+        Errno::from_ret(raw).map(|_| ())
+    }
+
+    fn synchronize(client: &Client, name: &str) -> Result<(Measurement, u64), Errno> {
         let ip = resolve(client, name)?.octets();
         let peer = Endpoint { ip, port: PORT };
         let path = format!("net:udp/{}:{PORT}", Ipv4Addr::from(ip));
         let socket = client.open(&path, 3)?;
         let result = exchange(client, socket, peer);
         let _ = client.close(socket);
-        let time = result?;
-        // SAFETY: CLOCK_SET copies the live native timespec; the kernel checks effective uid.
-        let raw = unsafe {
-            raven_rt::sys::syscall2(0x09, clock::REALTIME as usize, &raw const time as usize)
-        };
-        Errno::from_ret(raw).map(|_| ())
+        result
     }
 
     fn resolve(client: &Client, name: &str) -> Result<Ipv4Addr, Errno> {
@@ -105,7 +171,11 @@ mod program {
             .ok_or(Errno::ENOENT)
     }
 
-    fn exchange(client: &Client, socket: Handle, peer: Endpoint) -> Result<Timespec, Errno> {
+    fn exchange(
+        client: &Client,
+        socket: Handle,
+        peer: Endpoint,
+    ) -> Result<(Measurement, u64), Errno> {
         let mut origin = [0; 8];
         if raven_rt::sys::getrandom_nonblock(&mut origin)? != origin.len() || origin == [0; 8] {
             return Err(Errno::EIO);
@@ -146,15 +216,16 @@ mod program {
                 },
                 &mut response,
             )?;
-            let elapsed = monotonic_ns()?.saturating_sub(start);
+            let received_ns = monotonic_ns()?;
+            let elapsed = received_ns.saturating_sub(start);
             if elapsed >= RESPONSE_NS {
                 return Err(Errno::ETIMEDOUT);
             }
             if let Some((head, body)) = reply.split_at_checked(UDP_HEADER) {
                 if matches!(Response::decode(head), Ok(Response::Read { len, from: Some(from) }) if len as usize == body.len() && from == peer)
-                    && let Some(time) = sample(body, origin, elapsed)
+                    && let Some(measurement) = measure(body, origin, elapsed)
                 {
-                    return Ok(Some(time));
+                    return Ok(Some((measurement, received_ns)));
                 }
                 Ok(None)
             } else {
