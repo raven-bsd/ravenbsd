@@ -130,6 +130,13 @@ mod memory {{
     pub mod frame {{
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub struct PhysAddr(pub u64);
+        #[derive(Clone, Copy, Default)]
+        pub struct RetirementTraceContext;
+        impl RetirementTraceContext {{
+            pub const fn new(_root: u64, _incarnation: u64, _operation: u64) -> Self {{ Self }}
+        }}
+        pub struct RetirementTraceScope;
+        pub fn enter_retirement_trace_context(_context: RetirementTraceContext) -> RetirementTraceScope {{ RetirementTraceScope }}
         #[derive(Default)]
         pub struct TableToken;
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -221,6 +228,7 @@ mod memory {{
         use super::aspace::{{RootTeardown, SealedRemoval}};
         pub struct PendingTableRetirement;
         pub struct QuarantinedTables;
+        pub fn next_retirement_operation() -> Option<u64> {{ Some(1) }}
         pub fn retire_address_space(_teardown: RootTeardown) {{}}
         pub fn retire_address_space_pending(
             _teardown: RootTeardown,
@@ -1082,8 +1090,14 @@ pub mod memory {{
     pub mod table_retire {{
         use core::marker::PhantomData;
         pub struct TableReleaseAuthority;
+        impl TableReleaseAuthority {{
+            pub fn trace_context(&self) -> crate::memory::frame::RetirementTraceContext {{ Default::default() }}
+        }}
         pub struct RetirementDetachAuthority<'a> {{
             _private: PhantomData<&'a ()>,
+        }}
+        impl<'a> RetirementDetachAuthority<'a> {{
+            pub fn trace_context(&self) -> crate::memory::frame::RetirementTraceContext {{ Default::default() }}
         }}
     }}
     pub mod paging {{

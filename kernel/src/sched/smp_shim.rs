@@ -217,6 +217,7 @@ pub mod shootdown {
 
     use crate::arch::aarch64::gic;
     use crate::kprintln;
+    use crate::memory::frame;
     use crate::sched::smp::percpu;
     use crate::time;
 
@@ -311,6 +312,8 @@ pub mod shootdown {
     static ROOT_ASID: AtomicU64 = AtomicU64::new(0);
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     static PENDING: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+    static RETIREMENT_MAILBOXES: [frame::RetirementTraceMailbox; MAX_CPUS] =
+        [const { frame::RetirementTraceMailbox::new() }; MAX_CPUS];
     static ACKED: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
     static LAST: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
     static FLUSHES: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
@@ -374,6 +377,7 @@ pub mod shootdown {
         // ARMv8-A requires the page-table stores to be visible before TLBI (DSB ISHST is also
         // inside tlb_flush_range_asid); keep the publication explicit at this boundary.
         core::sync::atomic::fence(Ordering::SeqCst);
+        let trace_context = frame::current_retirement_trace_context();
         let me = crate::sched::smp::percpu::this_cpu();
         let online = super::online_cpus();
         let local_root = crate::arch::mmu::local_user_root();
@@ -393,6 +397,12 @@ pub mod shootdown {
             0
         };
         crate::arch::mmu::tlb_flush_range_asid(start, len, local_asid);
+        frame::record_retirement_event(
+            trace_context,
+            frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
+            frame::RetirementEventKind::Invalidation,
+            start,
+        );
         if online <= 1 {
             return true;
         }
@@ -429,12 +439,21 @@ pub mod shootdown {
                 *slot = target;
             }
             if target {
+                if let Some(mailbox) = RETIREMENT_MAILBOXES.get(cpu) {
+                    mailbox.store(trace_context);
+                }
                 if let Some(acked) = ACKED.get(cpu) {
                     acked.store(0, Ordering::SeqCst);
                 }
                 if let Some(pending) = PENDING.get(cpu) {
                     pending.store(sequence, Ordering::SeqCst);
                 }
+                frame::record_retirement_event(
+                    trace_context,
+                    frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
+                    frame::RetirementEventKind::TargetSnapshot,
+                    cpu as u64,
+                );
             }
             cpu = cpu.saturating_add(1);
         }
@@ -576,7 +595,17 @@ pub mod shootdown {
         let start = ADDRESS.load(Ordering::SeqCst);
         let len = LENGTH.load(Ordering::SeqCst);
         let asid = ROOT_ASID.load(Ordering::SeqCst) as u8;
+        let trace_context = RETIREMENT_MAILBOXES
+            .get(cpu)
+            .map(|mailbox| mailbox.load())
+            .unwrap_or_default();
         crate::arch::mmu::tlb_flush_range_asid(start, len, asid);
+        frame::record_retirement_event(
+            trace_context,
+            frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
+            frame::RetirementEventKind::Invalidation,
+            sequence,
+        );
         // Acknowledge only after TLBI completion (DSB ISH + ISB inside the flush helper).
         core::sync::atomic::fence(Ordering::SeqCst);
         if let Some(counter) = FLUSHES.get(cpu) {
@@ -588,6 +617,12 @@ pub mod shootdown {
         if let Some(acked) = ACKED.get(cpu) {
             acked.store(sequence, Ordering::SeqCst);
         }
+        frame::record_retirement_event(
+            trace_context,
+            frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
+            frame::RetirementEventKind::Acknowledgement,
+            sequence,
+        );
     }
 
     /// Number of TLB SGIs handled by `cpu` (diagnostics and the SMP selftest).

@@ -91,6 +91,9 @@ regex = 'km01 +root-quarantine ok roots=1 tables=[0-9]+$'
 regex = 'km01 +active-root-retention ok spaces=1 retire_ack=1 post_ack=1$'
 
 [[expect]]
+regex = 'km01 +retirement-event-order ok$'
+
+[[expect]]
 regex = 'km01 +partial-root-quarantine ok tables=4$'
 
 [[expect]]
@@ -140,6 +143,9 @@ regex = 'km01 +rejected-release-quarantine ok tables=1$'
 
 [[expect]]
 regex = 'km01 +concurrent-release ok$'
+
+[[expect]]
+regex = 'km01 +release-before-ack-negative-control ok$'
 
 [[expect]]
 regex = 'km01 +ok$'

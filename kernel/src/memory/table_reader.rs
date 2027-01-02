@@ -106,6 +106,12 @@ impl Drop for TableReaderGuard {
 /// requirement has been satisfied. The epoch advance is released after the link stores, so a
 /// reader that starts after this point observes the cleared tree through its acquire epoch load
 /// and does not block reclamation.
+/// Drain old readers and publish the departure in the current retirement operation's trace.
+pub(crate) fn quiesce_readers_with_context(context: crate::memory::frame::RetirementTraceContext) {
+    let _scope = crate::memory::frame::enter_retirement_trace_context(context);
+    quiesce_readers();
+}
+
 pub(crate) fn quiesce_readers() {
     #[cfg(target_arch = "x86_64")]
     let trace = TRACE_ENABLED.load(Ordering::Acquire);
@@ -148,6 +154,12 @@ pub(crate) fn quiesce_readers() {
     if trace {
         QUIESCE_DONE.fetch_add(1, Ordering::Release);
     }
+    crate::memory::frame::record_retirement_event(
+        crate::memory::frame::current_retirement_trace_context(),
+        crate::memory::frame::PhysAddr(crate::memory::frame::RETIREMENT_TRACE_RANGE_FRAME),
+        crate::memory::frame::RetirementEventKind::ReaderDeparture,
+        target,
+    );
 }
 
 /// Test-only visibility for the deterministic KM01-A01 selftest. Production releases keep the

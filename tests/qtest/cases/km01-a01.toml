@@ -17,6 +17,9 @@ expect_exit = "success"
 regex = 'km01-a01 +ordinary-usercopy ipi ok$'
 
 [[expect]]
+regex = 'km01-a01 +retirement-event-order ok$'
+
+[[expect]]
 regex = 'km01-a01 +ordinary-usercopy nmi ok$'
 
 [[expect]]

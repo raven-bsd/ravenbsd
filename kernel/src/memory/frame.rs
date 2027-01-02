@@ -14,7 +14,7 @@
 //! as a sorted collection of independently sized buddy instances; there is no global frame cap.
 
 use core::fmt;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::kprintln;
 use crate::sync::IrqSpinLock;
@@ -553,6 +553,566 @@ static ALLOCATOR: IrqSpinLock<Option<State>> = IrqSpinLock::new(None);
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
 static PERCPU_ENABLED: AtomicBool = AtomicBool::new(true);
 
+/// Identity shared by all events in one retirement operation. `subject` is the representative
+/// frame for range-wide events; frame-specific events always carry their exact physical address.
+/// This is telemetry only, not a release capability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetirementTraceContext {
+    pub root: u64,
+    pub incarnation: u64,
+    pub operation: u64,
+    pub subject: u64,
+}
+
+pub const RETIREMENT_TRACE_RANGE_FRAME: u64 = u64::MAX;
+
+impl Default for RetirementTraceContext {
+    fn default() -> Self {
+        Self::new(0, 0, 0)
+    }
+}
+
+impl RetirementTraceContext {
+    pub const fn new(root: u64, incarnation: u64, operation: u64) -> Self {
+        Self {
+            root,
+            incarnation,
+            operation,
+            subject: RETIREMENT_TRACE_RANGE_FRAME,
+        }
+    }
+
+    pub const fn with_subject(mut self, subject: u64) -> Self {
+        self.subject = subject;
+        self
+    }
+}
+
+const RETIREMENT_CONTEXT_DEPTH: usize = 8;
+
+struct RetirementContextStack {
+    depth: AtomicUsize,
+    slots: core::cell::UnsafeCell<[RetirementTraceContext; RETIREMENT_CONTEXT_DEPTH]>,
+}
+
+impl RetirementContextStack {
+    const fn new() -> Self {
+        Self {
+            depth: AtomicUsize::new(0),
+            slots: core::cell::UnsafeCell::new(
+                [RetirementTraceContext::new(0, 0, 0); RETIREMENT_CONTEXT_DEPTH],
+            ),
+        }
+    }
+}
+
+// SAFETY: each CPU has one stack and guards are exited in LIFO order. Producers on that CPU are
+// serialized by interrupt entry/exit, while the atomic depth publishes the active slot index.
+unsafe impl Sync for RetirementContextStack {}
+
+static RETIREMENT_CONTEXT_STACKS: [RetirementContextStack; crate::sched::smp::MAX_CPUS] =
+    [const { RetirementContextStack::new() }; crate::sched::smp::MAX_CPUS];
+
+/// A nested operation-context scope. It stores no state in the address space or process.
+#[must_use]
+pub(crate) struct RetirementTraceScope {
+    cpu: usize,
+    depth: usize,
+    armed: bool,
+}
+
+impl Drop for RetirementTraceScope {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(stack) = RETIREMENT_CONTEXT_STACKS.get(self.cpu) else {
+            return;
+        };
+        let previous = stack.depth.fetch_sub(1, Ordering::AcqRel);
+        debug_assert_eq!(previous, self.depth.saturating_add(1));
+    }
+}
+
+pub(crate) fn enter_retirement_trace_context(
+    context: RetirementTraceContext,
+) -> RetirementTraceScope {
+    let cpu = crate::sched::smp::percpu::this_cpu();
+    if !RETIREMENT_TRACE_ENABLED.load(Ordering::Acquire) {
+        return RetirementTraceScope {
+            cpu,
+            depth: 0,
+            armed: false,
+        };
+    }
+    let Some(stack) = RETIREMENT_CONTEXT_STACKS.get(cpu) else {
+        return RetirementTraceScope {
+            cpu,
+            depth: 0,
+            armed: false,
+        };
+    };
+    let depth = stack.depth.fetch_add(1, Ordering::AcqRel);
+    if depth >= RETIREMENT_CONTEXT_DEPTH {
+        stack.depth.fetch_sub(1, Ordering::AcqRel);
+        RETIREMENT_TRACE_LOST.fetch_add(1, Ordering::AcqRel);
+        return RetirementTraceScope {
+            cpu,
+            depth: 0,
+            armed: false,
+        };
+    }
+    // SAFETY: this CPU claimed the slot at `depth`; nested guards use higher indices and lower
+    // indices remain unchanged until this guard drops.
+    unsafe {
+        if let Some(slot) = (*stack.slots.get()).get_mut(depth) {
+            *slot = context;
+        }
+    }
+    RetirementTraceScope {
+        cpu,
+        depth,
+        armed: true,
+    }
+}
+
+pub(crate) fn current_retirement_trace_context() -> RetirementTraceContext {
+    if !RETIREMENT_TRACE_ENABLED.load(Ordering::Acquire) {
+        return RetirementTraceContext::default();
+    }
+    let cpu = crate::sched::smp::percpu::this_cpu();
+    let Some(stack) = RETIREMENT_CONTEXT_STACKS.get(cpu) else {
+        return RetirementTraceContext::default();
+    };
+    let depth = stack.depth.load(Ordering::Acquire);
+    if depth == 0 {
+        return RetirementTraceContext::default();
+    }
+    // SAFETY: the acquire load observes a published active slot. The owning guard cannot exit
+    // on this CPU until the current operation or interrupt handler returns.
+    unsafe {
+        (*stack.slots.get())
+            .get(depth.saturating_sub(1))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+/// Interrupt-mailbox representation of an operation context. The pending sequence is published
+/// after these fields and read before them, so a handler never attributes an acknowledgement to
+/// a later operation.
+pub(crate) struct RetirementTraceMailbox {
+    root: AtomicU64,
+    incarnation: AtomicU64,
+    operation: AtomicU64,
+    subject: AtomicU64,
+}
+
+impl RetirementTraceMailbox {
+    pub(crate) const fn new() -> Self {
+        Self {
+            root: AtomicU64::new(0),
+            incarnation: AtomicU64::new(0),
+            operation: AtomicU64::new(0),
+            subject: AtomicU64::new(RETIREMENT_TRACE_RANGE_FRAME),
+        }
+    }
+
+    pub(crate) fn store(&self, context: RetirementTraceContext) {
+        self.root.store(context.root, Ordering::SeqCst);
+        self.incarnation
+            .store(context.incarnation, Ordering::SeqCst);
+        self.operation.store(context.operation, Ordering::SeqCst);
+        self.subject.store(context.subject, Ordering::SeqCst);
+    }
+
+    pub(crate) fn load(&self) -> RetirementTraceContext {
+        RetirementTraceContext {
+            root: self.root.load(Ordering::SeqCst),
+            incarnation: self.incarnation.load(Ordering::SeqCst),
+            operation: self.operation.load(Ordering::SeqCst),
+            subject: self.subject.load(Ordering::SeqCst),
+        }
+    }
+}
+
+/// Events required to prove retirement ordering for an identifiable frame and operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetirementEventKind {
+    Unknown,
+    ParentUnlink,
+    RemovalPublished,
+    TargetSnapshot,
+    Invalidation,
+    Acknowledgement,
+    ReaderDeparture,
+    AllocatorRelease,
+    Allocation,
+    RootRetired,
+}
+
+/// One immutable event in the bounded retirement trace. Sequence numbers are assigned by one
+/// atomic producer counter and are the ordering key used by the cold regression decoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetirementEvent {
+    pub sequence: u64,
+    pub root: u64,
+    pub incarnation: u64,
+    pub operation: u64,
+    pub frame: u64,
+    pub cpu: u64,
+    pub kind: RetirementEventKind,
+    pub detail: u64,
+    /// Sequence of the release linked to a subsequent allocation, when known.
+    pub related: u64,
+}
+
+impl Default for RetirementEvent {
+    fn default() -> Self {
+        Self {
+            sequence: 0,
+            root: 0,
+            incarnation: 0,
+            operation: 0,
+            frame: 0,
+            cpu: 0,
+            kind: RetirementEventKind::Unknown,
+            detail: 0,
+            related: 0,
+        }
+    }
+}
+
+pub const RETIREMENT_TRACE_CAPACITY: usize = 1024;
+const RETIREMENT_TRACE_WRITING: u64 = u64::MAX;
+
+struct RetirementEventSlot {
+    state: AtomicU64,
+    event: core::cell::UnsafeCell<RetirementEvent>,
+}
+
+impl RetirementEventSlot {
+    const fn new() -> Self {
+        Self {
+            state: AtomicU64::new(0),
+            event: core::cell::UnsafeCell::new(RetirementEvent {
+                sequence: 0,
+                root: 0,
+                incarnation: 0,
+                operation: 0,
+                frame: 0,
+                cpu: 0,
+                kind: RetirementEventKind::Unknown,
+                detail: 0,
+                related: 0,
+            }),
+        }
+    }
+}
+
+// SAFETY: each slot is claimed with an atomic zero -> WRITING transition before its event is
+// written, and published with a release store afterwards. Readers acquire the state before
+// copying and only clear the exact sequence they observed. Producers never access another
+// slot's event without first claiming it.
+unsafe impl Sync for RetirementEventSlot {}
+
+static RETIREMENT_TRACE_SLOTS: [RetirementEventSlot; RETIREMENT_TRACE_CAPACITY] =
+    [const { RetirementEventSlot::new() }; RETIREMENT_TRACE_CAPACITY];
+static RETIREMENT_TRACE_NEXT: AtomicU64 = AtomicU64::new(1);
+static RETIREMENT_TRACE_ENABLED: AtomicBool = AtomicBool::new(false);
+static RETIREMENT_TRACE_LOST: AtomicU64 = AtomicU64::new(0);
+static RETIREMENT_TRACE_ACTIVE: AtomicU64 = AtomicU64::new(0);
+static RETIREMENT_TRACE_READ_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
+
+struct RetirementTraceProducer;
+
+impl Drop for RetirementTraceProducer {
+    fn drop(&mut self) {
+        RETIREMENT_TRACE_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn wait_for_retirement_producers() {
+    while RETIREMENT_TRACE_ACTIVE.load(Ordering::Acquire) != 0 {
+        core::hint::spin_loop();
+    }
+}
+
+/// Record one event without allocating, formatting, or taking a producer lock. If every slot is
+/// occupied, the event is counted as lost rather than silently disappearing.
+pub(crate) fn record_retirement_event(
+    context: RetirementTraceContext,
+    frame: PhysAddr,
+    kind: RetirementEventKind,
+    detail: u64,
+) {
+    if !RETIREMENT_TRACE_ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    RETIREMENT_TRACE_ACTIVE.fetch_add(1, Ordering::AcqRel);
+    let _producer = RetirementTraceProducer;
+    if !RETIREMENT_TRACE_ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    let sequence = RETIREMENT_TRACE_NEXT.fetch_add(1, Ordering::AcqRel);
+    if sequence == 0 || sequence == RETIREMENT_TRACE_WRITING {
+        RETIREMENT_TRACE_LOST.fetch_add(1, Ordering::AcqRel);
+        return;
+    }
+    let start = (sequence as usize) % RETIREMENT_TRACE_CAPACITY;
+    for offset in 0..RETIREMENT_TRACE_CAPACITY {
+        let index = start.saturating_add(offset) % RETIREMENT_TRACE_CAPACITY;
+        let Some(slot) = RETIREMENT_TRACE_SLOTS.get(index) else {
+            continue;
+        };
+        if slot
+            .state
+            .compare_exchange(
+                0,
+                RETIREMENT_TRACE_WRITING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            continue;
+        }
+        let event = RetirementEvent {
+            sequence,
+            root: context.root,
+            incarnation: context.incarnation,
+            operation: context.operation,
+            frame: if frame.0 == RETIREMENT_TRACE_RANGE_FRAME {
+                context.subject
+            } else {
+                frame.0
+            },
+            cpu: crate::sched::smp::percpu::this_cpu() as u64,
+            kind,
+            detail,
+            related: 0,
+        };
+        // SAFETY: this slot was claimed by the compare_exchange above and remains in WRITING
+        // until the release store below publishes the fully initialized event.
+        unsafe {
+            *slot.event.get() = event;
+        }
+        slot.state.store(sequence, Ordering::Release);
+        return;
+    }
+    RETIREMENT_TRACE_LOST.fetch_add(1, Ordering::AcqRel);
+}
+
+fn record_allocation_event(frame: PhysAddr) {
+    record_retirement_event(
+        RetirementTraceContext::default(),
+        frame,
+        RetirementEventKind::Allocation,
+        0,
+    );
+}
+
+/// Arm a fresh trace. The caller must quiesce producers before resetting a previous trace.
+pub(crate) fn arm_retirement_trace() {
+    let _read = RETIREMENT_TRACE_READ_LOCK.lock();
+    RETIREMENT_TRACE_ENABLED.store(false, Ordering::Release);
+    wait_for_retirement_producers();
+    for slot in &RETIREMENT_TRACE_SLOTS {
+        slot.state.store(0, Ordering::Release);
+    }
+    RETIREMENT_TRACE_NEXT.store(1, Ordering::Release);
+    RETIREMENT_TRACE_LOST.store(0, Ordering::Release);
+    RETIREMENT_TRACE_ENABLED.store(true, Ordering::Release);
+}
+
+pub(crate) fn disarm_retirement_trace() {
+    RETIREMENT_TRACE_ENABLED.store(false, Ordering::Release);
+}
+
+pub(crate) fn retirement_trace_enabled() -> bool {
+    RETIREMENT_TRACE_ENABLED.load(Ordering::Acquire)
+}
+
+pub(crate) fn retirement_trace_lost() -> u64 {
+    RETIREMENT_TRACE_LOST.load(Ordering::Acquire)
+}
+
+/// Drain and decode events on the cold test path. Allocation events are linked to the latest
+/// preceding release of the same physical frame, preserving its retirement operation identity.
+/// The returned count includes records lost to capacity or an incomplete concurrent slot.
+pub(crate) fn take_retirement_events(out: &mut alloc::vec::Vec<RetirementEvent>) -> u64 {
+    let _read = RETIREMENT_TRACE_READ_LOCK.lock();
+    disarm_retirement_trace();
+    wait_for_retirement_producers();
+    out.clear();
+    for slot in &RETIREMENT_TRACE_SLOTS {
+        let sequence = slot.state.load(Ordering::Acquire);
+        if sequence == 0 {
+            continue;
+        }
+        if sequence == RETIREMENT_TRACE_WRITING {
+            RETIREMENT_TRACE_LOST.fetch_add(1, Ordering::AcqRel);
+            continue;
+        }
+        // SAFETY: the acquire load observed a published sequence. This consumer holds the read
+        // lock and clears the exact sequence after copying, so no producer can reuse the slot
+        // between the copy and the compare_exchange.
+        let event = unsafe { *slot.event.get() };
+        if slot
+            .state
+            .compare_exchange(sequence, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            out.push(event);
+        } else {
+            RETIREMENT_TRACE_LOST.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+    out.sort_unstable_by_key(|event| event.sequence);
+    for index in 0..out.len() {
+        let Some(event) = out.get(index).copied() else {
+            continue;
+        };
+        if event.kind != RetirementEventKind::Allocation || event.operation != 0 {
+            continue;
+        }
+        let mut linked = None;
+        for prior in (0..index).rev() {
+            let Some(candidate) = out.get(prior).copied() else {
+                continue;
+            };
+            if candidate.kind == RetirementEventKind::AllocatorRelease
+                && candidate.frame == event.frame
+            {
+                linked = Some(candidate);
+                break;
+            }
+        }
+        if let Some(release) = linked
+            && let Some(event) = out.get_mut(index)
+        {
+            event.root = release.root;
+            event.incarnation = release.incarnation;
+            event.operation = release.operation;
+            event.related = release.sequence;
+        }
+    }
+    retirement_trace_lost()
+}
+
+fn retirement_trace_later(slot: &mut Option<u64>, sequence: u64) {
+    *slot = Some(slot.map_or(sequence, |previous| previous.max(sequence)));
+}
+
+/// Validate the event ordering for one physical frame in one retirement operation. Range-wide
+/// shootdown events carry the operation identity; release and reuse events carry the exact frame.
+pub(crate) fn validate_retirement_operation(
+    events: &[RetirementEvent],
+    operation: u64,
+    frame: u64,
+) -> Result<(), &'static str> {
+    if operation == 0 || frame == RETIREMENT_TRACE_RANGE_FRAME {
+        return Err("missing operation or frame identity");
+    }
+    let mut release = None;
+    for event in events {
+        if event.operation == operation
+            && event.frame == frame
+            && event.kind == RetirementEventKind::AllocatorRelease
+        {
+            if release.is_some() {
+                return Err("duplicate allocator release");
+            }
+            release = Some(*event);
+        }
+    }
+    let release = release.ok_or("missing allocator release")?;
+    if release.detail != 0 {
+        return Err("release normalization failed");
+    }
+    if release.incarnation == 0 {
+        return Err("missing root incarnation");
+    }
+    let mut last_publication = None;
+    let mut last_target = None;
+    let mut last_invalidation = None;
+    let mut last_acknowledgement = None;
+    let mut last_reader = None;
+    let mut parent_unlink = None;
+    for event in events {
+        if event.operation != operation {
+            continue;
+        }
+        if event.root != release.root || event.incarnation != release.incarnation {
+            return Err("root incarnation mismatch");
+        }
+        match event.kind {
+            RetirementEventKind::RemovalPublished => {
+                retirement_trace_later(&mut last_publication, event.sequence);
+            }
+            RetirementEventKind::TargetSnapshot => {
+                retirement_trace_later(&mut last_target, event.sequence);
+            }
+            RetirementEventKind::Invalidation => {
+                retirement_trace_later(&mut last_invalidation, event.sequence);
+            }
+            RetirementEventKind::Acknowledgement => {
+                retirement_trace_later(&mut last_acknowledgement, event.sequence);
+            }
+            RetirementEventKind::ReaderDeparture => {
+                retirement_trace_later(&mut last_reader, event.sequence);
+            }
+            RetirementEventKind::ParentUnlink if event.frame == frame => {
+                retirement_trace_later(&mut parent_unlink, event.sequence);
+            }
+            _ => {}
+        }
+    }
+    let publication = last_publication.ok_or("missing removal publication")?;
+    let target = last_target.ok_or("missing target snapshot")?;
+    let invalidation = last_invalidation.ok_or("missing invalidation")?;
+    let acknowledgement = last_acknowledgement.ok_or("missing acknowledgement")?;
+    let reader = last_reader.ok_or("missing software-reader departure")?;
+    let unlink = parent_unlink.ok_or("missing parent unlink")?;
+    if publication >= target {
+        return Err("publication follows target snapshot");
+    }
+    if target >= acknowledgement || invalidation >= acknowledgement {
+        return Err("acknowledgement precedes invalidation or target snapshot");
+    }
+    if unlink >= release.sequence {
+        return Err("release precedes parent unlink");
+    }
+    if release.sequence <= acknowledgement {
+        return Err("release before acknowledgement");
+    }
+    if release.sequence <= invalidation {
+        return Err("release before invalidation");
+    }
+    if release.sequence <= reader {
+        return Err("release before software-reader departure");
+    }
+    let mut reused = false;
+    for event in events {
+        if event.kind == RetirementEventKind::Allocation
+            && event.frame == frame
+            && event.related == release.sequence
+        {
+            if event.operation != operation {
+                return Err("allocation lost retirement operation identity");
+            }
+            if event.sequence <= release.sequence {
+                return Err("allocation precedes release");
+            }
+            reused = true;
+        }
+    }
+    if !reused {
+        return Err("missing subsequent allocation");
+    }
+    Ok(())
+}
+
 /// Batched allocation calls, frames returned, and cycles spent waiting for and holding the
 /// allocator lock. These measure the heap's bounded allocation batches, not every caller.
 /// Deterministic selftest pause inside table release/construction-unwind critical sections.
@@ -919,11 +1479,20 @@ pub fn set_percpu_enabled(enabled: bool) {
     }
 }
 
+/// Allocate one frame and record its identity for cold retirement-order decoding.
+pub fn alloc_frame() -> Option<PhysAddr> {
+    let frame = alloc_frame_inner();
+    if let Some(frame) = frame {
+        record_allocation_event(frame);
+    }
+    frame
+}
+
 /// Allocate one frame.
 ///
 /// A local-magazine hit is served without the global allocator lock; a miss refills one bounded
 /// batch from the per-CPU cache under that lock (FreeBSD `uma_zalloc_arg`/`cache_alloc_item`).
-pub fn alloc_frame() -> Option<PhysAddr> {
+fn alloc_frame_inner() -> Option<PhysAddr> {
     let cpu = crate::sched::smp::percpu::this_cpu();
     if PERCPU_ENABLED.load(Ordering::Acquire)
         && let Some(magazine) = LOCAL.get(cpu)
@@ -1282,10 +1851,19 @@ pub(crate) fn publish_admitted_frame(frame: PhysAddr, token: TableToken) -> bool
 ///
 /// The returned token is the exclusive rollback capability for this detachment.
 pub(crate) fn mark_table_detached(
-    _authority: &crate::memory::table_retire::RetirementDetachAuthority<'_>,
+    authority: &crate::memory::table_retire::RetirementDetachAuthority<'_>,
     frame: PhysAddr,
 ) -> Option<TableToken> {
-    detach_live_table(frame)
+    let token = detach_live_table(frame);
+    if token.is_some() {
+        record_retirement_event(
+            authority.trace_context(),
+            frame,
+            RetirementEventKind::ParentUnlink,
+            0,
+        );
+    }
+    token
 }
 
 /// Mark a live table frame detached under a bound removal owner's mapper authority.
@@ -1295,7 +1873,16 @@ pub(crate) fn mark_table_detached_for_removal(
     _authority: &crate::memory::paging::RemovalDetachAuthority,
     frame: PhysAddr,
 ) -> Option<TableToken> {
-    detach_live_table(frame)
+    let token = detach_live_table(frame);
+    if token.is_some() {
+        record_retirement_event(
+            current_retirement_trace_context(),
+            frame,
+            RetirementEventKind::ParentUnlink,
+            0,
+        );
+    }
+    token
 }
 
 fn detach_live_table(frame: PhysAddr) -> Option<TableToken> {
@@ -1421,7 +2008,7 @@ pub(crate) fn quarantine_table_frame(frame: PhysAddr) -> bool {
 /// lock order used by generic frees. Rejected frame identities are returned in fixed inline
 /// storage for quarantine after the locks have been released.
 pub(crate) fn release_table_frames(
-    _authority: &crate::memory::table_retire::TableReleaseAuthority,
+    authority: &crate::memory::table_retire::TableReleaseAuthority,
     frames: &[PhysAddr],
 ) -> (usize, RejectedTableBatch) {
     let mut freed = 0usize;
@@ -1483,6 +2070,12 @@ pub(crate) fn release_table_frames(
                 let normalized = holds.as_mut().is_some_and(|table| {
                     table.transition_table(frame.0, TABLE_RELEASING, TABLE_NORMAL)
                 });
+                record_retirement_event(
+                    authority.trace_context(),
+                    *frame,
+                    RetirementEventKind::AllocatorRelease,
+                    u64::from(!normalized),
+                );
                 if normalized {
                     freed = freed.saturating_add(1);
                 } else {
@@ -1577,6 +2170,19 @@ pub fn alloc_contiguous(pages: u64, align_pages: u64, max_frame: u64) -> Option<
 
 /// Allocate contiguous frames wholly within `[min_frame, max_frame)`.
 pub fn alloc_contiguous_range(
+    pages: u64,
+    align_pages: u64,
+    min_frame: u64,
+    max_frame: u64,
+) -> Option<PhysAddr> {
+    let frame = alloc_contiguous_range_inner(pages, align_pages, min_frame, max_frame);
+    if let Some(frame) = frame {
+        record_allocation_event(frame);
+    }
+    frame
+}
+
+fn alloc_contiguous_range_inner(
     pages: u64,
     align_pages: u64,
     min_frame: u64,

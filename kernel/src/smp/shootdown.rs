@@ -66,6 +66,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 
 use crate::arch::x86_64::{ap_start, ipi};
 use crate::kprintln;
+use crate::memory::frame;
 use crate::memory::protect_complete::{TlbWait, targets_cpu};
 use crate::sched::smp::percpu;
 use crate::time;
@@ -133,6 +134,8 @@ static ADDRESS: AtomicU64 = AtomicU64::new(0);
 static LENGTH: AtomicU64 = AtomicU64::new(0);
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static PENDING: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static RETIREMENT_MAILBOXES: [frame::RetirementTraceMailbox; MAX_CPUS] =
+    [const { frame::RetirementTraceMailbox::new() }; MAX_CPUS];
 static ACKED: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static LAST: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static LAST_TIME: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
@@ -215,9 +218,16 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
     // Order the page-table stores (Intel SDM Vol. 3A 4.10.4: invalidations must follow the
     // paging-structure updates) before the local invalidation and remote request publication.
     fence(Ordering::SeqCst);
+    let trace_context = frame::current_retirement_trace_context();
     let me = percpu::this_cpu();
     let online = super::online_cpus();
     ap_start::flush_range_local(addr, len);
+    frame::record_retirement_event(
+        trace_context,
+        frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
+        frame::RetirementEventKind::Invalidation,
+        addr,
+    );
     if vf13_tlb_failure(addr, len) {
         return false;
     }
@@ -260,8 +270,15 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
             *slot = target;
         }
         if target {
+            RETIREMENT_MAILBOXES[cpu].store(trace_context);
             ACKED[cpu].store(0, Ordering::SeqCst);
             PENDING[cpu].store(sequence, Ordering::SeqCst);
+            frame::record_retirement_event(
+                trace_context,
+                frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
+                frame::RetirementEventKind::TargetSnapshot,
+                cpu as u64,
+            );
         }
         cpu = cpu.saturating_add(1);
     }
@@ -509,7 +526,14 @@ pub fn handle_ipi() -> bool {
     }
     let addr = ADDRESS.load(Ordering::SeqCst);
     let len = LENGTH.load(Ordering::SeqCst);
+    let trace_context = RETIREMENT_MAILBOXES[cpu].load();
     ap_start::flush_range_local(addr, len);
+    frame::record_retirement_event(
+        trace_context,
+        frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
+        frame::RetirementEventKind::Invalidation,
+        sequence,
+    );
     // Do not publish the acknowledgement until the architectural invalidation has completed
     // (Intel SDM Vol. 3A 4.10.4; INVLPG is ordered by the following fence).
     fence(Ordering::SeqCst);
@@ -517,6 +541,12 @@ pub fn handle_ipi() -> bool {
     LAST[cpu].store(sequence, Ordering::SeqCst);
     LAST_TIME[cpu].store(time::now_ns(), Ordering::SeqCst);
     ACKED[cpu].store(sequence, Ordering::SeqCst);
+    frame::record_retirement_event(
+        trace_context,
+        frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
+        frame::RetirementEventKind::Acknowledgement,
+        sequence,
+    );
     true
 }
 

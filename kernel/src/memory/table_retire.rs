@@ -296,6 +296,16 @@ static OVERFLOW_REFUSED_ROOTS: AtomicU64 = AtomicU64::new(0);
 static INCOMPLETE_ROOT_COUNTS: AtomicU64 = AtomicU64::new(0);
 /// Selftest-only deterministic failure after N detached frames in a whole-root walk.
 static TEST_PARTIAL_DETACH_FAIL_AFTER: AtomicU64 = AtomicU64::new(u64::MAX);
+/// One-shot negative control: release confirmed tables before the architectural acknowledgement.
+static TEST_RELEASE_BEFORE_ACK: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn test_arm_release_before_ack() {
+    TEST_RELEASE_BEFORE_ACK.store(true, Ordering::Release);
+}
+
+pub(crate) fn test_disarm_release_before_ack() {
+    TEST_RELEASE_BEFORE_ACK.store(false, Ordering::Release);
+}
 
 pub(crate) fn test_arm_partial_detach_failure(detached_frames: u64) {
     TEST_PARTIAL_DETACH_FAIL_AFTER.store(detached_frames, Ordering::Release);
@@ -320,7 +330,7 @@ fn test_partial_detach_failure(detached: usize) -> bool {
 }
 
 /// Allocate a non-wrapping removal operation identifier; `None` fails closed on exhaustion.
-fn next_retirement_operation() -> Option<u64> {
+pub(crate) fn next_retirement_operation() -> Option<u64> {
     let mut current = NEXT_RETIREMENT_OPERATION.load(Ordering::Relaxed);
     loop {
         let next = current.checked_add(1)?;
@@ -1117,12 +1127,16 @@ fn quarantine_root_with_frames(
 /// completion or whole-root retirement. The type name is visible to the frame allocator for its
 /// type-checked release API; its field is private so no other module can construct it.
 pub(crate) struct TableReleaseAuthority {
-    _private: (),
+    context: frame::RetirementTraceContext,
 }
 
 impl TableReleaseAuthority {
-    fn new() -> Self {
-        Self { _private: () }
+    fn new(context: frame::RetirementTraceContext) -> Self {
+        Self { context }
+    }
+
+    pub(crate) const fn trace_context(&self) -> frame::RetirementTraceContext {
+        self.context
     }
 }
 
@@ -1133,7 +1147,7 @@ fn release_authorized_frames(authority: &TableReleaseAuthority, frames: &[PhysAd
     // Hardware completion alone is not sufficient for software page-table readers: a walker may
     // have retained a child-table physical address across the shootdown interrupt. Drain A01
     // readers after architectural completion and before any detached table enters the allocator.
-    crate::memory::table_reader::quiesce_readers();
+    crate::memory::table_reader::quiesce_readers_with_context(authority.trace_context());
     let mut freed = 0usize;
     let mut rejected = 0usize;
     let mut batch = [frame::PhysAddr(0); frame::TABLE_RELEASE_BATCH];
@@ -1210,13 +1224,15 @@ impl Drop for QuarantinedTables {
 pub(crate) struct ConfirmedTables {
     tables: Option<DetachedTables>,
     lease: Option<RootLease<'static>>,
+    operation: u64,
 }
 
 impl ConfirmedTables {
-    fn new(tables: DetachedTables, lease: RootLease<'static>) -> Self {
+    fn new(tables: DetachedTables, lease: RootLease<'static>, operation: u64) -> Self {
         Self {
             tables: Some(tables),
             lease: Some(lease),
+            operation,
         }
     }
 
@@ -1225,7 +1241,12 @@ impl ConfirmedTables {
         let Some(tables) = self.tables.take() else {
             return 0;
         };
-        let authority = TableReleaseAuthority::new();
+        let context = frame::RetirementTraceContext::new(
+            tables.root().map_or(0, |root| root.0),
+            tables.identity(),
+            self.operation,
+        );
+        let authority = TableReleaseAuthority::new(context);
         let released = tables
             .consume(|frames| release_authorized_frames(&authority, frames))
             .unwrap_or(0);
@@ -1281,11 +1302,12 @@ pub(crate) fn abandon_owner(
 pub(crate) fn pending_from_sealed(
     sealed: SealedRemoval,
 ) -> Result<PendingTableRetirement, QuarantinedTables> {
-    let (mut tables, lease, root, incarnation) = sealed.into_parts();
+    let (mut tables, lease, root, incarnation, operation) = sealed.into_parts();
     let root_bits = root.0;
     let identity = incarnation.raw();
     let binding_ok = root_bits != 0
         && identity != 0
+        && operation != 0
         && ROOT_LIFECYCLE.validate_active_binding(root_bits, incarnation)
         && lease.root() == root_bits
         && lease.incarnation() == incarnation
@@ -1302,9 +1324,6 @@ pub(crate) fn pending_from_sealed(
     if start == 0 || len == 0 {
         return Err(QuarantinedTables::from_parts(tables, Some(lease)));
     }
-    let Some(operation) = next_retirement_operation() else {
-        return Err(QuarantinedTables::from_parts(tables, Some(lease)));
-    };
     Ok(PendingTableRetirement {
         lease: Some(lease),
         tables: Some(tables),
@@ -1350,15 +1369,58 @@ impl PendingTableRetirement {
             && tables.root() == Some(PhysAddr(request.root))
             && tables.identity() == request.incarnation
             && tables.completion_range() == Some((request.start, request.len));
-        let completed = binding_matches
+        if binding_matches
             && tables_is_nonempty_or_clean(&tables)
-            && crate::sched::smp::shootdown::flush_range_for_root(
+            && frame::retirement_trace_enabled()
+            && TEST_RELEASE_BEFORE_ACK.swap(false, Ordering::AcqRel)
+        {
+            // Negative control only: model the forbidden implementation that recycles detached
+            // tables inside finish() before waiting for the remote acknowledgement. The normal
+            // path below is unchanged; this branch is armed solely by the final regression.
+            let context = frame::RetirementTraceContext::new(
+                request.root,
+                request.incarnation,
+                request.operation,
+            );
+            let _scope = frame::enter_retirement_trace_context(context);
+            frame::record_retirement_event(
+                context,
+                frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
+                frame::RetirementEventKind::RemovalPublished,
+                request.start,
+            );
+            let confirmed = ConfirmedTables::new(tables, lease, request.operation);
+            let _ = confirmed.release();
+            let _ = crate::sched::smp::shootdown::flush_range_for_root(
                 request.root,
                 request.start,
                 request.len,
             );
+            return TableCompletion::Failed(QuarantinedTables::empty());
+        }
+        let completed = if binding_matches && tables_is_nonempty_or_clean(&tables) {
+            let context = frame::RetirementTraceContext::new(
+                request.root,
+                request.incarnation,
+                request.operation,
+            );
+            let _scope = frame::enter_retirement_trace_context(context);
+            frame::record_retirement_event(
+                context,
+                frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
+                frame::RetirementEventKind::RemovalPublished,
+                request.start,
+            );
+            crate::sched::smp::shootdown::flush_range_for_root(
+                request.root,
+                request.start,
+                request.len,
+            )
+        } else {
+            false
+        };
         if completed {
-            TableCompletion::Released(ConfirmedTables::new(tables, lease))
+            TableCompletion::Released(ConfirmedTables::new(tables, lease, request.operation))
         } else {
             TableCompletion::Failed(QuarantinedTables::from_parts(tables, Some(lease)))
         }
@@ -1439,6 +1501,13 @@ const USER_ROOT_ENTRIES: usize = 256;
 /// one, and `frame` requires it for teardown detachment.
 pub(crate) struct RetirementDetachAuthority<'a> {
     _retirement: &'a Retirement<'a>,
+    context: frame::RetirementTraceContext,
+}
+
+impl RetirementDetachAuthority<'_> {
+    pub(crate) const fn trace_context(&self) -> frame::RetirementTraceContext {
+        self.context
+    }
 }
 
 /// Private validated context for counting and detaching the tree owned by one exclusive root
@@ -1454,11 +1523,19 @@ pub(crate) struct RootRetirementContext<'a> {
 
 impl<'a> RootRetirementContext<'a> {
     fn new(retirement: &'a Retirement<'a>) -> Self {
+        Self::new_with_operation(retirement, 0)
+    }
+
+    fn new_with_operation(retirement: &'a Retirement<'a>, operation: u64) -> Self {
         let root = PhysAddr(retirement.root());
+        let context =
+            frame::RetirementTraceContext::new(root.0, retirement.incarnation().raw(), operation)
+                .with_subject(root.0);
         Self {
             root,
             authority: RetirementDetachAuthority {
                 _retirement: retirement,
+                context,
             },
             detached: Vec::new(),
         }
@@ -1597,7 +1674,8 @@ fn free_user_tables_generic<E: Encoding>(
     if retirement.had_borrows() {
         retirement.wait_for_deferred_reclamation();
     }
-    let mut context = RootRetirementContext::new(&retirement);
+    let operation = next_retirement_operation().unwrap_or(0);
+    let mut context = RootRetirementContext::new_with_operation(&retirement, operation);
     let validated = context.root();
     retirement.wait_for_departure();
     if !root_unreferenced(&retirement) {
@@ -1637,9 +1715,17 @@ fn free_user_tables_generic<E: Encoding>(
     }
     let mut frames = context.into_detached();
     frames.push(validated);
+    let trace_context = frame::RetirementTraceContext::new(root_bits, incarnation.raw(), operation)
+        .with_subject(root_bits);
     // Retire the old incarnation before the root frame can enter the allocator.
     ROOT_LIFECYCLE.finish_retirement(retirement);
-    let authority = TableReleaseAuthority::new();
+    frame::record_retirement_event(
+        trace_context,
+        frame::PhysAddr(root_bits),
+        frame::RetirementEventKind::RootRetired,
+        operation,
+    );
+    let authority = TableReleaseAuthority::new(trace_context);
     let _ = release_authorized_frames(&authority, frames.as_slice());
 }
 

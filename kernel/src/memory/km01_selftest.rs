@@ -3000,6 +3000,143 @@ fn test_rejection_fallback_exhaustion() {
     kprintln!("km01: rejection-fallback-exhausted ok tables=9 frames=9");
 }
 
+fn test_retirement_event_ordering() {
+    if smp::online_cpus() < 2 {
+        fail(660);
+    }
+    let rw = (prot::READ | prot::WRITE) as u8;
+    let mut space = user_space();
+    if space.map_anonymous(USER_BASE, PAGE, rw).is_err() {
+        fail(661);
+    }
+    let root = space.root().0;
+    let incarnation = space.root_incarnation();
+    let table_frames = table_path(PhysAddr(root), USER_BASE);
+    if table_frames.len() != 3 {
+        fail(662);
+    }
+    let target = start_root_target(root, incarnation);
+    frame::arm_retirement_trace();
+    let deferred = match space.unmap(USER_BASE, PAGE) {
+        Ok(deferred) => deferred,
+        Err(_) => fail(663),
+    };
+    arm_delayed_completion();
+    let completed = deferred.finish();
+    clear_completion_injection();
+    if !completed {
+        fail(664);
+    }
+
+    // Force the next allocation to reuse one exact released table identity. This avoids relying
+    // on aggregate free-byte changes or on the allocator's unrelated allocation order.
+    let Some(subject) = table_frames.first().copied() else {
+        fail(662);
+    };
+    let frame_number = subject.0 / PAGE;
+    // The release may be cached on a CPU. Drain through the existing policy control so the
+    // exact-frame contiguous probe observes the released identity rather than a cache miss.
+    frame::set_percpu_enabled(false);
+    let reused = frame::alloc_contiguous_range(1, 1, frame_number, frame_number.saturating_add(1));
+    frame::set_percpu_enabled(true);
+    if reused.map(|physical| physical.0) != Some(subject.0) {
+        kprintln!(
+            "km01: reuse subject={:#x} reused={:?} table={} free={} quarantined={}",
+            subject.0,
+            reused,
+            frame::is_table_frame(frame::PhysAddr(subject.0)),
+            frame::stats().free_bytes,
+            table_retire::quarantined_tables()
+        );
+        fail(665);
+    }
+    let mut events = Vec::new();
+    let lost = frame::take_retirement_events(&mut events);
+    let operation = events
+        .iter()
+        .find(|event| {
+            event.kind == frame::RetirementEventKind::AllocatorRelease && event.frame == subject.0
+        })
+        .map(|event| event.operation)
+        .unwrap_or(0);
+    if operation == 0 {
+        fail(666);
+    }
+    if let Err(error) = frame::validate_retirement_operation(&events, operation, subject.0) {
+        kprintln!("km01: event-order error={error} operation={operation}");
+        fail(667);
+    }
+    if lost != 0 {
+        fail(668);
+    }
+    if frame::free_frame(reused.unwrap_or(frame::PhysAddr(subject.0))).is_err() {
+        fail(669);
+    }
+    stop_root_target(root, &target);
+    drop(space);
+    kprintln!("km01: retirement-event-order ok");
+}
+
+fn test_release_before_ack_negative_control() {
+    if smp::online_cpus() < 2 {
+        fail(670);
+    }
+    let rw = (prot::READ | prot::WRITE) as u8;
+    let mut space = user_space();
+    if space.map_anonymous(USER_BASE, PAGE, rw).is_err() {
+        fail(671);
+    }
+    let root = space.root().0;
+    let incarnation = space.root_incarnation();
+    let table_frames = table_path(PhysAddr(root), USER_BASE);
+    if table_frames.len() != 3 {
+        fail(672);
+    }
+    let target = start_root_target(root, incarnation);
+    frame::arm_retirement_trace();
+    let deferred = match space.unmap(USER_BASE, PAGE) {
+        Ok(deferred) => deferred,
+        Err(_) => fail(673),
+    };
+    table_retire::test_arm_release_before_ack();
+    arm_delayed_completion();
+    let completed = deferred.finish();
+    clear_completion_injection();
+    table_retire::test_disarm_release_before_ack();
+    if completed {
+        fail(674);
+    }
+    let mut events = Vec::new();
+    let lost = frame::take_retirement_events(&mut events);
+    let Some(subject) = table_frames.first().copied() else {
+        fail(672);
+    };
+    let operation = events
+        .iter()
+        .find(|event| {
+            event.kind == frame::RetirementEventKind::AllocatorRelease && event.frame == subject.0
+        })
+        .map(|event| event.operation)
+        .unwrap_or(0);
+    if operation == 0 {
+        fail(675);
+    }
+    match frame::validate_retirement_operation(&events, operation, subject.0) {
+        Err("release before acknowledgement") => {}
+        Ok(()) => fail(676),
+        Err(error) => {
+            kprintln!("km01: negative-control unexpected error={error}");
+            fail(677);
+        }
+    }
+    if lost != 0 {
+        fail(678);
+    }
+    stop_root_target(root, &target);
+    drop(space);
+    kprintln!("km01: release-before-ack-negative-control ok");
+}
+
 fn test_remote_completion() {
     if smp::online_cpus() < 2 {
         fail(90);
@@ -3214,6 +3351,7 @@ fn monitor() {
     test_rollback_ownership_foreign();
     test_heap_rollback_ownership();
     test_remote_completion();
+    test_retirement_event_ordering();
     test_partial_root_quarantine_freeslot();
     test_refused_root_teardown();
     test_release_rejection_batch_quarantine();
@@ -3230,6 +3368,7 @@ fn monitor() {
     test_allocator_boundary();
     test_rejected_release_quarantine();
     test_concurrent_release_race();
+    test_release_before_ack_negative_control();
     kprintln!("km01: ok");
     boot::exit_qemu(0x10);
 }

@@ -43,6 +43,7 @@ fn confirmed_revocation_releases_the_frames() {
 #[test]
 fn completion_receipt_constructors_and_boolean_table_release_are_removed() {
     let table_retire = include_str!("table_retire.rs");
+    let table_reader = include_str!("table_reader.rs");
     let protect_complete = include_str!("protect_complete.rs");
     let x86_shootdown = include_str!("../smp/shootdown.rs");
     let arm_shootdown = include_str!("../sched/smp_shim.rs");
@@ -85,13 +86,14 @@ fn completion_receipt_constructors_and_boolean_table_release_are_removed() {
     // removal before doing so, and drain A01 readers before any allocator release.
     assert!(table_retire.contains("pub(crate) fn complete(mut self) -> TableCompletion"));
     assert!(table_retire.contains("flush_range_for_root("));
-    assert!(table_retire.contains("table_reader::quiesce_readers();"));
+    assert!(table_retire.contains("table_reader::quiesce_readers_with_context("));
+    assert!(table_reader.contains("pub(crate) fn quiesce_readers()"));
     assert!(table_retire.contains("struct PendingTableRetirement"));
     assert!(table_retire.contains("struct TableReleaseAuthority"));
     assert!(table_retire.contains("checked_add(1)"));
     assert!(!table_retire.contains("NEXT_RETIREMENT_OPERATION.fetch_add"));
     assert!(table_retire.contains("pub(crate) struct TableReleaseAuthority {"));
-    assert!(table_retire.contains("    _private: (),"));
+    assert!(table_retire.contains("context: frame::RetirementTraceContext"));
     assert!(!table_retire.contains("pub(crate) fn new() -> Self"));
     assert!(table_retire.contains("ROOT_LIFECYCLE.begin_retirement("));
     assert!(table_retire.contains("root_inactive()"));
@@ -122,7 +124,10 @@ fn completion_receipt_constructors_and_boolean_table_release_are_removed() {
     assert!(!table_retire.contains("pub fn free_user_tables"));
     assert!(table_retire.contains("pub(crate) fn retire_address_space(teardown: RootTeardown)"));
     assert!(table_retire.contains("record_refused_root"));
-    assert!(table_retire.contains("RootRetirementContext::new(&retirement)"));
+    assert!(table_retire.contains("RootRetirementContext::new("));
+    assert!(
+        table_retire.contains("RootRetirementContext::new_with_operation(&retirement, operation)")
+    );
     assert!(table_retire.contains("let validated = context.root();"));
     assert!(table_retire.contains("quarantine_rejected_tables"));
     assert!(table_retire.contains("rejected_tables"));

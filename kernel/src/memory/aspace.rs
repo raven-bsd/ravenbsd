@@ -15,6 +15,7 @@ use raven_rmm::{
     DetachedTables, FreshMap, MapError, PageFlags, PageSize, PhysAddr, UnmapRange, VirtAddr,
 };
 
+use crate::memory::frame;
 #[cfg(target_arch = "x86_64")]
 use crate::memory::paging;
 use crate::memory::paging::{KernelMapperBackend, OwnerKernelMapper};
@@ -307,6 +308,7 @@ pub(crate) struct SealedRemoval {
     lease: RootLease<'static>,
     root: PhysAddr,
     incarnation: RootIncarnation,
+    operation: u64,
 }
 
 impl SealedRemoval {
@@ -317,8 +319,15 @@ impl SealedRemoval {
         RootLease<'static>,
         PhysAddr,
         RootIncarnation,
+        u64,
     ) {
-        (self.tables, self.lease, self.root, self.incarnation)
+        (
+            self.tables,
+            self.lease,
+            self.root,
+            self.incarnation,
+            self.operation,
+        )
     }
 }
 
@@ -331,6 +340,7 @@ pub(crate) struct RemovalOwner {
     incarnation: RootIncarnation,
     lease: Option<RootLease<'static>>,
     tables: Option<DetachedTables>,
+    operation: u64,
     failed: bool,
 }
 
@@ -344,13 +354,19 @@ impl RemovalOwner {
             return None;
         }
         let tables = DetachedTables::begin_removal(root, incarnation.raw(), start, len)?;
+        let operation = table_retire::next_retirement_operation()?;
         Some(Self {
             root,
             incarnation,
             lease: Some(lease),
             tables: Some(tables),
+            operation,
             failed: false,
         })
+    }
+
+    fn trace_context(&self) -> frame::RetirementTraceContext {
+        frame::RetirementTraceContext::new(self.root.0, self.incarnation.raw(), self.operation)
     }
 
     fn check_binding_live(&self) -> bool {
@@ -388,10 +404,12 @@ impl RemovalOwner {
                 return Err(error);
             }
         };
+        let trace_context = self.trace_context();
         let Some(tables) = self.tables.as_mut() else {
             self.failed = true;
             return Err(MapError::RemovalBinding);
         };
+        let _trace_scope = frame::enter_retirement_trace_context(trace_context);
         let result = mapper.unmap_retiring(virt, tables);
         if result.is_err() {
             self.failed = true;
@@ -418,10 +436,12 @@ impl RemovalOwner {
                 return Err(error);
             }
         };
+        let trace_context = self.trace_context();
         let Some(tables) = self.tables.as_mut() else {
             self.failed = true;
             return Err(MapError::RemovalBinding);
         };
+        let _trace_scope = frame::enter_retirement_trace_context(trace_context);
         let result = mapper.unmap_range_retiring(virt, len, tables);
         if result.is_err() {
             self.failed = true;
@@ -461,6 +481,7 @@ impl RemovalOwner {
             lease,
             root: self.root,
             incarnation: self.incarnation,
+            operation: self.operation,
         };
         match table_retire::pending_from_sealed(sealed) {
             Ok(pending) => Some(pending),

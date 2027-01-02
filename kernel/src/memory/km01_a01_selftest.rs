@@ -10,6 +10,7 @@
 //! leaves its `TableReaderGuard`. A third CPU observes the release gate and proves the detached
 //! frames were not allocator-reusable while the reader was still suspended.
 
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
@@ -329,6 +330,49 @@ fn run_race_case(phase: u64, mode: u8, drop_nmi: bool, expected_status: i32, ste
     run_race_case_with_setup(phase, mode, drop_nmi, expected_status, step, false);
 }
 
+fn validate_a08_event_order(
+    root: u64,
+    incarnation: crate::memory::root_lifecycle::RootIncarnation,
+    tables: [u64; 3],
+    step: u32,
+) {
+    let Some(subject) = tables.first().copied().map(PhysAddr) else {
+        fail(step);
+    };
+    let frame_number = subject.0 / PAGE;
+    frame::set_percpu_enabled(false);
+    let reused = frame::alloc_contiguous_range(1, 1, frame_number, frame_number.saturating_add(1));
+    frame::set_percpu_enabled(true);
+    if reused.map(|physical| physical.0) != Some(subject.0) {
+        fail(step);
+    }
+    let mut events = Vec::new();
+    let lost = frame::take_retirement_events(&mut events);
+    let operation = events
+        .iter()
+        .find(|event| {
+            event.kind == frame::RetirementEventKind::AllocatorRelease && event.frame == subject.0
+        })
+        .map(|event| event.operation)
+        .unwrap_or(0);
+    if operation == 0 || lost != 0 {
+        fail(step.saturating_add(1));
+    }
+    if let Err(error) = frame::validate_retirement_operation(&events, operation, subject.0) {
+        kprintln!("km01-a01: event-order error={error} operation={operation}");
+        fail(step.saturating_add(2));
+    }
+    if events.iter().any(|event| {
+        event.operation == operation
+            && (event.root != root || event.incarnation != incarnation.raw())
+    }) {
+        fail(step.saturating_add(3));
+    }
+    if frame::free_frame(reused.unwrap_or(frame::PhysAddr(subject.0))).is_err() {
+        fail(step.saturating_add(4));
+    }
+}
+
 fn run_race_case_with_setup(
     phase: u64,
     mode: u8,
@@ -390,6 +434,9 @@ fn run_race_case_with_setup(
     if drop_nmi {
         crate::sched::smp::shootdown::arm_nmi_drop(1);
     }
+    if phase == 0 && mode == MODE_ORDINARY_IPI {
+        frame::arm_retirement_trace();
+    }
     CASE_START.store(true, Ordering::Release);
 
     let deferred = unmap_page(address, step.saturating_add(9));
@@ -422,6 +469,9 @@ fn run_race_case_with_setup(
     let released = frame::stats().free_bytes;
     if released < FROZEN_FREE.load(Ordering::Acquire).saturating_add(4 * PAGE) {
         fail(step.saturating_add(15));
+    }
+    if phase == 0 && mode == MODE_ORDINARY_IPI {
+        validate_a08_event_order(root, root_incarnation, tables, step.saturating_add(16));
     }
     drop(reader);
     drop(controller);
@@ -553,6 +603,7 @@ fn monitor() {
     // 1. Ordinary usercopy, interruptible reader: only the fixed IPI completes the shootdown.
     run_race_case(0, MODE_ORDINARY_IPI, true, i32::from(Errno::EFAULT.0), 20);
     kprintln!("km01-a01: ordinary-usercopy ipi ok");
+    kprintln!("km01-a01: retirement-event-order ok");
 
     // 2. Ordinary usercopy, non-interruptible reader: the NMI fallback completes the shootdown.
     run_race_case(1, MODE_ORDINARY_NMI, false, i32::from(Errno::EFAULT.0), 40);

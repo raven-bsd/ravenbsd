@@ -301,3 +301,117 @@ fn allocator_rejection_reasons_are_preserved_for_table_and_construction_paths() 
     facade::free_unlinked_table_frame(frame, token).expect("clean retry after disarmed faults");
     assert!(!facade::is_table_frame(frame));
 }
+
+#[test]
+fn release_and_reuse_events_keep_operation_identity() {
+    struct TraceReset;
+    impl Drop for TraceReset {
+        fn drop(&mut self) {
+            facade::disarm_retirement_trace();
+        }
+    }
+
+    let _guard = lock();
+    let _cleanup = allocation_guard();
+    let _trace = TraceReset;
+    facade::arm_retirement_trace();
+    let table = detached_table();
+    let authority = facade::release_authority();
+    raven_frame_ownership::arm_allocation_guard();
+    let (freed, rejected) = facade::release_table_frames(&authority, &[table]);
+    assert_eq!(raven_frame_ownership::disarm_allocation_guard(), 0);
+    assert_eq!(freed, 1);
+    assert!(rejected.is_empty());
+
+    // Deterministically model the next allocation of this exact physical identity. The live
+    // retirement fixture separately exercises the real delayed-acknowledgement path.
+    facade::record_retirement_event(
+        facade::RetirementTraceContext::default(),
+        table,
+        facade::RetirementEventKind::Allocation,
+        0,
+    );
+    let mut events = Vec::new();
+    let lost = facade::take_retirement_events(&mut events);
+    assert_eq!(lost, 0, "the ordering proof must not lose records");
+    let release = events
+        .iter()
+        .find(|event| {
+            event.kind == facade::RetirementEventKind::AllocatorRelease && event.frame == table.0
+        })
+        .expect("production release must emit an allocator-release event");
+    assert_eq!(release.operation, 42);
+    let allocation = events
+        .iter()
+        .find(|event| {
+            event.kind == facade::RetirementEventKind::Allocation
+                && event.frame == table.0
+                && event.related != 0
+        })
+        .expect("subsequent allocation must be present");
+    assert_eq!(allocation.operation, release.operation);
+    assert_eq!(allocation.related, release.sequence);
+    assert!(release.sequence < allocation.sequence);
+}
+
+fn ordering_event(sequence: u64, kind: facade::RetirementEventKind) -> facade::RetirementEvent {
+    facade::RetirementEvent {
+        sequence,
+        root: 0x1000,
+        incarnation: 7,
+        operation: 42,
+        frame: 0x2000,
+        cpu: 0,
+        kind,
+        detail: 0,
+        related: 0,
+    }
+}
+
+#[test]
+fn release_before_acknowledgement_mutation_is_rejected() {
+    use facade::RetirementEventKind as Kind;
+    let mut events = vec![
+        ordering_event(1, Kind::ParentUnlink),
+        ordering_event(2, Kind::RemovalPublished),
+        ordering_event(3, Kind::TargetSnapshot),
+        ordering_event(4, Kind::Invalidation),
+        ordering_event(5, Kind::Acknowledgement),
+        ordering_event(6, Kind::ReaderDeparture),
+        ordering_event(7, Kind::AllocatorRelease),
+        ordering_event(8, Kind::Allocation),
+    ];
+    events[7].related = 7;
+    assert_eq!(
+        facade::validate_retirement_operation(&events, 42, 0x2000),
+        Ok(())
+    );
+
+    // Deliberate negative control: move the real release ahead of the acknowledgement and
+    // reader departure while retaining a linked subsequent allocation.
+    events[6].sequence = 4;
+    events[7].related = 4;
+    assert_eq!(
+        facade::validate_retirement_operation(&events, 42, 0x2000),
+        Err("release before acknowledgement")
+    );
+}
+
+#[test]
+fn retirement_trace_overflow_is_counted() {
+    let _guard = lock();
+    facade::arm_retirement_trace();
+    for index in 0..=facade::RETIREMENT_TRACE_CAPACITY {
+        facade::record_retirement_event(
+            facade::RetirementTraceContext::new(0x1000, 7, 42),
+            facade::phys((index as u64 + 1) * PAGE),
+            facade::RetirementEventKind::TargetSnapshot,
+            index as u64,
+        );
+    }
+    let mut events = Vec::new();
+    let lost = facade::take_retirement_events(&mut events);
+    assert_eq!(lost, 1, "the first record beyond capacity must be counted");
+    assert_eq!(events.len(), facade::RETIREMENT_TRACE_CAPACITY);
+    assert_eq!(facade::retirement_trace_lost(), 1);
+}

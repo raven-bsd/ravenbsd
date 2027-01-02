@@ -235,25 +235,37 @@ pub mod memory {
 
         /// Test-constructible stand-in for the production private release authority.
         pub struct TableReleaseAuthority {
-            _private: (),
+            context: crate::frame::RetirementTraceContext,
         }
 
         impl TableReleaseAuthority {
             pub const fn test_authority() -> Self {
-                Self { _private: () }
+                Self {
+                    context: crate::frame::RetirementTraceContext::new(0x1000, 7, 42),
+                }
+            }
+
+            pub(crate) const fn trace_context(&self) -> crate::frame::RetirementTraceContext {
+                self.context
             }
         }
 
         /// Stand-in for the production retirement teardown authority.
         pub struct RetirementDetachAuthority<'a> {
             _private: PhantomData<&'a ()>,
+            context: crate::frame::RetirementTraceContext,
         }
 
         impl<'a> RetirementDetachAuthority<'a> {
             pub(crate) const fn test_new() -> Self {
                 Self {
                     _private: PhantomData,
+                    context: crate::frame::RetirementTraceContext::new(0x1000, 7, 42),
                 }
+            }
+
+            pub(crate) const fn trace_context(&self) -> crate::frame::RetirementTraceContext {
+                self.context
             }
         }
     }
@@ -335,8 +347,9 @@ pub mod facade {
 
     pub type KernelPhysAddr = frame::PhysAddr;
     pub use frame::{
-        FrameRejectionKind, FreeBatchResult, FreeError, RejectedFrameBatch, RejectedTableBatch,
-        TableToken,
+        FrameRejectionKind, FreeBatchResult, FreeError, RETIREMENT_TRACE_CAPACITY,
+        RejectedFrameBatch, RejectedTableBatch, RetirementEvent, RetirementEventKind,
+        RetirementTraceContext, TableToken,
     };
 
     pub const fn phys(address: u64) -> KernelPhysAddr {
@@ -363,6 +376,39 @@ pub mod facade {
 
     pub fn alloc_frame() -> Option<KernelPhysAddr> {
         frame::alloc_frame()
+    }
+
+    pub fn arm_retirement_trace() {
+        frame::arm_retirement_trace();
+    }
+
+    pub fn disarm_retirement_trace() {
+        frame::disarm_retirement_trace();
+    }
+
+    pub fn retirement_trace_lost() -> u64 {
+        frame::retirement_trace_lost()
+    }
+
+    pub fn take_retirement_events(out: &mut Vec<RetirementEvent>) -> u64 {
+        frame::take_retirement_events(out)
+    }
+
+    pub fn validate_retirement_operation(
+        events: &[RetirementEvent],
+        operation: u64,
+        frame: u64,
+    ) -> Result<(), &'static str> {
+        frame::validate_retirement_operation(events, operation, frame)
+    }
+
+    pub fn record_retirement_event(
+        context: RetirementTraceContext,
+        frame: KernelPhysAddr,
+        kind: RetirementEventKind,
+        detail: u64,
+    ) {
+        frame::record_retirement_event(context, frame, kind, detail);
     }
 
     pub fn free_frame(phys: KernelPhysAddr) -> Result<(), FreeError> {
