@@ -103,6 +103,9 @@ regex = 'km01 +pending-delivery-publication-order ok$'
 regex = 'km01 +nested-fixed-nmi-invalidations ok$'
 
 [[expect]]
+regex = 'km01 +cross-request-delivery-attribution ok$'
+
+[[expect]]
 regex = 'km01 +partial-root-quarantine ok tables=4$'
 
 [[expect]]

@@ -535,3 +535,47 @@ fn validator_rejects_pre_snapshot_invalidation() {
         "an invalidation preceding its target snapshot was accepted"
     );
 }
+
+#[test]
+fn retirement_mailbox_rejects_replaced_request_context() {
+    let mailbox = facade::TraceMailbox::new();
+    let context_a = facade::RetirementTraceContext::new(0x1000, 7, 42).with_subject(0x1000);
+    let context_b = facade::RetirementTraceContext::new(0x2000, 9, 43).with_subject(0x2000);
+    mailbox.store(context_a, 77);
+    assert_eq!(mailbox.load(77), Some(context_a));
+    mailbox.store(context_b, 78);
+    assert_eq!(mailbox.load(77), None);
+    assert_eq!(mailbox.load(78), Some(context_b));
+}
+
+#[test]
+fn retirement_mailbox_never_returns_torn_replacement() {
+    let mailbox = facade::TraceMailbox::new();
+    let context_a = facade::RetirementTraceContext::new(0x1000, 7, 42).with_subject(0x1000);
+    let context_b = facade::RetirementTraceContext::new(0x2000, 9, 43).with_subject(0x2000);
+    std::thread::scope(|scope| {
+        let writer_mailbox = &mailbox;
+        scope.spawn(move || {
+            for index in 0..20_000 {
+                if index % 2 == 0 {
+                    writer_mailbox.store(context_a, 77);
+                } else {
+                    writer_mailbox.store(context_b, 78);
+                }
+            }
+        });
+        let reader_mailbox = &mailbox;
+        scope.spawn(move || {
+            for index in 0..20_000 {
+                let (sequence, expected) = if index % 2 == 0 {
+                    (77, context_a)
+                } else {
+                    (78, context_b)
+                };
+                if let Some(actual) = reader_mailbox.load(sequence) {
+                    assert_eq!(actual, expected, "torn context for sequence {sequence}");
+                }
+            }
+        });
+    });
+}

@@ -357,6 +357,28 @@ pub mod facade {
         frame::PhysAddr(address)
     }
 
+    pub struct TraceMailbox(frame::RetirementTraceMailbox);
+
+    impl TraceMailbox {
+        pub fn new() -> Self {
+            Self(frame::RetirementTraceMailbox::new())
+        }
+
+        pub fn store(&self, context: RetirementTraceContext, sequence: u64) {
+            self.0.store(context, sequence);
+        }
+
+        pub fn load(&self, sequence: u64) -> Option<RetirementTraceContext> {
+            self.0.load(sequence)
+        }
+    }
+
+    impl Default for TraceMailbox {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
     pub fn init(
         hhdm: u64,
         base: u64,

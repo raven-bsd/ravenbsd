@@ -699,10 +699,12 @@ pub(crate) fn current_retirement_trace_context() -> RetirementTraceContext {
     }
 }
 
-/// Interrupt-mailbox representation of an operation context. The pending sequence is published
-/// after these fields and read before them, so a handler never attributes an acknowledgement to
-/// a later operation.
+/// Interrupt-mailbox representation of an operation context and its request sequence. A generation
+/// counter makes replacement detectable without blocking an interrupt handler. Shooters serialize
+/// writers through their active shootdown guard; readers make only a bounded number of attempts.
 pub(crate) struct RetirementTraceMailbox {
+    generation: AtomicU64,
+    sequence: AtomicU64,
     root: AtomicU64,
     incarnation: AtomicU64,
     operation: AtomicU64,
@@ -712,6 +714,8 @@ pub(crate) struct RetirementTraceMailbox {
 impl RetirementTraceMailbox {
     pub(crate) const fn new() -> Self {
         Self {
+            generation: AtomicU64::new(0),
+            sequence: AtomicU64::new(0),
             root: AtomicU64::new(0),
             incarnation: AtomicU64::new(0),
             operation: AtomicU64::new(0),
@@ -719,21 +723,43 @@ impl RetirementTraceMailbox {
         }
     }
 
-    pub(crate) fn store(&self, context: RetirementTraceContext) {
+    pub(crate) fn store(&self, context: RetirementTraceContext, sequence: u64) {
+        // Odd generations denote an in-progress replacement; the second increment publishes all
+        // fields and the request tag together. SeqCst RMWs also order the pending publication.
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.sequence.store(sequence, Ordering::SeqCst);
         self.root.store(context.root, Ordering::SeqCst);
         self.incarnation
             .store(context.incarnation, Ordering::SeqCst);
         self.operation.store(context.operation, Ordering::SeqCst);
         self.subject.store(context.subject, Ordering::SeqCst);
+        self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
-    pub(crate) fn load(&self) -> RetirementTraceContext {
-        RetirementTraceContext {
-            root: self.root.load(Ordering::SeqCst),
-            incarnation: self.incarnation.load(Ordering::SeqCst),
-            operation: self.operation.load(Ordering::SeqCst),
-            subject: self.subject.load(Ordering::SeqCst),
+    /// Read a coherent context only when it belongs to `sequence`. Replacement or an unstable
+    /// generation returns `None` after four immediate attempts; an NMI never waits for a writer.
+    pub(crate) fn load(&self, sequence: u64) -> Option<RetirementTraceContext> {
+        for _ in 0..4 {
+            let generation = self.generation.load(Ordering::SeqCst);
+            if generation & 1 != 0 {
+                continue;
+            }
+            let recorded_sequence = self.sequence.load(Ordering::SeqCst);
+            let context = RetirementTraceContext {
+                root: self.root.load(Ordering::SeqCst),
+                incarnation: self.incarnation.load(Ordering::SeqCst),
+                operation: self.operation.load(Ordering::SeqCst),
+                subject: self.subject.load(Ordering::SeqCst),
+            };
+            if self.generation.load(Ordering::SeqCst) != generation {
+                continue;
+            }
+            if recorded_sequence != sequence {
+                return None;
+            }
+            return Some(context);
         }
+        None
     }
 }
 

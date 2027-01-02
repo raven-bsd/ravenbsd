@@ -1395,6 +1395,25 @@ fn root_target() {
                     core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
                 }
             }
+            if smp::shootdown::test_cross_request_delivery_armed(cpu)
+                && !smp::shootdown::test_cross_request_delivery_observed()
+            {
+                // Admit A's fixed handler and keep IF enabled through A's NMI, B's publication,
+                // the resumed outer handler, and B's own completed delivery.
+                // SAFETY: STI is ring-0 and the matching CLI below restores the parked state only
+                // after every armed cross-request delivery has completed.
+                unsafe {
+                    core::arch::asm!("sti", options(nomem, nostack, preserves_flags));
+                }
+                while !smp::shootdown::test_cross_request_delivery_observed() {
+                    core::hint::spin_loop();
+                }
+                // SAFETY: CLI is ring-0 and restores the parked interrupt-masked state after the
+                // outer fixed handler and both requests' completing handlers have exited.
+                unsafe {
+                    core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+                }
+            }
             if smp::shootdown::test_publication_pause_reached()
                 && !smp::shootdown::test_publication_delivery_observed()
             {
@@ -3407,6 +3426,173 @@ fn test_nested_fixed_nmi_invalidations() {
     kprintln!("km01: nested-fixed-nmi-invalidations ok");
 }
 
+#[cfg(target_arch = "x86_64")]
+fn test_cross_request_delivery_attribution() {
+    use crate::sched::smp::shootdown;
+    if smp::online_cpus() < 2 {
+        fail(740);
+    }
+    shootdown::test_reset_cross_request_delivery();
+    shootdown::test_reset_nested_delivery();
+    shootdown::test_reset_publication_pause();
+    let rw = (prot::READ | prot::WRITE) as u8;
+    let second = USER_BASE.saturating_add(PageSize::Size1G.bytes().saturating_mul(512));
+    let mut space = user_space();
+    if space.map_anonymous(USER_BASE, PAGE, rw).is_err()
+        || space.map_anonymous(second, PAGE, rw).is_err()
+    {
+        fail(741);
+    }
+    let root = space.root().0;
+    let incarnation = space.root_incarnation();
+    let first_tables = table_path(PhysAddr(root), USER_BASE);
+    let second_tables = table_path(PhysAddr(root), second);
+    if first_tables.len() != 3
+        || second_tables.len() != 3
+        || first_tables
+            .iter()
+            .any(|frame| second_tables.contains(frame))
+    {
+        fail(742);
+    }
+    let target = start_root_target(root, incarnation);
+    frame::arm_retirement_trace();
+
+    // A's outer fixed handler pauses before mailbox capture. A's fallback NMI completes the
+    // request, allowing B to replace the mailbox and publish while that outer handler is suspended.
+    let deferred_a = match space.unmap(USER_BASE, PAGE) {
+        Ok(deferred) => deferred,
+        Err(_) => fail(743),
+    };
+    shootdown::test_arm_cross_request_delivery(1);
+    let completed_a = deferred_a.finish();
+    if !completed_a {
+        fail(744);
+    }
+    let deferred_b = match space.unmap(second, PAGE) {
+        Ok(deferred) => deferred,
+        Err(_) => fail(745),
+    };
+    // B's publication releases the outer handler. B's own delivery is gated until that handler
+    // exits, so any stale record is ordered before B's valid response.
+    let completed_b = deferred_b.finish();
+    if !completed_b {
+        fail(746);
+    }
+    wait_until(747, shootdown::test_cross_request_delivery_observed);
+    let observed = shootdown::test_cross_request_delivery_observed();
+
+    let Some(first_subject) = first_tables.first().copied() else {
+        fail(742);
+    };
+    let Some(second_subject) = second_tables.first().copied() else {
+        fail(742);
+    };
+    frame::set_percpu_enabled(false);
+    let first_number = first_subject.0 / PAGE;
+    let reused_a =
+        frame::alloc_contiguous_range(1, 1, first_number, first_number.saturating_add(1));
+    let second_number = second_subject.0 / PAGE;
+    let reused_b =
+        frame::alloc_contiguous_range(1, 1, second_number, second_number.saturating_add(1));
+    frame::set_percpu_enabled(true);
+
+    let mut events = Vec::new();
+    let lost = frame::take_retirement_events(&mut events);
+    let operation_a = events
+        .iter()
+        .find(|event| {
+            event.kind == frame::RetirementEventKind::AllocatorRelease
+                && event.frame == first_subject.0
+        })
+        .map(|event| event.operation)
+        .unwrap_or(0);
+    let operation_b = events
+        .iter()
+        .find(|event| {
+            event.kind == frame::RetirementEventKind::AllocatorRelease
+                && event.frame == second_subject.0
+        })
+        .map(|event| event.operation)
+        .unwrap_or(0);
+    let sequence_a = events
+        .iter()
+        .find(|event| {
+            event.operation == operation_a
+                && event.kind == frame::RetirementEventKind::TargetSnapshot
+                && event.target == 1
+        })
+        .map(|event| event.detail)
+        .unwrap_or(0);
+    let sequence_b = events
+        .iter()
+        .find(|event| {
+            event.operation == operation_b
+                && event.kind == frame::RetirementEventKind::TargetSnapshot
+                && event.target == 1
+        })
+        .map(|event| event.detail)
+        .unwrap_or(0);
+    let validation_a = frame::validate_retirement_operation(&events, operation_a, first_subject.0);
+    let validation_b = frame::validate_retirement_operation(&events, operation_b, second_subject.0);
+    let cross_attribution = events.iter().any(|event| {
+        event.operation == operation_b
+            && event.kind == frame::RetirementEventKind::Invalidation
+            && event.detail == sequence_a
+    });
+    shootdown::test_disarm_cross_request_delivery();
+
+    if !observed {
+        fail(747);
+    }
+    if reused_a.map(|physical| physical.0) != Some(first_subject.0) {
+        fail(748);
+    }
+    if reused_b.map(|physical| physical.0) != Some(second_subject.0) {
+        fail(749);
+    }
+    if operation_a == 0 {
+        fail(750);
+    }
+    if operation_b == 0 {
+        fail(751);
+    }
+    if sequence_a == 0 {
+        fail(752);
+    }
+    if sequence_b == 0 {
+        fail(753);
+    }
+    if sequence_a == sequence_b {
+        fail(754);
+    }
+    if let Err(error) = validation_a {
+        kprintln!("km01: cross-request A error={error} operation={operation_a}");
+        fail(755);
+    }
+    if let Err(error) = validation_b {
+        kprintln!("km01: cross-request B error={error} operation={operation_b}");
+        fail(756);
+    }
+    if cross_attribution {
+        kprintln!("km01: cross-request attribution operation={operation_b} sequence={sequence_a}");
+        fail(757);
+    }
+    if lost != 0 {
+        fail(758);
+    }
+    if frame::free_frame(reused_a.unwrap_or(frame::PhysAddr(first_subject.0))).is_err() {
+        fail(759);
+    }
+    if frame::free_frame(reused_b.unwrap_or(frame::PhysAddr(second_subject.0))).is_err() {
+        fail(760);
+    }
+    stop_root_target(root, &target);
+    drop(space);
+    shootdown::test_reset_cross_request_delivery();
+    kprintln!("km01: cross-request-delivery-attribution ok");
+}
+
 fn test_release_before_ack_negative_control() {
     if smp::online_cpus() < 2 {
         fail(670);
@@ -3687,6 +3873,7 @@ fn monitor() {
     {
         test_pending_delivery_publication_order();
         test_nested_fixed_nmi_invalidations();
+        test_cross_request_delivery_attribution();
     }
     test_partial_root_quarantine_freeslot();
     test_refused_root_teardown();

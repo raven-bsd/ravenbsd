@@ -240,6 +240,7 @@ fn test_publication_pause_point(cpu: usize, sequence: u64) {
 /// between publication and any subsequent snapshot in the rejected ordering.
 fn publish_pending(cpu: usize, sequence: u64) {
     PENDING[cpu].store(sequence, Ordering::SeqCst);
+    test_cross_request_publication_point(cpu, sequence);
     test_publication_pause_point(cpu, sequence);
 }
 
@@ -317,6 +318,110 @@ fn test_nested_delivery_exit(cpu: usize, sequence: u64, nmi: bool, outer_paused:
     }
 }
 
+static TEST_CROSS_ARMED: AtomicBool = AtomicBool::new(false);
+static TEST_CROSS_CPU: AtomicU64 = AtomicU64::new(0);
+static TEST_CROSS_A_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static TEST_CROSS_B_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static TEST_CROSS_OUTER_REACHED: AtomicBool = AtomicBool::new(false);
+static TEST_CROSS_INNER_DONE: AtomicBool = AtomicBool::new(false);
+static TEST_CROSS_OUTER_DONE: AtomicBool = AtomicBool::new(false);
+static TEST_CROSS_B_PUBLISHED: AtomicBool = AtomicBool::new(false);
+static TEST_CROSS_B_DONE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn test_reset_cross_request_delivery() {
+    TEST_CROSS_ARMED.store(false, Ordering::Release);
+    TEST_CROSS_CPU.store(0, Ordering::Release);
+    TEST_CROSS_A_SEQUENCE.store(0, Ordering::Release);
+    TEST_CROSS_B_SEQUENCE.store(0, Ordering::Release);
+    TEST_CROSS_OUTER_REACHED.store(false, Ordering::Release);
+    TEST_CROSS_INNER_DONE.store(false, Ordering::Release);
+    TEST_CROSS_OUTER_DONE.store(false, Ordering::Release);
+    TEST_CROSS_B_PUBLISHED.store(false, Ordering::Release);
+    TEST_CROSS_B_DONE.store(false, Ordering::Release);
+}
+
+pub(crate) fn test_arm_cross_request_delivery(cpu: usize) {
+    test_reset_cross_request_delivery();
+    TEST_CROSS_CPU.store(cpu as u64, Ordering::Release);
+    TEST_CROSS_ARMED.store(true, Ordering::Release);
+}
+
+pub(crate) fn test_disarm_cross_request_delivery() {
+    TEST_CROSS_ARMED.store(false, Ordering::Release);
+}
+
+pub(crate) fn test_cross_request_delivery_armed(cpu: usize) -> bool {
+    TEST_CROSS_ARMED.load(Ordering::Acquire) && TEST_CROSS_CPU.load(Ordering::Acquire) == cpu as u64
+}
+
+pub(crate) fn test_cross_request_delivery_observed() -> bool {
+    TEST_CROSS_OUTER_REACHED.load(Ordering::Acquire)
+        && TEST_CROSS_INNER_DONE.load(Ordering::Acquire)
+        && TEST_CROSS_OUTER_DONE.load(Ordering::Acquire)
+        && TEST_CROSS_B_PUBLISHED.load(Ordering::Acquire)
+        && TEST_CROSS_B_DONE.load(Ordering::Acquire)
+}
+
+fn test_cross_request_pause_point(cpu: usize, sequence: u64, nmi: bool) -> bool {
+    if nmi
+        || !test_cross_request_delivery_armed(cpu)
+        || TEST_CROSS_OUTER_REACHED.load(Ordering::Acquire)
+    {
+        return false;
+    }
+    TEST_CROSS_A_SEQUENCE.store(sequence, Ordering::Release);
+    if TEST_CROSS_OUTER_REACHED.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    while !TEST_CROSS_B_PUBLISHED.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    true
+}
+
+fn test_cross_request_publication_point(cpu: usize, sequence: u64) {
+    if !test_cross_request_delivery_armed(cpu)
+        || !TEST_CROSS_OUTER_REACHED.load(Ordering::Acquire)
+        || TEST_CROSS_A_SEQUENCE.load(Ordering::Acquire) == sequence
+    {
+        return;
+    }
+    TEST_CROSS_B_SEQUENCE.store(sequence, Ordering::Release);
+    TEST_CROSS_B_PUBLISHED.store(true, Ordering::Release);
+}
+
+fn test_cross_request_delivery_gate(cpu: usize, sequence: u64) {
+    if test_cross_request_delivery_armed(cpu)
+        && TEST_CROSS_B_PUBLISHED.load(Ordering::Acquire)
+        && TEST_CROSS_B_SEQUENCE.load(Ordering::Acquire) == sequence
+    {
+        while !TEST_CROSS_OUTER_DONE.load(Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+fn test_cross_request_delivery_exit(cpu: usize, sequence: u64, nmi: bool, outer_paused: bool) {
+    if !test_cross_request_delivery_armed(cpu) {
+        return;
+    }
+    if outer_paused {
+        TEST_CROSS_OUTER_DONE.store(true, Ordering::Release);
+        return;
+    }
+    if nmi
+        && TEST_CROSS_OUTER_REACHED.load(Ordering::Acquire)
+        && TEST_CROSS_A_SEQUENCE.load(Ordering::Acquire) == sequence
+    {
+        TEST_CROSS_INNER_DONE.store(true, Ordering::Release);
+    }
+    if TEST_CROSS_B_PUBLISHED.load(Ordering::Acquire)
+        && TEST_CROSS_B_SEQUENCE.load(Ordering::Acquire) == sequence
+    {
+        TEST_CROSS_B_DONE.store(true, Ordering::Release);
+    }
+}
+
 /// The pending sequence for `cpu`, or zero when no request is published.
 pub fn pending_sequence(cpu: usize) -> u64 {
     PENDING
@@ -327,12 +432,12 @@ pub fn pending_sequence(cpu: usize) -> u64 {
 
 /// Whether `cpu` has completed the requested sequence. Record the shooter's observation before
 /// any caller can act on it; the target records its invalidation before publishing either word.
-fn acked(cpu: usize, sequence: u64) -> bool {
+fn acked(cpu: usize, sequence: u64, trace_context: frame::RetirementTraceContext) -> bool {
     let observed = ACKED[cpu].load(Ordering::SeqCst) == sequence
         || LAST[cpu].load(Ordering::SeqCst) == sequence;
     if observed {
         frame::record_retirement_target_event(
-            RETIREMENT_MAILBOXES[cpu].load(),
+            trace_context,
             frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
             frame::RetirementEventKind::Acknowledgement,
             sequence,
@@ -419,7 +524,7 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
             *slot = target;
         }
         if target {
-            RETIREMENT_MAILBOXES[cpu].store(trace_context);
+            RETIREMENT_MAILBOXES[cpu].store(trace_context, sequence);
             ACKED[cpu].store(0, Ordering::SeqCst);
             // A pending older delivery may read this request as soon as PENDING changes. Record
             // its selected target and sequence first so that delivery cannot precede the snapshot.
@@ -460,6 +565,7 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
                 // The fixed IPI stays pending in the target's local APIC while NMI is blocked
                 // or the target is not running. It is the primary delivery; the NMI is sent
                 // immediately only when the published context cannot take a maskable IPI.
+                test_cross_request_delivery_gate(cpu, sequence);
                 ipi::send_tlb_ipi(cpu);
                 fixed_ipis = fixed_ipis.saturating_add(1);
                 if !takes_fixed_ipi(cpu) {
@@ -486,7 +592,7 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
     while cpu < online {
         if targeted.get(cpu).copied().unwrap_or(false) {
             loop {
-                if acked(cpu, sequence) {
+                if acked(cpu, sequence, trace_context) {
                     break;
                 }
                 if ack_order && !ack_order_stalled {
@@ -517,7 +623,7 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
                 if wait.past_diagnostic(now) {
                     // The target may have acknowledged between the loop condition and this
                     // clock read; re-read before reporting a delay or a timeout.
-                    if acked(cpu, sequence) {
+                    if acked(cpu, sequence, trace_context) {
                         break;
                     }
                     if inject {
@@ -537,7 +643,7 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
                     }
                 }
                 if wait.released(now) {
-                    if acked(cpu, sequence) {
+                    if acked(cpu, sequence, trace_context) {
                         break;
                     }
                     // Terminal failure: the target never acknowledged inside the hold bound.
@@ -610,9 +716,9 @@ fn send_nmi(cpu: usize) {
 /// diagnostic reads. A stale snapshot only costs an early NMI (safe) or the bounded fallback
 /// above; it never skips the completion wait.
 fn takes_fixed_ipi(cpu: usize) -> bool {
-    if test_nested_delivery_armed(cpu) {
-        // Deterministic nested-delivery regression: send the fixed IPI first and let the normal
-        // fallback timer inject the NMI while that fixed handler is paused.
+    if test_nested_delivery_armed(cpu) || test_cross_request_delivery_armed(cpu) {
+        // Deterministic delivery regressions: send the fixed IPI first and let the normal fallback
+        // timer inject the NMI while that fixed handler is paused.
         return true;
     }
     let (state, _, _) = percpu::snapshot(cpu);
@@ -691,8 +797,25 @@ fn handle_ipi_delivery(nmi: bool) -> bool {
     }
     let addr = ADDRESS.load(Ordering::SeqCst);
     let len = LENGTH.load(Ordering::SeqCst);
-    let trace_context = RETIREMENT_MAILBOXES[cpu].load();
+    let cross_outer_paused = test_cross_request_pause_point(cpu, sequence, nmi);
+    let trace_context = RETIREMENT_MAILBOXES[cpu].load(sequence);
     ap_start::flush_range_local(addr, len);
+    // Complete and count the captured hardware flush even when its trace identity became stale.
+    fence(Ordering::SeqCst);
+    FLUSHES[cpu].fetch_add(1, Ordering::SeqCst);
+    let Some(trace_context) = trace_context else {
+        // Replacement is published only after another handler completed this request. Do not
+        // attribute or acknowledge the stale capture under the replacement's operation.
+        test_cross_request_delivery_exit(cpu, sequence, nmi, cross_outer_paused);
+        test_publication_delivery_point(cpu, sequence);
+        return false;
+    };
+    if LAST[cpu].load(Ordering::SeqCst) == sequence {
+        // A nested handler completed the request while this handler was capturing its context.
+        test_cross_request_delivery_exit(cpu, sequence, nmi, cross_outer_paused);
+        test_publication_delivery_point(cpu, sequence);
+        return false;
+    }
     frame::record_retirement_target_event(
         trace_context,
         frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
@@ -701,10 +824,6 @@ fn handle_ipi_delivery(nmi: bool) -> bool {
         cpu as u64,
     );
     let outer_paused = test_nested_delivery_pause_point(cpu, sequence, nmi);
-    // Do not publish the acknowledgement until the architectural invalidation has completed
-    // (Intel SDM Vol. 3A 4.10.4; INVLPG is ordered by the following fence).
-    fence(Ordering::SeqCst);
-    FLUSHES[cpu].fetch_add(1, Ordering::SeqCst);
     // The invalidation record above precedes both completion words. The shooter records its
     // correlated acknowledgement in `acked` before it can return success and release frames.
     LAST[cpu].store(sequence, Ordering::SeqCst);
@@ -712,6 +831,7 @@ fn handle_ipi_delivery(nmi: bool) -> bool {
     LAST_TIME[cpu].store(time::now_ns(), Ordering::SeqCst);
     ACKED[cpu].store(sequence, Ordering::SeqCst);
     test_nested_delivery_exit(cpu, sequence, nmi, outer_paused);
+    test_cross_request_delivery_exit(cpu, sequence, nmi, cross_outer_paused);
     test_publication_delivery_point(cpu, sequence);
     true
 }

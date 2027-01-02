@@ -440,7 +440,7 @@ pub mod shootdown {
             }
             if target {
                 if let Some(mailbox) = RETIREMENT_MAILBOXES.get(cpu) {
-                    mailbox.store(trace_context);
+                    mailbox.store(trace_context, sequence);
                 }
                 if let Some(acked) = ACKED.get(cpu) {
                     acked.store(0, Ordering::SeqCst);
@@ -511,7 +511,7 @@ pub mod shootdown {
                     cpu = cpu.saturating_add(1);
                     continue;
                 };
-                while !acknowledgement_observed(cpu, sequence, acked) {
+                while !acknowledgement_observed(cpu, sequence, trace_context, acked) {
                     let now = time::now_ns();
                     if wait.past_diagnostic(now) && delayed.is_none() {
                         // The target is late. Keep the request published so a target that takes
@@ -575,14 +575,15 @@ pub mod shootdown {
     }
 
     /// Record the shooter's successful observation before the caller can release any frames.
-    fn acknowledgement_observed(cpu: usize, sequence: u64, acked: &AtomicU64) -> bool {
+    fn acknowledgement_observed(
+        cpu: usize,
+        sequence: u64,
+        trace_context: frame::RetirementTraceContext,
+        acked: &AtomicU64,
+    ) -> bool {
         if acked.load(Ordering::SeqCst) != sequence {
             return false;
         }
-        let trace_context = RETIREMENT_MAILBOXES
-            .get(cpu)
-            .map(|mailbox| mailbox.load())
-            .unwrap_or_default();
         frame::record_retirement_target_event(
             trace_context,
             frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
@@ -619,9 +620,17 @@ pub mod shootdown {
         let asid = ROOT_ASID.load(Ordering::SeqCst) as u8;
         let trace_context = RETIREMENT_MAILBOXES
             .get(cpu)
-            .map(|mailbox| mailbox.load())
-            .unwrap_or_default();
+            .and_then(|mailbox| mailbox.load(sequence));
         crate::arch::mmu::tlb_flush_range_asid(start, len, asid);
+        let Some(trace_context) = trace_context else {
+            // The captured flush still completes, but a replacement request must not inherit this
+            // handler's sequence or operation identity.
+            return;
+        };
+        if last.is_some_and(|value| value.load(Ordering::SeqCst) == sequence) {
+            // Another delivery completed the request during context capture; one witness suffices.
+            return;
+        }
         frame::record_retirement_target_event(
             trace_context,
             frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
