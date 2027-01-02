@@ -115,6 +115,74 @@ fn base_journaled_image() -> Vec<u8> {
     ufs.unmount().expect("unmount").data
 }
 
+#[test]
+fn append_reusing_the_committed_tail_survives_every_checkpoint_cut() {
+    // The Pi log ended 1209 bytes into its fourth direct block. Growing the
+    // fragment moves that tail; later allocations can reuse its old address.
+    let prefix = vec![0x58; 3 * 4096 + 1209];
+    let mut base = journaled();
+    let ino = base.create(base.root(), b"messages", 0o644, 0, 0).unwrap();
+    base.write(ino, 0, &prefix).unwrap();
+    base.sync().unwrap();
+    let image = base.into_inner().data;
+    let mut complete = prefix.clone();
+    complete.extend((0..1024).flat_map(|i| [i as u8; 38]));
+    let options = MountOptions { read_only: false };
+    let mut saw_new = false;
+    for cut in 0..128 {
+        let disk = CutDisk::new(image.clone());
+        let writes = disk.writes_handle();
+        let limit = disk.limit_handle();
+        let mut live = Ufs::mount(disk, options).unwrap();
+        let mut pos = prefix.len();
+        for line in complete[prefix.len()..].chunks_exact(38) {
+            assert_eq!(live.write(ino, pos as u64, line).unwrap(), line.len());
+            pos += line.len();
+        }
+        assert_eq!(read_all(&mut live, ino, pos as u64), complete);
+        limit.set(writes.get() + cut);
+        let finished = live.sync().is_ok();
+        let mut disk = VecDisk::new(live.into_inner().into_data());
+        recover(&mut disk, false).unwrap();
+        let mut recovered = Ufs::mount(disk, options).unwrap();
+        let size = recovered.getattr(ino).unwrap().size;
+        let bytes = read_all(&mut recovered, ino, size);
+        assert!(
+            bytes.starts_with(&prefix),
+            "committed tail lost at cut {cut}"
+        );
+        assert!(
+            bytes == prefix || bytes == complete,
+            "partial file at cut {cut}"
+        );
+        if cut == 0 {
+            assert_eq!(bytes.len(), prefix.len());
+        }
+        if finished {
+            assert_eq!(bytes.len(), complete.len());
+            saw_new = true;
+            break;
+        }
+    }
+    assert!(saw_new, "never completed a checkpoint");
+}
+
+#[test]
+fn reused_blocks_can_exceed_one_journal_transaction() {
+    let mut fs = journaled();
+    let ino = fs.create(fs.root(), b"growing", 0o644, 0, 0).unwrap();
+    let size = MIB as usize + 4096;
+    fs.write(ino, 0, &vec![0x31; size]).unwrap();
+    fs.sync().unwrap();
+    fs.truncate(ino, 0).unwrap();
+    let replacement = vec![0x45; size];
+    assert_eq!(fs.write(ino, 0, &replacement).unwrap(), size);
+    fs.fsync(ino).unwrap();
+    let mut reopened = Ufs::mount(fs.into_inner(), MountOptions { read_only: false }).unwrap();
+    assert_eq!(read_all(&mut reopened, ino, size as u64), replacement);
+    reopened.verify_allocation().unwrap();
+}
+
 fn verify_replayed(image: &[u8]) -> (bool, Vec<u8>) {
     let mut ufs = Ufs::mount(
         CutDisk::new(image.to_vec()),
