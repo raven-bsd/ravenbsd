@@ -348,8 +348,9 @@ pub mod facade {
     pub type KernelPhysAddr = frame::PhysAddr;
     pub use frame::{
         FrameRejectionKind, FreeBatchResult, FreeError, RETIREMENT_TRACE_CAPACITY,
-        RejectedFrameBatch, RejectedTableBatch, RetirementEvent, RetirementEventKind,
-        RetirementTraceContext, TableToken,
+        RETIREMENT_TRACE_NO_TARGET, RETIREMENT_TRACE_RANGE_FRAME, RejectedFrameBatch,
+        RejectedTableBatch, RetirementEvent, RetirementEventKind, RetirementTraceContext,
+        TableToken,
     };
 
     pub const fn phys(address: u64) -> KernelPhysAddr {
@@ -409,6 +410,16 @@ pub mod facade {
         detail: u64,
     ) {
         frame::record_retirement_event(context, frame, kind, detail);
+    }
+
+    pub fn record_retirement_target_event(
+        context: RetirementTraceContext,
+        frame: KernelPhysAddr,
+        kind: RetirementEventKind,
+        detail: u64,
+        target: u64,
+    ) {
+        frame::record_retirement_target_event(context, frame, kind, detail, target);
     }
 
     pub fn free_frame(phys: KernelPhysAddr) -> Result<(), FreeError> {

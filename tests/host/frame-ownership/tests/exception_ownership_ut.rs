@@ -354,45 +354,21 @@ fn release_and_reuse_events_keep_operation_identity() {
     assert!(release.sequence < allocation.sequence);
 }
 
-fn ordering_event(sequence: u64, kind: facade::RetirementEventKind) -> facade::RetirementEvent {
-    facade::RetirementEvent {
-        sequence,
-        root: 0x1000,
-        incarnation: 7,
-        operation: 42,
-        frame: 0x2000,
-        cpu: 0,
-        kind,
-        detail: 0,
-        related: 0,
-    }
-}
-
 #[test]
 fn release_before_acknowledgement_mutation_is_rejected() {
-    use facade::RetirementEventKind as Kind;
-    let mut events = vec![
-        ordering_event(1, Kind::ParentUnlink),
-        ordering_event(2, Kind::RemovalPublished),
-        ordering_event(3, Kind::TargetSnapshot),
-        ordering_event(4, Kind::Invalidation),
-        ordering_event(5, Kind::Acknowledgement),
-        ordering_event(6, Kind::ReaderDeparture),
-        ordering_event(7, Kind::AllocatorRelease),
-        ordering_event(8, Kind::Allocation),
-    ];
-    events[7].related = 7;
+    let mut events = correlated_review_stream();
     assert_eq!(
-        facade::validate_retirement_operation(&events, 42, 0x2000),
+        facade::validate_retirement_operation(&events, 42, 8192),
         Ok(())
     );
 
-    // Deliberate negative control: move the real release ahead of the acknowledgement and
-    // reader departure while retaining a linked subsequent allocation.
-    events[6].sequence = 4;
-    events[7].related = 4;
+    // Deliberate negative control: release after invalidation but before the shooter's correlated
+    // acknowledgement and reader departure, while retaining a linked subsequent allocation.
+    events[5].sequence = 8;
+    events[7].sequence = 7;
+    events[8].related = 7;
     assert_eq!(
-        facade::validate_retirement_operation(&events, 42, 0x2000),
+        facade::validate_retirement_operation(&events, 42, 8192),
         Err("release before acknowledgement")
     );
 }
@@ -414,4 +390,102 @@ fn retirement_trace_overflow_is_counted() {
     assert_eq!(lost, 1, "the first record beyond capacity must be counted");
     assert_eq!(events.len(), facade::RETIREMENT_TRACE_CAPACITY);
     assert_eq!(facade::retirement_trace_lost(), 1);
+}
+
+fn review_event(
+    sequence: u64,
+    kind: facade::RetirementEventKind,
+    cpu: u64,
+    target: u64,
+    detail: u64,
+) -> facade::RetirementEvent {
+    let frame = match kind {
+        facade::RetirementEventKind::ParentUnlink
+        | facade::RetirementEventKind::AllocatorRelease
+        | facade::RetirementEventKind::Allocation => 8192,
+        _ => facade::RETIREMENT_TRACE_RANGE_FRAME,
+    };
+    facade::RetirementEvent {
+        sequence,
+        root: 4096,
+        incarnation: 7,
+        operation: 42,
+        frame,
+        cpu,
+        target,
+        kind,
+        detail,
+        related: 0,
+    }
+}
+
+fn correlated_review_stream() -> Vec<facade::RetirementEvent> {
+    use facade::{RETIREMENT_TRACE_NO_TARGET as NO_TARGET, RetirementEventKind as Kind};
+    let mut events = vec![
+        review_event(1, Kind::ParentUnlink, 0, NO_TARGET, 0),
+        review_event(2, Kind::RemovalPublished, 0, NO_TARGET, 0x5000),
+        review_event(3, Kind::Invalidation, 0, NO_TARGET, 0x5000),
+        review_event(4, Kind::TargetSnapshot, 0, 1, 77),
+        review_event(5, Kind::Invalidation, 1, 1, 77),
+        review_event(6, Kind::Acknowledgement, 0, 1, 77),
+        review_event(9, Kind::ReaderDeparture, 0, NO_TARGET, 0),
+        review_event(10, Kind::AllocatorRelease, 0, NO_TARGET, 0),
+        review_event(11, Kind::Allocation, 0, NO_TARGET, 0),
+    ];
+    events[8].related = 10;
+    events
+}
+
+#[test]
+fn validator_accepts_correlated_completion_stream() {
+    assert_eq!(
+        facade::validate_retirement_operation(&correlated_review_stream(), 42, 8192),
+        Ok(())
+    );
+}
+
+#[test]
+fn validator_rejects_missing_target_invalidation() {
+    use facade::RetirementEventKind as Kind;
+    let mut events = correlated_review_stream();
+    events.retain(|event| !(event.kind == Kind::Invalidation && event.cpu == 1));
+    assert!(
+        facade::validate_retirement_operation(&events, 42, 8192).is_err(),
+        "an acknowledgement without target invalidation was accepted"
+    );
+}
+
+#[test]
+fn validator_rejects_unlink_after_acknowledgement() {
+    let mut events = correlated_review_stream();
+    events[0].sequence = 7;
+    assert!(
+        facade::validate_retirement_operation(&events, 42, 8192).is_err(),
+        "unlink after acknowledgement was accepted"
+    );
+}
+
+#[test]
+fn validator_rejects_mismatched_ack_sequence() {
+    use facade::RetirementEventKind as Kind;
+    let mut events = correlated_review_stream();
+    events[5].detail = 78;
+    assert!(
+        facade::validate_retirement_operation(&events, 42, 8192).is_err(),
+        "an acknowledgement for a different mailbox sequence was accepted"
+    );
+    assert_eq!(events[5].kind, Kind::Acknowledgement);
+}
+
+#[test]
+fn validator_rejects_missing_target_response() {
+    use facade::RetirementEventKind as Kind;
+    let mut events = correlated_review_stream();
+    events.insert(4, review_event(5, Kind::TargetSnapshot, 0, 2, 77));
+    events[5].sequence = 6;
+    events[6].sequence = 7;
+    assert!(
+        facade::validate_retirement_operation(&events, 42, 8192).is_err(),
+        "a target with no invalidation or acknowledgement was accepted"
+    );
 }

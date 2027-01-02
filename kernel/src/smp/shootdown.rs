@@ -45,8 +45,9 @@
 //! `SeqCst` before sending the IPI; the handler loads the pending sequence and the range with
 //! `SeqCst`, executes `invlpg`, then stores the acknowledgement with `SeqCst`. The shooter's
 //! acknowledgement/flush-generation load is `SeqCst`, so the flush happens before the page
-//! tables are reused. The handler publishes `LAST` immediately after the invalidation and the
-//! explicit `ACKED` after it; the shooter accepts either as completion.
+//! tables are reused. The handler records target-correlated invalidation before publishing
+//! `LAST` or `ACKED`. The shooter accepts either as completion and records that observation for
+//! the same target and sequence before returning success, so release cannot outrun its evidence.
 //!
 //! # Fault injection
 //!
@@ -188,9 +189,21 @@ pub fn pending_sequence(cpu: usize) -> u64 {
         .unwrap_or(0)
 }
 
-/// Whether `cpu` has completed the requested sequence.
+/// Whether `cpu` has completed the requested sequence. Record the shooter's observation before
+/// any caller can act on it; the target records its invalidation before publishing either word.
 fn acked(cpu: usize, sequence: u64) -> bool {
-    ACKED[cpu].load(Ordering::SeqCst) == sequence || LAST[cpu].load(Ordering::SeqCst) == sequence
+    let observed = ACKED[cpu].load(Ordering::SeqCst) == sequence
+        || LAST[cpu].load(Ordering::SeqCst) == sequence;
+    if observed {
+        frame::record_retirement_target_event(
+            RETIREMENT_MAILBOXES[cpu].load(),
+            frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
+            frame::RetirementEventKind::Acknowledgement,
+            sequence,
+            cpu as u64,
+        );
+    }
+    observed
 }
 
 /// Invalidate `addr..addr + len` on every online CPU, without a known root.
@@ -273,10 +286,11 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
             RETIREMENT_MAILBOXES[cpu].store(trace_context);
             ACKED[cpu].store(0, Ordering::SeqCst);
             PENDING[cpu].store(sequence, Ordering::SeqCst);
-            frame::record_retirement_event(
+            frame::record_retirement_target_event(
                 trace_context,
                 frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
                 frame::RetirementEventKind::TargetSnapshot,
+                sequence,
                 cpu as u64,
             );
         }
@@ -528,25 +542,23 @@ pub fn handle_ipi() -> bool {
     let len = LENGTH.load(Ordering::SeqCst);
     let trace_context = RETIREMENT_MAILBOXES[cpu].load();
     ap_start::flush_range_local(addr, len);
-    frame::record_retirement_event(
+    frame::record_retirement_target_event(
         trace_context,
         frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
         frame::RetirementEventKind::Invalidation,
         sequence,
+        cpu as u64,
     );
     // Do not publish the acknowledgement until the architectural invalidation has completed
     // (Intel SDM Vol. 3A 4.10.4; INVLPG is ordered by the following fence).
     fence(Ordering::SeqCst);
     FLUSHES[cpu].fetch_add(1, Ordering::SeqCst);
+    // The invalidation record above precedes both completion words. The shooter records its
+    // correlated acknowledgement in `acked` before it can return success and release frames.
     LAST[cpu].store(sequence, Ordering::SeqCst);
+    frame::test_ack_signal_pause_point();
     LAST_TIME[cpu].store(time::now_ns(), Ordering::SeqCst);
     ACKED[cpu].store(sequence, Ordering::SeqCst);
-    frame::record_retirement_event(
-        trace_context,
-        frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
-        frame::RetirementEventKind::Acknowledgement,
-        sequence,
-    );
     true
 }
 

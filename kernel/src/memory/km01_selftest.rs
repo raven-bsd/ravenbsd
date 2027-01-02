@@ -3077,6 +3077,78 @@ fn test_retirement_event_ordering() {
     kprintln!("km01: retirement-event-order ok");
 }
 
+fn test_acknowledgement_recording_race() {
+    if smp::online_cpus() < 2 {
+        fail(680);
+    }
+    let rw = (prot::READ | prot::WRITE) as u8;
+    let mut space = user_space();
+    if space.map_anonymous(USER_BASE, PAGE, rw).is_err() {
+        fail(681);
+    }
+    let root = space.root().0;
+    let incarnation = space.root_incarnation();
+    let table_frames = table_path(PhysAddr(root), USER_BASE);
+    if table_frames.len() != 3 {
+        fail(682);
+    }
+    let target = start_root_target(root, incarnation);
+    frame::arm_retirement_trace();
+    let deferred = match space.unmap(USER_BASE, PAGE) {
+        Ok(deferred) => deferred,
+        Err(_) => fail(683),
+    };
+    frame::test_arm_ack_signal_pause(1);
+    let completed = deferred.finish();
+    wait_until(684, frame::test_ack_signal_pause_reached);
+
+    // The shooter has returned from finish() while the target is paused immediately after its
+    // first completion store. Force exact-frame reuse and drain before allowing the target handler
+    // to return, so a late handler record cannot hide completion that outran its evidence.
+    let Some(subject) = table_frames.first().copied() else {
+        frame::test_resume_ack_signal();
+        fail(682);
+    };
+    let frame_number = subject.0 / PAGE;
+    frame::set_percpu_enabled(false);
+    let reused = frame::alloc_contiguous_range(1, 1, frame_number, frame_number.saturating_add(1));
+    frame::set_percpu_enabled(true);
+    let mut events = Vec::new();
+    let lost = frame::take_retirement_events(&mut events);
+    let operation = events
+        .iter()
+        .find(|event| {
+            event.kind == frame::RetirementEventKind::AllocatorRelease && event.frame == subject.0
+        })
+        .map(|event| event.operation)
+        .unwrap_or(0);
+    let validation = frame::validate_retirement_operation(&events, operation, subject.0);
+    frame::test_resume_ack_signal();
+
+    if !completed {
+        fail(685);
+    }
+    if reused.map(|physical| physical.0) != Some(subject.0) {
+        fail(686);
+    }
+    if operation == 0 {
+        fail(687);
+    }
+    if let Err(error) = validation {
+        kprintln!("km01: ack-recording-race error={error} operation={operation}");
+        fail(688);
+    }
+    if lost != 0 {
+        fail(689);
+    }
+    if frame::free_frame(reused.unwrap_or(frame::PhysAddr(subject.0))).is_err() {
+        fail(690);
+    }
+    stop_root_target(root, &target);
+    drop(space);
+    kprintln!("km01: acknowledgement-recording-race ok");
+}
+
 fn test_release_before_ack_negative_control() {
     if smp::online_cpus() < 2 {
         fail(670);
@@ -3352,6 +3424,7 @@ fn monitor() {
     test_heap_rollback_ownership();
     test_remote_completion();
     test_retirement_event_ordering();
+    test_acknowledgement_recording_race();
     test_partial_root_quarantine_freeslot();
     test_refused_root_teardown();
     test_release_rejection_batch_quarantine();

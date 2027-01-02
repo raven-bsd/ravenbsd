@@ -95,6 +95,9 @@ regex = 'km01 +active-root-retention ok spaces=1 retire_ack=1 post_ack=1$'
 regex = 'km01 +retirement-event-order ok$'
 
 [[expect]]
+regex = 'km01 +acknowledgement-recording-race ok$'
+
+[[expect]]
 regex = 'km01 +partial-root-quarantine ok tables=4$'
 
 [[expect]]

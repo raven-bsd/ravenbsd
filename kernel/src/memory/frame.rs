@@ -565,6 +565,7 @@ pub struct RetirementTraceContext {
 }
 
 pub const RETIREMENT_TRACE_RANGE_FRAME: u64 = u64::MAX;
+pub const RETIREMENT_TRACE_NO_TARGET: u64 = u64::MAX;
 
 impl Default for RetirementTraceContext {
     fn default() -> Self {
@@ -744,6 +745,7 @@ pub enum RetirementEventKind {
     RemovalPublished,
     TargetSnapshot,
     Invalidation,
+    /// The shooter's accepted observation; `cpu` is the observer and `target` the responder.
     Acknowledgement,
     ReaderDeparture,
     AllocatorRelease,
@@ -761,6 +763,8 @@ pub struct RetirementEvent {
     pub operation: u64,
     pub frame: u64,
     pub cpu: u64,
+    /// Target CPU for target-correlated events, or RETIREMENT_TRACE_NO_TARGET.
+    pub target: u64,
     pub kind: RetirementEventKind,
     pub detail: u64,
     /// Sequence of the release linked to a subsequent allocation, when known.
@@ -776,6 +780,7 @@ impl Default for RetirementEvent {
             operation: 0,
             frame: 0,
             cpu: 0,
+            target: RETIREMENT_TRACE_NO_TARGET,
             kind: RetirementEventKind::Unknown,
             detail: 0,
             related: 0,
@@ -802,6 +807,7 @@ impl RetirementEventSlot {
                 operation: 0,
                 frame: 0,
                 cpu: 0,
+                target: RETIREMENT_TRACE_NO_TARGET,
                 kind: RetirementEventKind::Unknown,
                 detail: 0,
                 related: 0,
@@ -846,6 +852,18 @@ pub(crate) fn record_retirement_event(
     kind: RetirementEventKind,
     detail: u64,
 ) {
+    record_retirement_target_event(context, frame, kind, detail, RETIREMENT_TRACE_NO_TARGET);
+}
+
+/// Record an event correlated with a target CPU. Target snapshots and their responses carry the
+/// mailbox sequence in `detail`; the shooter's local invalidation uses the no-target form above.
+pub(crate) fn record_retirement_target_event(
+    context: RetirementTraceContext,
+    frame: PhysAddr,
+    kind: RetirementEventKind,
+    detail: u64,
+    target: u64,
+) {
     if !RETIREMENT_TRACE_ENABLED.load(Ordering::Acquire) {
         return;
     }
@@ -888,6 +906,7 @@ pub(crate) fn record_retirement_event(
                 frame.0
             },
             cpu: crate::sched::smp::percpu::this_cpu() as u64,
+            target,
             kind,
             detail,
             related: 0,
@@ -935,6 +954,46 @@ pub(crate) fn retirement_trace_enabled() -> bool {
 
 pub(crate) fn retirement_trace_lost() -> u64 {
     RETIREMENT_TRACE_LOST.load(Ordering::Acquire)
+}
+
+/// One-shot live regression gate immediately after a target publishes shootdown completion.
+/// The handler remains outside the trace producer section while paused, so the shooter can drain
+/// the evidence that was visible when completion became observable.
+static TEST_ACK_SIGNAL_PAUSE_ARMED: AtomicBool = AtomicBool::new(false);
+static TEST_ACK_SIGNAL_PAUSE_CPU: AtomicU64 = AtomicU64::new(0);
+static TEST_ACK_SIGNAL_PAUSE_REACHED: AtomicBool = AtomicBool::new(false);
+static TEST_ACK_SIGNAL_PAUSE_RESUME: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn test_arm_ack_signal_pause(cpu: usize) {
+    TEST_ACK_SIGNAL_PAUSE_CPU.store(cpu as u64, Ordering::Release);
+    TEST_ACK_SIGNAL_PAUSE_REACHED.store(false, Ordering::Release);
+    TEST_ACK_SIGNAL_PAUSE_RESUME.store(false, Ordering::Release);
+    TEST_ACK_SIGNAL_PAUSE_ARMED.store(true, Ordering::Release);
+}
+
+pub(crate) fn test_ack_signal_pause_point() {
+    if !RETIREMENT_TRACE_ENABLED.load(Ordering::Acquire)
+        || !TEST_ACK_SIGNAL_PAUSE_ARMED.load(Ordering::Acquire)
+        || crate::sched::smp::percpu::this_cpu() as u64
+            != TEST_ACK_SIGNAL_PAUSE_CPU.load(Ordering::Acquire)
+    {
+        return;
+    }
+    if TEST_ACK_SIGNAL_PAUSE_ARMED.swap(false, Ordering::AcqRel) {
+        TEST_ACK_SIGNAL_PAUSE_REACHED.store(true, Ordering::Release);
+        while !TEST_ACK_SIGNAL_PAUSE_RESUME.load(Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+pub(crate) fn test_ack_signal_pause_reached() -> bool {
+    TEST_ACK_SIGNAL_PAUSE_REACHED.load(Ordering::Acquire)
+}
+
+pub(crate) fn test_resume_ack_signal() {
+    TEST_ACK_SIGNAL_PAUSE_RESUME.store(true, Ordering::Release);
+    TEST_ACK_SIGNAL_PAUSE_ARMED.store(false, Ordering::Release);
 }
 
 /// Drain and decode events on the cold test path. Allocation events are linked to the latest
@@ -1033,12 +1092,11 @@ pub(crate) fn validate_retirement_operation(
     if release.incarnation == 0 {
         return Err("missing root incarnation");
     }
-    let mut last_publication = None;
-    let mut last_target = None;
-    let mut last_invalidation = None;
-    let mut last_acknowledgement = None;
-    let mut last_reader = None;
-    let mut parent_unlink = None;
+
+    let mut publication = None;
+    let mut reader = None;
+    let mut unlink = None;
+    let mut shooter = None;
     for event in events {
         if event.operation != operation {
             continue;
@@ -1048,50 +1106,127 @@ pub(crate) fn validate_retirement_operation(
         }
         match event.kind {
             RetirementEventKind::RemovalPublished => {
-                retirement_trace_later(&mut last_publication, event.sequence);
-            }
-            RetirementEventKind::TargetSnapshot => {
-                retirement_trace_later(&mut last_target, event.sequence);
-            }
-            RetirementEventKind::Invalidation => {
-                retirement_trace_later(&mut last_invalidation, event.sequence);
-            }
-            RetirementEventKind::Acknowledgement => {
-                retirement_trace_later(&mut last_acknowledgement, event.sequence);
+                retirement_trace_later(&mut publication, event.sequence);
             }
             RetirementEventKind::ReaderDeparture => {
-                retirement_trace_later(&mut last_reader, event.sequence);
+                retirement_trace_later(&mut reader, event.sequence);
             }
             RetirementEventKind::ParentUnlink if event.frame == frame => {
-                retirement_trace_later(&mut parent_unlink, event.sequence);
+                retirement_trace_later(&mut unlink, event.sequence);
+            }
+            RetirementEventKind::TargetSnapshot => {
+                if shooter.is_some_and(|cpu| cpu != event.cpu) {
+                    return Err("conflicting shooter CPU");
+                }
+                shooter = Some(event.cpu);
             }
             _ => {}
         }
     }
-    let publication = last_publication.ok_or("missing removal publication")?;
-    let target = last_target.ok_or("missing target snapshot")?;
-    let invalidation = last_invalidation.ok_or("missing invalidation")?;
-    let acknowledgement = last_acknowledgement.ok_or("missing acknowledgement")?;
-    let reader = last_reader.ok_or("missing software-reader departure")?;
-    let unlink = parent_unlink.ok_or("missing parent unlink")?;
-    if publication >= target {
-        return Err("publication follows target snapshot");
+    let publication = publication.ok_or("missing removal publication")?;
+    let reader = reader.ok_or("missing software-reader departure")?;
+    let unlink = unlink.ok_or("missing parent unlink")?;
+    let shooter = shooter.ok_or("missing target snapshot")?;
+    if unlink >= publication {
+        return Err("unlink after publication");
     }
-    if target >= acknowledgement || invalidation >= acknowledgement {
-        return Err("acknowledgement precedes invalidation or target snapshot");
+    if publication >= reader {
+        return Err("reader departure precedes publication");
     }
-    if unlink >= release.sequence {
-        return Err("release precedes parent unlink");
+
+    // The shooter's local invalidation has no target. Remote responses always carry their target
+    // CPU, so a local event cannot satisfy a missing remote invalidation.
+    let mut local_invalidation = None;
+    for event in events {
+        if event.operation == operation
+            && event.kind == RetirementEventKind::Invalidation
+            && event.target == RETIREMENT_TRACE_NO_TARGET
+            && event.cpu == shooter
+        {
+            retirement_trace_later(&mut local_invalidation, event.sequence);
+        }
     }
-    if release.sequence <= acknowledgement {
-        return Err("release before acknowledgement");
+    let local_invalidation = local_invalidation.ok_or("missing shooter invalidation")?;
+    if publication >= local_invalidation {
+        return Err("shooter invalidation precedes publication");
     }
-    if release.sequence <= invalidation {
+
+    for snapshot in events {
+        if snapshot.operation != operation || snapshot.kind != RetirementEventKind::TargetSnapshot {
+            continue;
+        }
+        if snapshot.target == RETIREMENT_TRACE_NO_TARGET {
+            return Err("target snapshot missing CPU identity");
+        }
+        if snapshot.detail == 0 {
+            return Err("target snapshot missing request sequence");
+        }
+        if snapshot.sequence <= publication {
+            return Err("target snapshot precedes publication");
+        }
+        if snapshot.sequence <= local_invalidation {
+            return Err("target snapshot precedes shooter invalidation");
+        }
+
+        let mut invalidation = None;
+        let mut acknowledgement = None;
+        for event in events {
+            if event.operation != operation || event.target != snapshot.target {
+                continue;
+            }
+            match event.kind {
+                RetirementEventKind::TargetSnapshot => {
+                    if event.detail != snapshot.detail {
+                        return Err("conflicting target request sequences");
+                    }
+                }
+                RetirementEventKind::Invalidation => {
+                    if event.cpu != snapshot.target {
+                        return Err("target invalidation CPU mismatch");
+                    }
+                    if event.detail != snapshot.detail {
+                        return Err("mismatched target request sequence");
+                    }
+                    if event.sequence <= snapshot.sequence {
+                        return Err("target invalidation precedes snapshot");
+                    }
+                    if invalidation.replace(event.sequence).is_some() {
+                        return Err("duplicate target invalidation");
+                    }
+                }
+                RetirementEventKind::Acknowledgement => {
+                    if event.cpu != shooter {
+                        return Err("acknowledgement observer CPU mismatch");
+                    }
+                    if event.detail != snapshot.detail {
+                        return Err("mismatched target request sequence");
+                    }
+                    if event.sequence <= snapshot.sequence {
+                        return Err("target acknowledgement precedes snapshot");
+                    }
+                    if acknowledgement.replace(event.sequence).is_some() {
+                        return Err("duplicate target acknowledgement");
+                    }
+                }
+                _ => {}
+            }
+        }
+        let invalidation = invalidation.ok_or("missing target invalidation")?;
+        let acknowledgement = acknowledgement.ok_or("missing target acknowledgement")?;
+        if invalidation >= acknowledgement {
+            return Err("target acknowledgement precedes invalidation");
+        }
+        if release.sequence <= acknowledgement {
+            return Err("release before acknowledgement");
+        }
+    }
+    if release.sequence <= local_invalidation {
         return Err("release before invalidation");
     }
     if release.sequence <= reader {
         return Err("release before software-reader departure");
     }
+
     let mut reused = false;
     for event in events {
         if event.kind == RetirementEventKind::Allocation

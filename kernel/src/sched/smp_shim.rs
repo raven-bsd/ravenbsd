@@ -448,10 +448,11 @@ pub mod shootdown {
                 if let Some(pending) = PENDING.get(cpu) {
                     pending.store(sequence, Ordering::SeqCst);
                 }
-                frame::record_retirement_event(
+                frame::record_retirement_target_event(
                     trace_context,
                     frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
                     frame::RetirementEventKind::TargetSnapshot,
+                    sequence,
                     cpu as u64,
                 );
             }
@@ -508,7 +509,7 @@ pub mod shootdown {
                     cpu = cpu.saturating_add(1);
                     continue;
                 };
-                while acked.load(Ordering::SeqCst) != sequence {
+                while !acknowledgement_observed(cpu, sequence, acked) {
                     let now = time::now_ns();
                     if wait.past_diagnostic(now) && delayed.is_none() {
                         // The target is late. Keep the request published so a target that takes
@@ -571,6 +572,25 @@ pub mod shootdown {
         ))
     }
 
+    /// Record the shooter's successful observation before the caller can release any frames.
+    fn acknowledgement_observed(cpu: usize, sequence: u64, acked: &AtomicU64) -> bool {
+        if acked.load(Ordering::SeqCst) != sequence {
+            return false;
+        }
+        let trace_context = RETIREMENT_MAILBOXES
+            .get(cpu)
+            .map(|mailbox| mailbox.load())
+            .unwrap_or_default();
+        frame::record_retirement_target_event(
+            trace_context,
+            frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
+            frame::RetirementEventKind::Acknowledgement,
+            sequence,
+            cpu as u64,
+        );
+        true
+    }
+
     /// Handle the TLB SGI on this CPU: invalidate the published range and acknowledge it.
     pub fn handle_ipi() {
         let cpu = crate::sched::smp::percpu::this_cpu();
@@ -600,29 +620,27 @@ pub mod shootdown {
             .map(|mailbox| mailbox.load())
             .unwrap_or_default();
         crate::arch::mmu::tlb_flush_range_asid(start, len, asid);
-        frame::record_retirement_event(
+        frame::record_retirement_target_event(
             trace_context,
             frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
             frame::RetirementEventKind::Invalidation,
             sequence,
+            cpu as u64,
         );
         // Acknowledge only after TLBI completion (DSB ISH + ISB inside the flush helper).
         core::sync::atomic::fence(Ordering::SeqCst);
         if let Some(counter) = FLUSHES.get(cpu) {
             counter.fetch_add(1, Ordering::SeqCst);
         }
+        // The invalidation record above precedes completion. The shooter records its correlated
+        // acknowledgement in `acknowledgement_observed` before returning success.
         if let Some(slot) = last {
             slot.store(sequence, Ordering::SeqCst);
         }
         if let Some(acked) = ACKED.get(cpu) {
             acked.store(sequence, Ordering::SeqCst);
         }
-        frame::record_retirement_event(
-            trace_context,
-            frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
-            frame::RetirementEventKind::Acknowledgement,
-            sequence,
-        );
+        frame::test_ack_signal_pause_point();
     }
 
     /// Number of TLB SGIs handled by `cpu` (diagnostics and the SMP selftest).
