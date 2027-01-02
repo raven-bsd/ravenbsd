@@ -1635,7 +1635,7 @@ impl UserAddressSpace {
     /// Fresh read/write pages are allocated, zeroed and installed in bounded
     /// [`ANON_BATCH_PAGES`] transactions: one allocator lock window and one range publication per
     /// batch, with the whole range rolled back if any batch fails. A `PROT_NONE` reservation keeps
-    /// the per-page path because its user-seeded leaf is narrowed after installation.
+    /// the per-page path because its ancestors and leaf have different privilege requirements.
     pub fn map_anonymous(&mut self, vaddr: u64, len: u64, prot: u8) -> Result<(), Errno> {
         let pages = pages_in(len)?;
         let pages_usize = usize::try_from(pages).map_err(|_| Errno::ENOMEM)?;
@@ -1751,7 +1751,9 @@ impl UserAddressSpace {
             failure = Some(Errno::ENOMEM);
         }
         if let Some(error) = failure {
-            let prior_pages = mapped / PAGE_SIZE;
+            // `mapped` counts leaves, not bytes. Keep it in pages until the fence length is
+            // constructed so a failure after the first 64-page batch fences the right prefix.
+            let prior_pages = mapped;
             if !mapped_frames.is_empty() {
                 let (rollback_freed, rollback_incomplete, rollback_unresolved) =
                     self.rollback_anonymous_frames(vaddr, &mapped_frames);
@@ -1850,8 +1852,8 @@ impl UserAddressSpace {
     ///
     /// The requested range must lie inside the verified boot witness. A fresh range is installed
     /// in bounded 4 KiB batches, each published with one range invalidation; the batch is only for
-    /// previously unmapped leaves. `PROT_NONE` keeps the seeding path because its supervisor leaf
-    /// has to be narrowed after the user table exists.
+    /// previously unmapped leaves. `PROT_NONE` keeps the direct per-page path so its user-
+    /// traversable ancestors and supervisor-only leaf are published together.
     pub fn map_initfs(
         &mut self,
         vaddr: u64,
@@ -1875,11 +1877,10 @@ impl UserAddressSpace {
         let mut batches = 0u64;
         let mut failure = None;
         let mut incomplete_rollback = false;
-        let mut failed_installed = false;
         if let Ok(mut mapper) = self.aspace.mapper() {
             if prot == 0 {
-                // A `PROT_NONE` reservation seeds a user-owned leaf and narrows it afterwards,
-                // which is two publishes per page and cannot use the fresh batch.
+                // A `PROT_NONE` reservation needs user-traversable ancestors but a supervisor-only
+                // leaf, so it uses the direct per-page path rather than the fresh batch.
                 while mapped < pages {
                     let Some(virt) =
                         VirtAddr::new(vaddr.saturating_add(mapped.saturating_mul(PAGE_SIZE)))
@@ -1903,9 +1904,8 @@ impl UserAddressSpace {
                             mapped = mapped.saturating_add(1);
                             batches = batches.saturating_add(1);
                         }
-                        Err(page_failure) => {
-                            failed_installed = page_failure.installed;
-                            failure = Some(map_errno(page_failure.error));
+                        Err(error) => {
+                            failure = Some(map_errno(error));
                             break;
                         }
                     }
@@ -1969,11 +1969,11 @@ impl UserAddressSpace {
             failure = Some(Errno::ENOMEM);
         }
         if let Some(error) = failure {
-            let rollback_pages = mapped.saturating_add(u64::from(failed_installed));
+            let rollback_pages = mapped;
             if !incomplete_rollback && !self.rollback_foreign(vaddr, rollback_pages) {
                 incomplete_rollback = true;
             }
-            if incomplete_rollback && failed_installed && rollback_pages > 0 {
+            if incomplete_rollback && rollback_pages > 0 {
                 let prefix_len = rollback_pages.saturating_mul(PAGE_SIZE);
                 if self.vmas.remove(vaddr, len).is_err()
                     || self
@@ -2103,9 +2103,9 @@ impl UserAddressSpace {
                             writable_pages.push(object_page);
                         }
                     }
-                    Err(page_failure) => {
-                        attempted = page.saturating_add(u64::from(page_failure.installed));
-                        failure = Some(map_errno(page_failure.error));
+                    Err(error) => {
+                        attempted = page;
+                        failure = Some(map_errno(error));
                         break;
                     }
                 }
@@ -2115,8 +2115,7 @@ impl UserAddressSpace {
             failure = Some(Errno::ENOMEM);
         }
         if let Some(error) = failure {
-            // Include the failed slot when a seed leaf was installed before narrowing failed;
-            // otherwise only pages processed before the failed slot can hold leaves.
+            // Only pages processed before the failed slot can hold leaves installed by this call.
             if self.rollback_foreign(vaddr, attempted) {
                 for object_page in writable_pages {
                     object.writable_alias_unmapped(object_page);
@@ -2305,14 +2304,8 @@ impl UserAddressSpace {
                 // The old executable page is read-only and the target has no thread, so its
                 // frame is owned by the image object, not by a private copy this space must free.
                 let _ = mapper.unmap(virt);
-                if let Err(failure) =
-                    map_user_page(&mut mapper, virt, PhysAddr(physical), prot, flags)
-                {
-                    if failure.installed && mapper.unmap(virt).is_err() {
-                        crate::arch::halt();
-                    }
-                    return Err(map_errno(failure.error));
-                }
+                map_user_page(&mut mapper, virt, PhysAddr(physical), prot, flags)
+                    .map_err(map_errno)?;
                 page = page.saturating_add(1);
             }
         }
@@ -2587,18 +2580,15 @@ impl UserAddressSpace {
                 if mode == MapInherit::ZeroOnFork {
                     let physical = frame::alloc_zeroed_frame().ok_or(Errno::ENOMEM)?;
                     let flags = leaf_flags(vma.prot(), vma.prot() & (prot::WRITE as u8) != 0);
-                    if let Err(failure) = map_user_page(
+                    if let Err(error) = map_user_page(
                         &mut child_mapper,
                         virt,
                         PhysAddr(physical.0),
                         vma.prot(),
                         flags,
                     ) {
-                        let clear = !failure.installed || child_mapper.unmap(virt).is_ok();
-                        if clear {
-                            let _ = frame::free_frame(physical);
-                        }
-                        return Err(map_errno(failure.error));
+                        let _ = frame::free_frame(physical);
+                        return Err(map_errno(error));
                     }
                     page = page.saturating_add(1);
                     continue;
@@ -2651,18 +2641,17 @@ impl UserAddressSpace {
                     }
                     shared_pages = shared_pages.saturating_add(1);
                 }
-                if let Err(failure) = map_user_page(
+                if let Err(error) = map_user_page(
                     &mut child_mapper,
                     virt,
                     PhysAddr(physical.0),
                     vma.prot(),
                     leaf_flags(vma.prot(), writable),
                 ) {
-                    let clear = !failure.installed || child_mapper.unmap(virt).is_ok();
-                    if private && clear {
+                    if private {
                         frame::release_shared(frame::PhysAddr(physical.0));
                     }
-                    return Err(map_errno(failure.error));
+                    return Err(map_errno(error));
                 }
                 if let Some((object, object_page)) = pager_alias {
                     object.writable_alias_mapped(object_page);
@@ -3141,16 +3130,15 @@ impl UserAddressSpace {
                             );
                             continue;
                         };
-                        if let Err(failure) = map_user_page(
+                        if map_user_page(
                             &mut mapper,
                             virt,
                             PhysAddr(page.physical),
                             segment.prot,
                             page.flags,
-                        ) {
-                            if failure.installed {
-                                let _ = mapper.unmap(virt);
-                            }
+                        )
+                        .is_err()
+                        {
                             crate::kprintln!(
                                 "file-replace: restore leaf failed start={:#x} offset={:#x}",
                                 segment.start,
@@ -3726,14 +3714,11 @@ impl UserAddressSpace {
             };
             let flags = leaf_flags(vma.prot(), writable_vma);
             let mut mapper = self.aspace.mapper().map_err(map_errno)?;
-            if let Err(failure) =
+            if let Err(error) =
                 map_user_page(&mut mapper, virt, PhysAddr(new_frame.0), vma.prot(), flags)
             {
-                let clear = !failure.installed || mapper.unmap(virt).is_ok();
-                if clear {
-                    let _ = frame::free_frame(new_frame);
-                }
-                return Err(FaultError::Errno(map_errno(failure.error)));
+                let _ = frame::free_frame(new_frame);
+                return Err(FaultError::Errno(map_errno(error)));
             }
             self.bump_generation();
             return Ok((Some((page, PAGE_SIZE)), true));
@@ -3885,24 +3870,12 @@ impl UserAddressSpace {
             }
             Some(_) => {
                 let _ = mapper.unmap(virt);
-                if let Err(failure) =
-                    map_user_page(&mut mapper, virt, PhysAddr(physical), vma.prot(), flags)
-                {
-                    if failure.installed {
-                        let _ = mapper.unmap(virt);
-                    }
-                    return Err(map_errno(failure.error));
-                }
+                map_user_page(&mut mapper, virt, PhysAddr(physical), vma.prot(), flags)
+                    .map_err(map_errno)?;
             }
             None => {
-                if let Err(failure) =
-                    map_user_page(&mut mapper, virt, PhysAddr(physical), vma.prot(), flags)
-                {
-                    if failure.installed {
-                        let _ = mapper.unmap(virt);
-                    }
-                    return Err(map_errno(failure.error));
-                }
+                map_user_page(&mut mapper, virt, PhysAddr(physical), vma.prot(), flags)
+                    .map_err(map_errno)?;
             }
         }
         if mapping.grant.is_some() {
@@ -5751,61 +5724,21 @@ pub fn user_range_user_accessible(root: u64, address: u64, length: u64) -> bool 
     paging::user_range_user_accessible_walk(root, address, length)
 }
 
-/// Failure of [`map_user_page`], distinguishing a failed installation from a failed narrowing
-/// after the seed leaf was already installed.
-#[derive(Clone, Copy, Debug)]
-struct UserPageFailure {
-    error: MapError,
-    /// True when the failed call may still own an installed leaf at this slot.
-    installed: bool,
-}
-
-/// Map one 4 KiB user leaf, seeding the intermediate tables as user-owned for `PROT_NONE`.
-///
-/// The mapper derives the user bit of every intermediate table from the flags of the *first*
-/// mapping under it. A reservation therefore has to be created with a user leaf and narrowed to
-/// supervisor-only afterwards; otherwise a later `PROTECT` could change the leaf but the user
-/// access would still stop at a supervisor-only table. A failure after installation reports that
-/// the slot may still be installed so the caller rolls it back as part of its transaction.
+/// Map one 4 KiB user leaf. Ancestor tables are user-traversable even when the leaf itself is
+/// supervisor-only, allowing a later `PROTECT` to make the reservation accessible. In particular,
+/// never publish a readable seed and narrow it afterwards: a peer CPU could cache that seed.
 fn map_user_page(
     mapper: &mut AddressSpaceMapper<'_>,
     virt: VirtAddr,
     physical: PhysAddr,
     prot: u8,
     flags: PageFlags,
-) -> Result<(), UserPageFailure> {
-    let seed = if prot == 0 {
-        PageFlags::user_ro()
+) -> Result<(), MapError> {
+    if prot == 0 {
+        mapper.map_with_user_tables(virt, physical, none_leaf_flags(), PageSize::Size4K)
     } else {
-        flags
-    };
-    mapper
-        .map(virt, physical, seed, PageSize::Size4K)
-        .map_err(|error| UserPageFailure {
-            error,
-            installed: false,
-        })?;
-    if prot == 0
-        && let Err(error) = mapper.protect(virt, none_leaf_flags())
-    {
-        // The seed is installed. Enforce the requested supervisor-only protection before
-        // returning if a transient narrowing failure clears; otherwise remove the leaf. If
-        // neither can be proven, fail-stop rather than leave a user-readable seed.
-        if mapper.protect(virt, none_leaf_flags()).is_ok() {
-            return Err(UserPageFailure {
-                error,
-                installed: true,
-            });
-        }
-        if mapper.unmap(virt).is_ok() {
-            return Err(UserPageFailure {
-                error,
-                installed: false,
-            });
-        }
-        crate::arch::halt();
+        mapper.map(virt, physical, flags, PageSize::Size4K)
     }
-    Ok(())
 }
 
 fn initfs_physical_range() -> Option<(u64, u64)> {

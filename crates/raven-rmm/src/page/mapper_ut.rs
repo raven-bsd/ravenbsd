@@ -511,6 +511,40 @@ fn live_unmap_and_protect_keep_the_per_page_invalidation() {
 }
 
 #[test]
+fn supervisor_leaf_with_user_tables_is_published_once() {
+    let mut harness = Harness::new(128);
+    let address = virt(0x0000_0000_5000_0000);
+    let flags = PageFlags::from_bits(crate::page::PRESENT | crate::page::NO_EXECUTE);
+    harness
+        .with(|mapper| mapper.map_with_user_tables(address, phys(20), flags, PageSize::Size4K))
+        .expect("direct supervisor-only mapping");
+
+    assert_eq!(harness.tlb.pages.as_slice(), &[address.data()]);
+    assert!(harness.tlb.ranges.is_empty());
+    let (physical, leaf_flags, _) = harness
+        .with(|mapper| mapper.translate(address))
+        .expect("published leaf");
+    assert_eq!(physical, phys(20));
+    assert!(leaf_flags.is_present());
+    assert!(!leaf_flags.is_user());
+
+    // x86-64 derives ancestor U/S bits from the first leaf. Check every published ancestor
+    // explicitly: a supervisor-only leaf must not make a later user PROTECT unreachable.
+    let mut table = PageTable::new(harness.root, 3);
+    for level in (0..4).rev() {
+        let entry = table
+            .entry_acquire(&harness.phys, table.index_of(address))
+            .expect("table entry");
+        if level == 0 {
+            assert_eq!(entry.raw() & crate::page::USER, 0);
+        } else {
+            assert_ne!(entry.raw() & crate::page::USER, 0, "level {level}");
+            table = PageTable::new(entry.address(), level - 1);
+        }
+    }
+}
+
+#[test]
 fn unmap_range_removes_every_leaf_and_publishes_once() {
     let mut harness = Harness::new(128);
     let address = virt(0x0000_0000_6800_0000);

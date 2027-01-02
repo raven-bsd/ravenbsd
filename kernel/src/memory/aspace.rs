@@ -54,6 +54,17 @@ impl<'a> AddressSpaceMapper<'a> {
         self.inner.map(virt, phys, flags, size)
     }
 
+    /// Publish a leaf with user-traversable ancestors, independently of the leaf privilege.
+    pub fn map_with_user_tables(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        flags: PageFlags,
+        size: PageSize,
+    ) -> Result<(), MapError> {
+        self.inner.map_with_user_tables(virt, phys, flags, size)
+    }
+
     /// Unmap one leaf without detaching empty intermediate tables.
     pub fn unmap(&mut self, virt: VirtAddr) -> Result<PhysAddr, MapError> {
         self.inner.unmap(virt)

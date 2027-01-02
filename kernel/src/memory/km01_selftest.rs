@@ -2210,49 +2210,18 @@ fn preinstall_user_leaf(
 }
 
 fn test_prot_none_rollback_ownership() {
-    // A) A protection-narrowing failure after the seed leaf was installed must roll back the
-    // current slot; dropping the last object handle must not leave a readable translation.
-    let mut space = user_space();
-    let pre = alloc_frame();
-    let leaf = preinstall_user_leaf(&mut space, USER_BASE + PAGE, pre, 600);
-    let sparse = filled_sparse_object(1, 601);
-    if sparse.frame_at(0).is_none() {
-        fail(602);
-    }
-    let free_before = frame::stats().free_bytes;
-    paging::test_arm_table_read_failure_at(PhysAddr(leaf.0), 4);
-    let result = space.map_memobj(USER_BASE, PAGE, 0, 0, 0, sparse.clone(), true, None);
-    paging::test_disarm_table_read_failure();
-    if result.is_ok()
-        || translate_user_space(&mut space, USER_BASE).is_some()
-        || space.vmas().find(USER_BASE).is_some()
-        || space.object_at(USER_BASE).is_some()
-    {
-        fail(603);
-    }
-    drop(sparse);
-    if frame::stats().free_bytes != free_before.saturating_add(PAGE)
-        || translate_user_space(&mut space, USER_BASE).is_some()
-    {
-        fail(604);
-    }
-    drop(space);
-    if frame::free_frame(pre).is_err() {
-        fail(605);
-    }
-
-    // B) If clearing the failed narrowing slot also fails, retain the object mapping, grant and
-    // revocation path, narrow the surviving leaf to PROT_NONE, and keep the frame alive through
-    // last-handle close until explicit revocation.
+    // A) The first and only leaf publication is already supervisor-only. The object mapping keeps
+    // its backing alive after the last external handle closes, and explicit revocation removes the
+    // leaf without disturbing a foreign sibling.
     let target = match process::new_empty_process() {
         Ok(process) => process,
-        Err(_) => fail(606),
+        Err(_) => fail(600),
     };
-    let sparse = filled_sparse_object(1, 607);
+    let sparse = filled_sparse_object(1, 601);
     let pre = alloc_frame();
     let object_frame = match sparse.frame_at(0) {
         Some(physical) => physical,
-        None => fail(608),
+        None => fail(602),
     };
     let free_before;
     {
@@ -2260,34 +2229,20 @@ fn test_prot_none_rollback_ownership() {
         let Some(space) = guard.as_mut() else {
             fail(609);
         };
-        let leaf = preinstall_user_leaf(space, USER_BASE + PAGE, pre, 610);
+        preinstall_user_leaf(space, USER_BASE + PAGE, pre, 610);
         free_before = frame::stats().free_bytes;
-        paging::test_arm_table_read_failure_sequence_at(PhysAddr(leaf.0), 4, 8);
         let result = space.map_memobj(USER_BASE, PAGE, 0, 0, 0, sparse.clone(), true, None);
-        paging::test_disarm_table_read_failure();
-        if result != Err(Errno::EIO) || space.object_at(USER_BASE).is_none() {
-            fail(641);
-        }
-        let Some(vma) = space.vmas().find(USER_BASE) else {
-            fail(642);
-        };
-        if vma.len() != PAGE {
-            fail(643);
+        if result.is_err() || space.object_at(USER_BASE).is_none() {
+            fail(603);
         }
         let Some((physical, flags)) = translate_user_space_flags(space, USER_BASE) else {
             fail(644);
         };
-        if physical.0 != object_frame {
-            fail(645);
-        }
-        if flags.is_user() || !flags.is_present() {
+        if physical.0 != object_frame || flags.is_user() || !flags.is_present() {
             fail(646);
         }
         if translate_user_space(space, USER_BASE + PAGE).map(|p| p.0) != Some(pre.0) {
             fail(647);
-        }
-        if frame::stats().free_bytes != free_before {
-            fail(648);
         }
     }
     let weak = MemShared::downgrade(&sparse);
@@ -2310,7 +2265,9 @@ fn test_prot_none_rollback_ownership() {
             process::unregister_pid(target.id);
             fail(618);
         };
-        if translate_user_space(space, USER_BASE).is_some() {
+        if translate_user_space(space, USER_BASE).is_some()
+            || translate_user_space(space, USER_BASE + PAGE).map(|p| p.0) != Some(pre.0)
+        {
             process::unregister_pid(target.id);
             fail(619);
         }
@@ -2321,14 +2278,47 @@ fn test_prot_none_rollback_ownership() {
     if frame::free_frame(pre).is_err() {
         fail(620);
     }
+
+    // B) A later installation conflict rolls back an earlier directly published PROT_NONE leaf.
+    // No VMA or object mapping may survive, and closing the last handle releases both frames.
+    let mut space = user_space();
+    let sparse = filled_sparse_object(2, 621);
+    let pre = alloc_frame();
+    preinstall_user_leaf(&mut space, USER_BASE + PAGE, pre, 622);
+    let free_before = frame::stats().free_bytes;
+    let result = space.map_memobj(USER_BASE, 2 * PAGE, 0, 0, 0, sparse.clone(), true, None);
+    if result != Err(Errno::EEXIST)
+        || translate_user_space(&mut space, USER_BASE).is_some()
+        || translate_user_space(&mut space, USER_BASE + PAGE).map(|p| p.0) != Some(pre.0)
+        || space.vmas().find(USER_BASE).is_some()
+        || space.object_at(USER_BASE).is_some()
+    {
+        fail(623);
+    }
+    drop(sparse);
+    if frame::stats().free_bytes != free_before.saturating_add(2 * PAGE) {
+        fail(624);
+    }
+    drop(space);
+    if frame::free_frame(pre).is_err() {
+        fail(625);
+    }
     kprintln!("km01: prot-none-rollback-ownership ok");
 }
 
 fn test_quarantined_slot_reuse() {
+    check_quarantined_slot(0);
+    check_quarantined_slot(64);
+    kprintln!("km01: quarantined-slot-reuse ok");
+}
+
+fn check_quarantined_slot(prior: u64) {
     let rw = (prot::READ | prot::WRITE) as u8;
     let mut space = user_space();
     let pre = alloc_frame();
-    let Some(page1_virt) = VirtAddr::new(USER_BASE + PAGE) else {
+    let slot = USER_BASE.saturating_add(prior.saturating_mul(PAGE));
+    let conflict = slot.saturating_add(PAGE);
+    let Some(page1_virt) = VirtAddr::new(conflict) else {
         fail(621);
     };
     {
@@ -2349,23 +2339,27 @@ fn test_quarantined_slot_reuse() {
         }
     }
     let root = space.root().0;
-    let path = table_path(PhysAddr(root), USER_BASE + PAGE);
+    let path = table_path(PhysAddr(root), conflict);
     let Some(leaf) = path.last() else {
         fail(622);
     };
     let free_before = frame::stats().free_bytes;
     let quarantined_before = table_retire::quarantined_frames();
-    paging::test_arm_table_read_failure_at(PhysAddr(leaf.0), 5);
-    let result = space.map_anonymous(USER_BASE, 2 * PAGE, rw);
+    // Each earlier installation reads and writes the same leaf table.
+    let occurrence = prior.saturating_mul(2).saturating_add(5);
+    paging::test_arm_table_read_failure_at(PhysAddr(leaf.0), occurrence);
+    let len = prior.saturating_add(2).saturating_mul(PAGE);
+    let result = space.map_anonymous(USER_BASE, len, rw);
     paging::test_disarm_table_read_failure();
     if result != Err(Errno::EIO) {
         fail(623);
     }
-    let Some(page0) = translate_user_space(&mut space, USER_BASE) else {
+    let Some(page0) = translate_user_space(&mut space, slot) else {
         fail(624);
     };
     if page0.0 == pre.0
-        || translate_user_space(&mut space, USER_BASE + PAGE).map(|p| p.0) != Some(pre.0)
+        || translate_user_space(&mut space, conflict).map(|p| p.0) != Some(pre.0)
+        || space.vmas().find(conflict).is_some()
         || frame::stats().free_bytes != free_before.saturating_sub(PAGE)
         || table_retire::quarantined_frames() != quarantined_before.saturating_add(1)
         || table_retire::rejected_frame_disposition(PhysAddr(page0.0))
@@ -2375,8 +2369,8 @@ fn test_quarantined_slot_reuse() {
     }
     // The unresolved slot must not accept a new reservation, and teardown must neither reclaim
     // its retained frame nor disturb the pre-existing leaf.
-    if space.map_anonymous(USER_BASE, PAGE, 0).is_ok()
-        || translate_user_space(&mut space, USER_BASE).map(|p| p.0) != Some(page0.0)
+    if space.map_anonymous(slot, PAGE, 0).is_ok()
+        || translate_user_space(&mut space, slot).map(|p| p.0) != Some(page0.0)
     {
         fail(626);
     }
@@ -2390,7 +2384,6 @@ fn test_quarantined_slot_reuse() {
     {
         fail(627);
     }
-    kprintln!("km01: quarantined-slot-reuse ok");
 }
 
 fn test_rollback_ownership_foreign() {

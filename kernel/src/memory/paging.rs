@@ -1410,10 +1410,6 @@ pub(crate) fn test_arm_table_read_failure_at(physical: PhysAddr, occurrence: u64
     backend::test_arm_table_read_failure_at(physical.0, occurrence);
 }
 
-pub(crate) fn test_arm_table_read_failure_sequence_at(physical: PhysAddr, first: u64, second: u64) {
-    backend::test_arm_table_read_failure_sequence_at(physical.0, first, second);
-}
-
 pub(crate) fn test_arm_table_read_failure(physical: PhysAddr) {
     backend::test_arm_table_read_failure(physical.0);
 }

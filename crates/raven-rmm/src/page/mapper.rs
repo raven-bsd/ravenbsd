@@ -287,7 +287,31 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         flags: PageFlags,
         size: PageSize,
     ) -> Result<(), MapError> {
-        self.map_unflushed(virt, phys, flags, size)?;
+        self.map_published(virt, phys, flags, size, flags.is_user())
+    }
+
+    /// Install one leaf with user-traversable ancestor tables, independently of the leaf's own
+    /// privilege. This publishes a supervisor-only `PROT_NONE` leaf directly, without an
+    /// intermediate user-readable descriptor that another CPU could cache.
+    pub fn map_with_user_tables(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        flags: PageFlags,
+        size: PageSize,
+    ) -> Result<(), MapError> {
+        self.map_published(virt, phys, flags, size, true)
+    }
+
+    fn map_published(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        flags: PageFlags,
+        size: PageSize,
+        user_tables: bool,
+    ) -> Result<(), MapError> {
+        self.map_unflushed_inner(virt, phys, flags, size, user_tables)?;
         count(&SINGLE_LEAVES);
         count(&PAGE_INVALIDATIONS);
         self.tlb.flush(virt);
@@ -305,10 +329,21 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         flags: PageFlags,
         size: PageSize,
     ) -> Result<(), MapError> {
+        self.map_unflushed_inner(virt, phys, flags, size, flags.is_user())
+    }
+
+    fn map_unflushed_inner(
+        &mut self,
+        virt: VirtAddr,
+        phys: PhysAddr,
+        flags: PageFlags,
+        size: PageSize,
+        user_tables: bool,
+    ) -> Result<(), MapError> {
         if flags.is_write_execute() {
             return Err(MapError::WriteExecute);
         }
-        if flags.is_user() && !E::is_user_half(virt.data()) {
+        if user_tables && !E::is_user_half(virt.data()) {
             return Err(MapError::UserKernelSplit);
         }
         if size == PageSize::Size1G {
@@ -486,7 +521,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
             return Err(MapError::OutOfFrames);
         }
 
-        let user = flags.is_user();
+        let user = user_tables;
         // Link top-down after the leaf write. Every child frame was zeroed and the leaf
         // descriptor was installed before this loop. Each parent link is published with release
         // ordering; a concurrent walker loads every parent link with acquire ordering before it

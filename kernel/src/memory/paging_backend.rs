@@ -46,7 +46,6 @@ static TABLE_RELEASE_FAILURES: AtomicU64 = AtomicU64::new(0);
 /// Selftest-only physical frame whose table read is made unreadable.
 static TEST_TABLE_READ_FAILURE: AtomicU64 = AtomicU64::new(0);
 static TEST_TABLE_READ_OCCURRENCE: AtomicU64 = AtomicU64::new(0);
-static TEST_TABLE_READ_NEXT_OCCURRENCE: AtomicU64 = AtomicU64::new(0);
 static TEST_TABLE_READ_CALLS: AtomicU64 = AtomicU64::new(0);
 
 /// Number of page-table frames the frame allocator refused to release (diagnostic).
@@ -58,14 +57,6 @@ pub fn table_release_failures() -> u64 {
 pub(crate) fn test_arm_table_read_failure_at(physical: u64, occurrence: u64) {
     TEST_TABLE_READ_CALLS.store(0, Ordering::Release);
     TEST_TABLE_READ_OCCURRENCE.store(occurrence, Ordering::Release);
-    TEST_TABLE_READ_NEXT_OCCURRENCE.store(0, Ordering::Release);
-    TEST_TABLE_READ_FAILURE.store(physical, Ordering::Release);
-}
-
-pub(crate) fn test_arm_table_read_failure_sequence_at(physical: u64, first: u64, second: u64) {
-    TEST_TABLE_READ_CALLS.store(0, Ordering::Release);
-    TEST_TABLE_READ_OCCURRENCE.store(first, Ordering::Release);
-    TEST_TABLE_READ_NEXT_OCCURRENCE.store(second, Ordering::Release);
     TEST_TABLE_READ_FAILURE.store(physical, Ordering::Release);
 }
 
@@ -76,7 +67,6 @@ pub(crate) fn test_arm_table_read_failure(physical: u64) {
 pub(crate) fn test_disarm_table_read_failure() {
     TEST_TABLE_READ_FAILURE.store(0, Ordering::Release);
     TEST_TABLE_READ_OCCURRENCE.store(0, Ordering::Release);
-    TEST_TABLE_READ_NEXT_OCCURRENCE.store(0, Ordering::Release);
     TEST_TABLE_READ_CALLS.store(0, Ordering::Release);
 }
 
@@ -93,13 +83,8 @@ fn test_table_read_failed(physical: u64) -> bool {
         .fetch_add(1, Ordering::AcqRel)
         .saturating_add(1);
     if call == occurrence {
-        let next = TEST_TABLE_READ_NEXT_OCCURRENCE.swap(0, Ordering::AcqRel);
-        if next == 0 {
-            TEST_TABLE_READ_FAILURE.store(0, Ordering::Release);
-            TEST_TABLE_READ_OCCURRENCE.store(0, Ordering::Release);
-        } else {
-            TEST_TABLE_READ_OCCURRENCE.store(next, Ordering::Release);
-        }
+        TEST_TABLE_READ_FAILURE.store(0, Ordering::Release);
+        TEST_TABLE_READ_OCCURRENCE.store(0, Ordering::Release);
         true
     } else {
         false

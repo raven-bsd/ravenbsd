@@ -288,8 +288,16 @@ fn incomplete_rollback_and_exhausted_fallback_preserve_identity() {
     let uspace = include_str!("uspace.rs");
     assert!(uspace.contains("map_fresh_pages_recorded"));
     assert!(uspace.contains("FreshFrameOutcome::Unresolved"));
-    assert!(uspace.contains("UserPageFailure"));
-    assert!(uspace.contains("failed_installed"));
+    let user_page_start = uspace.find("fn map_user_page(").expect("user page mapper");
+    let user_page_end = uspace[user_page_start..]
+        .find("fn initfs_physical_range")
+        .map(|offset| user_page_start + offset)
+        .expect("user page mapper boundary");
+    let user_page = &uspace[user_page_start..user_page_end];
+    assert!(user_page.contains("map_with_user_tables"));
+    assert!(!user_page.contains("mapper.protect"));
+    assert!(!user_page.contains("PageFlags::user_ro"));
+    assert!(uspace.contains("let prior_pages = mapped;"));
     assert!(uspace.contains("unresolved_leaf"));
     assert!(uspace.contains("fence_pages"));
     assert!(uspace.contains("frame_retained_by_quarantine"));
