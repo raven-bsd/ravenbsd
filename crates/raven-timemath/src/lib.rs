@@ -149,7 +149,9 @@ pub enum ClockError {
 pub struct ClockState {
     anchor_ns: u64,
     realtime_ns: i128,
-    pending_slew_ns: i64,
+    /// Signed pending phase in units of `ns * 10^9`, preserving sub-ns phase
+    /// across frequency-only reanchoring.
+    pending_phase_num: i128,
     frequency_ppb: i64,
     boot_realtime_ns: u64,
 }
@@ -161,7 +163,7 @@ impl ClockState {
         Self {
             anchor_ns: 0,
             realtime_ns: 0,
-            pending_slew_ns: 0,
+            pending_phase_num: 0,
             frequency_ppb: 0,
             boot_realtime_ns: 0,
         }
@@ -176,7 +178,7 @@ impl ClockState {
     pub fn set(&mut self, realtime_ns: u64, now_ns: u64) {
         self.anchor_ns = now_ns;
         self.realtime_ns = i128::from(realtime_ns);
-        self.pending_slew_ns = 0;
+        self.pending_phase_num = 0;
         self.boot_realtime_ns = realtime_ns.saturating_sub(now_ns);
     }
 
@@ -193,24 +195,30 @@ impl ClockState {
     /// corrections are negative. The realtime result is signed so a negative
     /// correction near the Unix epoch is represented without wrapping; callers
     /// publishing `u64` clamp.
+    ///
+    /// The published remainder rounds away from zero, so a fractional pending
+    /// phase cannot be reported as complete before it reaches exactly zero.
     #[must_use]
     pub fn position(&self, now_ns: u64) -> (i128, i64) {
+        let (realtime, remaining_num) = self.position_parts(now_ns);
+        (realtime, publish_remaining_ns(remaining_num))
+    }
+
+    /// Exact position and signed remaining phase numerator at `now_ns`.
+    fn position_parts(&self, now_ns: u64) -> (i128, i128) {
         let elapsed = i128::from(now_ns.saturating_sub(self.anchor_ns));
         let seconds = NS_PER_SEC as i128;
         let frequency_num = elapsed * i128::from(self.frequency_ppb);
-        let pending_num = i128::from(self.pending_slew_ns) * seconds;
         let slew_capacity_num = elapsed * i128::from(MAX_SLEW_PPB);
-        let applied_num = if pending_num >= 0 {
-            pending_num.min(slew_capacity_num)
+        let applied_num = if self.pending_phase_num >= 0 {
+            self.pending_phase_num.min(slew_capacity_num)
         } else {
-            -((-pending_num).min(slew_capacity_num))
+            -((-self.pending_phase_num).min(slew_capacity_num))
         };
         let adjustment_ns = (frequency_num + applied_num).div_euclid(seconds);
-        let remaining_num = pending_num - applied_num;
-        let remaining = remaining_num / seconds;
         (
             self.realtime_ns + elapsed + adjustment_ns,
-            i64::try_from(remaining).unwrap_or(self.pending_slew_ns),
+            self.pending_phase_num - applied_num,
         )
     }
 
@@ -234,9 +242,10 @@ impl ClockState {
 
     /// Replace the pending phase offset and/or frequency at `now_ns`.
     ///
-    /// Returns the old `(pending_slew_ns, frequency_ppb)` before the change.
-    /// A supplied offset replaces the old pending offset, matching BSD
-    /// `adjtime(2)` rather than accumulating corrections.
+    /// Returns the old published `(pending_slew_ns, frequency_ppb)` before
+    /// the change. A supplied offset replaces the old pending offset,
+    /// matching BSD `adjtime(2)` rather than accumulating corrections.
+    /// Frequency-only changes preserve the exact fractional pending phase.
     ///
     /// # Errors
     /// [`ClockError::FrequencyOutOfRange`] when the requested frequency
@@ -252,19 +261,34 @@ impl ClockState {
         {
             return Err(ClockError::FrequencyOutOfRange);
         }
-        let (current_realtime, remaining) = self.position(now_ns);
-        let old = (remaining, self.frequency_ppb);
+        let (current_realtime, remaining_num) = self.position_parts(now_ns);
+        let old = (publish_remaining_ns(remaining_num), self.frequency_ppb);
         self.anchor_ns = now_ns;
         self.realtime_ns = current_realtime;
-        self.pending_slew_ns = remaining;
+        self.pending_phase_num = remaining_num;
         if let Some(frequency) = frequency_ppb {
             self.frequency_ppb = frequency;
         }
         if let Some(offset) = offset_ns {
-            self.pending_slew_ns = offset;
+            self.pending_phase_num = i128::from(offset) * NS_PER_SEC as i128;
         }
         Ok(old)
     }
+}
+
+/// Round a signed `ns * 10^9` remainder away from zero to whole nanoseconds.
+fn publish_remaining_ns(remaining_num: i128) -> i64 {
+    let seconds = NS_PER_SEC as i128;
+    let rounded = if remaining_num >= 0 {
+        (remaining_num + seconds - 1) / seconds
+    } else {
+        -((-remaining_num + seconds - 1) / seconds)
+    };
+    i64::try_from(rounded).unwrap_or(if remaining_num < 0 {
+        i64::MIN
+    } else {
+        i64::MAX
+    })
 }
 
 #[cfg(test)]
@@ -457,6 +481,52 @@ mod tests {
         }
         clock.set(1_900_000_000_000_000_000, 10_000);
         assert_eq!(clock.boot_realtime_ns(), 1_900_000_000_000_000_000 - 10_000);
+    }
+
+    #[test]
+    fn pending_phase_survives_frequency_only_reanchoring() {
+        for sign in [1i64, -1] {
+            let mut clock = ClockState::new();
+            clock.set(10_000_000_000, 0);
+            assert_eq!(clock.adjust(0, Some(sign), Some(0)), Ok((0, 0)));
+            assert_eq!(clock.position(0).1, sign);
+            assert_eq!(clock.pending_slew_ns(1), sign);
+            let early_floor = if sign > 0 { 0 } else { -1 };
+            assert_eq!(clock.position(1).0, 10_000_000_001 + early_floor);
+            // A 1 ns phase takes 2,000 ns to slew (500 ppm).
+            assert_eq!(clock.pending_slew_ns(1_999), sign);
+            assert_eq!(clock.position(1_999).0, 10_000_001_999 + early_floor);
+            assert_eq!(clock.pending_slew_ns(2_000), 0);
+            assert_eq!(clock.position(2_000).0, 10_000_002_000 + i128::from(sign));
+
+            // Reanchor by changing only frequency at a sub-microsecond point.
+            let mut clock = ClockState::new();
+            clock.set(10_000_000_000, 0);
+            clock.adjust(0, Some(sign), Some(0)).unwrap();
+            let old = clock.adjust(1, None, Some(1_000)).unwrap();
+            assert_eq!(old, (sign, 0));
+            assert_eq!(clock.pending_slew_ns(1), sign);
+            assert_eq!(clock.pending_slew_ns(1_999), sign);
+            assert_eq!(clock.pending_slew_ns(2_000), 0);
+
+            // Repeated frequency-only updates at 1 ns intervals must not lose
+            // the fractional remainder or report completion early.
+            let mut clock = ClockState::new();
+            clock.set(10_000_000_000, 0);
+            clock.adjust(0, Some(sign), Some(0)).unwrap();
+            for now in 0..2_000u64 {
+                assert_eq!(
+                    clock.pending_slew_ns(now),
+                    sign,
+                    "premature completion sign={sign} now={now}"
+                );
+                let frequency = if now % 2 == 0 { 1_000 } else { -1_000 };
+                let old = clock.adjust(now, None, Some(frequency)).unwrap();
+                assert_eq!(old.0, sign, "published premature completion now={now}");
+                assert_eq!(clock.pending_slew_ns(now), sign);
+            }
+            assert_eq!(clock.pending_slew_ns(2_000), 0);
+        }
     }
 
     #[test]
