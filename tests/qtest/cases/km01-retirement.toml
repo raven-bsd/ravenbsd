@@ -64,6 +64,9 @@ regex = 'km01 +prot-none-rollback-ownership ok$'
 regex = 'km01 +quarantined-slot-reuse ok$'
 
 [[expect]]
+regex = 'km01 +initfs-rollback-ownership ok$'
+
+[[expect]]
 regex = 'km01 +object-rollback-ownership ok$'
 
 [[expect]]

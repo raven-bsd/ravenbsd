@@ -1877,6 +1877,8 @@ impl UserAddressSpace {
         let mut batches = 0u64;
         let mut failure = None;
         let mut incomplete_rollback = false;
+        let mut failed_batch_pages = 0u64;
+        let mut failed_batch_unresolved = false;
         if let Ok(mut mapper) = self.aspace.mapper() {
             if prot == 0 {
                 // A `PROT_NONE` reservation needs user-traversable ancestors but a supervisor-only
@@ -1945,7 +1947,12 @@ impl UserAddressSpace {
                         failure = Some(Errno::EINVAL);
                         break;
                     };
-                    match mapper.map_fresh_pages(virt, batch, flags) {
+                    let mut outcomes = [FreshFrameOutcome::NeverInstalled; INITFS_BATCH_PAGES];
+                    let Some(outcome_slice) = outcomes.get_mut(..count) else {
+                        failure = Some(Errno::EINVAL);
+                        break;
+                    };
+                    match mapper.map_fresh_pages_recorded(virt, batch, flags, outcome_slice) {
                         Ok(leaves) => {
                             if prot & (prot::EXEC as u8) != 0 {
                                 for &physical in batch {
@@ -1956,7 +1963,39 @@ impl UserAddressSpace {
                             batches = batches.saturating_add(1);
                         }
                         Err(error) => {
-                            if error == MapError::RollbackIncomplete {
+                            // The mapper has already attempted to clear this batch. Retain the
+                            // installed prefix only when one of its leaves is unresolved; the
+                            // conflicting/never-installed slot and all later slots are excluded.
+                            let installed = outcome_slice
+                                .iter()
+                                .take_while(|outcome| {
+                                    matches!(
+                                        outcome,
+                                        FreshFrameOutcome::Installed
+                                            | FreshFrameOutcome::Cleared
+                                            | FreshFrameOutcome::Unresolved
+                                    )
+                                })
+                                .count();
+                            failed_batch_pages = u64::try_from(installed).unwrap_or(u64::MAX);
+                            failed_batch_unresolved =
+                                outcome_slice.iter().take(installed).any(|outcome| {
+                                    matches!(
+                                        outcome,
+                                        FreshFrameOutcome::Installed
+                                            | FreshFrameOutcome::Unresolved
+                                    )
+                                });
+                            if prot & (prot::EXEC as u8) != 0 {
+                                for (index, outcome) in outcome_slice.iter().enumerate() {
+                                    if *outcome == FreshFrameOutcome::Unresolved
+                                        && let Some(physical) = batch.get(index)
+                                    {
+                                        publish_executable(*physical, prot);
+                                    }
+                                }
+                            }
+                            if error == MapError::RollbackIncomplete || failed_batch_unresolved {
                                 incomplete_rollback = true;
                             }
                             failure = Some(map_errno(error));
@@ -1969,12 +2008,19 @@ impl UserAddressSpace {
             failure = Some(Errno::ENOMEM);
         }
         if let Some(error) = failure {
-            let rollback_pages = mapped;
-            if !incomplete_rollback && !self.rollback_foreign(vaddr, rollback_pages) {
+            // `mapped` counts successful batches in pages. A failed batch has already been
+            // rolled back by the mapper; add its installed prefix only when an unresolved leaf
+            // survives, stopping before the conflicting or never-installed slot.
+            let retained_pages = mapped.saturating_add(if failed_batch_unresolved {
+                failed_batch_pages
+            } else {
+                0
+            });
+            if !incomplete_rollback && !self.rollback_foreign(vaddr, mapped) {
                 incomplete_rollback = true;
             }
-            if incomplete_rollback && rollback_pages > 0 {
-                let prefix_len = rollback_pages.saturating_mul(PAGE_SIZE);
+            if incomplete_rollback && retained_pages > 0 {
+                let prefix_len = retained_pages.saturating_mul(PAGE_SIZE);
                 if self.vmas.remove(vaddr, len).is_err()
                     || self
                         .vmas
@@ -1989,6 +2035,7 @@ impl UserAddressSpace {
                 {
                     crate::arch::halt();
                 }
+                self.bump_generation();
             } else {
                 let _ = self.vmas.remove(vaddr, len);
             }

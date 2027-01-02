@@ -305,6 +305,15 @@ fn incomplete_rollback_and_exhausted_fallback_preserve_identity() {
     assert!(uspace.contains("rollback_foreign"));
     assert!(uspace.contains("has_object_mapping"));
     assert!(uspace.contains("if !listed_alias && !space.has_object_mapping(object.id())"));
+    let initfs_start = uspace.find("pub fn map_initfs(").expect("initfs mapping");
+    let initfs_end = uspace[initfs_start..]
+        .find("pub fn map_memobj(")
+        .map(|offset| initfs_start + offset)
+        .expect("initfs boundary");
+    let initfs = &uspace[initfs_start..initfs_end];
+    assert!(initfs.contains("map_fresh_pages_recorded"));
+    assert!(initfs.contains("failed_batch_unresolved"));
+    assert!(initfs.contains("retained_pages"));
     let memobj_start = uspace
         .find("pub(crate) fn map_memobj_with_hold(")
         .expect("memobj mapping");

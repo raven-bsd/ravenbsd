@@ -23,8 +23,10 @@ use raven_rmm::{
     DETACHED_TABLES_CAPACITY, MapError, PageFlags, PageList, PageSize, PhysAddr, VirtAddr,
 };
 use raven_usercopy::UserSlice;
+use raven_vma::Backing;
 
 use crate::boot;
+use crate::initfs;
 use crate::kprintln;
 use crate::memory::aspace::AddressSpace;
 use crate::memory::frame;
@@ -2386,6 +2388,75 @@ fn check_quarantined_slot(prior: u64) {
     }
 }
 
+fn test_initfs_failed_batch_ownership() {
+    check_initfs_failed_batch(0);
+    check_initfs_failed_batch(64);
+    kprintln!("km01: initfs-rollback-ownership ok");
+}
+
+fn check_initfs_failed_batch(prior: u64) {
+    let read = prot::READ as u8;
+    let mut space = user_space();
+    let pre = alloc_frame();
+    let slot = USER_BASE.saturating_add(prior.saturating_mul(PAGE));
+    let conflict = slot.saturating_add(PAGE);
+    preinstall_user_leaf(&mut space, conflict, pre, 650);
+    let root = space.root().0;
+    let path = table_path(PhysAddr(root), conflict);
+    let Some(leaf) = path.last() else {
+        fail(651);
+    };
+    let len = prior.saturating_add(2).saturating_mul(PAGE);
+    if initfs::verified_len().is_none_or(|image_len| image_len < len) {
+        fail(652);
+    }
+    // The failed batch installs `slot`, conflicts at `conflict`, then loses its rollback clear.
+    let occurrence = prior.saturating_mul(2).saturating_add(5);
+    paging::test_arm_table_read_failure_at(PhysAddr(leaf.0), occurrence);
+    let result = space.map_initfs(USER_BASE, len, 0, read, read);
+    paging::test_disarm_table_read_failure();
+    if result != Err(Errno::EIO) {
+        fail(653);
+    }
+    let Some((installed, _)) = translate_user_space_flags(&mut space, slot) else {
+        fail(654);
+    };
+    // SAFETY: paging published the copied BootInfo before initfs initialisation and it is
+    // immutable afterwards; this selftest runs after that publication.
+    let expected = unsafe { (*paging::boot_info_ptr()).initfs.base }
+        .saturating_add(prior.saturating_mul(PAGE));
+    if installed.0 != expected
+        || translate_user_space(&mut space, conflict).map(|physical| physical.0) != Some(pre.0)
+    {
+        fail(655);
+    }
+    let Some(vma) = space.vmas().find(slot) else {
+        fail(656);
+    };
+    if vma.start() != USER_BASE
+        || vma.len() != prior.saturating_add(1).saturating_mul(PAGE)
+        || vma.prot() != read
+        || vma.max_prot() != read
+        || vma.backing() != (Backing::Initfs { offset: 0 })
+        || space.vmas().find(conflict).is_some()
+    {
+        fail(657);
+    }
+    // The unresolved initfs leaf must remain behind its original VMA, not become a new
+    // reservation; the foreign sibling must remain outside that retained range.
+    if space.map_anonymous(slot, PAGE, 0).is_ok()
+        || translate_user_space(&mut space, slot).map(|physical| physical.0) != Some(expected)
+        || space.vmas().find(slot).map(|vma| vma.backing()) != Some(Backing::Initfs { offset: 0 })
+        || space.vmas().find(conflict).is_some()
+    {
+        fail(658);
+    }
+    drop(space);
+    if frame::free_frame(pre).is_err() {
+        fail(659);
+    }
+}
+
 fn test_rollback_ownership_foreign() {
     let rw = (prot::READ | prot::WRITE) as u8;
 
@@ -3139,6 +3210,7 @@ fn monitor() {
     test_review_exception_paths();
     test_prot_none_rollback_ownership();
     test_quarantined_slot_reuse();
+    test_initfs_failed_batch_ownership();
     test_rollback_ownership_foreign();
     test_heap_rollback_ownership();
     test_remote_completion();
