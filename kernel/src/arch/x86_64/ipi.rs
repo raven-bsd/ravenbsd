@@ -216,7 +216,7 @@ extern "C" fn tlb_interrupt(_rsp: u64) {
 extern "C" fn nmi_tlb_interrupt(_rsp: u64) {
     let cpu = crate::sched::smp::percpu::this_cpu();
     let pending = smp::shootdown::pending_sequence(cpu);
-    if !smp::shootdown::handle_ipi() && pending == 0 {
+    if !smp::shootdown::handle_nmi() && pending == 0 {
         crate::kprintln_emergency!("EXCEPTION: nmi with no pending shootdown");
     }
 }

@@ -181,6 +181,142 @@ pub fn arm_ack_delay(cpu: usize, delay_ns: u64) {
     }
 }
 
+// Deterministic delivery-order regressions. These hooks are inert unless explicitly armed by the
+// KM01 selftest and, for publication pausing, while retirement tracing is enabled.
+static TEST_PUBLICATION_ARMED: AtomicBool = AtomicBool::new(false);
+static TEST_PUBLICATION_CPU: AtomicU64 = AtomicU64::new(0);
+static TEST_PUBLICATION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static TEST_PUBLICATION_REACHED: AtomicBool = AtomicBool::new(false);
+static TEST_PUBLICATION_OBSERVED: AtomicBool = AtomicBool::new(false);
+static TEST_PUBLICATION_RESUME: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn test_reset_publication_pause() {
+    TEST_PUBLICATION_ARMED.store(false, Ordering::Release);
+    TEST_PUBLICATION_CPU.store(0, Ordering::Release);
+    TEST_PUBLICATION_SEQUENCE.store(0, Ordering::Release);
+    TEST_PUBLICATION_REACHED.store(false, Ordering::Release);
+    TEST_PUBLICATION_OBSERVED.store(false, Ordering::Release);
+    TEST_PUBLICATION_RESUME.store(true, Ordering::Release);
+}
+
+pub(crate) fn test_arm_publication_pause(cpu: usize) {
+    test_reset_publication_pause();
+    TEST_PUBLICATION_CPU.store(cpu as u64, Ordering::Release);
+    TEST_PUBLICATION_RESUME.store(false, Ordering::Release);
+    TEST_PUBLICATION_ARMED.store(true, Ordering::Release);
+}
+
+pub(crate) fn test_disarm_publication_pause() {
+    TEST_PUBLICATION_ARMED.store(false, Ordering::Release);
+    TEST_PUBLICATION_RESUME.store(true, Ordering::Release);
+}
+
+pub(crate) fn test_publication_pause_reached() -> bool {
+    TEST_PUBLICATION_REACHED.load(Ordering::Acquire)
+}
+
+pub(crate) fn test_publication_delivery_observed() -> bool {
+    TEST_PUBLICATION_OBSERVED.load(Ordering::Acquire)
+}
+
+fn test_publication_pause_point(cpu: usize, sequence: u64) {
+    if !frame::retirement_trace_enabled()
+        || !TEST_PUBLICATION_ARMED.load(Ordering::Acquire)
+        || TEST_PUBLICATION_CPU.load(Ordering::Acquire) != cpu as u64
+    {
+        return;
+    }
+    if TEST_PUBLICATION_ARMED.swap(false, Ordering::AcqRel) {
+        TEST_PUBLICATION_SEQUENCE.store(sequence, Ordering::Release);
+        TEST_PUBLICATION_REACHED.store(true, Ordering::Release);
+        while !TEST_PUBLICATION_RESUME.load(Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// Publish one request to interrupt handlers. The target snapshot must be recorded before this
+/// boundary. Keeping the store and test gate together makes the pending-delivery regression pause
+/// between publication and any subsequent snapshot in the rejected ordering.
+fn publish_pending(cpu: usize, sequence: u64) {
+    PENDING[cpu].store(sequence, Ordering::SeqCst);
+    test_publication_pause_point(cpu, sequence);
+}
+
+fn test_publication_delivery_point(cpu: usize, sequence: u64) {
+    if TEST_PUBLICATION_REACHED.load(Ordering::Acquire)
+        && TEST_PUBLICATION_CPU.load(Ordering::Acquire) == cpu as u64
+        && TEST_PUBLICATION_SEQUENCE.load(Ordering::Acquire) == sequence
+    {
+        TEST_PUBLICATION_OBSERVED.store(true, Ordering::Release);
+        TEST_PUBLICATION_RESUME.store(true, Ordering::Release);
+    }
+}
+
+static TEST_NESTED_ARMED: AtomicBool = AtomicBool::new(false);
+static TEST_NESTED_CPU: AtomicU64 = AtomicU64::new(0);
+static TEST_NESTED_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static TEST_NESTED_OUTER_REACHED: AtomicBool = AtomicBool::new(false);
+static TEST_NESTED_INNER_DONE: AtomicBool = AtomicBool::new(false);
+static TEST_NESTED_OUTER_DONE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn test_reset_nested_delivery() {
+    TEST_NESTED_ARMED.store(false, Ordering::Release);
+    TEST_NESTED_CPU.store(0, Ordering::Release);
+    TEST_NESTED_SEQUENCE.store(0, Ordering::Release);
+    TEST_NESTED_OUTER_REACHED.store(false, Ordering::Release);
+    TEST_NESTED_INNER_DONE.store(false, Ordering::Release);
+    TEST_NESTED_OUTER_DONE.store(false, Ordering::Release);
+}
+
+pub(crate) fn test_arm_nested_delivery(cpu: usize) {
+    test_reset_nested_delivery();
+    TEST_NESTED_CPU.store(cpu as u64, Ordering::Release);
+    TEST_NESTED_ARMED.store(true, Ordering::Release);
+}
+
+pub(crate) fn test_disarm_nested_delivery() {
+    TEST_NESTED_ARMED.store(false, Ordering::Release);
+}
+
+pub(crate) fn test_nested_delivery_armed(cpu: usize) -> bool {
+    TEST_NESTED_ARMED.load(Ordering::Acquire)
+        && TEST_NESTED_CPU.load(Ordering::Acquire) == cpu as u64
+}
+
+pub(crate) fn test_nested_delivery_observed() -> bool {
+    TEST_NESTED_OUTER_REACHED.load(Ordering::Acquire)
+        && TEST_NESTED_INNER_DONE.load(Ordering::Acquire)
+        && TEST_NESTED_OUTER_DONE.load(Ordering::Acquire)
+}
+
+fn test_nested_delivery_pause_point(cpu: usize, sequence: u64, nmi: bool) -> bool {
+    if nmi || !test_nested_delivery_armed(cpu) || TEST_NESTED_OUTER_REACHED.load(Ordering::Acquire)
+    {
+        return false;
+    }
+    TEST_NESTED_SEQUENCE.store(sequence, Ordering::Release);
+    if TEST_NESTED_OUTER_REACHED.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    while !TEST_NESTED_INNER_DONE.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    true
+}
+
+fn test_nested_delivery_exit(cpu: usize, sequence: u64, nmi: bool, outer_paused: bool) {
+    if !test_nested_delivery_armed(cpu) || TEST_NESTED_SEQUENCE.load(Ordering::Acquire) != sequence
+    {
+        return;
+    }
+    if outer_paused {
+        TEST_NESTED_OUTER_DONE.store(true, Ordering::Release);
+    } else if nmi && TEST_NESTED_OUTER_REACHED.load(Ordering::Acquire) {
+        TEST_NESTED_INNER_DONE.store(true, Ordering::Release);
+    }
+}
+
 /// The pending sequence for `cpu`, or zero when no request is published.
 pub fn pending_sequence(cpu: usize) -> u64 {
     PENDING
@@ -285,7 +421,8 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
         if target {
             RETIREMENT_MAILBOXES[cpu].store(trace_context);
             ACKED[cpu].store(0, Ordering::SeqCst);
-            PENDING[cpu].store(sequence, Ordering::SeqCst);
+            // A pending older delivery may read this request as soon as PENDING changes. Record
+            // its selected target and sequence first so that delivery cannot precede the snapshot.
             frame::record_retirement_target_event(
                 trace_context,
                 frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
@@ -293,6 +430,7 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
                 sequence,
                 cpu as u64,
             );
+            publish_pending(cpu, sequence);
         }
         cpu = cpu.saturating_add(1);
     }
@@ -472,6 +610,11 @@ fn send_nmi(cpu: usize) {
 /// diagnostic reads. A stale snapshot only costs an early NMI (safe) or the bounded fallback
 /// above; it never skips the completion wait.
 fn takes_fixed_ipi(cpu: usize) -> bool {
+    if test_nested_delivery_armed(cpu) {
+        // Deterministic nested-delivery regression: send the fixed IPI first and let the normal
+        // fallback timer inject the NMI while that fixed handler is paused.
+        return true;
+    }
     let (state, _, _) = percpu::snapshot(cpu);
     state == 1 && percpu::syscall_state(cpu).0 == 0 && percpu::page_fault_active(cpu) == 0
 }
@@ -524,11 +667,19 @@ fn report_stall(kind: &str, cpu: usize, sequence: u64, start: u64) {
     );
 }
 
-/// Handle a TLB IPI on the current CPU.
-///
-/// Returns true when a pending shootdown was found and acknowledged. The NMI handler uses the
-/// result to distinguish a shootdown from an unexpected non-maskable interrupt.
+/// Handle a fixed TLB IPI on the current CPU.
 pub fn handle_ipi() -> bool {
+    handle_ipi_delivery(false)
+}
+
+/// Handle the NMI form of a TLB shootdown on the current CPU.
+pub fn handle_nmi() -> bool {
+    handle_ipi_delivery(true)
+}
+
+/// Returns true when a pending shootdown was found and acknowledged. The NMI entry uses the
+/// result to distinguish a shootdown from an unexpected non-maskable interrupt.
+fn handle_ipi_delivery(nmi: bool) -> bool {
     let cpu = percpu::this_cpu();
     let delay = ACK_DELAY_NS[cpu].swap(0, Ordering::AcqRel);
     if delay != 0 {
@@ -549,6 +700,7 @@ pub fn handle_ipi() -> bool {
         sequence,
         cpu as u64,
     );
+    let outer_paused = test_nested_delivery_pause_point(cpu, sequence, nmi);
     // Do not publish the acknowledgement until the architectural invalidation has completed
     // (Intel SDM Vol. 3A 4.10.4; INVLPG is ordered by the following fence).
     fence(Ordering::SeqCst);
@@ -559,6 +711,8 @@ pub fn handle_ipi() -> bool {
     frame::test_ack_signal_pause_point();
     LAST_TIME[cpu].store(time::now_ns(), Ordering::SeqCst);
     ACKED[cpu].store(sequence, Ordering::SeqCst);
+    test_nested_delivery_exit(cpu, sequence, nmi, outer_paused);
+    test_publication_delivery_point(cpu, sequence);
     true
 }
 

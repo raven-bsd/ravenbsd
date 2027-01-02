@@ -1190,9 +1190,13 @@ pub(crate) fn validate_retirement_operation(
                     if event.sequence <= snapshot.sequence {
                         return Err("target invalidation precedes snapshot");
                     }
-                    if invalidation.replace(event.sequence).is_some() {
-                        return Err("duplicate target invalidation");
-                    }
+                    // Fixed and NMI deliveries can nest and record redundant matching flushes.
+                    // The earliest one is the witness; every record must still match this target
+                    // and request, and that witness must precede the shooter's acknowledgement.
+                    invalidation = Some(
+                        invalidation
+                            .map_or(event.sequence, |previous: u64| previous.min(event.sequence)),
+                    );
                 }
                 RetirementEventKind::Acknowledgement => {
                     if event.cpu != shooter {

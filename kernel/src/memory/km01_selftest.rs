@@ -1373,6 +1373,47 @@ fn root_target() {
     let mut active_irq_flags: Option<u64> = None;
     let mut served_phase = TARGET_PHASE_IDLE;
     while !TARGET_STOP.load(Ordering::Acquire) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let cpu = smp::percpu::this_cpu();
+            if smp::shootdown::test_nested_delivery_armed(cpu)
+                && !smp::shootdown::test_nested_delivery_observed()
+            {
+                // Let the fixed IPI enter, then keep IF enabled until the fallback NMI has nested
+                // and the outer handler has finished. NMI delivery does not depend on this STI.
+                // SAFETY: STI is ring-0 and admits the armed fixed delivery; the matching CLI
+                // below restores this test target's parked interrupt-masked state.
+                unsafe {
+                    core::arch::asm!("sti", options(nomem, nostack, preserves_flags));
+                }
+                while !smp::shootdown::test_nested_delivery_observed() {
+                    core::hint::spin_loop();
+                }
+                // SAFETY: CLI is ring-0 and restores the parked interrupt-masked state after the
+                // armed delivery and its nested handler, if any, have completed.
+                unsafe {
+                    core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+                }
+            }
+            if smp::shootdown::test_publication_pause_reached()
+                && !smp::shootdown::test_publication_delivery_observed()
+            {
+                // Release the older fixed IPI while the shooter is paused at request publication.
+                // SAFETY: STI is ring-0 and admits the armed fixed delivery; the matching CLI
+                // below restores this test target's parked interrupt-masked state.
+                unsafe {
+                    core::arch::asm!("sti", options(nomem, nostack, preserves_flags));
+                }
+                while !smp::shootdown::test_publication_delivery_observed() {
+                    core::hint::spin_loop();
+                }
+                // SAFETY: CLI is ring-0 and restores the parked interrupt-masked state after the
+                // armed delivery and its nested handler, if any, have completed.
+                unsafe {
+                    core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+                }
+            }
+        }
         if !TARGET_ACTIVE_ARM.load(Ordering::Acquire) {
             core::hint::spin_loop();
             continue;
@@ -3149,6 +3190,223 @@ fn test_acknowledgement_recording_race() {
     kprintln!("km01: acknowledgement-recording-race ok");
 }
 
+#[cfg(target_arch = "x86_64")]
+fn test_pending_delivery_publication_order() {
+    use crate::sched::smp::shootdown;
+    if smp::online_cpus() < 2 {
+        fail(700);
+    }
+    shootdown::test_reset_publication_pause();
+    shootdown::test_reset_nested_delivery();
+    let rw = (prot::READ | prot::WRITE) as u8;
+    let second = USER_BASE.saturating_add(PageSize::Size2M.bytes());
+    let mut space = user_space();
+    if space.map_anonymous(USER_BASE, PAGE, rw).is_err()
+        || space.map_anonymous(second, PAGE, rw).is_err()
+    {
+        fail(701);
+    }
+    let root = space.root().0;
+    let incarnation = space.root_incarnation();
+    let first_tables = table_path(PhysAddr(root), USER_BASE);
+    let second_tables = table_path(PhysAddr(root), second);
+    if first_tables.len() != 3 || second_tables.len() != 3 {
+        fail(702);
+    }
+    let target = start_root_target(root, incarnation);
+    frame::arm_retirement_trace();
+
+    // Request A completes through the NMI while the target keeps IF clear, leaving A's fixed IPI
+    // pending. Request B pauses inside `publish_pending` immediately after PENDING changes. The
+    // corrected order has already recorded B's snapshot; moving that record after this boundary
+    // recreates the rejected ordering and makes A's fixed IPI invalidate before the snapshot.
+    let deferred_a = match space.unmap(USER_BASE, PAGE) {
+        Ok(deferred) => deferred,
+        Err(_) => fail(703),
+    };
+    if !deferred_a.finish() {
+        fail(704);
+    }
+    let flushes_after_a = shootdown::flush_count(1);
+    let deferred_b = match space.unmap(second, PAGE) {
+        Ok(deferred) => deferred,
+        Err(_) => fail(705),
+    };
+    shootdown::test_arm_publication_pause(1);
+    let completed = deferred_b.finish();
+    let observed = shootdown::test_publication_delivery_observed();
+    let flushes_after_b = shootdown::flush_count(1);
+
+    let Some(subject) = second_tables.first().copied() else {
+        fail(702);
+    };
+    let frame_number = subject.0 / PAGE;
+    frame::set_percpu_enabled(false);
+    let reused = frame::alloc_contiguous_range(1, 1, frame_number, frame_number.saturating_add(1));
+    frame::set_percpu_enabled(true);
+    let mut events = Vec::new();
+    let lost = frame::take_retirement_events(&mut events);
+    let operation = events
+        .iter()
+        .find(|event| {
+            event.kind == frame::RetirementEventKind::AllocatorRelease && event.frame == subject.0
+        })
+        .map(|event| event.operation)
+        .unwrap_or(0);
+    let validation = frame::validate_retirement_operation(&events, operation, subject.0);
+    shootdown::test_disarm_publication_pause();
+
+    if !completed {
+        fail(706);
+    }
+    if !observed {
+        fail(707);
+    }
+    if flushes_after_b != flushes_after_a.saturating_add(1) {
+        kprintln!(
+            "km01: pending-delivery flushes before={} after={}",
+            flushes_after_a,
+            flushes_after_b
+        );
+        fail(708);
+    }
+    if reused.map(|physical| physical.0) != Some(subject.0) {
+        fail(709);
+    }
+    if operation == 0 {
+        fail(710);
+    }
+    if let Err(error) = validation {
+        kprintln!("km01: pending-delivery error={error} operation={operation}");
+        fail(711);
+    }
+    if lost != 0 {
+        fail(712);
+    }
+    if frame::free_frame(reused.unwrap_or(frame::PhysAddr(subject.0))).is_err() {
+        fail(713);
+    }
+    stop_root_target(root, &target);
+    drop(space);
+    shootdown::test_reset_publication_pause();
+    kprintln!("km01: pending-delivery-publication-order ok");
+}
+
+#[cfg(target_arch = "x86_64")]
+fn test_nested_fixed_nmi_invalidations() {
+    use crate::sched::smp::shootdown;
+    if smp::online_cpus() < 2 {
+        fail(720);
+    }
+    shootdown::test_reset_nested_delivery();
+    shootdown::test_reset_publication_pause();
+    let rw = (prot::READ | prot::WRITE) as u8;
+    let mut space = user_space();
+    if space.map_anonymous(USER_BASE, PAGE, rw).is_err() {
+        fail(721);
+    }
+    let root = space.root().0;
+    let incarnation = space.root_incarnation();
+    let table_frames = table_path(PhysAddr(root), USER_BASE);
+    if table_frames.len() != 3 {
+        fail(722);
+    }
+    let target = start_root_target(root, incarnation);
+    frame::arm_retirement_trace();
+    let deferred = match space.unmap(USER_BASE, PAGE) {
+        Ok(deferred) => deferred,
+        Err(_) => fail(723),
+    };
+
+    // The fixed handler pauses after recording its invalidation. The normal fallback timer then
+    // sends an NMI, which records the same matching flush before the outer handler can store LAST.
+    let flushes_before = shootdown::flush_count(1);
+    shootdown::test_arm_nested_delivery(1);
+    let completed = deferred.finish();
+    wait_until(725, shootdown::test_nested_delivery_observed);
+    let observed = shootdown::test_nested_delivery_observed();
+    let flushes_after = shootdown::flush_count(1);
+
+    let Some(subject) = table_frames.first().copied() else {
+        fail(722);
+    };
+    let frame_number = subject.0 / PAGE;
+    frame::set_percpu_enabled(false);
+    let reused = frame::alloc_contiguous_range(1, 1, frame_number, frame_number.saturating_add(1));
+    frame::set_percpu_enabled(true);
+    let mut events = Vec::new();
+    let lost = frame::take_retirement_events(&mut events);
+    let operation = events
+        .iter()
+        .find(|event| {
+            event.kind == frame::RetirementEventKind::AllocatorRelease && event.frame == subject.0
+        })
+        .map(|event| event.operation)
+        .unwrap_or(0);
+    let request = events
+        .iter()
+        .find(|event| {
+            event.operation == operation
+                && event.kind == frame::RetirementEventKind::TargetSnapshot
+                && event.target == 1
+        })
+        .map(|event| event.detail)
+        .unwrap_or(0);
+    let invalidations = events
+        .iter()
+        .filter(|event| {
+            event.operation == operation
+                && event.kind == frame::RetirementEventKind::Invalidation
+                && event.target == 1
+                && event.detail == request
+        })
+        .count();
+    let validation = frame::validate_retirement_operation(&events, operation, subject.0);
+    shootdown::test_disarm_nested_delivery();
+
+    if !completed {
+        fail(724);
+    }
+    if !observed {
+        fail(725);
+    }
+    if flushes_after != flushes_before.saturating_add(2) {
+        kprintln!(
+            "km01: nested-delivery flushes before={} after={}",
+            flushes_before,
+            flushes_after
+        );
+        fail(726);
+    }
+    if reused.map(|physical| physical.0) != Some(subject.0) {
+        fail(727);
+    }
+    if operation == 0 {
+        fail(728);
+    }
+    if request == 0 {
+        fail(729);
+    }
+    if invalidations != 2 {
+        kprintln!("km01: nested-delivery invalidations={invalidations}");
+        fail(730);
+    }
+    if let Err(error) = validation {
+        kprintln!("km01: nested-delivery error={error} operation={operation}");
+        fail(731);
+    }
+    if lost != 0 {
+        fail(732);
+    }
+    if frame::free_frame(reused.unwrap_or(frame::PhysAddr(subject.0))).is_err() {
+        fail(733);
+    }
+    stop_root_target(root, &target);
+    drop(space);
+    shootdown::test_reset_nested_delivery();
+    kprintln!("km01: nested-fixed-nmi-invalidations ok");
+}
+
 fn test_release_before_ack_negative_control() {
     if smp::online_cpus() < 2 {
         fail(670);
@@ -3425,6 +3683,11 @@ fn monitor() {
     test_remote_completion();
     test_retirement_event_ordering();
     test_acknowledgement_recording_race();
+    #[cfg(target_arch = "x86_64")]
+    {
+        test_pending_delivery_publication_order();
+        test_nested_fixed_nmi_invalidations();
+    }
     test_partial_root_quarantine_freeslot();
     test_refused_root_teardown();
     test_release_rejection_batch_quarantine();

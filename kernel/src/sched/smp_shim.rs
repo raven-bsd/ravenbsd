@@ -445,9 +445,8 @@ pub mod shootdown {
                 if let Some(acked) = ACKED.get(cpu) {
                     acked.store(0, Ordering::SeqCst);
                 }
-                if let Some(pending) = PENDING.get(cpu) {
-                    pending.store(sequence, Ordering::SeqCst);
-                }
+                // Publish the target evidence before PENDING makes the request visible to an
+                // older or newly arriving delivery, matching the x86-64 publication ordering.
                 frame::record_retirement_target_event(
                     trace_context,
                     frame::PhysAddr(frame::RETIREMENT_TRACE_RANGE_FRAME),
@@ -455,6 +454,9 @@ pub mod shootdown {
                     sequence,
                     cpu as u64,
                 );
+                if let Some(pending) = PENDING.get(cpu) {
+                    pending.store(sequence, Ordering::SeqCst);
+                }
             }
             cpu = cpu.saturating_add(1);
         }

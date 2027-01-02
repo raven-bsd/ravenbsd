@@ -489,3 +489,49 @@ fn validator_rejects_missing_target_response() {
         "a target with no invalidation or acknowledgement was accepted"
     );
 }
+
+#[test]
+fn validator_accepts_repeated_matching_target_invalidations() {
+    use facade::RetirementEventKind as Kind;
+    let mut events = correlated_review_stream();
+    events[5].sequence = 7;
+    events.insert(5, review_event(6, Kind::Invalidation, 1, 1, 77));
+    assert_eq!(
+        facade::validate_retirement_operation(&events, 42, 8192),
+        Ok(()),
+        "nested deliveries may record the same matching flush more than once"
+    );
+}
+
+#[test]
+fn validator_rejects_invalidation_without_intervening_witness() {
+    let mut events = correlated_review_stream();
+    events[4].sequence = 8;
+    assert!(
+        facade::validate_retirement_operation(&events, 42, 8192).is_err(),
+        "an invalidation only after acknowledgement was accepted"
+    );
+}
+
+#[test]
+fn validator_rejects_mismatched_redundant_invalidation() {
+    use facade::RetirementEventKind as Kind;
+    let mut events = correlated_review_stream();
+    events[5].sequence = 7;
+    events.insert(5, review_event(6, Kind::Invalidation, 1, 1, 78));
+    assert!(
+        facade::validate_retirement_operation(&events, 42, 8192).is_err(),
+        "a redundant invalidation with the wrong request identity was accepted"
+    );
+}
+
+#[test]
+fn validator_rejects_pre_snapshot_invalidation() {
+    let mut events = correlated_review_stream();
+    events[3].sequence = 5;
+    events[4].sequence = 4;
+    assert!(
+        facade::validate_retirement_operation(&events, 42, 8192).is_err(),
+        "an invalidation preceding its target snapshot was accepted"
+    );
+}
