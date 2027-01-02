@@ -711,14 +711,14 @@ pub fn adjust_realtime(
     frequency_ppb: Option<i64>,
     publish: impl FnOnce(i64, i64) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
-    ensure_realtime();
-    let mut clock = CLOCK.lock();
-    let now = now_ns();
     if let Some(frequency) = frequency_ppb
         && !frequency_in_range(frequency)
     {
         return Err(Errno::EINVAL);
     }
+    ensure_realtime();
+    let mut clock = CLOCK.lock();
+    let now = now_ns();
     let old = clock.query(now);
     publish(old.0, old.1)?;
     if offset_ns.is_some() || frequency_ppb.is_some() {

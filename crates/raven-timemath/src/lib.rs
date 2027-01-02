@@ -148,12 +148,14 @@ pub enum ClockError {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClockState {
     anchor_ns: u64,
-    realtime_ns: i128,
+    /// Exact realtime at the anchor in units of `ns * 10^9`.
+    realtime_num: i128,
     /// Signed pending phase in units of `ns * 10^9`, preserving sub-ns phase
     /// across frequency-only reanchoring.
     pending_phase_num: i128,
     frequency_ppb: i64,
-    boot_realtime_ns: u64,
+    /// Exact realtime epoch at monotonic zero, in units of `ns * 10^9`.
+    boot_realtime_num: i128,
 }
 
 impl ClockState {
@@ -162,10 +164,10 @@ impl ClockState {
     pub const fn new() -> Self {
         Self {
             anchor_ns: 0,
-            realtime_ns: 0,
+            realtime_num: 0,
             pending_phase_num: 0,
             frequency_ppb: 0,
-            boot_realtime_ns: 0,
+            boot_realtime_num: 0,
         }
     }
 
@@ -176,16 +178,18 @@ impl ClockState {
     /// The reported boot time is re-anchored only by these explicit steps and
     /// never drifts with frequency or slew corrections.
     pub fn set(&mut self, realtime_ns: u64, now_ns: u64) {
+        let scale = NS_PER_SEC as i128;
         self.anchor_ns = now_ns;
-        self.realtime_ns = i128::from(realtime_ns);
+        self.realtime_num = i128::from(realtime_ns) * scale;
         self.pending_phase_num = 0;
-        self.boot_realtime_ns = realtime_ns.saturating_sub(now_ns);
+        self.boot_realtime_num = self.realtime_num - i128::from(now_ns) * scale;
     }
 
     /// Wall-clock epoch corresponding to monotonic zero, fixed between steps.
     #[must_use]
-    pub const fn boot_realtime_ns(&self) -> u64 {
-        self.boot_realtime_ns
+    pub fn boot_realtime_ns(&self) -> u64 {
+        let value = self.boot_realtime_num.div_euclid(NS_PER_SEC as i128);
+        value.clamp(0, i128::from(u64::MAX)) as u64
     }
 
     /// Wall-clock nanoseconds and remaining phase slew at `now_ns`.
@@ -200,14 +204,17 @@ impl ClockState {
     /// phase cannot be reported as complete before it reaches exactly zero.
     #[must_use]
     pub fn position(&self, now_ns: u64) -> (i128, i64) {
-        let (realtime, remaining_num) = self.position_parts(now_ns);
-        (realtime, publish_remaining_ns(remaining_num))
+        let (realtime_num, remaining_num) = self.position_parts(now_ns);
+        (
+            realtime_num.div_euclid(NS_PER_SEC as i128),
+            publish_remaining_ns(remaining_num),
+        )
     }
 
-    /// Exact position and signed remaining phase numerator at `now_ns`.
+    /// Exact realtime and signed remaining phase numerators at `now_ns`.
     fn position_parts(&self, now_ns: u64) -> (i128, i128) {
         let elapsed = i128::from(now_ns.saturating_sub(self.anchor_ns));
-        let seconds = NS_PER_SEC as i128;
+        let scale = NS_PER_SEC as i128;
         let frequency_num = elapsed * i128::from(self.frequency_ppb);
         let slew_capacity_num = elapsed * i128::from(MAX_SLEW_PPB);
         let applied_num = if self.pending_phase_num >= 0 {
@@ -215,9 +222,8 @@ impl ClockState {
         } else {
             -((-self.pending_phase_num).min(slew_capacity_num))
         };
-        let adjustment_ns = (frequency_num + applied_num).div_euclid(seconds);
         (
-            self.realtime_ns + elapsed + adjustment_ns,
+            self.realtime_num + elapsed * scale + frequency_num + applied_num,
             self.pending_phase_num - applied_num,
         )
     }
@@ -245,7 +251,8 @@ impl ClockState {
     /// Returns the old published `(pending_slew_ns, frequency_ppb)` before
     /// the change. A supplied offset replaces the old pending offset,
     /// matching BSD `adjtime(2)` rather than accumulating corrections.
-    /// Frequency-only changes preserve the exact fractional pending phase.
+    /// Frequency-only changes preserve both the exact fractional realtime
+    /// accumulator and the exact fractional pending phase.
     ///
     /// # Errors
     /// [`ClockError::FrequencyOutOfRange`] when the requested frequency
@@ -261,10 +268,10 @@ impl ClockState {
         {
             return Err(ClockError::FrequencyOutOfRange);
         }
-        let (current_realtime, remaining_num) = self.position_parts(now_ns);
+        let (current_realtime_num, remaining_num) = self.position_parts(now_ns);
         let old = (publish_remaining_ns(remaining_num), self.frequency_ppb);
         self.anchor_ns = now_ns;
-        self.realtime_ns = current_realtime;
+        self.realtime_num = current_realtime_num;
         self.pending_phase_num = remaining_num;
         if let Some(frequency) = frequency_ppb {
             self.frequency_ppb = frequency;
@@ -279,10 +286,14 @@ impl ClockState {
 /// Round a signed `ns * 10^9` remainder away from zero to whole nanoseconds.
 fn publish_remaining_ns(remaining_num: i128) -> i64 {
     let seconds = NS_PER_SEC as i128;
-    let rounded = if remaining_num >= 0 {
-        (remaining_num + seconds - 1) / seconds
+    let whole = remaining_num / seconds;
+    let fraction = remaining_num % seconds;
+    let rounded = if fraction > 0 {
+        whole + 1
+    } else if fraction < 0 {
+        whole - 1
     } else {
-        -((-remaining_num + seconds - 1) / seconds)
+        whole
     };
     i64::try_from(rounded).unwrap_or(if remaining_num < 0 {
         i64::MIN
@@ -526,6 +537,61 @@ mod tests {
                 assert_eq!(clock.pending_slew_ns(now), sign);
             }
             assert_eq!(clock.pending_slew_ns(2_000), 0);
+        }
+    }
+
+    #[test]
+    fn repeated_reanchoring_matches_uninterrupted_realtime() {
+        for sign in [1i64, -1] {
+            for frequency_ppb in [0i64, 1_000, -1_000] {
+                let mut reference = ClockState::new();
+                let mut repeated = ClockState::new();
+                reference.set(10_000_000_000, 0);
+                repeated.set(10_000_000_000, 0);
+                reference
+                    .adjust(0, Some(sign), Some(frequency_ppb))
+                    .unwrap();
+                repeated.adjust(0, Some(sign), Some(frequency_ppb)).unwrap();
+                let start = repeated.position(0).0;
+                let mut previous = start;
+
+                for now in 0..=2_000u64 {
+                    let expected_exact = reference.position_parts(now);
+                    let expected = reference.position(now);
+                    assert!(expected.0 >= previous, "realtime moved backwards");
+                    previous = expected.0;
+                    assert_eq!(
+                        repeated.position_parts(now),
+                        expected_exact,
+                        "exact sign={sign} frequency={frequency_ppb} now={now}"
+                    );
+                    assert_eq!(
+                        repeated.position(now),
+                        expected,
+                        "sign={sign} frequency={frequency_ppb} now={now}"
+                    );
+                    let old = repeated.adjust(now, None, Some(frequency_ppb)).unwrap();
+                    assert_eq!(old, (expected.1, frequency_ppb));
+                    assert_eq!(
+                        repeated.position_parts(now),
+                        expected_exact,
+                        "post-reanchor exact sign={sign} frequency={frequency_ppb} now={now}"
+                    );
+                    assert_eq!(
+                        repeated.position(now),
+                        expected,
+                        "post-reanchor sign={sign} frequency={frequency_ppb} now={now}"
+                    );
+                }
+
+                if frequency_ppb == 0 {
+                    assert_eq!(
+                        repeated.position(2_000).0 - start,
+                        2_000 + i128::from(sign),
+                        "elapsed realtime sign={sign}"
+                    );
+                }
+            }
         }
     }
 
