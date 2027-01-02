@@ -18,12 +18,14 @@ use core::sync::atomic::AtomicU32;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 #[cfg(target_arch = "x86_64")]
-use raven_timemath::{self, Scale};
+use raven_timemath::Scale;
+use raven_timemath::{self, ClockError, ClockState, MAX_FREQUENCY_PPB};
 
 #[cfg(target_arch = "aarch64")]
 use crate::arch::aarch64::timer as arch_timer;
 #[cfg(target_arch = "x86_64")]
 use crate::arch::x86_64::{apic, tsc};
+use crate::log::SpinMutex;
 use crate::sync::IrqSpinLock;
 use crate::{boot, kprintln};
 
@@ -79,8 +81,9 @@ static BOOT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
 
-/// Wall-clock nanoseconds at boot (zero until the RTC is read).
-static BOOT_REALTIME_NS: AtomicU64 = AtomicU64::new(0);
+/// Wall-clock phase and frequency state. The lock is only taken in process context; the
+/// monotonic clock never depends on it.
+static CLOCK: SpinMutex<ClockState> = SpinMutex::new(ClockState::new());
 /// Whether the RTC has been read (successfully or not).
 static REALTIME_READ: AtomicBool = AtomicBool::new(false);
 
@@ -643,7 +646,9 @@ pub fn uptime() -> (u64, u32) {
 /// than blocking boot. The RTC transcript is printed once, on the first call.
 pub fn boot_realtime_ns() -> u64 {
     ensure_realtime();
-    BOOT_REALTIME_NS.load(Ordering::Acquire)
+    let now = now_ns();
+    let realtime = CLOCK.lock().position(now).0;
+    clamp_realtime(realtime.saturating_sub(i128::from(now)))
 }
 
 fn ensure_realtime() {
@@ -652,33 +657,66 @@ fn ensure_realtime() {
     }
 }
 
-/// Wall-clock nanoseconds since the Unix epoch (`boot_realtime_ns()` plus monotonic elapsed).
+/// Wall-clock nanoseconds since the Unix epoch.
 pub fn realtime_ns() -> u64 {
     ensure_realtime();
     realtime_ns_cached()
 }
 
-/// Read the published wall-clock offset without initializing or accessing the RTC.
+/// Read the published wall-clock without initializing or accessing the RTC.
 pub(crate) fn realtime_ns_cached() -> u64 {
-    BOOT_REALTIME_NS
-        .load(Ordering::Acquire)
-        .saturating_add(now_ns())
+    let now = now_ns();
+    let realtime = CLOCK.lock().position(now).0;
+    clamp_realtime(realtime)
+}
+
+fn clamp_realtime(value: i128) -> u64 {
+    value.clamp(0, i128::from(u64::MAX)) as u64
 }
 
 /// Set the wall clock to `ns` (the `CLOCK_SET` syscall).
 ///
-/// Re-anchors the boot offset so that [`realtime_ns`] returns `ns` at this instant and keeps
-/// advancing with the monotonic clock.
+/// Cancels any pending phase slew, preserves the learned frequency
+/// correction, and anchors the clock at the current monotonic instant.
 pub fn set_realtime_ns(ns: u64) {
-    BOOT_REALTIME_NS.store(ns.saturating_sub(now_ns()), Ordering::Release);
+    CLOCK.lock().set(ns, now_ns());
     REALTIME_READ.store(true, Ordering::Release);
+}
+
+/// Replace the pending phase offset and/or frequency correction.
+///
+/// Returns the old `(pending_slew_ns, frequency_ppb)` values. A `None`
+/// argument leaves that component unchanged. The caller must enforce the
+/// privileged-write policy; this function only validates the frequency range.
+///
+/// # Errors
+/// [`ClockError::FrequencyOutOfRange`] leaves all clock state unchanged.
+pub fn adjust_realtime(
+    offset_ns: Option<i64>,
+    frequency_ppb: Option<i64>,
+) -> Result<(i64, i64), ClockError> {
+    ensure_realtime();
+    let now = now_ns();
+    let mut clock = CLOCK.lock();
+    if offset_ns.is_none() && frequency_ppb.is_none() {
+        return Ok(clock.query(now));
+    }
+    let old = clock.adjust(now, offset_ns, frequency_ppb)?;
+    Ok(old)
+}
+
+/// Whether a frequency is representable by the kernel clock discipline.
+pub const fn frequency_in_range(frequency_ppb: i64) -> bool {
+    frequency_ppb >= -MAX_FREQUENCY_PPB && frequency_ppb <= MAX_FREQUENCY_PPB
 }
 
 /// Read the platform RTC once and print the transcript.
 fn read_rtc_once() {
     match rtc::read() {
         Some(epoch_ns) => {
-            BOOT_REALTIME_NS.store(epoch_ns, Ordering::Release);
+            // Preserve the historical RTC contract: the RTC value is the
+            // boot-relative epoch, before monotonic elapsed time is added.
+            CLOCK.lock().set(epoch_ns, 0);
             log_rtc(epoch_ns);
         }
         None => {

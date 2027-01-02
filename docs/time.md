@@ -32,7 +32,14 @@ prints `rtc: unavailable` and `CLOCK_REALTIME` stays at zero (boot never blocks 
 
 * `CLOCK_GET` (`0x04`) returns `Timespec` for `REALTIME` (advancing) and `MONOTONIC`.
 * `CLOCK_SET` (`0x09`, reviewer-assigned; not yet a `raven-abi` variant): sets `REALTIME` to a
-  user `Timespec`; `MONOTONIC` is `EINVAL`, out-of-range values are `EINVAL`.
+  user `Timespec`; `MONOTONIC` is `EINVAL`, out-of-range values are `EINVAL`. A step clears a
+  pending phase slew but preserves the learned frequency correction.
+* `CLOCK_ADJUST` (`0x10`, raw seam): reads or replaces the pending realtime phase slew
+  (`offset_ns`, applied at up to 500 ppm) and frequency correction (`frequency_ppb`). A zero
+  `flags` value queries both values without privilege; writes require effective uid 0. The
+  fields and flags are `raven_abi::types::clock::Adjust`. `sntpd` uses this to slew small SNTP
+  offsets, step offsets over 128 ms, and learn a bounded frequency correction after a completed
+  slew.
 
 ## Interval timers (`setitimer`/`getitimer`)
 

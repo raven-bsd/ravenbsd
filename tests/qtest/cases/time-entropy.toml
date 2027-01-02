@@ -14,7 +14,7 @@ qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^rtc: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \(epoch \d+s\)$'
+regex = '^(?:\d+\.\d+\s+)?rtc\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \(epoch \d+s\)$'
 
 [[expect]]
 regex = '^time-entropy: realtime ok sec=\d+$'
@@ -23,7 +23,10 @@ regex = '^time-entropy: realtime ok sec=\d+$'
 regex = '^time-entropy: clock_set ok$'
 
 [[expect]]
-regex = '^entropy: source=(rdrand|rndr)$'
+regex = '^time-entropy: clock_adjust ok$'
+
+[[expect]]
+regex = '^(?:\d+\.\d+\s+)?entropy\s+source=(rdrand|rndr)$'
 unordered = true
 
 [[expect]]

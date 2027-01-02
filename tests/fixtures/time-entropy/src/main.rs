@@ -13,10 +13,11 @@
 #![no_std]
 #![no_main]
 
+use raven_abi::types::clock::Adjust;
 use raven_abi::types::{Timespec, clock};
 use raven_rt::entry;
 use raven_rt::println;
-use raven_rt::sys::{clock_get, syscall2, syscall3};
+use raven_rt::sys::{clock_adjust, clock_get, syscall2, syscall3};
 
 entry!(main);
 
@@ -86,6 +87,45 @@ fn main(_args: raven_rt::Args) -> i32 {
             return 1;
         }
     }
+
+    // CLOCK_ADJUST: query, set a small frequency, verify it, and clear it.
+    let mut adjust = Adjust::default();
+    if clock_adjust(&mut adjust).is_err()
+        || adjust.old_offset_ns != 0
+        || adjust.old_frequency_ppb != 0
+    {
+        println!("time-entropy: fail clock_adjust query");
+        return 1;
+    }
+    adjust.flags = clock::ADJUST_FREQUENCY;
+    adjust.frequency_ppb = 1_000;
+    if clock_adjust(&mut adjust).is_err() {
+        println!("time-entropy: fail clock_adjust set frequency");
+        return 1;
+    }
+    let mut query = Adjust::default();
+    if clock_adjust(&mut query).is_err() || query.old_frequency_ppb != 1_000 {
+        println!("time-entropy: fail clock_adjust readback");
+        return 1;
+    }
+    query.flags = clock::ADJUST_FREQUENCY;
+    query.frequency_ppb = 0;
+    if clock_adjust(&mut query).is_err() || query.old_frequency_ppb != 1_000 {
+        println!("time-entropy: fail clock_adjust clear");
+        return 1;
+    }
+    let mut invalid = Adjust {
+        flags: 0x80,
+        ..Adjust::default()
+    };
+    if !matches!(
+        clock_adjust(&mut invalid),
+        Err(raven_abi::errno::Errno::EINVAL)
+    ) {
+        println!("time-entropy: fail clock_adjust invalid flags");
+        return 1;
+    }
+    println!("time-entropy: clock_adjust ok");
 
     // GETRANDOM.
     let mut first_draw = [0u8; 32];

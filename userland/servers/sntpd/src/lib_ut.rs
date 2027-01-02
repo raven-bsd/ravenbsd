@@ -36,3 +36,148 @@ fn unusable_or_unmatched_samples_cannot_set_the_clock() {
     assert!(sample(&good, ORIGIN, 100_000_000).is_none());
     assert!(sample(&reply(0), ORIGIN, 750_000_000).is_none());
 }
+
+#[test]
+fn measurement_reports_stratum_and_network_delay() {
+    let measurement = measure(&reply(1_798_000_000), ORIGIN, 750_000_000).unwrap();
+    assert_eq!(measurement.stratum, 2);
+    assert_eq!(measurement.delay_ns, 500_000_000);
+    assert_eq!(measurement.time.tv_nsec, 500_000_000);
+}
+
+#[test]
+fn time_helpers_keep_offsets_and_advance_across_seconds() {
+    let local = Timespec {
+        tv_sec: 1_798_000_000,
+        tv_nsec: 500_000_000,
+    };
+    assert_eq!(
+        offset_ns(
+            Timespec {
+                tv_sec: 1_798_000_001,
+                tv_nsec: 250_000_000,
+            },
+            local
+        ),
+        Some(750_000_000)
+    );
+    assert_eq!(
+        add_ns(local, 500_000_000),
+        Some(Timespec {
+            tv_sec: 1_798_000_001,
+            tv_nsec: 0
+        })
+    );
+    assert!(
+        offset_ns(
+            local,
+            Timespec {
+                tv_sec: -1,
+                tv_nsec: 0
+            }
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn discipline_steps_large_offsets_and_slews_small_ones() {
+    let mut discipline = Discipline::new();
+    let target = Timespec {
+        tv_sec: 1_800_000_000,
+        tv_nsec: 0,
+    };
+    assert_eq!(
+        discipline.plan(target, 200_000_000, 10 * NS, 0, 0),
+        Action::Step { target }
+    );
+    let action = discipline.plan(target, -1_000_000, 10 * NS, 0, 0);
+    assert_eq!(
+        action,
+        Action::Slew {
+            offset_ns: -1_000_000,
+            frequency_ppb: 0
+        }
+    );
+    assert_eq!(slew_duration_ns(-1_000_000), 2_000_000_000);
+}
+
+#[test]
+fn discipline_learns_frequency_after_the_previous_slew_finishes() {
+    let mut discipline = Discipline::new();
+    let target = Timespec {
+        tv_sec: 1_800_000_000,
+        tv_nsec: 0,
+    };
+    assert_eq!(
+        discipline.plan(target, 1_000_000, 100 * NS, 0, 0),
+        Action::Slew {
+            offset_ns: 1_000_000,
+            frequency_ppb: 0
+        }
+    );
+    let action = discipline.plan(target, 60_000_000, 700 * NS, 0, 0);
+    assert_eq!(
+        action,
+        Action::Slew {
+            offset_ns: 60_000_000,
+            frequency_ppb: 100_334
+        }
+    );
+    // A sample while the previous slew is still pending must not revise frequency.
+    let action = discipline.plan(target, 10_000_000, 701 * NS, 1, 100_334);
+    assert_eq!(
+        action,
+        Action::Slew {
+            offset_ns: 10_000_000,
+            frequency_ppb: 100_334
+        }
+    );
+}
+
+#[test]
+fn discipline_clamps_learned_frequency() {
+    let mut discipline = Discipline::new();
+    let target = Timespec {
+        tv_sec: 1_800_000_000,
+        tv_nsec: 0,
+    };
+    assert_eq!(
+        discipline.plan(target, 10_000_000, 0, 0, 0),
+        Action::Slew {
+            offset_ns: 10_000_000,
+            frequency_ppb: 0
+        }
+    );
+    let action = discipline.plan(target, 100_000_000, 100 * NS, 0, 0);
+    assert_eq!(
+        action,
+        Action::Slew {
+            offset_ns: 100_000_000,
+            frequency_ppb: MAX_TRACKED_FREQUENCY_PPB
+        }
+    );
+}
+
+#[test]
+fn discipline_ignores_small_residuals_for_frequency() {
+    let mut discipline = Discipline::new();
+    let target = Timespec {
+        tv_sec: 1_800_000_000,
+        tv_nsec: 0,
+    };
+    assert_eq!(
+        discipline.plan(target, 1_000_000, 100 * NS, 0, 0),
+        Action::Slew {
+            offset_ns: 1_000_000,
+            frequency_ppb: 0
+        }
+    );
+    assert_eq!(
+        discipline.plan(target, 99_999, 800 * NS, 0, 0),
+        Action::Slew {
+            offset_ns: 99_999,
+            frequency_ppb: 0
+        }
+    );
+}

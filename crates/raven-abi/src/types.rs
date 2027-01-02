@@ -221,12 +221,51 @@ pub mod futex {
     pub const OWNER_TID: u32 = 0x3fff_ffff;
 }
 
-/// Clock identifiers (Linux numbering).
+/// Clock identifiers (Linux numbering) and `CLOCK_ADJUST` fields.
 pub mod clock {
     /// Wall-clock time since the Unix epoch.
     pub const REALTIME: u32 = 0;
     /// Monotonic time since boot.
     pub const MONOTONIC: u32 = 1;
+    /// Replace the pending realtime phase slew with `offset_ns`.
+    pub const ADJUST_OFFSET: u32 = 1 << 0;
+    /// Set the realtime frequency correction to `frequency_ppb`.
+    pub const ADJUST_FREQUENCY: u32 = 1 << 1;
+    /// Bits accepted in [`Adjust::flags`].
+    pub const ADJUST_FLAGS: u32 = ADJUST_OFFSET | ADJUST_FREQUENCY;
+
+    /// Argument and result for `CLOCK_ADJUST`.
+    ///
+    /// `flags` selects which requested fields are applied. `old_offset_ns`
+    /// and `old_frequency_ppb` are filled with the values before the call.
+    /// A zero flag value performs a read-only query. The kernel preserves
+    /// the pending slew when only the frequency is changed and preserves the
+    /// frequency when only the offset is changed.
+    #[repr(C)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct Adjust {
+        /// [`ADJUST_OFFSET`], [`ADJUST_FREQUENCY`] or zero.
+        pub flags: u32,
+        /// Must be zero.
+        pub reserved: u32,
+        /// New pending phase change in nanoseconds; positive speeds up.
+        pub offset_ns: i64,
+        /// New frequency correction in parts per billion; positive speeds up.
+        pub frequency_ppb: i64,
+        /// Remaining pending phase change before this call, in nanoseconds.
+        pub old_offset_ns: i64,
+        /// Frequency correction before this call, in parts per billion.
+        pub old_frequency_ppb: i64,
+    }
+
+    const _: () = assert!(core::mem::size_of::<Adjust>() == 40);
+    const _: () = assert!(core::mem::align_of::<Adjust>() == 8);
+    const _: () = assert!(core::mem::offset_of!(Adjust, flags) == 0);
+    const _: () = assert!(core::mem::offset_of!(Adjust, reserved) == 4);
+    const _: () = assert!(core::mem::offset_of!(Adjust, offset_ns) == 8);
+    const _: () = assert!(core::mem::offset_of!(Adjust, frequency_ppb) == 16);
+    const _: () = assert!(core::mem::offset_of!(Adjust, old_offset_ns) == 24);
+    const _: () = assert!(core::mem::offset_of!(Adjust, old_frequency_ppb) == 32);
 }
 
 /// Kernel log ring record layout and `KLOG_READ` result flags.

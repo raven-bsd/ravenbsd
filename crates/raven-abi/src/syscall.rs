@@ -293,6 +293,14 @@ pub const RB_FLAGS: u32 = RB_HALT | RB_POWER_OFF;
 /// `CLOCK_SET`; `TRACE_SET` is `0x0B`.
 pub const TRACE_SET: usize = 0x0B;
 
+/// `clock_adjust(adjust: *mut types::clock::Adjust) -> 0`.
+///
+/// Reads and replaces the realtime phase slew and frequency correction.
+/// A zero [`types::clock::Adjust::flags`] is a read-only query; changing the
+/// clock requires effective uid 0. Invalid flags or a frequency outside the
+/// kernel range return `EINVAL` without modifying the clock or the record.
+pub const CLOCK_ADJUST: usize = 0x10;
+
 /// `record_lock(file: Handle, cmd: u32, lock: *mut RecordLock) -> 0`.
 ///
 /// POSIX advisory byte-range lock operations: `cmd` is `F_GETLK` (5), `F_SETLK` (6) or

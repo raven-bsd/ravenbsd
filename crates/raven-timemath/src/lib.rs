@@ -122,6 +122,129 @@ pub fn ns_to_tsc(ns: u64, scale: Scale) -> u64 {
     }
 }
 
+/// Maximum phase slewing rate: 500 ppm, the BSD `adjtime` rate.
+pub const MAX_SLEW_PPB: i64 = 500_000;
+/// Maximum frequency adjustment accepted by the kernel: 500,000 ppm.
+pub const MAX_FREQUENCY_PPB: i64 = 500_000_000;
+
+/// A rejected clock adjustment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockError {
+    /// The requested frequency is outside `-MAX_FREQUENCY_PPB..=MAX_FREQUENCY_PPB`.
+    FrequencyOutOfRange,
+}
+
+/// The wall clock's phase and frequency state.
+///
+/// The monotonic clock is never adjusted. Between syscalls the wall clock is
+/// `anchor + elapsed + elapsed*frequency + applied slew`, with the phase
+/// offset slewed linearly at [`MAX_SLEW_PPB`] until it reaches zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClockState {
+    anchor_ns: u64,
+    realtime_ns: i128,
+    pending_slew_ns: i64,
+    frequency_ppb: i64,
+}
+
+impl ClockState {
+    /// An unset clock at monotonic zero.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            anchor_ns: 0,
+            realtime_ns: 0,
+            pending_slew_ns: 0,
+            frequency_ppb: 0,
+        }
+    }
+
+    /// Set the wall clock to `realtime_ns` at `now_ns`.
+    ///
+    /// A step cancels any pending phase slew but preserves the learned
+    /// frequency correction, so an NTP step does not discard drift history.
+    pub fn set(&mut self, realtime_ns: u64, now_ns: u64) {
+        self.anchor_ns = now_ns;
+        self.realtime_ns = i128::from(realtime_ns);
+        self.pending_slew_ns = 0;
+    }
+
+    /// Wall-clock nanoseconds and remaining phase slew at `now_ns`.
+    ///
+    /// The realtime result is signed so a negative correction near the Unix
+    /// epoch is represented without wrapping; callers publishing `u64` clamp.
+    #[must_use]
+    pub fn position(&self, now_ns: u64) -> (i128, i64) {
+        let elapsed = i128::from(now_ns.saturating_sub(self.anchor_ns));
+        let seconds = NS_PER_SEC as i128;
+        let frequency_effect = elapsed * i128::from(self.frequency_ppb) / seconds;
+        let slew_capacity = elapsed * i128::from(MAX_SLEW_PPB) / seconds;
+        let pending = i128::from(self.pending_slew_ns);
+        let applied = if pending >= 0 {
+            pending.min(slew_capacity)
+        } else {
+            -((-pending).min(slew_capacity))
+        };
+        let remaining = pending - applied;
+        (
+            self.realtime_ns + elapsed + frequency_effect + applied,
+            i64::try_from(remaining).unwrap_or(self.pending_slew_ns),
+        )
+    }
+
+    /// Current phase slew still to apply at `now_ns`.
+    #[must_use]
+    pub fn pending_slew_ns(&self, now_ns: u64) -> i64 {
+        self.position(now_ns).1
+    }
+
+    /// Current `(pending_slew_ns, frequency_ppb)` without changing the state.
+    #[must_use]
+    pub fn query(&self, now_ns: u64) -> (i64, i64) {
+        (self.position(now_ns).1, self.frequency_ppb)
+    }
+
+    /// Current frequency correction in parts per billion.
+    #[must_use]
+    pub const fn frequency_ppb(&self) -> i64 {
+        self.frequency_ppb
+    }
+
+    /// Replace the pending phase offset and/or frequency at `now_ns`.
+    ///
+    /// Returns the old `(pending_slew_ns, frequency_ppb)` before the change.
+    /// A supplied offset replaces the old pending offset, matching BSD
+    /// `adjtime(2)` rather than accumulating corrections.
+    ///
+    /// # Errors
+    /// [`ClockError::FrequencyOutOfRange`] when the requested frequency
+    /// exceeds [`MAX_FREQUENCY_PPB`]; no state is changed in that case.
+    pub fn adjust(
+        &mut self,
+        now_ns: u64,
+        offset_ns: Option<i64>,
+        frequency_ppb: Option<i64>,
+    ) -> Result<(i64, i64), ClockError> {
+        if let Some(frequency) = frequency_ppb
+            && !(-MAX_FREQUENCY_PPB..=MAX_FREQUENCY_PPB).contains(&frequency)
+        {
+            return Err(ClockError::FrequencyOutOfRange);
+        }
+        let (current_realtime, remaining) = self.position(now_ns);
+        let old = (remaining, self.frequency_ppb);
+        self.anchor_ns = now_ns;
+        self.realtime_ns = current_realtime;
+        self.pending_slew_ns = remaining;
+        if let Some(frequency) = frequency_ppb {
+            self.frequency_ppb = frequency;
+        }
+        if let Some(offset) = offset_ns {
+            self.pending_slew_ns = offset;
+        }
+        Ok(old)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,5 +374,51 @@ mod tests {
             assert!(ns >= previous);
             previous = ns;
         }
+    }
+
+    #[test]
+    fn clock_step_preserves_frequency_and_clears_slew() {
+        let mut clock = ClockState::new();
+        clock.set(1_000_000_000, 100);
+        assert_eq!(clock.position(100), (1_000_000_000, 0));
+        clock.adjust(100, Some(600_000), Some(1_000)).unwrap();
+        assert!(clock.pending_slew_ns(100) == 600_000);
+        clock.set(2_000_000_000, 200);
+        assert!(clock.pending_slew_ns(200) == 0);
+        assert_eq!(clock.frequency_ppb(), 1_000);
+        assert_eq!(clock.position(1_000_000_200).0, 3_000_001_000);
+    }
+
+    #[test]
+    fn clock_slew_is_bounded_and_handles_both_signs() {
+        let mut clock = ClockState::new();
+        clock.set(10_000_000_000, 0);
+        // 500 ppm = 500 ns per 1 ms.
+        assert_eq!(clock.adjust(0, Some(1_000), None), Ok((0, 0)));
+        assert_eq!(clock.position(1_000_000).0, 10_001_000_500);
+        assert_eq!(clock.pending_slew_ns(1_000_000), 500);
+        assert_eq!(clock.pending_slew_ns(2_000_000), 0);
+        assert_eq!(clock.position(3_000_000).0, 10_003_001_000);
+        assert_eq!(clock.adjust(3_000_000, Some(-1_000), None), Ok((0, 0)));
+        assert_eq!(clock.position(4_000_000).0, 10_004_000_500);
+        assert_eq!(clock.position(5_000_000).0, 10_005_000_000);
+    }
+
+    #[test]
+    fn clock_frequency_and_slew_combine_and_offset_replaces_pending() {
+        let mut clock = ClockState::new();
+        clock.set(20_000_000_000, 0);
+        clock.adjust(0, Some(500), Some(100_000)).unwrap();
+        assert_eq!(clock.position(1_000_000).0, 20_001_000_600);
+        assert_eq!(clock.pending_slew_ns(500_000), 250);
+        let old = clock.adjust(1_000_000, Some(-1_000), None).unwrap();
+        assert_eq!(old, (0, 100_000));
+        assert_eq!(clock.pending_slew_ns(1_000_000), -1_000);
+        assert!(
+            clock
+                .adjust(1_000_000, None, Some(MAX_FREQUENCY_PPB + 1))
+                .is_err()
+        );
+        assert_eq!(clock.frequency_ppb(), 100_000);
     }
 }

@@ -8,6 +8,7 @@ use alloc::string::String;
 
 use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
+use raven_abi::types::clock::Adjust;
 use raven_abi::types::{Handle, Timespec, clock};
 use raven_abi::uname::Uname;
 use raven_usercopy::UserSlice;
@@ -160,6 +161,52 @@ pub fn clock_set(frame: &SyscallFrame) -> Result<usize, Errno> {
     let nanos = u64::try_from(timespec.tv_nsec).map_err(|_| Errno::EINVAL)?;
     require_root()?;
     time::set_realtime_ns(seconds.saturating_mul(1_000_000_000).saturating_add(nanos));
+    Ok(0)
+}
+
+/// `CLOCK_ADJUST`: read or replace the realtime phase slew and frequency.
+///
+/// The request is copied in before validation; invalid flags, non-zero reserved bits or an
+/// out-of-range frequency leave both the user record and clock unchanged. A zero flags value is
+/// an unprivileged query. Changing the clock requires effective uid 0.
+pub fn clock_adjust(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let size = u64::try_from(core::mem::size_of::<Adjust>()).map_err(|_| Errno::EFAULT)?;
+    let destination = UserSlice::new(frame.rdi, size)?;
+    let mut adjust = Adjust::default();
+    // SAFETY: `adjust` is a live stack value of exactly the slice length.
+    let bytes = unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(adjust).cast::<u8>(),
+            core::mem::size_of::<Adjust>(),
+        )
+    };
+    copy_from_user(bytes, destination)?;
+    if adjust.reserved != 0 || adjust.flags & !clock::ADJUST_FLAGS != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let writes_offset = adjust.flags & clock::ADJUST_OFFSET != 0;
+    let writes_frequency = adjust.flags & clock::ADJUST_FREQUENCY != 0;
+    if writes_offset || writes_frequency {
+        require_root()?;
+    }
+    if writes_frequency && !time::frequency_in_range(adjust.frequency_ppb) {
+        return Err(Errno::EINVAL);
+    }
+    let (old_offset_ns, old_frequency_ppb) = time::adjust_realtime(
+        writes_offset.then_some(adjust.offset_ns),
+        writes_frequency.then_some(adjust.frequency_ppb),
+    )
+    .map_err(|_| Errno::EINVAL)?;
+    adjust.old_offset_ns = old_offset_ns;
+    adjust.old_frequency_ppb = old_frequency_ppb;
+    // SAFETY: `adjust` is a live stack value of exactly the slice length.
+    let out = unsafe {
+        core::slice::from_raw_parts(
+            core::ptr::addr_of!(adjust).cast::<u8>(),
+            core::mem::size_of::<Adjust>(),
+        )
+    };
+    copy_to_user(destination, out)?;
     Ok(0)
 }
 

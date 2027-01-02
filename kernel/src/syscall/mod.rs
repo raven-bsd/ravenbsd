@@ -404,6 +404,9 @@ fn dispatch_inner(
     if number == basic::CLOCK_SET {
         return basic::clock_set(frame);
     }
+    if number == raven_abi::syscall::CLOCK_ADJUST {
+        return basic::clock_adjust(frame);
+    }
     // Q3b: TRACE_SET (reviewer-assigned raw number 0x0B; not a Syscall variant).
     if number == raven_abi::syscall::TRACE_SET {
         return trace::trace_set(frame);

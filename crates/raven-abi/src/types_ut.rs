@@ -117,3 +117,15 @@ fn robust_owner_bits_are_disjoint() {
     assert_eq!(futex::OWNER_TID, 0x3fff_ffff);
     assert_eq!(futex::OWNER_DIED & futex::OWNER_TID, 0);
 }
+
+#[test]
+fn clock_adjust_flags_and_layout_are_disjoint_and_stable() {
+    assert_eq!(clock::ADJUST_OFFSET, 1);
+    assert_eq!(clock::ADJUST_FREQUENCY, 2);
+    assert_eq!(clock::ADJUST_FLAGS, 3);
+    assert_eq!(core::mem::size_of::<clock::Adjust>(), 40);
+    assert_eq!(core::mem::offset_of!(clock::Adjust, old_frequency_ppb), 32);
+    let adjust = clock::Adjust::default();
+    assert_eq!(adjust.flags, 0);
+    assert_eq!(adjust.offset_ns, 0);
+}
