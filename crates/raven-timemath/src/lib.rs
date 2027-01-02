@@ -125,6 +125,12 @@ pub fn ns_to_tsc(ns: u64, scale: Scale) -> u64 {
 /// Maximum phase slewing rate: 500 ppm, the BSD `adjtime` rate.
 pub const MAX_SLEW_PPB: i64 = 500_000;
 /// Maximum frequency adjustment accepted by the kernel: 500,000 ppm.
+///
+/// This deliberately mirrors OpenBSD's `ADJFREQ_MAX` (500,000,000 ns/s
+/// shifted left 32 bits), so a future `adjfreq(2)` wrapper can pass its
+/// validated range through unchanged. Combined with the 500 ppm slew rate,
+/// the total rate remains in `0.4995..=1.5005`, so realtime cannot run
+/// backwards. `sntpd` applies its own tighter ±200 ppm tracking bound.
 pub const MAX_FREQUENCY_PPB: i64 = 500_000_000;
 
 /// A rejected clock adjustment.
@@ -145,6 +151,7 @@ pub struct ClockState {
     realtime_ns: i128,
     pending_slew_ns: i64,
     frequency_ppb: i64,
+    boot_realtime_ns: u64,
 }
 
 impl ClockState {
@@ -156,6 +163,7 @@ impl ClockState {
             realtime_ns: 0,
             pending_slew_ns: 0,
             frequency_ppb: 0,
+            boot_realtime_ns: 0,
         }
     }
 
@@ -163,31 +171,45 @@ impl ClockState {
     ///
     /// A step cancels any pending phase slew but preserves the learned
     /// frequency correction, so an NTP step does not discard drift history.
+    /// The reported boot time is re-anchored only by these explicit steps and
+    /// never drifts with frequency or slew corrections.
     pub fn set(&mut self, realtime_ns: u64, now_ns: u64) {
         self.anchor_ns = now_ns;
         self.realtime_ns = i128::from(realtime_ns);
         self.pending_slew_ns = 0;
+        self.boot_realtime_ns = realtime_ns.saturating_sub(now_ns);
+    }
+
+    /// Wall-clock epoch corresponding to monotonic zero, fixed between steps.
+    #[must_use]
+    pub const fn boot_realtime_ns(&self) -> u64 {
+        self.boot_realtime_ns
     }
 
     /// Wall-clock nanoseconds and remaining phase slew at `now_ns`.
     ///
-    /// The realtime result is signed so a negative correction near the Unix
-    /// epoch is represented without wrapping; callers publishing `u64` clamp.
+    /// Frequency and slew are combined in one fixed-point numerator before a
+    /// single Euclidean floor, so realtime never steps backwards when both
+    /// corrections are negative. The realtime result is signed so a negative
+    /// correction near the Unix epoch is represented without wrapping; callers
+    /// publishing `u64` clamp.
     #[must_use]
     pub fn position(&self, now_ns: u64) -> (i128, i64) {
         let elapsed = i128::from(now_ns.saturating_sub(self.anchor_ns));
         let seconds = NS_PER_SEC as i128;
-        let frequency_effect = elapsed * i128::from(self.frequency_ppb) / seconds;
-        let slew_capacity = elapsed * i128::from(MAX_SLEW_PPB) / seconds;
-        let pending = i128::from(self.pending_slew_ns);
-        let applied = if pending >= 0 {
-            pending.min(slew_capacity)
+        let frequency_num = elapsed * i128::from(self.frequency_ppb);
+        let pending_num = i128::from(self.pending_slew_ns) * seconds;
+        let slew_capacity_num = elapsed * i128::from(MAX_SLEW_PPB);
+        let applied_num = if pending_num >= 0 {
+            pending_num.min(slew_capacity_num)
         } else {
-            -((-pending).min(slew_capacity))
+            -((-pending_num).min(slew_capacity_num))
         };
-        let remaining = pending - applied;
+        let adjustment_ns = (frequency_num + applied_num).div_euclid(seconds);
+        let remaining_num = pending_num - applied_num;
+        let remaining = remaining_num / seconds;
         (
-            self.realtime_ns + elapsed + frequency_effect + applied,
+            self.realtime_ns + elapsed + adjustment_ns,
             i64::try_from(remaining).unwrap_or(self.pending_slew_ns),
         )
     }
@@ -420,5 +442,50 @@ mod tests {
                 .is_err()
         );
         assert_eq!(clock.frequency_ppb(), 100_000);
+    }
+
+    #[test]
+    fn boot_time_is_stable_across_frequency_and_slew() {
+        let mut clock = ClockState::new();
+        clock.set(1_800_000_000_000_000_000, 5_000);
+        let boot = clock.boot_realtime_ns();
+        assert_eq!(boot, 1_800_000_000_000_000_000 - 5_000);
+        clock.adjust(5_000, Some(1_000_000), Some(100_000)).unwrap();
+        for now in [5_000u64, 1_000_005_000, 60_000_005_000] {
+            let _ = clock.position(now);
+            assert_eq!(clock.boot_realtime_ns(), boot);
+        }
+        clock.set(1_900_000_000_000_000_000, 10_000);
+        assert_eq!(clock.boot_realtime_ns(), 1_900_000_000_000_000_000 - 10_000);
+    }
+
+    #[test]
+    fn combined_negative_corrections_never_move_backwards() {
+        // Regression for the review counterexample: -200 ppm frequency and
+        // an active negative slew with both effects hitting a rounding edge.
+        let mut clock = ClockState::new();
+        clock.set(10_000_000_000, 0);
+        clock
+            .adjust(0, Some(-1_000_000_000), Some(-200_000))
+            .unwrap();
+        let mut previous = clock.position(0).0;
+        for now in 1..=20_000 {
+            let current = clock.position(now).0;
+            assert!(current >= previous, "moved backwards at {now} ns");
+            previous = current;
+        }
+        // The negative slew finishes at 200 us for a -100 ns offset; check
+        // monotonicity through the completion boundary and max kernel limits.
+        let mut clock = ClockState::new();
+        clock.set(10_000_000_000, 0);
+        clock
+            .adjust(0, Some(-100), Some(-MAX_FREQUENCY_PPB))
+            .unwrap();
+        let mut previous = clock.position(0).0;
+        for now in 1..=210_000 {
+            let current = clock.position(now).0;
+            assert!(current >= previous, "moved backwards at {now} ns");
+            previous = current;
+        }
     }
 }

@@ -192,21 +192,22 @@ pub fn clock_adjust(frame: &SyscallFrame) -> Result<usize, Errno> {
     if writes_frequency && !time::frequency_in_range(adjust.frequency_ppb) {
         return Err(Errno::EINVAL);
     }
-    let (old_offset_ns, old_frequency_ppb) = time::adjust_realtime(
+    time::adjust_realtime(
         writes_offset.then_some(adjust.offset_ns),
         writes_frequency.then_some(adjust.frequency_ppb),
-    )
-    .map_err(|_| Errno::EINVAL)?;
-    adjust.old_offset_ns = old_offset_ns;
-    adjust.old_frequency_ppb = old_frequency_ppb;
-    // SAFETY: `adjust` is a live stack value of exactly the slice length.
-    let out = unsafe {
-        core::slice::from_raw_parts(
-            core::ptr::addr_of!(adjust).cast::<u8>(),
-            core::mem::size_of::<Adjust>(),
-        )
-    };
-    copy_to_user(destination, out)?;
+        |old_offset_ns, old_frequency_ppb| {
+            adjust.old_offset_ns = old_offset_ns;
+            adjust.old_frequency_ppb = old_frequency_ppb;
+            // SAFETY: `adjust` is a live stack value of exactly the slice length.
+            let out = unsafe {
+                core::slice::from_raw_parts(
+                    core::ptr::addr_of!(adjust).cast::<u8>(),
+                    core::mem::size_of::<Adjust>(),
+                )
+            };
+            copy_to_user(destination, out)
+        },
+    )?;
     Ok(0)
 }
 

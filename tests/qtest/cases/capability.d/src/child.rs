@@ -8,9 +8,10 @@
 #![no_main]
 
 use raven_abi::errno::Errno;
+use raven_abi::types::clock::{ADJUST_FREQUENCY, Adjust};
 use raven_capability::{
     CpuStats, DTRACE_CLEAR, DTRACE_DISABLE, DTRACE_ENABLE, DTRACE_PROBE_LIST, DTRACE_READ,
-    DTRACE_STATS, Record, SYSCALL_PROBE, clock_get, clock_set, dtrace,
+    DTRACE_STATS, Record, SYSCALL_PROBE, clock_adjust, clock_get, clock_set, dtrace,
 };
 use raven_rt::entry;
 use raven_rt::println;
@@ -70,6 +71,16 @@ fn main(_args: raven_rt::Args) -> i32 {
     }
     println!("capability: child clock eperm ok");
 
+    let mut adjust = Adjust {
+        flags: ADJUST_FREQUENCY,
+        frequency_ppb: 1,
+        ..Adjust::default()
+    };
+    if !matches!(clock_adjust(&mut adjust), Err(Errno::EPERM)) {
+        return fail("child clock_adjust accepted");
+    }
+    println!("capability: child clock_adjust eperm ok");
+
     let mut records = [Record::default(); 1];
     let mut stats = [CpuStats::default(); 1];
     let controls = [
@@ -88,12 +99,7 @@ fn main(_args: raven_rt::Args) -> i32 {
         ),
         (
             "read",
-            dtrace(
-                DTRACE_READ,
-                records.as_mut_ptr() as usize,
-                records.len(),
-                0,
-            ),
+            dtrace(DTRACE_READ, records.as_mut_ptr() as usize, records.len(), 0),
         ),
         (
             "stats",
@@ -110,7 +116,7 @@ fn main(_args: raven_rt::Args) -> i32 {
 
     // The probe list is metadata only: allowed for uid 1000, no cross-process record.
     match dtrace(DTRACE_PROBE_LIST, 0, 0, 0) {
-        Ok(1) => println!("capability: child probe-list ok"),
+        Ok(2) => println!("capability: child probe-list ok"),
         Ok(count) => {
             println!("capability: fail child probe-list count {count}");
             return 1;

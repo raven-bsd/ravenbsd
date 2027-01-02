@@ -101,14 +101,15 @@ mod program {
         let offset_ns = offset_ns(target, local).ok_or(Errno::EINVAL)?;
         let mut adjust = clock::Adjust::default();
         raven_rt::sys::clock_adjust(&mut adjust)?;
-        match discipline.plan(
+        let (action, next) = discipline.plan(
             target,
             offset_ns,
             now_ns,
             adjust.old_offset_ns,
             adjust.old_frequency_ppb,
-        ) {
-            Action::Step { target } => set_clock(target),
+        );
+        match action {
+            Action::Step { target } => set_clock(target)?,
             Action::Slew {
                 offset_ns,
                 frequency_ppb,
@@ -116,9 +117,11 @@ mod program {
                 adjust.flags = clock::ADJUST_OFFSET | clock::ADJUST_FREQUENCY;
                 adjust.offset_ns = offset_ns;
                 adjust.frequency_ppb = frequency_ppb;
-                raven_rt::sys::clock_adjust(&mut adjust)
+                raven_rt::sys::clock_adjust(&mut adjust)?;
             }
         }
+        *discipline = next;
+        Ok(())
     }
 
     fn set_clock(time: Timespec) -> Result<(), Errno> {

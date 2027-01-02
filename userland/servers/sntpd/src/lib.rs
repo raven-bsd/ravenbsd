@@ -133,71 +133,97 @@ pub fn add_ns(time: Timespec, delta_ns: u64) -> Option<Timespec> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sample {
+    offset_ns: i64,
+    sample_monotonic_ns: u64,
+    pending_ns: i64,
+}
+
 /// Phase-adjustment policy for a single daemon.
 ///
 /// The daemon queries the kernel's old pending offset before each update.
-/// A nonzero `old_offset_ns` means the previous slew has not finished, so
-/// that sample is not used to estimate drift.
+/// Drift is estimated across the complete interval between two samples,
+/// including any phase correction applied during that interval:
+///
+/// `delta = (offset_now - offset_previous + slew_applied) / elapsed`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Discipline {
-    correction_done_ns: Option<u64>,
+    previous: Option<Sample>,
 }
 
 impl Discipline {
-    /// A fresh discipline with no completed correction.
+    /// A fresh discipline with no previous sample.
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            correction_done_ns: None,
-        }
+        Self { previous: None }
     }
-}
 
-impl Discipline {
     /// Choose a step or slew using the kernel's previous adjustment values.
     ///
-    /// `offset_ns` is server time minus local time at the sample. Steps also
-    /// reset the correction baseline; the kernel preserves the frequency.
+    /// `offset_ns` is server time minus local time at the sample. Returns the
+    /// action and the next discipline state; the caller commits the state only
+    /// after the kernel accepts the action. Steps reset the sample history;
+    /// the kernel preserves the learned frequency.
     #[must_use]
     pub fn plan(
-        &mut self,
+        &self,
         target: Timespec,
         offset_ns: i64,
         now_ns: u64,
         old_offset_ns: i64,
         old_frequency_ppb: i64,
-    ) -> Action {
+    ) -> (Action, Self) {
         if !(-STEP_THRESHOLD_NS..=STEP_THRESHOLD_NS).contains(&offset_ns) {
-            self.correction_done_ns = Some(now_ns);
-            return Action::Step { target };
+            return (
+                Action::Step { target },
+                Self {
+                    previous: Some(Sample {
+                        offset_ns: 0,
+                        sample_monotonic_ns: now_ns,
+                        pending_ns: 0,
+                    }),
+                },
+            );
         }
         let mut frequency_ppb =
             old_frequency_ppb.clamp(-MAX_TRACKED_FREQUENCY_PPB, MAX_TRACKED_FREQUENCY_PPB);
-        if old_offset_ns == 0
-            && let Some(done_ns) = self.correction_done_ns
-            && now_ns > done_ns
-        {
-            let interval_ns = now_ns - done_ns;
-            if interval_ns >= MIN_FREQUENCY_INTERVAL_NS
-                && offset_ns.unsigned_abs() >= FREQUENCY_DEADBAND_NS
-            {
-                let delta = i128::from(offset_ns) * i128::from(NS) / i128::from(interval_ns);
-                let delta = i64::try_from(delta).unwrap_or(if delta.is_negative() {
-                    i64::MIN
-                } else {
-                    i64::MAX
-                });
-                frequency_ppb = frequency_ppb
-                    .saturating_add(delta)
-                    .clamp(-MAX_TRACKED_FREQUENCY_PPB, MAX_TRACKED_FREQUENCY_PPB);
+        if let Some(previous) = self.previous {
+            let interval_ns = now_ns.saturating_sub(previous.sample_monotonic_ns);
+            if interval_ns >= MIN_FREQUENCY_INTERVAL_NS {
+                // The previous command may still have a pending remainder.
+                // The amount actually applied during the interval is the
+                // requested phase minus what remains now.
+                let applied_ns = i128::from(previous.pending_ns) - i128::from(old_offset_ns);
+                let residual_ns =
+                    i128::from(offset_ns) - i128::from(previous.offset_ns) + applied_ns;
+                if residual_ns.unsigned_abs() >= u128::from(FREQUENCY_DEADBAND_NS) {
+                    let delta = residual_ns * i128::from(NS) / i128::from(interval_ns);
+                    let delta = i64::try_from(delta).unwrap_or(if delta.is_negative() {
+                        i64::MIN
+                    } else {
+                        i64::MAX
+                    });
+                    frequency_ppb = frequency_ppb
+                        .saturating_add(delta)
+                        .clamp(-MAX_TRACKED_FREQUENCY_PPB, MAX_TRACKED_FREQUENCY_PPB);
+                }
             }
         }
-        let duration_ns = slew_duration_ns(offset_ns);
-        self.correction_done_ns = Some(now_ns.saturating_add(duration_ns));
-        Action::Slew {
-            offset_ns,
-            frequency_ppb,
-        }
+        let next = Self {
+            previous: Some(Sample {
+                offset_ns,
+                sample_monotonic_ns: now_ns,
+                pending_ns: offset_ns,
+            }),
+        };
+        (
+            Action::Slew {
+                offset_ns,
+                frequency_ppb,
+            },
+            next,
+        )
     }
 }
 
